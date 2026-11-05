@@ -5,6 +5,9 @@ use crate::handlers::admin::provider::write::normalize::{
 };
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::normalize_json_object;
+use aether_admin::provider::redaction::{
+    admin_restore_secret_safe_json, admin_restore_secret_safe_proxy,
+};
 use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -129,6 +132,7 @@ pub(crate) async fn build_admin_update_provider_record(
         } else {
             let value = normalize_json_object(payload.config, "config")?
                 .ok_or_else(|| "config 必须是 JSON 对象".to_string())?;
+            let value = admin_restore_secret_safe_json(existing.config.as_ref(), &value);
             let serde_json::Value::Object(patch_map) = value else {
                 return Err("config 必须是 JSON 对象".to_string());
             };
@@ -150,6 +154,13 @@ pub(crate) async fn build_admin_update_provider_record(
         } else {
             let value = normalize_json_object(payload.failover_rules, "failover_rules")?
                 .ok_or_else(|| "failover_rules 必须是 JSON 对象".to_string())?;
+            let value = admin_restore_secret_safe_json(
+                existing
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.get("failover_rules")),
+                &value,
+            );
             config_map.insert("failover_rules".to_string(), value);
         }
     }

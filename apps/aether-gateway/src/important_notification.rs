@@ -19,6 +19,18 @@ pub(crate) const IMPORTANT_NOTIFICATION_DEFAULT_CHANNEL_KEY: &str =
     "module.important_notification.default_channel";
 pub(crate) const IMPORTANT_NOTIFICATION_ITEMS_KEY: &str = "module.important_notification.items";
 
+// Notification configuration is administrator-controlled but is also read on
+// request paths. Bound fan-out and template materialization so a malformed or
+// compromised configuration cannot trigger unbounded work or SMTP payloads.
+const MAX_NOTIFICATION_RECIPIENTS: usize = 128;
+const MAX_NOTIFICATION_RECIPIENT_BYTES: usize = 320;
+const MAX_NOTIFICATION_RECIPIENT_VALUE_BYTES: usize = 64 * 1024;
+const MAX_NOTIFICATION_RECIPIENT_PARTS_PER_VALUE: usize = 256;
+const MAX_NOTIFICATION_ITEMS: usize = 128;
+const MAX_NOTIFICATION_ITEM_KEY_BYTES: usize = 128;
+const MAX_NOTIFICATION_ITEM_NAME_BYTES: usize = 512;
+const MAX_NOTIFICATION_TEMPLATE_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Clone)]
 pub(crate) struct ImportantNotification {
     pub(crate) title: String,
@@ -184,7 +196,7 @@ pub(crate) async fn send_user_important_notification_email(
     match send_single_email_notification(smtp_config, user_email, &notification).await {
         Ok(()) => Ok(single_report("user_email", true, "用户邮件通知已发送")),
         Err(err) => {
-            warn!(error = ?err, user_email = %user_email, "failed to send user notification email");
+            warn!(error = %crate::error::redact_error_debug(&err), user_email = %user_email, "failed to send user notification email");
             Ok(single_report(
                 "user_email",
                 false,
@@ -215,10 +227,10 @@ async fn read_notification_channel_readiness(
     state: &AppState,
     config: &ImportantNotificationConfig,
 ) -> Result<NotificationChannelReadiness, GatewayError> {
-    let smtp_config = read_smtp_delivery_config(state).await?;
-    Ok(NotificationChannelReadiness {
-        email: config.email_enabled && !config.email_recipients.is_empty() && smtp_config.is_some(),
-    })
+    let email = config.email_enabled
+        && !config.email_recipients.is_empty()
+        && matches!(read_smtp_delivery_config(state).await, Ok(Some(_)));
+    Ok(NotificationChannelReadiness { email })
 }
 
 fn channel_filter_has_ready_channel(
@@ -379,6 +391,7 @@ fn parse_notification_items(value: Option<&Value>) -> Vec<ImportantNotificationI
     };
     items
         .iter()
+        .take(MAX_NOTIFICATION_ITEMS)
         .filter_map(parse_notification_item)
         .collect::<Vec<_>>()
 }
@@ -386,7 +399,7 @@ fn parse_notification_items(value: Option<&Value>) -> Vec<ImportantNotificationI
 fn parse_notification_item(value: &Value) -> Option<ImportantNotificationItemConfig> {
     let item = value.as_object()?;
     let key = item.get("key")?.as_str()?.trim();
-    if key.is_empty() {
+    if key.is_empty() || key.len() > MAX_NOTIFICATION_ITEM_KEY_BYTES {
         return None;
     }
     let name = item
@@ -394,6 +407,7 @@ fn parse_notification_item(value: &Value) -> Option<ImportantNotificationItemCon
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
+        .filter(|value| value.len() <= MAX_NOTIFICATION_ITEM_NAME_BYTES)
         .unwrap_or(key);
     Some(ImportantNotificationItemConfig {
         key: key.to_string(),
@@ -403,9 +417,9 @@ fn parse_notification_item(value: &Value) -> Option<ImportantNotificationItemCon
             .get("channel")
             .and_then(Value::as_str)
             .and_then(parse_channel_filter),
-        title_template: optional_non_empty_string(item.get("title_template")),
-        markdown_template: optional_non_empty_string(item.get("markdown_template")),
-        text_template: optional_non_empty_string(item.get("text_template")),
+        title_template: bounded_optional_string(item.get("title_template")),
+        markdown_template: bounded_optional_string(item.get("markdown_template")),
+        text_template: bounded_optional_string(item.get("text_template")),
         user_email_enabled: item
             .get("user_email_enabled")
             .and_then(Value::as_bool)
@@ -432,6 +446,10 @@ fn optional_non_empty_string(value: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn bounded_optional_string(value: Option<&Value>) -> Option<String> {
+    optional_non_empty_string(value).filter(|value| value.len() <= MAX_NOTIFICATION_TEMPLATE_BYTES)
 }
 
 fn find_notification_item<'a>(
@@ -606,7 +624,10 @@ fn parse_recipient_list(value: Option<&Value>) -> Vec<String> {
     let mut recipients = Vec::new();
     match value {
         Some(Value::Array(items)) => {
-            for item in items {
+            for item in items.iter().take(MAX_NOTIFICATION_RECIPIENTS * 4) {
+                if recipients.len() >= MAX_NOTIFICATION_RECIPIENTS {
+                    break;
+                }
                 if let Some(raw) = item.as_str() {
                     push_recipient_parts(&mut recipients, raw);
                 }
@@ -621,11 +642,21 @@ fn parse_recipient_list(value: Option<&Value>) -> Vec<String> {
 }
 
 fn push_recipient_parts(recipients: &mut Vec<String>, raw: &str) {
+    if raw.len() > MAX_NOTIFICATION_RECIPIENT_VALUE_BYTES {
+        return;
+    }
     for item in raw
         .split([',', ';', '\n', '\r'])
         .map(str::trim)
         .filter(|value| !value.is_empty())
+        .take(MAX_NOTIFICATION_RECIPIENT_PARTS_PER_VALUE)
     {
+        if recipients.len() >= MAX_NOTIFICATION_RECIPIENTS {
+            return;
+        }
+        if item.len() > MAX_NOTIFICATION_RECIPIENT_BYTES {
+            continue;
+        }
         recipients.push(item.to_string());
     }
 }
@@ -650,10 +681,49 @@ fn escape_html(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_notification_item_template, parse_channel_filter, parse_notification_items,
-        parse_recipient_list, ImportantNotification, ImportantNotificationChannelFilter,
+        apply_notification_item_template, important_notification_configured, parse_channel_filter,
+        parse_notification_items, parse_recipient_list, ImportantNotification,
+        ImportantNotificationChannelFilter, IMPORTANT_NOTIFICATION_EMAIL_ENABLED_KEY,
+        IMPORTANT_NOTIFICATION_EMAIL_RECIPIENTS_KEY, MAX_NOTIFICATION_ITEMS,
+        MAX_NOTIFICATION_RECIPIENTS, MAX_NOTIFICATION_RECIPIENT_BYTES,
+        MAX_NOTIFICATION_TEMPLATE_BYTES,
     };
+    use crate::{data::GatewayDataState, AppState};
+    use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn unused_email_channel_does_not_load_or_migrate_smtp_password() {
+        for (email_enabled, recipients) in [(false, "ops@example.com"), (true, "")] {
+            let data = GatewayDataState::disabled()
+                .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY)
+                .with_system_config_values_for_tests(vec![
+                    (
+                        IMPORTANT_NOTIFICATION_EMAIL_ENABLED_KEY.to_string(),
+                        json!(email_enabled),
+                    ),
+                    (
+                        IMPORTANT_NOTIFICATION_EMAIL_RECIPIENTS_KEY.to_string(),
+                        json!(recipients),
+                    ),
+                    ("smtp_host".to_string(), json!("smtp.example.com")),
+                    ("smtp_user".to_string(), json!("ops@example.com")),
+                    ("smtp_password".to_string(), json!("unused-smtp-password")),
+                    ("smtp_from_email".to_string(), json!("ops@example.com")),
+                ]);
+            let state = AppState::new()
+                .expect("gateway state should build")
+                .with_data_state_for_tests(data);
+            assert!(!important_notification_configured(&state).await.unwrap());
+            assert_eq!(
+                state
+                    .read_system_config_json_value_strong("smtp_password")
+                    .await
+                    .unwrap(),
+                Some(json!("unused-smtp-password"))
+            );
+        }
+    }
 
     #[test]
     fn parse_recipient_list_accepts_arrays_and_delimiters() {
@@ -667,6 +737,18 @@ mod tests {
                 "ops@example.com".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn parse_recipient_list_bounds_fanout_and_drops_oversized_entries() {
+        let oversized = "x".repeat(MAX_NOTIFICATION_RECIPIENT_BYTES + 1);
+        let many = (0..(MAX_NOTIFICATION_RECIPIENTS + 20))
+            .map(|index| format!("user{index}@example.com"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let recipients = parse_recipient_list(Some(&json!([oversized.clone(), many])));
+        assert!(recipients.len() <= MAX_NOTIFICATION_RECIPIENTS);
+        assert!(!recipients.iter().any(|value| value == &oversized));
     }
 
     #[test]

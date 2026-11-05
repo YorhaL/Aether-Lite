@@ -15,9 +15,18 @@ impl OAuthTimeouts {
     };
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct OAuthNetworkContext {
     pub timeouts: OAuthTimeouts,
+}
+
+impl std::fmt::Debug for OAuthNetworkContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OAuthNetworkContext")
+            .field("timeouts", &self.timeouts)
+            .finish()
+    }
 }
 
 impl OAuthNetworkContext {

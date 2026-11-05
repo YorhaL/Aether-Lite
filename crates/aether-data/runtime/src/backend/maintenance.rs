@@ -1,7 +1,5 @@
 #[cfg(feature = "postgres")]
 mod postgres;
-#[cfg(feature = "sqlite")]
-mod sqlite;
 
 use super::{summarize_pool, DataBackends, SqlBackendRef};
 use crate::maintenance::{
@@ -185,6 +183,22 @@ impl DataBackends {
         }
     }
 
+    pub async fn compare_and_set_system_config_string_value(
+        &self,
+        key: &str,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<bool, DataLayerError> {
+        match self.sql_backend() {
+            Some(backend) => {
+                backend
+                    .compare_and_set_system_config_string_value(key, expected, replacement)
+                    .await
+            }
+            None => Ok(false),
+        }
+    }
+
     pub async fn list_system_config_entries(
         &self,
     ) -> Result<Vec<StoredSystemConfigEntry>, DataLayerError> {
@@ -282,10 +296,6 @@ impl<'a> SqlBackendRef<'a> {
             Self::Postgres(postgres) => {
                 warm_pool(postgres.pool(), postgres.config().min_connections).await
             }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                warm_pool(sqlite.pool(), sqlite.config().pool.min_connections).await
-            }
         }
     }
 
@@ -296,8 +306,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.run_table_maintenance(table_names).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.run_table_maintenance(table_names).await,
         }
     }
 
@@ -309,12 +317,6 @@ impl<'a> SqlBackendRef<'a> {
                 crate::lifecycle::lite_migrate::run_postgres_migrations(postgres.pool()).await?;
                 Ok(true)
             }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                crate::lifecycle::migrate::run_sqlite_migrations(sqlite.pool()).await?;
-                crate::lifecycle::lite_migrate::run_sqlite_migrations(sqlite.pool()).await?;
-                Ok(true)
-            }
         }
     }
 
@@ -323,11 +325,6 @@ impl<'a> SqlBackendRef<'a> {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => {
                 crate::lifecycle::backfill::run_backfills(postgres.pool()).await?;
-                Ok(true)
-            }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                crate::lifecycle::backfill::run_sqlite_backfills(sqlite.pool()).await?;
                 Ok(true)
             }
         }
@@ -343,16 +340,6 @@ impl<'a> SqlBackendRef<'a> {
                     crate::lifecycle::migrate::pending_migrations(postgres.pool()).await?;
                 pending.extend(
                     crate::lifecycle::lite_migrate::pending_postgres_migrations(postgres.pool())
-                        .await?,
-                );
-                Ok(Some(pending))
-            }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                let mut pending =
-                    crate::lifecycle::migrate::pending_sqlite_migrations(sqlite.pool()).await?;
-                pending.extend(
-                    crate::lifecycle::lite_migrate::pending_sqlite_migrations(sqlite.pool())
                         .await?,
                 );
                 Ok(Some(pending))
@@ -375,17 +362,6 @@ impl<'a> SqlBackendRef<'a> {
                 );
                 Ok(Some(pending))
             }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                let mut pending =
-                    crate::lifecycle::migrate::prepare_sqlite_database_for_startup(sqlite.pool())
-                        .await?;
-                pending.extend(
-                    crate::lifecycle::lite_migrate::pending_sqlite_migrations(sqlite.pool())
-                        .await?,
-                );
-                Ok(Some(pending))
-            }
         }
     }
 
@@ -396,10 +372,6 @@ impl<'a> SqlBackendRef<'a> {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => Ok(Some(
                 crate::lifecycle::backfill::pending_backfills(postgres.pool()).await?,
-            )),
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => Ok(Some(
-                crate::lifecycle::backfill::pending_sqlite_backfills(sqlite.pool()).await?,
             )),
         }
     }
@@ -413,13 +385,6 @@ impl<'a> SqlBackendRef<'a> {
                 postgres.pool().num_idle(),
                 postgres.config().max_connections,
             ),
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => summarize_pool(
-                crate::DatabaseDriver::Sqlite,
-                usize::try_from(sqlite.pool().size()).unwrap_or(usize::MAX),
-                sqlite.pool().num_idle(),
-                sqlite.config().pool.max_connections,
-            ),
         }
     }
 
@@ -430,8 +395,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.aggregate_stats_hourly(input).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.aggregate_stats_hourly(input).await,
         }
     }
 
@@ -442,8 +405,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.aggregate_stats_daily(input).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.aggregate_stats_daily(input).await,
         }
     }
 
@@ -454,8 +415,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.find_system_config_value(key).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.find_system_config_value(key).await,
         }
     }
 
@@ -465,8 +424,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.list_system_config_entries().await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.list_system_config_entries().await,
         }
     }
 
@@ -483,12 +440,6 @@ impl<'a> SqlBackendRef<'a> {
                     .upsert_system_config_entry(key, value, description)
                     .await
             }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                sqlite
-                    .upsert_system_config_entry(key, value, description)
-                    .await
-            }
         }
     }
 
@@ -496,8 +447,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.delete_system_config_value(key).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.delete_system_config_value(key).await,
         }
     }
 
@@ -505,8 +454,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.read_admin_system_stats().await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.read_admin_system_stats().await,
         }
     }
 
@@ -517,8 +464,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.purge_admin_system_data(target).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.purge_admin_system_data(target).await,
         }
     }
 
@@ -528,8 +473,6 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.export_admin_system_usage_aggregates().await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.export_admin_system_usage_aggregates().await,
         }
     }
 
@@ -552,17 +495,6 @@ impl<'a> SqlBackendRef<'a> {
                     )
                     .await
             }
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => {
-                sqlite
-                    .import_admin_system_usage_aggregates(
-                        snapshot,
-                        user_id_map,
-                        api_key_id_map,
-                        mode,
-                    )
-                    .await
-            }
         }
     }
 
@@ -573,8 +505,77 @@ impl<'a> SqlBackendRef<'a> {
         match self {
             #[cfg(feature = "postgres")]
             Self::Postgres(postgres) => postgres.purge_admin_request_bodies_batch(batch_size).await,
-            #[cfg(feature = "sqlite")]
-            Self::Sqlite(sqlite) => sqlite.purge_admin_request_bodies_batch(batch_size).await,
+        }
+    }
+}
+
+impl super::SqlBackendRef<'_> {
+    async fn compare_and_set_system_config_string_value(
+        self,
+        key: &str,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<bool, DataLayerError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(postgres) => {
+                postgres
+                    .compare_and_set_system_config_string_value(key, expected, replacement)
+                    .await
+            }
+            #[cfg(not(feature = "postgres"))]
+            Self::Disabled(_) => unreachable!("a SQL backend cannot exist without a driver"),
+        }
+    }
+}
+impl DataBackends {
+    pub async fn rebuild_overview_buckets(
+        &self,
+        input: &StatsHourlyAggregationInput,
+    ) -> Result<usize, DataLayerError> {
+        match self.sql_backend() {
+            Some(backend) => backend.rebuild_overview_buckets(input).await,
+            None => Ok(0),
+        }
+    }
+}
+
+impl DataBackends {
+    pub async fn drain_overview_dirty_events(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, DataLayerError> {
+        match self.sql_backend() {
+            Some(backend) => backend.drain_overview_dirty_events(now).await,
+            None => Ok(0),
+        }
+    }
+}
+
+impl<'a> SqlBackendRef<'a> {
+    async fn rebuild_overview_buckets(
+        self,
+        input: &StatsHourlyAggregationInput,
+    ) -> Result<usize, DataLayerError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(postgres) => postgres.rebuild_overview_buckets(input).await,
+            #[cfg(not(feature = "postgres"))]
+            Self::Disabled(_) => unreachable!("a SQL backend cannot exist without a driver"),
+        }
+    }
+}
+
+impl<'a> SqlBackendRef<'a> {
+    async fn drain_overview_dirty_events(
+        self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, DataLayerError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Self::Postgres(postgres) => postgres.drain_overview_dirty_events(now).await,
+            #[cfg(not(feature = "postgres"))]
+            Self::Disabled(_) => unreachable!("a SQL backend cannot exist without a driver"),
         }
     }
 }

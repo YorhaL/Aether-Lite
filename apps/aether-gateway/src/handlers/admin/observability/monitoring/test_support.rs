@@ -37,43 +37,42 @@ pub(super) fn sample_usage(
         || status.trim().eq_ignore_ascii_case("failed")
         || status.trim().eq_ignore_ascii_case("error");
     StoredRequestUsageAudit::new(
-        format!("usage-{request_id}"),
-        request_id.to_string(),
-        Some("user-1".to_string()),
-        Some("api-key-1".to_string()),
-        Some("alice".to_string()),
-        Some("monitoring-key".to_string()),
-        provider_name.to_string(),
-        "gpt-4.1".to_string(),
-        None,
-        Some(provider_id.to_string()),
-        Some("endpoint-1".to_string()),
-        Some("provider-key-1".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        false,
-        false,
-        total_tokens / 2,
-        total_tokens / 2,
-        total_tokens,
-        total_cost_usd,
-        total_cost_usd,
-        status_code,
-        is_error.then(|| "boom".to_string()),
-        is_error.then(|| "upstream_error".to_string()),
-        Some(120),
-        Some(30),
-        status.to_string(),
-        "billed".to_string(),
-        created_at_unix_ms,
-        created_at_unix_ms,
-        Some(created_at_unix_ms),
-    )
+format!("usage-{request_id}"),
+request_id.to_string(),
+Some("user-1".to_string()),
+Some("api-key-1".to_string()),
+Some("alice".to_string()),
+Some("monitoring-key".to_string()),
+provider_name.to_string(),
+"gpt-4.1".to_string(),
+None,
+Some(provider_id.to_string()),
+Some("endpoint-1".to_string()),
+Some("provider-key-1".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+false,
+total_tokens / 2,
+total_tokens / 2,
+total_tokens,
+total_cost_usd,
+total_cost_usd,
+status_code,
+is_error.then(|| "boom".to_string()),
+is_error.then(|| "upstream_error".to_string()),
+Some(120),
+Some(30),
+status.to_string(),
+"billed".to_string(),
+created_at_unix_ms,
+created_at_unix_ms,
+Some(created_at_unix_ms),
+)
     .expect("usage should build")
 }
 
@@ -117,21 +116,19 @@ pub(super) fn sample_candidate(
 
 pub(super) fn sample_provider() -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        "provider-1".to_string(),
-        "OpenAI".to_string(),
-        Some("https://openai.com".to_string()),
-        "custom".to_string(),
-    )
+"provider-1".to_string(),
+"OpenAI".to_string(),
+Some("https://openai.com".to_string()),
+)
     .expect("provider should build")
 }
 
 pub(super) fn sample_inactive_provider() -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        "provider-2".to_string(),
-        "Anthropic".to_string(),
-        Some("https://anthropic.com".to_string()),
-        "custom".to_string(),
-    )
+"provider-2".to_string(),
+"Anthropic".to_string(),
+Some("https://anthropic.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(false, false, false, None, None, None, None, None, None)
 }

@@ -1,6 +1,4 @@
 mod runtime;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use runtime::{
     list_admin_cleanup_run_records, preview_manual_usage_cleanup, rebuild_admin_stats_once,
@@ -14,3 +12,6 @@ pub(crate) use runtime::{
     ManualUsageCleanupError, ManualUsageCleanupMode, ManualUsageCleanupOptions,
     UsageCounterFlushRuntimeMetrics, UsageCounterFlushWorkerConfig,
 };
+
+#[cfg(test)]
+mod tests;

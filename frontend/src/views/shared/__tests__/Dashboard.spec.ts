@@ -7,6 +7,10 @@ const dashboardApiMocks = vi.hoisted(() => ({
   getStats: vi.fn(),
   getDailyStats: vi.fn(),
 }))
+const overviewApiMocks = vi.hoisted(() => ({ dashboard: vi.fn(), dashboardTotal: vi.fn(), summary: vi.fn(), dashboardSummary: vi.fn(), dashboardCharts: vi.fn() }))
+const announcementApiMocks = vi.hoisted(() => ({ getAnnouncements: vi.fn(), markAsRead: vi.fn() }))
+
+vi.mock('@/api/overview', () => ({ overviewApi: overviewApiMocks }))
 
 const admissionApiMocks = vi.hoisted(() => ({
   getAccountStatus: vi.fn(),
@@ -31,10 +35,13 @@ vi.mock('@/api/admission', () => ({
 }))
 
 vi.mock('@/api/announcements', () => ({
-  announcementApi: {
-    getAnnouncements: vi.fn().mockResolvedValue({ items: [] }),
-    markAsRead: vi.fn().mockResolvedValue({}),
-  },
+  announcementApi: announcementApiMocks,
+}))
+
+vi.mock('@/features/overview/dashboard/DashboardAnnouncements.vue', () => ({
+  default: defineComponent({
+    setup: () => () => h('aside', { id: 'announcements-section' }, '系统公告'),
+  }),
 }))
 
 vi.mock('@/components/charts/BarChart.vue', async () => {
@@ -77,7 +84,6 @@ vi.mock('@/components/ui', async () => {
     Badge: passthrough('BadgeStub', 'span'),
     Button: passthrough('ButtonStub', 'button'),
     Skeleton: defineComponent({ name: 'SkeletonStub', setup: () => () => h('div') }),
-    Dialog: passthrough('DialogStub'),
     Table: passthrough('TableStub', 'table'),
     TableHeader: passthrough('TableHeaderStub', 'thead'),
     TableBody: passthrough('TableBodyStub', 'tbody'),
@@ -102,12 +108,6 @@ vi.mock('lucide-vue-next', async () => {
     Key: Icon,
     Hash: Icon,
     Zap: Icon,
-    Bell: Icon,
-    AlertCircle: Icon,
-    AlertTriangle: Icon,
-    Info: Icon,
-    Wrench: Icon,
-    Loader2: Icon,
     Clock: Icon,
     Database: Icon,
     Shuffle: Icon,
@@ -136,6 +136,7 @@ async function settle() {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   authStoreMock.canAccessAdmin = false
   authStoreMock.isAdmin = false
   authStoreMock.isAuditAdmin = false
@@ -264,6 +265,9 @@ describe('Dashboard refresh controls', () => {
       expect(root.textContent).not.toContain('自动刷新')
       expect(dashboardApiMocks.getStats).toHaveBeenCalledTimes(1)
       expect(dashboardApiMocks.getDailyStats).toHaveBeenCalledTimes(1)
+      expect(overviewApiMocks.dashboardCharts).not.toHaveBeenCalled()
+      expect(announcementApiMocks.getAnnouncements).not.toHaveBeenCalled()
+      expect(overviewApiMocks.dashboard).not.toHaveBeenCalled()
 
       await vi.advanceTimersByTimeAsync(60_000)
       await settle()

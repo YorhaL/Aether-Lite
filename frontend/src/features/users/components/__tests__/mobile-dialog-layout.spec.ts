@@ -28,7 +28,7 @@ describe('mobile dialog layout', () => {
     expect(listSource).toContain('min-h-10')
     expect(listSource).toContain('lg:w-full')
     expect(dialogSource).toContain('UserGroupAdmissionPolicyFields')
-    expect(admissionSource).toContain("legacyT('流控策略')")
+    expect(admissionSource).toContain("t('lite.textd36ec292')")
     expect(admissionSource).toContain('space-y-4')
     expect(admissionSource).toContain('sm:flex-row sm:items-center')
   })

@@ -68,10 +68,10 @@ choose_mode() {
     [[ -t 0 ]] || die "--mode is required for non-interactive installation"
 
     echo "Select deployment mode:"
-    echo "  1) SQLite single node (recommended)"
-    echo "  2) PostgreSQL + Redis"
-    read -r -p "Choice [1]: " choice
-    case "${choice:-1}" in
+    echo "  1) PostgreSQL single node (memory coordination)"
+    echo "  2) PostgreSQL + Redis (recommended)"
+    read -r -p "Choice [2]: " choice
+    case "${choice:-2}" in
         1) MODE="single-node" ;;
         2) MODE="postgres" ;;
         *) die "invalid deployment mode choice" ;;

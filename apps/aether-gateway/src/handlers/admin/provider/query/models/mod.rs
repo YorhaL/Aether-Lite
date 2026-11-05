@@ -9,6 +9,7 @@ use super::response::{
     ADMIN_PROVIDER_QUERY_PROVIDER_NOT_FOUND_DETAIL,
 };
 use crate::handlers::admin::request::AdminAppState;
+use crate::model_fetch::safe_model_fetch_error;
 use crate::model_fetch::ModelFetchRuntimeState;
 use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::provider_catalog::{
@@ -141,7 +142,7 @@ async fn fetch_models_for_key(
     let outcome = match fetch_models_from_transports(state.app(), &transports).await {
         Ok(outcome) => outcome,
         Err(error) => {
-            errors.push(error);
+            errors.push(safe_model_fetch_error(&error));
             return Ok(ProviderQueryKeyFetchResult {
                 models: Vec::new(),
                 error: Some(errors.join("; ")),
@@ -150,7 +151,7 @@ async fn fetch_models_for_key(
             });
         }
     };
-    errors.extend(outcome.errors);
+    errors.extend(provider_query_project_model_fetch_errors(outcome.errors));
     let models = aggregate_models_for_cache(&outcome.cached_models);
     if outcome.has_success && !models.is_empty() {
         <AppState as ModelFetchRuntimeState>::write_upstream_models_cache(
@@ -291,8 +292,18 @@ pub(crate) async fn build_admin_provider_query_models_response(
     .into_response())
 }
 
+fn provider_query_project_model_fetch_errors(
+    errors: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    errors
+        .into_iter()
+        .map(|error| safe_model_fetch_error(&error))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::provider_query_project_model_fetch_errors;
     use super::select_model_keys;
     use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
     use std::collections::BTreeSet;
@@ -319,5 +330,33 @@ mod tests {
         .expect("selection");
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].id, "key-a");
+    }
+
+    #[test]
+    fn provider_query_projects_transport_errors_before_exposing_them() {
+        let projected = provider_query_project_model_fetch_errors(vec![
+            "HTTP 401 response body: Authorization: Bearer upstream-secret".to_string(),
+            "connection failed for https://user:password@example.test/v1/models?key=secret"
+                .to_string(),
+        ]);
+
+        assert_eq!(
+            projected,
+            [
+                "Upstream models fetch authentication failed (status 401)",
+                "Upstream models fetch connection failed",
+            ]
+        );
+        let exposed = projected.join("; ");
+        for secret in [
+            "upstream-secret",
+            "Bearer",
+            "user",
+            "password",
+            "example.test",
+            "?key=secret",
+        ] {
+            assert!(!exposed.contains(secret));
+        }
     }
 }

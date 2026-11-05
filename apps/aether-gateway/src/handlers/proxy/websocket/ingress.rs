@@ -96,6 +96,7 @@ impl AuthenticatedAiWebSocketUpgrade {
             .max_message_size(limits.max_message_size)
             .on_upgrade(move |socket| async move {
                 drop(request_permit);
+                let _activity = state.request_activity.begin();
                 run_session(socket, state, context, prepared).await;
             })
     }

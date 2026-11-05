@@ -23,7 +23,7 @@
 - 上游负载均衡、健康监控、用量记录和基础额度管理。
 - 系统、用户组、用户和 API Key 级别的统一流控策略。
 - Web 管理后台。
-- PostgreSQL 和 SQLite 数据库。
+- PostgreSQL 数据库。
 
 Lite 定位和长期演进边界见 [Lite 版本策略](docs/architecture/lite-edition-strategy.md)，数据库约束见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
 
@@ -37,7 +37,7 @@ cd Aether-Lite
 ./install.sh
 ```
 
-安装器会选择 SQLite 单节点或 PostgreSQL + Redis，生成 `.env` 和随机密钥，设置管理员密码并启动容器。
+安装器使用 PostgreSQL，可选择内存协调的单节点或 Redis 协调，生成 `.env` 和随机密钥，设置管理员密码并启动容器。
 
 也可以手动初始化：
 
@@ -66,9 +66,9 @@ docker compose pull
 docker compose up -d
 ```
 
-### SQLite 单节点
+### PostgreSQL 单节点
 
-适合个人、小团队或轻量部署，数据保存在部署目录的 `./data`：
+适合个人或轻量部署，PostgreSQL 数据保存在命名卷，运行时协调使用进程内存：
 
 ```bash
 docker compose -f docker-compose.single-node.yml pull
@@ -81,7 +81,7 @@ docker compose -f docker-compose.single-node.yml up -d
 docker compose logs -f app
 ```
 
-SQLite 部署需要同时指定 Compose 文件：
+单节点部署需要同时指定 Compose 文件：
 
 ```bash
 docker compose -f docker-compose.single-node.yml logs -f app
@@ -95,7 +95,7 @@ docker compose -f docker-compose.single-node.yml logs -f app
 ./update.sh
 ```
 
-SQLite 单节点部署使用：
+单节点部署使用：
 
 ```bash
 ./update.sh --mode single-node
@@ -171,10 +171,10 @@ Provider 使用管理员配置的 API 格式。运行时按原请求和响应格
 
 数据库支持：
 
-- SQLite：单节点运行，运行时协调使用进程内存。
+- PostgreSQL 单节点：运行时协调使用进程内存。
 - PostgreSQL：可配合 Redis 进行多实例运行时协调。
 
-Lite 专有数据使用独立迁移链和命名空间，核心 PostgreSQL/SQLite 迁移保持兼容。备份和恢复要求见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
+Lite 专有数据使用独立迁移链和命名空间，核心 PostgreSQL 迁移保持兼容。备份和恢复要求见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
 
 ## 常用环境变量
 

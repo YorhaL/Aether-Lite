@@ -126,9 +126,13 @@ fn append_query_param(mut url: String, key: &str, value: &str) -> String {
         return url;
     }
     let separator = if url.contains('?') { '&' } else { '?' };
+    let encoded_key =
+        url::form_urlencoded::byte_serialize(key.trim().as_bytes()).collect::<String>();
+    let encoded_value =
+        url::form_urlencoded::byte_serialize(value.trim().as_bytes()).collect::<String>();
     url.push(separator);
-    url.push_str(key.trim());
+    url.push_str(&encoded_key);
     url.push('=');
-    url.push_str(value.trim());
+    url.push_str(&encoded_value);
     url
 }

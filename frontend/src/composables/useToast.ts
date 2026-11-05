@@ -1,7 +1,5 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { TOAST_CONFIG } from '@/config/constants'
-import { getI18nLocale } from '@/i18n'
-import { translateLegacyText } from '@/i18n/messages'
 
 export type ToastVariant = 'success' | 'error' | 'warning' | 'info'
 
@@ -21,10 +19,6 @@ export type ToastOptions = Omit<Toast, 'id' | 'variant'> & {
 const toasts = ref<Toast[]>([])
 
 export function useToast() {
-  function localizeToastText(value: string | undefined): string | undefined {
-    return value === undefined ? undefined : translateLegacyText(value, getI18nLocale())
-  }
-
   function normalizeToastVariant(variant: ToastOptions['variant']): ToastVariant {
     return variant === 'destructive' ? 'error' : variant || 'info'
   }
@@ -36,10 +30,9 @@ export function useToast() {
       duration: 5000,
       ...toastOptions,
       variant: normalizeToastVariant(options.variant),
-      title: localizeToastText(options.title),
-      message: localizeToastText(options.message ?? description),
+      title: options.title,
+      message: options.message ?? description,
     }
-
 
     toasts.value.push(toast)
 
@@ -81,7 +74,7 @@ export function useToast() {
   }
 
   return {
-    toasts,
+    toasts: computed(() => toasts.value),
     showToast,
     removeToast,
     toast: showToast,

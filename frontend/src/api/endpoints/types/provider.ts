@@ -8,6 +8,7 @@ export interface HeaderRuleSet {
   action: 'set'
   key: string
   value: string
+  has_value?: boolean // value="***" 时表示保留服务端已有值
 }
 
 export interface HeaderRuleDrop {
@@ -37,6 +38,7 @@ export interface BodyRuleSet {
   action: 'set'
   path: string
   value: unknown
+  has_value?: boolean // value="***" 时表示保留服务端已有值
 }
 
 /**
@@ -72,6 +74,7 @@ export interface BodyRuleAppend {
   action: 'append'
   path: string
   value: unknown
+  has_value?: boolean
 }
 
 /**
@@ -86,6 +89,7 @@ export interface BodyRuleInsert {
   path: string
   index: number
   value: unknown
+  has_value?: boolean
 }
 
 /**
@@ -102,6 +106,8 @@ export interface BodyRuleRegexReplace {
   path: string
   pattern: string
   replacement: string
+  has_pattern?: boolean
+  has_replacement?: boolean
   flags?: string
   count?: number
 }
@@ -117,6 +123,7 @@ export interface BodyRuleConditionLeaf {
   path: string
   op: BodyRuleConditionOp
   value?: unknown  // exists / not_exists 不需要 value
+  has_value?: boolean // value="***" 时表示保留服务端已有条件值
   source?: 'body' | 'current' | 'original' | 'request_headers' | 'headers'
 }
 
@@ -310,7 +317,7 @@ export interface EndpointAPIKeyUpdate {
 
 export interface EndpointHealthDetail {
   api_format: string
-  health_score: number
+  health_score: number | null
   is_active: boolean
   total_keys?: number
   active_keys?: number
@@ -537,12 +544,12 @@ export interface ProviderWithEndpointsSummary {
   total_models: number
   active_models: number
   global_model_ids: string[]
-  avg_health_score: number
+  avg_health_score: number | null
   unhealthy_endpoints: number
   api_formats: string[]
   endpoint_health_details: EndpointHealthDetail[]
   chat_pii_redaction?: ChatPiiRedactionProviderConfig | null
-  responses_websocket_enabled: boolean
+  responses_websocket_enabled?: boolean
   failover_rules?: FailoverRulesConfig | null
   created_at: string
   updated_at: string

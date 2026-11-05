@@ -76,3 +76,14 @@ pub(crate) async fn maybe_build_local_admin_providers_response(
     )
     .await
 }
+
+pub(crate) use crate::handlers::admin::SystemExportMode;
+
+pub(crate) use crate::handlers::admin::{
+    execute_admin_system_import_exclusively, AdminSystemImportLockError,
+};
+
+#[cfg(test)]
+pub(crate) use crate::handlers::admin::{
+    release_admin_system_import_lease, try_acquire_admin_system_import_lease,
+};

@@ -1,9 +1,25 @@
 use async_trait::async_trait;
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+const REDACTED_DEBUG_VALUE: &str = "[REDACTED]";
+
+fn redacted_debug_option<T>(value: &Option<T>) -> Option<&'static str> {
+    value.as_ref().map(|_| REDACTED_DEBUG_VALUE)
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCatalogUpstreamMetadataNamespaceUpdate {
     pub namespace: String,
     pub value: serde_json::Value,
+}
+
+impl std::fmt::Debug for ProviderCatalogUpstreamMetadataNamespaceUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogUpstreamMetadataNamespaceUpdate")
+            .field("namespace", &self.namespace)
+            .field("value", &REDACTED_DEBUG_VALUE)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -28,7 +44,7 @@ impl ProviderCatalogKeyAdaptiveState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCatalogKeyAdaptiveStateUpdate {
     pub key_id: String,
     pub expected: ProviderCatalogKeyAdaptiveState,
@@ -38,7 +54,20 @@ pub struct ProviderCatalogKeyAdaptiveStateUpdate {
     pub updated_at_unix_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+impl std::fmt::Debug for ProviderCatalogKeyAdaptiveStateUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogKeyAdaptiveStateUpdate")
+            .field("key_id", &self.key_id)
+            .field("expected", &self.expected)
+            .field("next", &self.next)
+            .field("status_snapshot_patch", &REDACTED_DEBUG_VALUE)
+            .field("updated_at_unix_secs", &self.updated_at_unix_secs)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCatalogKeyRuntimeMetadataUpdate {
     pub key_id: String,
     pub namespace: String,
@@ -56,7 +85,24 @@ pub struct ProviderCatalogKeyRuntimeMetadataUpdate {
     pub updated_at_unix_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+impl std::fmt::Debug for ProviderCatalogKeyRuntimeMetadataUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogKeyRuntimeMetadataUpdate")
+            .field("key_id", &self.key_id)
+            .field("namespace", &self.namespace)
+            .field(
+                "expected_upstream_metadata_value",
+                &redacted_debug_option(&self.expected_upstream_metadata_value),
+            )
+            .field("upstream_metadata_value", &REDACTED_DEBUG_VALUE)
+            .field("status_snapshot_patch", &REDACTED_DEBUG_VALUE)
+            .field("updated_at_unix_secs", &self.updated_at_unix_secs)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCatalogKeyStatusSnapshotUpdate {
     pub key_id: String,
     /// Top-level status fields owned by the caller.
@@ -64,7 +110,7 @@ pub struct ProviderCatalogKeyStatusSnapshotUpdate {
     pub updated_at_unix_secs: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderCatalogKeyHealthStateUpdate {
     pub key_id: String,
     pub expected_health_by_format: Option<serde_json::Value>,
@@ -73,7 +119,94 @@ pub struct ProviderCatalogKeyHealthStateUpdate {
     pub circuit_breaker_by_format: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+impl std::fmt::Debug for ProviderCatalogKeyHealthStateUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogKeyHealthStateUpdate")
+            .field("key_id", &self.key_id)
+            .field("expected_health_by_format", &self.expected_health_by_format)
+            .field(
+                "expected_circuit_breaker_by_format",
+                &self.expected_circuit_breaker_by_format,
+            )
+            .field("health_by_format", &self.health_by_format)
+            .field("circuit_breaker_by_format", &self.circuit_breaker_by_format)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderCatalogProviderConfigCasUpdate {
+    pub provider_id: String,
+    pub expected_config: Option<serde_json::Value>,
+    pub config: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for ProviderCatalogProviderConfigCasUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogProviderConfigCasUpdate")
+            .field("provider_id", &self.provider_id)
+            .field(
+                "expected_config",
+                &redacted_debug_option(&self.expected_config),
+            )
+            .field("config", &redacted_debug_option(&self.config))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderCatalogProxyCasUpdate {
+    pub record_id: String,
+    pub expected_proxy: Option<serde_json::Value>,
+    pub proxy: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for ProviderCatalogProxyCasUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogProxyCasUpdate")
+            .field("record_id", &self.record_id)
+            .field(
+                "expected_proxy",
+                &redacted_debug_option(&self.expected_proxy),
+            )
+            .finish()
+    }
+}
+
+/// Secret-only migration fenced by the complete catalog-key credential
+/// identity. The provider fence prevents a legacy credential from being
+/// re-encrypted for an obsolete provider after a concurrent key move.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderCatalogKeyCredentialsCasUpdate {
+    pub key_id: String,
+    pub expected_provider_id: String,
+    pub expected_encrypted_api_key: Option<String>,
+
+    pub encrypted_api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderCatalogKeyCredentialsCasUpdate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProviderCatalogKeyCredentialsCasUpdate")
+            .field("key_id", &self.key_id)
+            .field("expected_provider_id", &self.expected_provider_id)
+            .field(
+                "expected_encrypted_api_key",
+                &redacted_debug_option(&self.expected_encrypted_api_key),
+            )
+            .field(
+                "encrypted_api_key",
+                &redacted_debug_option(&self.encrypted_api_key),
+            )
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredProviderCatalogProvider {
     pub id: String,
     pub name: String,
@@ -88,6 +221,20 @@ pub struct StoredProviderCatalogProvider {
     pub config: Option<serde_json::Value>,
     pub created_at_unix_ms: Option<u64>,
     pub updated_at_unix_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for StoredProviderCatalogProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredProviderCatalogProvider")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("is_active", &self.is_active)
+            .field("config", &redacted_debug_option(&self.config))
+            .field("created_at_unix_ms", &self.created_at_unix_ms)
+            .field("updated_at_unix_secs", &self.updated_at_unix_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StoredProviderCatalogProvider {
@@ -158,7 +305,7 @@ impl StoredProviderCatalogProvider {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredProviderCatalogEndpoint {
     pub id: String,
     pub provider_id: String,
@@ -175,6 +322,26 @@ pub struct StoredProviderCatalogEndpoint {
     pub config: Option<serde_json::Value>,
     pub created_at_unix_ms: Option<u64>,
     pub updated_at_unix_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for StoredProviderCatalogEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredProviderCatalogEndpoint")
+            .field("id", &self.id)
+            .field("provider_id", &self.provider_id)
+            .field("api_format", &self.api_format)
+            .field("api_family", &self.api_family)
+            .field("endpoint_kind", &self.endpoint_kind)
+            .field("is_active", &self.is_active)
+            .field("base_url", &REDACTED_DEBUG_VALUE)
+            .field("header_rules", &redacted_debug_option(&self.header_rules))
+            .field("body_rules", &redacted_debug_option(&self.body_rules))
+            .field("config", &redacted_debug_option(&self.config))
+            .field("created_at_unix_ms", &self.created_at_unix_ms)
+            .field("updated_at_unix_secs", &self.updated_at_unix_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StoredProviderCatalogEndpoint {
@@ -252,7 +419,7 @@ impl StoredProviderCatalogEndpoint {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredProviderCatalogKey {
     pub id: String,
     pub provider_id: String,
@@ -303,12 +470,55 @@ pub struct StoredProviderCatalogKey {
     pub circuit_breaker_by_format: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+impl std::fmt::Debug for StoredProviderCatalogKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredProviderCatalogKey")
+            .field("id", &self.id)
+            .field("provider_id", &self.provider_id)
+            .field("name", &self.name)
+            .field("auth_type", &self.auth_type)
+            .field("is_active", &self.is_active)
+            .field(
+                "encrypted_api_key",
+                &redacted_debug_option(&self.encrypted_api_key),
+            )
+            .field("fingerprint", &redacted_debug_option(&self.fingerprint))
+            .field(
+                "upstream_metadata",
+                &redacted_debug_option(&self.upstream_metadata),
+            )
+            .field(
+                "status_snapshot",
+                &redacted_debug_option(&self.status_snapshot),
+            )
+            .field("created_at_unix_ms", &self.created_at_unix_ms)
+            .field("updated_at_unix_secs", &self.updated_at_unix_secs)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub struct StoredProviderCatalogKeyMaintenanceSummary {
     pub id: String,
     pub provider_id: String,
     pub is_active: bool,
     pub upstream_metadata: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for StoredProviderCatalogKeyMaintenanceSummary {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredProviderCatalogKeyMaintenanceSummary")
+            .field("id", &self.id)
+            .field("provider_id", &self.provider_id)
+            .field("is_active", &self.is_active)
+            .field(
+                "upstream_metadata",
+                &redacted_debug_option(&self.upstream_metadata),
+            )
+            .finish()
+    }
 }
 
 impl StoredProviderCatalogKey {
@@ -487,7 +697,33 @@ impl From<&StoredProviderCatalogKey> for ProviderCatalogKeyAdaptiveState {
 
 #[cfg(test)]
 mod transport_tests {
-    use super::StoredProviderCatalogKey;
+    use super::{
+        ProviderCatalogKeyCredentialsCasUpdate, StoredProviderCatalogEndpoint,
+        StoredProviderCatalogKey, StoredProviderCatalogProvider,
+    };
+
+    fn assert_debug_redacts<T: std::fmt::Debug>(value: &T, secrets: &[&str]) {
+        let debug = format!("{value:?}");
+        assert!(debug.contains("[REDACTED]"), "debug output: {debug}");
+        for secret in secrets {
+            assert!(
+                !debug.contains(secret),
+                "debug output leaked {secret}: {debug}"
+            );
+        }
+    }
+
+    fn sample_key() -> StoredProviderCatalogKey {
+        StoredProviderCatalogKey::new(
+            "key-policy".to_string(),
+            "provider-policy".to_string(),
+            "policy".to_string(),
+            "api_key".to_string(),
+            None,
+            true,
+        )
+        .expect("key should build")
+    }
 
     #[test]
     fn provider_catalog_key_defaults_concurrent_limit_to_none() {
@@ -529,6 +765,64 @@ mod transport_tests {
 
         assert_eq!(key.rpm_limit, Some(120));
         assert_eq!(key.concurrent_limit, Some(3));
+    }
+
+    #[test]
+    fn provider_catalog_debug_output_redacts_credentials_and_transport_metadata() {
+        let mut key = sample_key();
+        key.encrypted_api_key = Some("catalog-api-key-ciphertext-canary".to_string());
+
+        key.fingerprint = Some(serde_json::json!({"device": "catalog-device-canary"}));
+        key.upstream_metadata = Some(serde_json::json!({"token": "catalog-metadata-canary"}));
+
+        key.status_snapshot = Some(serde_json::json!({"raw": "catalog-status-canary"}));
+        assert_debug_redacts(
+            &key,
+            &[
+                "catalog-api-key-ciphertext-canary",
+                "catalog-auth-config-ciphertext-canary",
+                "catalog-proxy-canary",
+                "catalog-device-canary",
+                "catalog-metadata-canary",
+                "catalog-oauth-reason-canary",
+                "catalog-status-canary",
+            ],
+        );
+
+        let mut provider =
+            StoredProviderCatalogProvider::new("provider-debug".into(), "debug".into(), None)
+                .unwrap();
+        provider.config = Some(serde_json::json!({"secret":"provider-config-canary"}));
+        assert_debug_redacts(&provider, &["provider-config-canary"]);
+        let mut endpoint = StoredProviderCatalogEndpoint::new(
+            "endpoint-debug".into(),
+            "provider-debug".into(),
+            "openai:chat".into(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        endpoint.base_url = "https://user:endpoint-password-canary@example.com/secret".into();
+        endpoint.header_rules = Some(serde_json::json!({"Authorization":"endpoint-header-canary"}));
+        assert_debug_redacts(
+            &endpoint,
+            &["endpoint-password-canary", "endpoint-header-canary"],
+        );
+    }
+
+    #[test]
+    fn provider_catalog_cas_debug_output_redacts_credential_fences() {
+        let credentials = ProviderCatalogKeyCredentialsCasUpdate {
+            key_id: "key-debug".into(),
+            expected_provider_id: "provider-debug".into(),
+            expected_encrypted_api_key: Some("expected-secret-canary".into()),
+            encrypted_api_key: Some("replacement-secret-canary".into()),
+        };
+        assert_debug_redacts(
+            &credentials,
+            &["expected-secret-canary", "replacement-secret-canary"],
+        );
     }
 }
 
@@ -644,10 +938,34 @@ pub trait ProviderCatalogReadRepository: Send + Sync {
         &self,
         provider_ids: &[String],
     ) -> Result<Vec<StoredProviderCatalogKeyStats>, crate::DataLayerError>;
+    async fn list_keys_by_ids_strong(
+        &self,
+        key_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, crate::DataLayerError> {
+        self.list_keys_by_ids(key_ids).await
+    }
 }
 
 #[async_trait]
 pub trait ProviderCatalogWriteRepository: Send + Sync {
+    async fn compare_and_swap_key_credentials(
+        &self,
+        update: &ProviderCatalogKeyCredentialsCasUpdate,
+    ) -> Result<bool, crate::DataLayerError>;
+
+    /// Create a provider and exclude it from every other existing routing group
+    /// in one transaction. Implementations must fail closed if unsupported.
+    async fn create_provider_in_routing_group(
+        &self,
+        _provider: &StoredProviderCatalogProvider,
+        _shift_existing_priorities_from: Option<i32>,
+        _routing_group_id: &str,
+    ) -> Result<StoredProviderCatalogProvider, crate::DataLayerError> {
+        Err(crate::DataLayerError::InvalidConfiguration(
+            "atomic provider creation in a routing group is not supported".to_string(),
+        ))
+    }
+
     async fn create_provider(
         &self,
         provider: &StoredProviderCatalogProvider,
@@ -658,6 +976,26 @@ pub trait ProviderCatalogWriteRepository: Send + Sync {
         &self,
         provider: &StoredProviderCatalogProvider,
     ) -> Result<StoredProviderCatalogProvider, crate::DataLayerError>;
+
+    async fn compare_and_swap_provider_config(
+        &self,
+        _update: &ProviderCatalogProviderConfigCasUpdate,
+    ) -> Result<bool, crate::DataLayerError> {
+        Err(crate::DataLayerError::InvalidConfiguration(
+            "provider catalog config compare-and-swap is not supported by this repository"
+                .to_string(),
+        ))
+    }
+
+    async fn compare_and_swap_provider_proxy(
+        &self,
+        _update: &ProviderCatalogProxyCasUpdate,
+    ) -> Result<bool, crate::DataLayerError> {
+        Err(crate::DataLayerError::InvalidConfiguration(
+            "provider catalog provider proxy compare-and-swap is not supported by this repository"
+                .to_string(),
+        ))
+    }
 
     async fn delete_provider(&self, provider_id: &str) -> Result<bool, crate::DataLayerError>;
 
@@ -678,6 +1016,16 @@ pub trait ProviderCatalogWriteRepository: Send + Sync {
         &self,
         endpoint: &StoredProviderCatalogEndpoint,
     ) -> Result<StoredProviderCatalogEndpoint, crate::DataLayerError>;
+
+    async fn compare_and_swap_endpoint_proxy(
+        &self,
+        _update: &ProviderCatalogProxyCasUpdate,
+    ) -> Result<bool, crate::DataLayerError> {
+        Err(crate::DataLayerError::InvalidConfiguration(
+            "provider catalog endpoint proxy compare-and-swap is not supported by this repository"
+                .to_string(),
+        ))
+    }
 
     async fn delete_endpoint(&self, endpoint_id: &str) -> Result<bool, crate::DataLayerError>;
 

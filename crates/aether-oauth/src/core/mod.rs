@@ -4,6 +4,7 @@ mod pkce;
 mod registry;
 mod token;
 
+pub use error::redacted_oauth_error_body_excerpt;
 pub use error::OAuthError;
 pub use flow::OAuthAuthorizeResponse;
 pub use pkce::{

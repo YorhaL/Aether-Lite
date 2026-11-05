@@ -198,28 +198,26 @@ fn sample_auth_snapshot(
     user_id: &str,
 ) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        "alice".to_string(),
-        Some("alice@example.com".to_string()),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        Some(json!([spec.provider_name])),
-        Some(json!([spec.api_format])),
-        Some(json!([spec.global_model_name])),
-        api_key_id.to_string(),
-        Some("default".to_string()),
-        true,
-        false,
-        false,
-        Some(60),
-        Some(5),
-        Some(4_102_444_800),
-        Some(json!([spec.provider_name])),
-        Some(json!([spec.api_format])),
-        Some(json!([spec.global_model_name])),
-    )
+user_id.to_string(),
+"alice".to_string(),
+Some("alice@example.com".to_string()),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+Some(json!([spec.provider_name])),
+Some(json!([spec.api_format])),
+Some(json!([spec.global_model_name])),
+api_key_id.to_string(),
+Some("default".to_string()),
+true,
+false,
+false,
+Some(4_102_444_800),
+Some(json!([spec.provider_name])),
+Some(json!([spec.api_format])),
+Some(json!([spec.global_model_name])),
+)
     .expect("auth snapshot should build")
 }
 
@@ -278,11 +276,10 @@ fn sample_candidate_row(spec: ProviderSpec) -> StoredMinimalCandidateSelectionRo
 
 fn sample_provider_catalog_provider(spec: ProviderSpec) -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        spec.provider_id.to_string(),
-        spec.provider_name.to_string(),
-        Some("https://example.com".to_string()),
-        "custom".to_string(),
-    )
+spec.provider_id.to_string(),
+spec.provider_name.to_string(),
+Some("https://example.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(
         true,
@@ -395,20 +392,16 @@ fn single_format_priority_map(api_format: &str) -> Value {
 
 fn sample_wallet_snapshot(user_id: &str) -> StoredWalletSnapshot {
     StoredWalletSnapshot::new(
-        format!("wallet-{user_id}"),
-        Some(user_id.to_string()),
-        None,
-        10.0,
-        0.0,
-        "finite".to_string(),
-        "USD".to_string(),
-        "active".to_string(),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        100,
-    )
+format!("wallet-{user_id}"),
+Some(user_id.to_string()),
+None,
+10.0,
+"finite".to_string(),
+"USD".to_string(),
+"active".to_string(),
+0.0,
+100,
+)
     .expect("wallet should build")
 }
 

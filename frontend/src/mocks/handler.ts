@@ -1,10 +1,21 @@
+
+
+
+
+
+
+
+
 /**
  * Mock API Handler
  * 演示模式的 API 请求拦截和模拟响应
  */
 
-import type { AxiosRequestConfig, AxiosResponse } from 'axios'
+import { AxiosHeaders, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 import { isDemoMode, DEMO_ACCOUNTS } from '@/config/demo'
+import { log } from '@/utils/logger'
+
+
 import {
   MOCK_ADMIN_USER,
   MOCK_NORMAL_USER,
@@ -41,7 +52,7 @@ function createMockResponse<T>(data: T, status: number = 200): AxiosResponse<T> 
     status,
     statusText: status === 200 ? 'OK' : 'Error',
     headers: {},
-    config: {} as AxiosRequestConfig
+    config: { headers: new AxiosHeaders() }
   }
 }
 
@@ -721,12 +732,37 @@ interface MockManagedUserApiKey {
   is_locked: boolean
   is_standalone: false
   feature_settings?: Record<string, unknown> | null
+  routing_group_id?: string | null
   rate_limit?: number | null
   concurrent_limit?: number | null
   ip_rules?: string[] | null
   total_requests: number
   total_cost_usd: number
   force_capabilities?: Record<string, unknown> | null
+}
+
+const mockSelfUserApiKeys: MockManagedUserApiKey[] = MOCK_USER_API_KEYS.map((key, index) => ({
+  ...key,
+  fullKey: `sk-ae-demo-user-${index + 1}`,
+  is_locked: false,
+  is_standalone: false,
+  routing_group_id: null,
+}))
+
+function mockSelfUserApiKeyPayload(key: MockManagedUserApiKey) {
+  return {
+    ...publicMockManagedUserApiKey(key),
+    routing_group_id: key.routing_group_id ?? null,
+    routing_group_name: MOCK_ROUTING_GROUPS.find(group => group.id === key.routing_group_id)?.name ?? null,
+  }
+}
+
+function mockSelectableRoutingGroupId(value: unknown): string | null {
+  if (value == null) return null
+  const group = MOCK_ROUTING_GROUPS.find(group => group.id === value
+    && group.enabled && group.config_json.user_visible === true)
+  if (!group) throw { response: createMockResponse({ detail: '该策略分组不可选择' }, 403) }
+  return group.id
 }
 
 const mockManagedUserApiKeysByUserId = new Map<string, MockManagedUserApiKey[]>([
@@ -1202,7 +1238,19 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
 
   'GET /api/users/me/api-keys': async () => {
     await delay()
-    return createMockResponse(MOCK_USER_API_KEYS)
+    return createMockResponse(mockSelfUserApiKeys.map(mockSelfUserApiKeyPayload))
+  },
+
+  'GET /api/users/me/routing-groups': async () => {
+    await delay()
+    const items = MOCK_ROUTING_GROUPS.filter(group => group.enabled && group.config_json.user_visible === true)
+      .map(group => ({
+        id: group.id,
+        name: group.name,
+        billing_multiplier: group.config_json.billing_multiplier ?? 1,
+        is_default: group.is_system_default,
+      }))
+    return createMockResponse({ items, total: items.length })
   },
 
   'GET /api/users/me/client-config': async () => {
@@ -1216,21 +1264,47 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
     })
   },
 
+  'GET /api/users/me/referral': async () => {
+    await delay()
+    if (!currentUserToken) {
+      throw { response: createMockResponse({ detail: '请先登录' }, 401) }
+    }
+    const inviteCode = isCurrentUserAdmin() ? 'DEMOADMIN' : 'DEMOUSER'
+    return createMockResponse({
+      invite_code: inviteCode,
+      invitation_link: `/register?invite=${inviteCode}`,
+      summary: {
+        total_invites: 0,
+        effective_invites: 0,
+        paid_reward_usd: 0,
+        pending_reward_usd: 0,
+        reversed_reward_usd: 0,
+      },
+    })
+  },
+
   'POST /api/users/me/api-keys': async (config) => {
     await delay()
     const body = JSON.parse(config.data || '{}')
-    const newKey = {
+    const newKey: MockManagedUserApiKey = {
       id: `key-demo-${Date.now()}`,
-      key: `sk-aether-demo-${Math.random().toString(36).substring(2, 15)}`,
+      fullKey: `sk-aether-demo-${Math.random().toString(36).substring(2, 15)}`,
       key_display: 'sk-ae...demo',
       name: body.name || '新密钥（演示）',
       created_at: new Date().toISOString(),
       is_active: true,
+      is_locked: false,
       is_standalone: false,
+      routing_group_id: mockSelectableRoutingGroupId(body.routing_group_id),
+      feature_settings: body.feature_settings ?? null,
+      rate_limit: body.rate_limit ?? 0,
+      concurrent_limit: body.concurrent_limit ?? null,
+      ip_rules: body.ip_rules ?? null,
       total_requests: 0,
       total_cost_usd: 0
     }
-    return createMockResponse(newKey)
+    mockSelfUserApiKeys.unshift(newKey)
+    return createMockResponse({ ...mockSelfUserApiKeyPayload(newKey), key: newKey.fullKey })
   },
 
   'GET /api/users/me/usage': async () => {
@@ -1319,7 +1393,7 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
     await delay()
     return createMockResponse(MOCK_ENDPOINTS.map(e => ({
       api_format: e.api_format,
-      health_score: e.health_score,
+      health_score: 1,
       is_active: e.is_active
     })))
   },
@@ -1343,11 +1417,22 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
 
   'GET /api/users/me/preferences': async () => {
     await delay()
-    return createMockResponse(getCurrentProfile().preferences || { theme: 'auto', language: 'zh-CN' })
+    return createMockResponse({
+      allow_wallet_overage: false,
+      ...(getCurrentProfile().preferences || { theme: 'auto', language: 'zh-CN' }),
+    })
   },
 
-  'PUT /api/users/me/preferences': async () => {
+  'PUT /api/users/me/preferences': async (config) => {
     await delay()
+    const payload = mockRequestObject(config)
+    if (typeof payload.allow_wallet_overage === 'boolean') {
+      const profile = getCurrentProfile()
+      profile.preferences = {
+        ...(profile.preferences || { theme: 'auto', language: 'zh-CN' }),
+        allow_wallet_overage: payload.allow_wallet_overage,
+      }
+    }
     return createMockResponse({ message: '偏好设置已更新（演示模式）' })
   },
 
@@ -1416,10 +1501,14 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
   },
 
   // ========== Admin: 用户管理 ==========
-  'GET /api/admin/users': async () => {
+  'GET /api/admin/users': async config => {
     await delay()
     requireAdmin()
-    return createMockResponse(MOCK_ALL_USERS)
+    const query = config.params || {}
+    const users = MOCK_ALL_USERS.filter(user => [user.id, user.username, user.email].join(" ").includes(String(query.search || "")))
+    const skip = Math.max(0, Number(query.skip) || 0)
+    const limit = Math.max(1, Number(query.limit) || users.length)
+    return createMockResponse(users.slice(skip, skip + limit))
   },
 
   'GET /api/admin/user-groups': async () => {
@@ -1826,10 +1915,19 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
   },
 
   // ========== Admin: Modules ==========
+  'GET /api/modules/user-status': async () => {
+    await delay()
+
+    return createMockResponse(Object.fromEntries(['referral', 'management_tokens'].map(name => {
+      const { available, enabled, active } = MOCK_MODULE_STATUSES[name]
+      return [name, { name, available, enabled: available && enabled, active }]
+    })))
+  },
   'GET /api/admin/modules/status': async () => {
     await delay()
     requireAdmin()
-    return createMockResponse(MOCK_MODULE_STATUSES)
+
+    return createMockResponse(structuredClone(MOCK_MODULE_STATUSES))
   },
 
   // ========== Admin: System ==========
@@ -1895,7 +1993,7 @@ const mockHandlers: Record<string, (config: AxiosRequestConfig) => Promise<Axios
       models: MOCK_GLOBAL_MODELS.map(m => ({
         name: m.name,
         display_name: m.display_name,
-        description: m.description
+        description: m.config?.description
       }))
     })
   },
@@ -2076,15 +2174,13 @@ export async function handleMockRequest(config: AxiosRequestConfig): Promise<Axi
       if ((error as Record<string, unknown>)?.response) {
         throw error
       }
-      // eslint-disable-next-line no-console
-      console.error('[Mock] Handler error:', error)
+      log.error('Mock request handler failed', error)
       throw { response: createMockResponse({ detail: '模拟请求处理失败' }, 500) }
     }
   }
 
   // 未匹配的请求返回默认响应
-  // eslint-disable-next-line no-console
-  console.warn(`[Mock] Unhandled request: ${method} ${url}`)
+  log.warn('Mock request was not handled', { method, url })
   return createMockResponse({ message: '演示模式：该接口暂未模拟', demo_mode: true })
 }
 
@@ -2162,6 +2258,8 @@ function generateMockKeysForProvider(providerId: string, count: number = 2) {
     }
   })
 }
+
+const deletedProviderModelIds = new Set<string>()
 
 // 为 provider 生成 models
 function generateMockModelsForProvider(providerId: string) {
@@ -2341,7 +2439,7 @@ function generateMockModelsForProvider(providerId: string) {
     )
   }
 
-  return models
+  return models.filter(model => !deletedProviderModelIds.has(String(model.id)))
 }
 
 // ========== 注册动态路由 ==========
@@ -2391,6 +2489,26 @@ function refreshMockModelDirectivesModuleStatus() {
   }
 }
 
+
+
+
+
+// 演示记录只存于当前页面会话，不影响真实返利或用户端的空统计契约。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // 系统配置详情
 registerDynamicRoute('GET', '/api/admin/system/configs/:configKey', async (_config, params) => {
   await delay()
@@ -2417,6 +2535,7 @@ registerDynamicRoute('PUT', '/api/admin/system/configs/:configKey', async (confi
   requireAdmin()
   const key = decodeURIComponent(params.configKey)
   const body = JSON.parse(config.data || '{}') as { value?: unknown; description?: string }
+
   const index = MOCK_SYSTEM_CONFIGS.findIndex(item => item.key === key)
   const entry = {
     key,
@@ -2437,6 +2556,7 @@ registerDynamicRoute('PUT', '/api/admin/system/configs/:configKey', async (confi
   if (key === 'enable_model_directives') {
     refreshMockModelDirectivesModuleStatus()
   }
+
   return createMockResponse(entry)
 })
 
@@ -2475,6 +2595,7 @@ registerDynamicRoute('PUT', '/api/admin/modules/status/:moduleName/enabled', asy
   }
   const body = JSON.parse(config.data || '{}') as { enabled?: boolean }
   const enabled = body.enabled === true
+
   if (params.moduleName === 'model_directives') {
     const index = MOCK_SYSTEM_CONFIGS.findIndex(item => item.key === 'enable_model_directives')
     const entry = {
@@ -2740,7 +2861,7 @@ mockHandlers['GET /api/admin/endpoints/keys/grouped-by-format'] = async () => {
     const baseUrlByFormat = Object.fromEntries(endpoints.map(e => [e.api_format, e.base_url]))
     const keys = PROVIDER_KEYS_CACHE[provider.id] || []
     for (const key of keys) {
-      const formats: string[] = key.api_formats || []
+      const formats = Array.isArray(key.api_formats) ? key.api_formats.filter((format): format is string => typeof format === 'string') : []
       for (const fmt of formats) {
         if (!grouped[fmt]) grouped[fmt] = []
         grouped[fmt].push({
@@ -2801,9 +2922,10 @@ registerDynamicRoute('PATCH', '/api/admin/providers/:providerId/models/:modelId'
 })
 
 // 删除 Provider Model
-registerDynamicRoute('DELETE', '/api/admin/providers/:providerId/models/:modelId', async (_config, _params) => {
+registerDynamicRoute('DELETE', '/api/admin/providers/:providerId/models/:modelId', async (_config, params) => {
   await delay()
   requireAdmin()
+  deletedProviderModelIds.add(params.modelId)
   return createMockResponse({ message: '删除成功（演示模式）' })
 })
 
@@ -3432,13 +3554,40 @@ registerDynamicRoute('DELETE', '/api/admin/api-keys/:keyId', async (_config, par
   return createMockResponse({ message: '删除成功（演示模式）' })
 })
 
+registerDynamicRoute('GET', '/api/users/me/api-keys/:keyId', async (config, params) => {
+  await delay()
+  const key = mockSelfUserApiKeys.find(key => key.id === params.keyId)
+  if (!key) throw { response: createMockResponse({ detail: 'API Key 不存在' }, 404) }
+  return createMockResponse(config.params?.include_key
+    ? { key: key.fullKey }
+    : mockSelfUserApiKeyPayload(key))
+})
+
+registerDynamicRoute('PUT', '/api/users/me/api-keys/:keyId', async (config, params) => {
+  await delay()
+  const key = mockSelfUserApiKeys.find(key => key.id === params.keyId)
+  if (!key) throw { response: createMockResponse({ detail: 'API Key 不存在' }, 404) }
+  const body = mockRequestObject(config)
+  const groupId = 'routing_group_id' in body && body.routing_group_id !== key.routing_group_id
+    ? mockSelectableRoutingGroupId(body.routing_group_id)
+    : key.routing_group_id
+  if (typeof body.name === 'string') key.name = body.name
+  if (typeof body.rate_limit === 'number') key.rate_limit = body.rate_limit
+  if (typeof body.concurrent_limit === 'number') key.concurrent_limit = body.concurrent_limit
+  if ('ip_rules' in body) key.ip_rules = body.ip_rules as string[] | null
+  if ('feature_settings' in body) key.feature_settings = body.feature_settings as Record<string, unknown> | null
+  key.routing_group_id = groupId
+  return createMockResponse({ ...mockSelfUserApiKeyPayload(key), message: 'API密钥已更新' })
+})
+
 // 用户 API Key 删除
 registerDynamicRoute('DELETE', '/api/users/me/api-keys/:keyId', async (_config, params) => {
   await delay()
-  const key = MOCK_USER_API_KEYS.find(k => k.id === params.keyId)
-  if (!key) {
+  const index = mockSelfUserApiKeys.findIndex(key => key.id === params.keyId)
+  if (index < 0) {
     throw { response: createMockResponse({ detail: 'API Key 不存在' }, 404) }
   }
+  mockSelfUserApiKeys.splice(index, 1)
   return createMockResponse({ message: '删除成功（演示模式）' })
 })
 
@@ -3956,12 +4105,14 @@ function generateIntervalTimelineData(
   const response: {
     analysis_period_hours: number
     total_points: number
+    truncated?: boolean
     points: typeof points
     users?: Record<string, string>
     models?: string[]
   } = {
     analysis_period_hours: hours,
     total_points: points.length,
+    truncated: false,
     points,
     models: usedModels
   }
@@ -4411,7 +4562,7 @@ mockHandlers['GET /api/admin/monitoring/system-status'] = async () => {
       cost_usd: '$182.4631'
     },
     internal_gateway: {
-      status: 'rust_native_control_plane',
+      status: 'disabled',
       path_prefixes: ['/api/', '/v1/', '/v1beta/', '/_gateway/']
     },
     recent_errors: 9

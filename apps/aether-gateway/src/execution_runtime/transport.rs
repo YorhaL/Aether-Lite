@@ -1,20 +1,25 @@
+use crate::execution_runtime::stream_read_timeout::resolve_stream_idle_timeout;
+use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::error::Error as _;
 use std::future::Future;
 use std::io::Read;
 use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use aether_contracts::{
     ExecutionPlan, ExecutionResponseBodyMode, ExecutionResponseObservation, ExecutionResult,
     ExecutionTelemetry, ResolvedTransportProfile, ResponseBody,
-    EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER, EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER,
-    EXECUTION_REQUEST_HTTP1_ONLY_HEADER, EXECUTION_RESPONSE_BODY_MODE_HEADER,
-    TRANSPORT_BACKEND_BROWSER_WREQ, TRANSPORT_BACKEND_REQWEST_RUSTLS,
-    TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE, TRANSPORT_HTTP_MODE_HTTP1_ONLY,
+    EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER, EXECUTION_REQUEST_HTTP1_ONLY_HEADER,
+    EXECUTION_RESPONSE_BODY_MODE_HEADER, TRANSPORT_BACKEND_BROWSER_WREQ,
+    TRANSPORT_BACKEND_REQWEST_RUSTLS, TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE,
+    TRANSPORT_HTTP_MODE_HTTP1_ONLY,
 };
 use aether_http::{apply_http_client_config, HttpClientConfig};
 use aether_runtime::{MetricKind, MetricSample};
@@ -30,7 +35,7 @@ use hyper::body::Incoming as HyperIncomingBody;
 use hyper::client::conn::http2::SendRequest as HyperH2cSendRequest;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client as HyperLegacyClient;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 use serde_json::json;
@@ -60,6 +65,8 @@ const DIRECT_REQWEST_HTTP1_TARGET_STREAMS_PER_CLIENT_ENV: &str =
     "AETHER_GATEWAY_DIRECT_REQWEST_HTTP1_TARGET_STREAMS_PER_CLIENT";
 const DIRECT_REQWEST_STREAM_HTTP_MODE_ENV: &str = "AETHER_GATEWAY_DIRECT_REQWEST_STREAM_HTTP_MODE";
 const DIRECT_REQWEST_CACHE_PER_ORIGIN_ENV: &str = "AETHER_GATEWAY_DIRECT_REQWEST_CACHE_PER_ORIGIN";
+const DIRECT_REQWEST_CACHE_MAX_ENTRIES_ENV: &str =
+    "AETHER_GATEWAY_DIRECT_REQWEST_CACHE_MAX_ENTRIES";
 const DIRECT_H2C_FAST_PATH_ENV: &str = "AETHER_GATEWAY_DIRECT_H2C_FAST_PATH";
 const DIRECT_H2C_CLIENT_SHARDS_ENV: &str = "AETHER_GATEWAY_DIRECT_H2C_CLIENT_SHARDS";
 const DIRECT_H2C_POOL_MAX_IDLE_PER_HOST_ENV: &str =
@@ -80,7 +87,7 @@ const DIRECT_REQWEST_PREWARM_SYNC_CLIENTS_ENV: &str =
     "AETHER_GATEWAY_DIRECT_REQWEST_PREWARM_SYNC_CLIENTS";
 const DEFAULT_H2_TARGET_STREAMS_PER_CLIENT: usize = 8;
 const DEFAULT_HTTP1_TARGET_STREAMS_PER_CLIENT: usize = 512;
-const DEFAULT_DIRECT_H2C_POOL_MAX_IDLE_PER_HOST: usize = 512;
+const DEFAULT_DIRECT_H2C_POOL_MAX_IDLE_PER_HOST: usize = 32;
 const DEFAULT_DIRECT_H2C_TARGET_STREAMS_PER_CLIENT: usize = 128;
 const DEFAULT_DIRECT_H2C_SENDER_SELECT_WINDOW: usize = 4;
 const MAX_DIRECT_H2C_DRIVER_RUNTIME_THREADS: usize = 16;
@@ -91,9 +98,14 @@ const DEFAULT_DIRECT_REQWEST_SYNC_WARM_CLIENTS: usize = 4;
 const MAX_DIRECT_REQWEST_SYNC_WARM_CLIENTS: usize = 16;
 const MAX_DIRECT_H2C_CLIENT_SHARDS: usize = 512;
 const MAX_DIRECT_REQWEST_H2_CLIENT_SHARDS: usize = 2048;
+// This bounds distinct cached transport configurations, not request concurrency,
+// HTTP/2 streams, or the number of clients/shards within an active entry.
+const DEFAULT_DIRECT_REQWEST_CACHE_MAX_ENTRIES: usize = 1024;
+const MAX_DIRECT_REQWEST_CACHE_MAX_ENTRIES: usize = 16_384;
 
 type DirectHyperH2cRequestBody = Full<Bytes>;
-type DirectHyperH2cClient = HyperLegacyClient<HttpConnector, DirectHyperH2cRequestBody>;
+type DirectHyperH2cClient =
+    HyperLegacyClient<HttpConnector<ExecutionSafeHyperDnsResolver>, DirectHyperH2cRequestBody>;
 type DirectHyperH2cSender = HyperH2cSendRequest<DirectHyperH2cRequestBody>;
 type DirectHyperH2cSenderCacheCell = TokioOnceCell<Arc<DirectHyperH2cSenderCacheEntry>>;
 
@@ -104,7 +116,6 @@ struct DirectReqwestClientCacheKey {
     connect_timeout_ms: Option<u64>,
     follow_redirects: bool,
     http1_only: bool,
-    accept_invalid_certs: bool,
     transport_profile: Option<DirectReqwestTransportProfileCacheKey>,
 }
 
@@ -130,6 +141,7 @@ struct DirectReqwestClientCacheEntry {
     next: AtomicU64,
     target_len: usize,
     warming: bool,
+    last_used: u64,
 }
 
 impl DirectReqwestClientCacheEntry {
@@ -139,6 +151,7 @@ impl DirectReqwestClientCacheEntry {
             next: AtomicU64::new(0),
             target_len: target_len.max(1),
             warming,
+            last_used: next_direct_reqwest_client_cache_clock(),
         }
     }
 
@@ -160,6 +173,10 @@ impl DirectReqwestClientCacheEntry {
 
     fn should_warm(&self) -> bool {
         self.clients.len() < self.target_len && !self.warming
+    }
+
+    fn touch(&mut self) {
+        self.last_used = next_direct_reqwest_client_cache_clock();
     }
 }
 
@@ -329,6 +346,8 @@ static DIRECT_REQWEST_CLIENT_CACHE: LazyLock<
     StdMutex<HashMap<DirectReqwestClientCacheKey, DirectReqwestClientCacheEntry>>,
 > = LazyLock::new(|| StdMutex::new(HashMap::new()));
 
+static DIRECT_REQWEST_CLIENT_CACHE_CLOCK: AtomicU64 = AtomicU64::new(0);
+
 static DIRECT_H2C_CLIENT_CACHE: LazyLock<
     StdMutex<HashMap<DirectHyperH2cClientCacheKey, DirectHyperH2cClientCacheEntry>>,
 > = LazyLock::new(|| StdMutex::new(HashMap::new()));
@@ -340,6 +359,7 @@ static DIRECT_H2C_SENDER_CACHE: LazyLock<
 static DIRECT_H2C_POOL_MAX_IDLE_PER_HOST: LazyLock<usize> = LazyLock::new(|| {
     env_positive_usize(DIRECT_H2C_POOL_MAX_IDLE_PER_HOST_ENV)
         .unwrap_or(DEFAULT_DIRECT_H2C_POOL_MAX_IDLE_PER_HOST)
+        .min(1024)
 });
 
 static DIRECT_H2C_SENDER_SELECT_WINDOW: LazyLock<usize> = LazyLock::new(|| {
@@ -366,6 +386,7 @@ struct DirectReqwestClientCacheMetrics {
     http1_selections: AtomicU64,
     h2c_selections: AtomicU64,
     auto_selections: AtomicU64,
+    evictions: AtomicU64,
 }
 
 static DIRECT_REQWEST_CLIENT_CACHE_METRICS: LazyLock<DirectReqwestClientCacheMetrics> =
@@ -393,6 +414,108 @@ struct DirectHyperH2cSenderCacheMetrics {
 
 static DIRECT_H2C_SENDER_CACHE_METRICS: LazyLock<DirectHyperH2cSenderCacheMetrics> =
     LazyLock::new(DirectHyperH2cSenderCacheMetrics::default);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ExecutionSafeDnsResolver;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ExecutionSafeHyperDnsResolver;
+
+fn dns_host_explicitly_allows_loopback(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || aether_http::parse_ip_literal_host(host).is_some_and(|ip| ip.is_loopback())
+}
+
+fn validate_resolved_execution_addresses(
+    host: &str,
+    addresses: Vec<SocketAddr>,
+    provider_execution: bool,
+) -> Result<Vec<SocketAddr>, std::io::Error> {
+    if addresses.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "upstream DNS resolution returned no addresses",
+        ));
+    }
+    if provider_execution {
+        return Ok(addresses);
+    }
+    let allows_loopback = dns_host_explicitly_allows_loopback(host);
+    if addresses.iter().any(|address| {
+        if allows_loopback {
+            !address.ip().is_loopback()
+        } else {
+            is_private_or_reserved_ip(address.ip())
+        }
+    }) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "tunnel relay DNS resolution returned a private or reserved address",
+        ));
+    }
+    Ok(addresses)
+}
+
+async fn resolve_execution_dns_addresses(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
+    resolve_execution_target_addresses_with_policy(host, 0, true).await
+}
+
+async fn resolve_execution_target_addresses_with_policy(
+    host: &str,
+    port: u16,
+    provider_execution: bool,
+) -> Result<Vec<SocketAddr>, std::io::Error> {
+    let addresses =
+        aether_http::lookup_host_with_limits(host, port, aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT)
+            .await?;
+    validate_resolved_execution_addresses(host, addresses, provider_execution)
+}
+
+impl reqwest::dns::Resolve for ExecutionSafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = resolve_execution_dns_addresses(&host)
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+impl wreq::dns::Resolve for ExecutionSafeDnsResolver {
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses = resolve_execution_dns_addresses(&host)
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(addresses.into_iter()) as wreq::dns::Addrs)
+        })
+    }
+}
+
+impl tower::Service<hyper_util::client::legacy::connect::dns::Name>
+    for ExecutionSafeHyperDnsResolver
+{
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = std::io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: hyper_util::client::legacy::connect::dns::Name) -> Self::Future {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            resolve_execution_dns_addresses(&host)
+                .await
+                .map(|addrs| addrs.into_iter())
+        })
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct DirectH2cSenderPrewarmReport {
@@ -450,7 +573,7 @@ pub(crate) fn format_upstream_request_error(err: &reqwest::Error) -> String {
         detail.push(']');
     }
 
-    detail
+    sanitize_error_detail(&detail)
 }
 
 fn sanitize_upstream_request_error_detail(detail: &str, upstream_url: &str) -> (String, String) {
@@ -460,8 +583,21 @@ fn sanitize_upstream_request_error_detail(detail: &str, upstream_url: &str) -> (
 
 fn sanitize_upstream_url_text(upstream_url: &str) -> String {
     if let Ok(mut parsed_url) = reqwest::Url::parse(upstream_url) {
+        // URL userinfo can contain proxy or upstream credentials. reqwest's
+        // error chain may include the original URL, so remove it alongside
+        // query and fragment data before the error crosses a trust boundary.
+        let _ = parsed_url.set_username("");
+        let _ = parsed_url.set_password(None);
         parsed_url.set_query(None);
         parsed_url.set_fragment(None);
+        let private_literal = match parsed_url.host() {
+            Some(url::Host::Ipv4(address)) => is_private_or_reserved_ip(IpAddr::V4(address)),
+            Some(url::Host::Ipv6(address)) => is_private_or_reserved_ip(IpAddr::V6(address)),
+            _ => false,
+        };
+        if private_literal {
+            let _ = parsed_url.set_host(Some("redacted.invalid"));
+        }
         return parsed_url.to_string();
     }
 
@@ -469,7 +605,89 @@ fn sanitize_upstream_url_text(upstream_url: &str) -> String {
         .char_indices()
         .find_map(|(offset, character)| matches!(character, '?' | '#').then_some(offset))
         .unwrap_or(upstream_url.len());
-    upstream_url[..suffix_offset].to_string()
+    let mut sanitized = upstream_url[..suffix_offset].to_string();
+    // Keep malformed URL diagnostics useful without carrying userinfo across
+    // the boundary.  All indices here are ASCII delimiters discovered in a
+    // UTF-8 string, so the range boundaries remain valid.
+    if let Some(scheme_end) = sanitized.find("://") {
+        let authority_end = sanitized[scheme_end + 3..]
+            .find('/')
+            .map(|offset| scheme_end + 3 + offset)
+            .unwrap_or(sanitized.len());
+        if let Some(at) = sanitized[scheme_end + 3..authority_end].rfind('@') {
+            let at = scheme_end + 3 + at;
+            sanitized.replace_range(scheme_end + 3..=at, "");
+        }
+    }
+    sanitized
+}
+
+fn sanitize_error_detail(detail: &str) -> String {
+    let mut sanitized = String::with_capacity(detail.len().min(MAX_UPSTREAM_ERROR_DETAIL_BYTES));
+    for (index, token) in detail.split_whitespace().enumerate() {
+        if index > 0 {
+            sanitized.push(' ');
+        }
+        sanitized.push_str(&sanitize_error_token(token));
+    }
+    if sanitized.len() > MAX_UPSTREAM_ERROR_DETAIL_BYTES {
+        let mut end = MAX_UPSTREAM_ERROR_DETAIL_BYTES;
+        while !sanitized.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        sanitized.truncate(end);
+        sanitized.push_str("...");
+    }
+    sanitized
+}
+
+fn sanitize_error_token(token: &str) -> String {
+    let Some(scheme_offset) = token.find("://") else {
+        return token.to_string();
+    };
+    let mut start = scheme_offset;
+    while start > 0 {
+        let previous = token[..start]
+            .chars()
+            .next_back()
+            .expect("non-empty URL prefix should contain a character");
+        if matches!(
+            previous,
+            '(' | '[' | '{' | '"' | '\'' | '=' | ';' | ',' | ':'
+        ) {
+            break;
+        }
+        start -= previous.len_utf8();
+    }
+    let mut end = token.len();
+    while end > start {
+        let last = token.as_bytes()[end - 1] as char;
+        if matches!(last, ')' | ']' | '}' | '"' | '\'' | ',' | ';') {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let candidate = &token[start..end];
+    let Ok(parsed) = reqwest::Url::parse(candidate) else {
+        return token.to_string();
+    };
+    let sanitized = sanitize_upstream_url_text(parsed.as_str());
+    let mut result = String::with_capacity(token.len());
+    result.push_str(&token[..start]);
+    result.push_str(&sanitized);
+    result.push_str(&token[end..]);
+    result
+}
+
+/// Return a bounded diagnostic suitable for scheduler/usage records and
+/// structured logs.  `ExecutionRuntimeTransportError` keeps rich dynamic
+/// details for local control flow, but its `Display` implementation is also
+/// used by older call sites that persist the message.  Route those boundaries
+/// through the same URL/query/credential sanitizer as the custom `Debug`
+/// implementation so a future error constructor cannot leak request secrets.
+pub(crate) fn safe_transport_error_message(error: &ExecutionRuntimeTransportError) -> String {
+    sanitize_error_detail(&error.to_string())
 }
 
 pub(crate) fn format_wreq_upstream_request_error(err: &wreq::Error) -> String {
@@ -519,7 +737,7 @@ pub(crate) fn format_wreq_upstream_request_error(err: &wreq::Error) -> String {
         detail.push(']');
     }
 
-    detail
+    sanitize_error_detail(&detail)
 }
 
 pub(crate) fn format_hyper_error_chain(err: &dyn std::error::Error) -> String {
@@ -533,48 +751,148 @@ pub(crate) fn format_hyper_error_chain(err: &dyn std::error::Error) -> String {
         }
         source = cause.source();
     }
-    detail
+    sanitize_error_detail(&detail)
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub(crate) enum ExecutionRuntimeTransportError {
     #[error("request body must contain json_body or body_bytes_b64")]
     RequestBodyRequired,
+    #[error("request body must not contain both json_body and body_bytes_b64")]
+    RequestBodyAmbiguous,
     #[error("request body base64 is invalid: {0}")]
     BodyDecode(base64::DecodeError),
-    #[error("request content-encoding is not supported: {0}")]
+    #[error("request body exceeds {limit_bytes} decoded bytes")]
+    BodyTooLarge { limit_bytes: usize },
+    #[error("request content-encoding is not supported: {}", sanitize_error_detail(.0))]
     UnsupportedContentEncoding(String),
     #[error("invalid method: {0}")]
     InvalidMethod(#[from] http::method::InvalidMethod),
-    #[error("invalid upstream header name: {0}")]
+    #[error("invalid upstream header name: {}", sanitize_error_detail(.0))]
     InvalidHeaderName(String),
-    #[error("invalid upstream header value for {0}")]
+    #[error("invalid upstream header value for {}", sanitize_error_detail(.0))]
     InvalidHeaderValue(String),
     #[error("unsupported transport profile backend: {0}")]
     UnsupportedTransportProfile(String),
-    #[error("failed to encode request body: {0}")]
-    BodyEncode(serde_json::Error),
-    #[error("failed to build HTTP client: {0}")]
-    ClientBuild(reqwest::Error),
-    #[error("failed to build browser impersonation HTTP client: {0}")]
-    BrowserClientBuild(wreq::Error),
-    #[error("browser impersonation response body failed: {0}")]
+    #[error("failed to encode request body")]
+    BodyEncode(#[source] serde_json::Error),
+    #[error("failed to build HTTP client")]
+    ClientBuild(#[source] reqwest::Error),
+    #[error("failed to build browser impersonation HTTP client")]
+    BrowserClientBuild(#[source] wreq::Error),
+    #[error("browser impersonation response body failed: {}", sanitize_error_detail(.0))]
     BrowserBody(String),
-    #[error("{message}")]
+    #[error("{}", sanitize_error_detail(message))]
     UpstreamHttpStatus { status_code: u16, message: String },
-    #[error("failed to execute upstream request: {0}")]
+    #[error("failed to execute upstream request: {}", sanitize_error_detail(.0))]
     UpstreamRequest(String),
     #[error("upstream response {phase} body exceeds {limit_bytes} bytes")]
     UpstreamResponseTooLarge {
         phase: UpstreamResponseBodyPhase,
         limit_bytes: usize,
     },
-    #[error("failed to decode upstream response body with content-encoding {encoding}: {message}")]
+    #[error(
+        "failed to decode upstream response body with content-encoding {}: {}",
+        sanitize_error_detail(encoding),
+        sanitize_error_detail(message)
+    )]
     UpstreamResponseDecode { encoding: String, message: String },
-    #[error("hub relay request failed: {0}")]
+    #[error("hub relay request failed: {}", sanitize_error_detail(.0))]
     RelayError(String),
     #[error("upstream response is not valid JSON: {0}")]
     InvalidJson(serde_json::Error),
+}
+
+// `reqwest::Error` and `wreq::Error` retain the URL associated with a failed
+// request.  Their derived `Debug` implementations therefore may include
+// proxy credentials or query-string tokens.  This error is logged with
+// structured `?error` fields in a few execution paths, so both `Debug` and
+// `Display` must be safe if a caller accidentally crosses that boundary.
+// Dynamic details are passed through the same URL-aware, bounded sanitizer
+// used by the upstream request formatters.
+impl std::fmt::Debug for ExecutionRuntimeTransportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RequestBodyRequired => formatter.write_str("RequestBodyRequired"),
+            Self::RequestBodyAmbiguous => formatter.write_str("RequestBodyAmbiguous"),
+            Self::BodyDecode(error) => formatter
+                .debug_tuple("BodyDecode")
+                .field(&sanitize_error_detail(&error.to_string()))
+                .finish(),
+            Self::BodyTooLarge { limit_bytes } => formatter
+                .debug_struct("BodyTooLarge")
+                .field("limit_bytes", limit_bytes)
+                .finish(),
+            Self::UnsupportedContentEncoding(encoding) => formatter
+                .debug_tuple("UnsupportedContentEncoding")
+                .field(&sanitize_error_detail(encoding))
+                .finish(),
+
+            Self::InvalidMethod(error) => formatter
+                .debug_tuple("InvalidMethod")
+                .field(&sanitize_error_detail(&error.to_string()))
+                .finish(),
+            Self::InvalidHeaderName(name) => formatter
+                .debug_tuple("InvalidHeaderName")
+                .field(&sanitize_error_detail(name))
+                .finish(),
+            Self::InvalidHeaderValue(name) => formatter
+                .debug_tuple("InvalidHeaderValue")
+                .field(&sanitize_error_detail(name))
+                .finish(),
+
+            Self::UnsupportedTransportProfile(profile) => formatter
+                .debug_tuple("UnsupportedTransportProfile")
+                .field(&sanitize_error_detail(profile))
+                .finish(),
+            Self::BodyEncode(error) => formatter
+                .debug_tuple("BodyEncode")
+                .field(&sanitize_error_detail(&error.to_string()))
+                .finish(),
+            Self::ClientBuild(error) => formatter
+                .debug_tuple("ClientBuild")
+                .field(&format_upstream_request_error(error))
+                .finish(),
+            Self::BrowserClientBuild(error) => formatter
+                .debug_tuple("BrowserClientBuild")
+                .field(&format_wreq_upstream_request_error(error))
+                .finish(),
+            Self::BrowserBody(detail) => formatter
+                .debug_tuple("BrowserBody")
+                .field(&sanitize_error_detail(detail))
+                .finish(),
+            Self::UpstreamHttpStatus {
+                status_code,
+                message,
+            } => formatter
+                .debug_struct("UpstreamHttpStatus")
+                .field("status_code", status_code)
+                .field("message", &sanitize_error_detail(message))
+                .finish(),
+            Self::UpstreamRequest(detail) => formatter
+                .debug_tuple("UpstreamRequest")
+                .field(&sanitize_error_detail(detail))
+                .finish(),
+            Self::UpstreamResponseTooLarge { phase, limit_bytes } => formatter
+                .debug_struct("UpstreamResponseTooLarge")
+                .field("phase", phase)
+                .field("limit_bytes", limit_bytes)
+                .finish(),
+            Self::UpstreamResponseDecode { encoding, message } => formatter
+                .debug_struct("UpstreamResponseDecode")
+                .field("encoding", &sanitize_error_detail(encoding))
+                .field("message", &sanitize_error_detail(message))
+                .finish(),
+            Self::RelayError(detail) => formatter
+                .debug_tuple("RelayError")
+                .field(&sanitize_error_detail(detail))
+                .finish(),
+            Self::InvalidJson(error) => formatter
+                .debug_tuple("InvalidJson")
+                .field(&sanitize_error_detail(&error.to_string()))
+                .finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -625,7 +943,6 @@ pub(crate) struct DirectSyncExecutionRuntime;
 pub(crate) struct ExecutionTransportControls {
     follow_redirects: Option<bool>,
     http1_only: bool,
-    accept_invalid_certs: bool,
 }
 
 pub(crate) enum DirectUpstreamResponse {
@@ -634,11 +951,38 @@ pub(crate) enum DirectUpstreamResponse {
     BrowserWreq(wreq::Response),
 }
 
+pub(crate) fn direct_upstream_response_byte_stream(
+    prefetched_body: VecDeque<Result<Bytes, String>>,
+    response: DirectUpstreamResponse,
+) -> futures_util::stream::BoxStream<'static, Result<Bytes, String>> {
+    let response_stream = match response {
+        DirectUpstreamResponse::Reqwest(response) => response
+            .bytes_stream()
+            .map(|item| item.map_err(|err| format_upstream_request_error(&err)))
+            .boxed(),
+        DirectUpstreamResponse::HyperH2c(response) => response
+            .into_body()
+            .into_data_stream()
+            .map(|item| item.map_err(|err| format_hyper_error_chain(&err)))
+            .boxed(),
+        DirectUpstreamResponse::BrowserWreq(response) => response
+            .bytes_stream()
+            .map(|item| item.map_err(|err| format_wreq_upstream_request_error(&err)))
+            .boxed(),
+    };
+    let upstream = futures_util::stream::iter(prefetched_body).chain(response_stream);
+    crate::execution_runtime::stream_read_timeout::skip_empty_upstream_chunks(upstream).boxed()
+}
+
 pub(crate) struct DirectUpstreamStreamExecution {
+    pub(crate) activity: Option<crate::execution_activity::ExecutionActivityGuard>,
     pub(crate) request_id: String,
     pub(crate) candidate_id: Option<String>,
     pub(crate) status_code: u16,
     pub(crate) headers: BTreeMap<String, String>,
+    /// The upstream length is retained for stream classification only.  The
+    /// hop-by-hop header itself remains filtered from the client-facing map.
+    pub(crate) upstream_content_length: Option<u64>,
     pub(crate) provider_api_format: String,
     pub(crate) stream_summary_report_context: Value,
     pub(crate) prefetched_body: VecDeque<Result<Bytes, String>>,
@@ -647,6 +991,7 @@ pub(crate) struct DirectUpstreamStreamExecution {
     pub(crate) started_at: Instant,
     pub(crate) response_observation: ExecutionResponseObservation,
     pub(crate) stream_first_byte_timeout: Option<Duration>,
+    pub(crate) stream_idle_timeout: Option<Duration>,
     pub(crate) upstream_target_permit: Option<UpstreamTargetAdmissionPermit>,
 }
 
@@ -750,16 +1095,19 @@ impl DirectSyncExecutionRuntime {
             started_at.elapsed().as_millis() as u64,
         );
         let status_code = response.status_code();
+        let upstream_content_length = response.content_length();
         let headers = response.headers();
         let response_headers_observed_at_unix_ms = crate::clock::current_unix_ms();
 
         let stream_summary_report_context = build_stream_summary_report_context(plan);
 
         Ok(DirectUpstreamStreamExecution {
+            activity: None,
             request_id: plan.request_id.clone(),
             candidate_id: plan.candidate_id.clone(),
             status_code,
             headers,
+            upstream_content_length,
             provider_api_format: plan.provider_api_format.clone(),
             stream_summary_report_context,
             prefetched_body: VecDeque::new(),
@@ -772,6 +1120,7 @@ impl DirectSyncExecutionRuntime {
                 request_order_id,
             },
             stream_first_byte_timeout: resolve_stream_first_byte_timeout(plan),
+            stream_idle_timeout: resolve_stream_idle_timeout(plan),
             upstream_target_permit: None,
         })
     }
@@ -835,6 +1184,7 @@ async fn send_request_inner(
     body_bytes: Vec<u8>,
     apply_request_total_timeout: bool,
 ) -> Result<DirectHttpResponse, ExecutionRuntimeTransportError> {
+    validate_execution_upstream_url(plan.url.as_str())?;
     if let Some(detail) = gateway_frontdoor_self_loop_guard_error(plan.url.as_str()) {
         return Err(ExecutionRuntimeTransportError::UpstreamRequest(detail));
     }
@@ -936,6 +1286,15 @@ impl DirectHttpResponse {
                 collect_response_headers(response.headers())
             }
         }
+    }
+
+    pub(crate) fn content_length(&self) -> Option<u64> {
+        let value = match self {
+            DirectHttpResponse::Reqwest(response) => response.headers().get("content-length"),
+            DirectHttpResponse::HyperH2c(response) => response.headers().get("content-length"),
+            DirectHttpResponse::BrowserWreq(response) => response.headers().get("content-length"),
+        }?;
+        value.to_str().ok()?.trim().parse::<u64>().ok()
     }
 
     pub(crate) async fn bytes(self) -> Result<Bytes, ExecutionRuntimeTransportError> {
@@ -1116,7 +1475,6 @@ fn direct_h2c_fast_path_applies(
     if !direct_h2c_fast_path_enabled()
         || !plan.stream
         || transport_controls.http1_only
-        || transport_controls.accept_invalid_certs
         || !transport_profile_h2c_prior_knowledge(plan.transport_profile.as_ref())
     {
         return false;
@@ -1203,7 +1561,7 @@ async fn prewarm_direct_h2c_sender_cache_urls(
                     .prewarm_failed
                     .fetch_add(1, Ordering::Relaxed);
                 if first_error.is_none() {
-                    first_error = Some(err.to_string());
+                    first_error = Some(safe_transport_error_message(&err));
                 }
             }
         }
@@ -1361,10 +1719,14 @@ fn direct_h2c_client_cache_key(
     request_url: &str,
     timeouts: Option<&aether_contracts::ExecutionTimeouts>,
 ) -> Result<DirectHyperH2cClientCacheKey, ExecutionRuntimeTransportError> {
+    if reqwest::Url::parse(request_url).is_err() {
+        return Err(ExecutionRuntimeTransportError::UpstreamRequest(
+            "invalid h2c upstream origin".to_string(),
+        ));
+    }
+    validate_execution_upstream_url(request_url)?;
     let upstream_origin = direct_reqwest_upstream_origin(request_url).ok_or_else(|| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!(
-            "invalid h2c upstream origin: {request_url}"
-        ))
+        ExecutionRuntimeTransportError::UpstreamRequest("invalid h2c upstream origin".to_string())
     })?;
     Ok(DirectHyperH2cClientCacheKey {
         upstream_origin,
@@ -1423,52 +1785,56 @@ async fn connect_direct_h2c_sender_on_current_runtime(
     cache_key: &DirectHyperH2cClientCacheKey,
 ) -> Result<DirectHyperH2cSender, ExecutionRuntimeTransportError> {
     let upstream = reqwest::Url::parse(&cache_key.upstream_origin).map_err(|err| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!(
-            "invalid h2c upstream origin {}: {err}",
-            cache_key.upstream_origin
-        ))
+        tracing::debug!(error = %err, "invalid direct h2c upstream origin");
+        ExecutionRuntimeTransportError::UpstreamRequest("invalid h2c upstream origin".to_string())
     })?;
     let host = upstream.host_str().ok_or_else(|| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!(
-            "missing h2c upstream host: {}",
-            cache_key.upstream_origin
-        ))
+        ExecutionRuntimeTransportError::UpstreamRequest("missing h2c upstream host".to_string())
     })?;
     let port = upstream.port_or_known_default().ok_or_else(|| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!(
-            "missing h2c upstream port: {}",
-            cache_key.upstream_origin
-        ))
+        ExecutionRuntimeTransportError::UpstreamRequest("missing h2c upstream port".to_string())
     })?;
-    let connect = TcpStream::connect((host, port));
+    let addresses = resolve_execution_target_addresses_with_policy(host, port, true)
+        .await
+        .map_err(|error| {
+            let message = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "h2c upstream DNS resolution returned a private or reserved address"
+            } else {
+                "h2c upstream DNS resolution failed"
+            };
+            ExecutionRuntimeTransportError::UpstreamRequest(message.to_string())
+        })?;
+    // Passing concrete socket addresses prevents TcpStream from performing a
+    // second hostname lookup after the validated DNS answer.
+    let connect = TcpStream::connect(addresses.as_slice());
     let stream = if let Some(timeout_ms) = cache_key.connect_timeout_ms {
         let timeout = Duration::from_millis(timeout_ms);
         tokio::time::timeout(timeout, connect)
             .await
             .map_err(|_| {
-                ExecutionRuntimeTransportError::UpstreamRequest(stream_first_byte_timeout_message(
+                ExecutionRuntimeTransportError::UpstreamRequest(direct_h2c_connect_timeout_message(
                     timeout,
                 ))
             })?
             .map_err(|err| {
-                ExecutionRuntimeTransportError::UpstreamRequest(format!(
-                    "failed to connect h2c upstream {}: {err}",
-                    cache_key.upstream_origin
-                ))
+                tracing::debug!(error = %err, "failed to connect direct h2c upstream");
+                ExecutionRuntimeTransportError::UpstreamRequest(
+                    "failed to connect h2c upstream".to_string(),
+                )
             })?
     } else {
         connect.await.map_err(|err| {
-            ExecutionRuntimeTransportError::UpstreamRequest(format!(
-                "failed to connect h2c upstream {}: {err}",
-                cache_key.upstream_origin
-            ))
+            tracing::debug!(error = %err, "failed to connect direct h2c upstream");
+            ExecutionRuntimeTransportError::UpstreamRequest(
+                "failed to connect h2c upstream".to_string(),
+            )
         })?
     };
     stream.set_nodelay(true).map_err(|err| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!(
-            "failed to configure h2c upstream socket {}: {err}",
-            cache_key.upstream_origin
-        ))
+        tracing::debug!(error = %err, "failed to configure direct h2c upstream socket");
+        ExecutionRuntimeTransportError::UpstreamRequest(
+            "failed to configure h2c upstream socket".to_string(),
+        )
     })?;
     let io = TokioIo::new(stream);
     let mut builder = hyper::client::conn::http2::Builder::new(TokioExecutor::new());
@@ -1541,7 +1907,7 @@ fn cached_direct_h2c_client(
 fn build_direct_h2c_client_from_cache_key(
     cache_key: &DirectHyperH2cClientCacheKey,
 ) -> DirectHyperH2cClient {
-    let mut connector = HttpConnector::new();
+    let mut connector = HttpConnector::new_with_resolver(ExecutionSafeHyperDnsResolver);
     connector.enforce_http(true);
     connector.set_nodelay(true);
     connector.set_connect_timeout(cache_key.connect_timeout_ms.map(Duration::from_millis));
@@ -1550,6 +1916,8 @@ fn build_direct_h2c_client_from_cache_key(
     builder.http2_only(true);
     builder.http2_adaptive_window(true);
     builder.pool_max_idle_per_host(cache_key.pool_max_idle_per_host);
+    builder.pool_timer(TokioTimer::new());
+    builder.pool_idle_timeout(Duration::from_millis(upstream_pool_idle_timeout_ms()));
     builder.build(connector)
 }
 
@@ -1667,8 +2035,8 @@ async fn send_via_direct_h2c_fast_path(
     );
 
     let request_build_started_at = Instant::now();
-    let uri = plan.url.parse::<hyper::Uri>().map_err(|err| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format!("invalid h2c upstream uri: {err}"))
+    let uri = plan.url.parse::<hyper::Uri>().map_err(|_| {
+        ExecutionRuntimeTransportError::UpstreamRequest("invalid h2c upstream uri".to_string())
     })?;
     let authority = uri
         .authority()
@@ -1791,6 +2159,13 @@ fn direct_h2c_remaining_timeout(deadline: Instant) -> Option<Duration> {
     deadline.checked_duration_since(Instant::now())
 }
 
+fn direct_h2c_connect_timeout_message(timeout: Duration) -> String {
+    format!(
+        "direct h2c upstream connect timeout after {} ms",
+        timeout.as_millis()
+    )
+}
+
 async fn send_via_browser_wreq_transport(
     plan: &ExecutionPlan,
     method: reqwest::Method,
@@ -1804,6 +2179,16 @@ async fn send_via_browser_wreq_transport(
     let profile = plan.transport_profile.as_ref().ok_or_else(|| {
         ExecutionRuntimeTransportError::UnsupportedTransportProfile(String::new())
     })?;
+    let mut client_timeouts = plan.timeouts.clone();
+    if plan.stream {
+        if let Some(timeouts) = client_timeouts.as_mut() {
+            // Streamed responses use the shared idle reader; sync collectors retain
+            // their existing client read timeout. Zero explicitly disables either.
+            if apply_request_total_timeout || timeouts.read_ms == Some(0) {
+                timeouts.read_ms = None;
+            }
+        }
+    }
     let client = build_browser_wreq_client(
         plan.timeouts.as_ref(),
         profile,
@@ -1827,12 +2212,14 @@ async fn send_via_browser_wreq_transport(
 pub(crate) fn build_request_body(
     plan: &ExecutionPlan,
 ) -> Result<Vec<u8>, ExecutionRuntimeTransportError> {
-    let mut body_bytes = if let Some(json_body) = plan.body.json_body.clone() {
-        serde_json::to_vec(&json_body).map_err(ExecutionRuntimeTransportError::BodyEncode)?
+    if plan.body.json_body.is_some() && plan.body.body_bytes_b64.is_some() {
+        return Err(ExecutionRuntimeTransportError::RequestBodyAmbiguous);
+    }
+    let body_limit = crate::headers::max_internal_buffered_body_bytes();
+    let mut body_bytes = if let Some(json_body) = plan.body.json_body.as_ref() {
+        serialize_json_body_with_limit(json_body, body_limit)?
     } else if let Some(body_b64) = plan.body.body_bytes_b64.as_deref() {
-        base64::engine::general_purpose::STANDARD
-            .decode(body_b64)
-            .map_err(ExecutionRuntimeTransportError::BodyDecode)?
+        decode_base64_body_with_limit(body_b64, body_limit)?
     } else {
         Vec::new()
     };
@@ -2017,7 +2404,7 @@ fn build_client(
         transport_profile,
         transport_controls,
     );
-    cached_direct_reqwest_client(cache_key)
+    cached_direct_reqwest_client(cache_key, None)
 }
 
 fn direct_reqwest_effective_transport_controls(
@@ -2053,7 +2440,7 @@ pub(crate) fn prewarm_direct_reqwest_client_cache_for_plan(plan: &ExecutionPlan)
         Ok(false) => {}
         Err(err) => {
             tracing::debug!(
-                error = ?err,
+                error = %sanitize_error_detail(&err.to_string()),
                 request_id = %plan.request_id,
                 candidate_id = ?plan.candidate_id,
                 provider_id = %plan.provider_id,
@@ -2089,12 +2476,13 @@ fn try_prewarm_direct_reqwest_client_cache_for_plan(
         plan.transport_profile.as_ref(),
         transport_controls,
     );
-    prewarm_direct_reqwest_client_cache(cache_key)?;
+    prewarm_direct_reqwest_client_cache(cache_key, None)?;
     Ok(true)
 }
 
 fn prewarm_direct_reqwest_client_cache(
     cache_key: DirectReqwestClientCacheKey,
+    proxy_url: Option<String>,
 ) -> Result<(), ExecutionRuntimeTransportError> {
     let mut warm_after_unlock = None;
     let cache_lock_started_at = Instant::now();
@@ -2104,14 +2492,21 @@ fn prewarm_direct_reqwest_client_cache(
             cache_lock_started_at.elapsed().as_millis() as u64,
         );
         if let Some(entry) = cache.get_mut(&cache_key) {
+            entry.touch();
             if entry.should_warm() {
                 entry.warming = true;
-                warm_after_unlock = Some((cache_key.clone(), entry.len(), entry.target_len));
+                warm_after_unlock = Some((
+                    cache_key.clone(),
+                    proxy_url.clone(),
+                    entry.len(),
+                    entry.target_len,
+                ));
             }
             drop(cache);
-            if let Some((cache_key, existing_len, target_len)) = warm_after_unlock {
+            if let Some((cache_key, proxy_url, existing_len, target_len)) = warm_after_unlock {
                 let spawned = spawn_direct_reqwest_client_cache_warm(
                     cache_key.clone(),
+                    proxy_url,
                     existing_len,
                     target_len,
                 );
@@ -2126,7 +2521,10 @@ fn prewarm_direct_reqwest_client_cache(
         let initial_len = direct_reqwest_prewarm_client_shard_count(target_len);
         let mut clients = Vec::with_capacity(initial_len);
         for _ in 0..initial_len {
-            clients.push(build_direct_reqwest_client_from_cache_key(&cache_key)?);
+            clients.push(build_direct_reqwest_client_from_cache_key(
+                &cache_key,
+                proxy_url.as_deref(),
+            )?);
             DIRECT_REQWEST_CLIENT_CACHE_METRICS
                 .builds
                 .fetch_add(1, Ordering::Relaxed);
@@ -2134,14 +2532,19 @@ fn prewarm_direct_reqwest_client_cache(
         let entry =
             DirectReqwestClientCacheEntry::new(clients, target_len, target_len > initial_len);
         let warm_key = (target_len > initial_len).then(|| cache_key.clone());
+        evict_direct_reqwest_client_cache_for_insert(&mut cache, &cache_key);
         cache.insert(cache_key, entry);
         if let Some(warm_key) = warm_key {
-            warm_after_unlock = Some((warm_key, initial_len, target_len));
+            warm_after_unlock = Some((warm_key, proxy_url, initial_len, target_len));
         }
         drop(cache);
-        if let Some((cache_key, existing_len, target_len)) = warm_after_unlock {
-            let spawned =
-                spawn_direct_reqwest_client_cache_warm(cache_key.clone(), existing_len, target_len);
+        if let Some((cache_key, proxy_url, existing_len, target_len)) = warm_after_unlock {
+            let spawned = spawn_direct_reqwest_client_cache_warm(
+                cache_key.clone(),
+                proxy_url,
+                existing_len,
+                target_len,
+            );
             if !spawned {
                 mark_direct_reqwest_client_cache_not_warming(&cache_key);
             }
@@ -2157,6 +2560,7 @@ fn prewarm_direct_reqwest_client_cache(
 
 fn cached_direct_reqwest_client(
     cache_key: DirectReqwestClientCacheKey,
+    proxy_url: Option<String>,
 ) -> Result<reqwest::Client, ExecutionRuntimeTransportError> {
     let mut warm_after_unlock = None;
     let cache_lock_started_at = Instant::now();
@@ -2166,6 +2570,7 @@ fn cached_direct_reqwest_client(
             cache_lock_started_at.elapsed().as_millis() as u64,
         );
         if let Some(entry) = cache.get_mut(&cache_key) {
+            entry.touch();
             DIRECT_REQWEST_CLIENT_CACHE_METRICS
                 .hits
                 .fetch_add(1, Ordering::Relaxed);
@@ -2173,12 +2578,18 @@ fn cached_direct_reqwest_client(
             let client = entry.select();
             if entry.should_warm() {
                 entry.warming = true;
-                warm_after_unlock = Some((cache_key.clone(), entry.len(), entry.target_len));
+                warm_after_unlock = Some((
+                    cache_key.clone(),
+                    proxy_url.clone(),
+                    entry.len(),
+                    entry.target_len,
+                ));
             }
             drop(cache);
-            if let Some((cache_key, existing_len, target_len)) = warm_after_unlock {
+            if let Some((cache_key, proxy_url, existing_len, target_len)) = warm_after_unlock {
                 let spawned = spawn_direct_reqwest_client_cache_warm(
                     cache_key.clone(),
+                    proxy_url,
                     existing_len,
                     target_len,
                 );
@@ -2195,7 +2606,10 @@ fn cached_direct_reqwest_client(
         let initial_len = direct_reqwest_initial_client_shard_count(target_len);
         let mut clients = Vec::with_capacity(initial_len);
         for _ in 0..initial_len {
-            clients.push(build_direct_reqwest_client_from_cache_key(&cache_key)?);
+            clients.push(build_direct_reqwest_client_from_cache_key(
+                &cache_key,
+                proxy_url.as_deref(),
+            )?);
             DIRECT_REQWEST_CLIENT_CACHE_METRICS
                 .builds
                 .fetch_add(1, Ordering::Relaxed);
@@ -2205,14 +2619,19 @@ fn cached_direct_reqwest_client(
         record_direct_reqwest_client_protocol_selection(&cache_key);
         let client = entry.select();
         let warm_key = (target_len > initial_len).then(|| cache_key.clone());
+        evict_direct_reqwest_client_cache_for_insert(&mut cache, &cache_key);
         cache.insert(cache_key, entry);
         if let Some(warm_key) = warm_key {
-            warm_after_unlock = Some((warm_key, initial_len, target_len));
+            warm_after_unlock = Some((warm_key, proxy_url, initial_len, target_len));
         }
         drop(cache);
-        if let Some((cache_key, existing_len, target_len)) = warm_after_unlock {
-            let spawned =
-                spawn_direct_reqwest_client_cache_warm(cache_key.clone(), existing_len, target_len);
+        if let Some((cache_key, proxy_url, existing_len, target_len)) = warm_after_unlock {
+            let spawned = spawn_direct_reqwest_client_cache_warm(
+                cache_key.clone(),
+                proxy_url,
+                existing_len,
+                target_len,
+            );
             if !spawned {
                 mark_direct_reqwest_client_cache_not_warming(&cache_key);
             }
@@ -2228,7 +2647,7 @@ fn cached_direct_reqwest_client(
         .misses
         .fetch_add(1, Ordering::Relaxed);
     record_direct_reqwest_client_protocol_selection(&cache_key);
-    let client = build_direct_reqwest_client_from_cache_key(&cache_key)?;
+    let client = build_direct_reqwest_client_from_cache_key(&cache_key, proxy_url.as_deref())?;
     DIRECT_REQWEST_CLIENT_CACHE_METRICS
         .builds
         .fetch_add(1, Ordering::Relaxed);
@@ -2237,6 +2656,7 @@ fn cached_direct_reqwest_client(
 
 fn spawn_direct_reqwest_client_cache_warm(
     cache_key: DirectReqwestClientCacheKey,
+    proxy_url: Option<String>,
     existing_len: usize,
     target_len: usize,
 ) -> bool {
@@ -2258,7 +2678,7 @@ fn spawn_direct_reqwest_client_cache_warm(
     let enqueue_started_at = Instant::now();
     handle.spawn_blocking(move || {
         for _ in existing_len..target_len {
-            match build_direct_reqwest_client_from_cache_key(&cache_key) {
+            match build_direct_reqwest_client_from_cache_key(&cache_key, proxy_url.as_deref()) {
                 Ok(client) => {
                     DIRECT_REQWEST_CLIENT_CACHE_METRICS
                         .builds
@@ -2281,7 +2701,7 @@ fn spawn_direct_reqwest_client_cache_warm(
                 }
                 Err(err) => {
                     tracing::debug!(
-                        error = ?err,
+                        error = %sanitize_error_detail(&err.to_string()),
                         "gateway direct reqwest client cache warm failed"
                     );
                     mark_direct_reqwest_client_cache_not_warming(&cache_key);
@@ -2321,6 +2741,41 @@ fn mark_direct_reqwest_client_cache_not_warming(cache_key: &DirectReqwestClientC
     }
 }
 
+fn next_direct_reqwest_client_cache_clock() -> u64 {
+    DIRECT_REQWEST_CLIENT_CACHE_CLOCK
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
+}
+
+fn direct_reqwest_client_cache_max_entries() -> usize {
+    env_positive_usize(DIRECT_REQWEST_CACHE_MAX_ENTRIES_ENV)
+        .unwrap_or(DEFAULT_DIRECT_REQWEST_CACHE_MAX_ENTRIES)
+        .clamp(1, MAX_DIRECT_REQWEST_CACHE_MAX_ENTRIES)
+}
+
+fn evict_direct_reqwest_client_cache_for_insert(
+    cache: &mut HashMap<DirectReqwestClientCacheKey, DirectReqwestClientCacheEntry>,
+    incoming: &DirectReqwestClientCacheKey,
+) {
+    if cache.contains_key(incoming) {
+        return;
+    }
+    let max_entries = direct_reqwest_client_cache_max_entries();
+    while cache.len() >= max_entries {
+        let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest_key);
+        DIRECT_REQWEST_CLIENT_CACHE_METRICS
+            .evictions
+            .fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 fn direct_reqwest_client_cache_key(
     request_url: &str,
     key_id: &str,
@@ -2336,7 +2791,6 @@ fn direct_reqwest_client_cache_key(
         connect_timeout_ms: timeouts.and_then(|timeouts| timeouts.connect_ms),
         follow_redirects: transport_controls.follow_redirects == Some(true),
         http1_only: transport_controls.http1_only,
-        accept_invalid_certs: transport_controls.accept_invalid_certs,
         transport_profile: transport_profile.map(direct_reqwest_transport_profile_cache_key),
     }
 }
@@ -2373,7 +2827,11 @@ fn direct_reqwest_upstream_origin(request_url: &str) -> Option<String> {
     }
     let host = url.host_str()?;
     let port = url.port_or_known_default()?;
-    Some(format!("{scheme}://{host}:{port}"))
+    let authority_host = match url.host() {
+        Some(url::Host::Ipv6(_)) if !host.starts_with('[') => format!("[{host}]"),
+        _ => host.to_string(),
+    };
+    Some(format!("{scheme}://{authority_host}:{port}"))
 }
 
 fn direct_reqwest_transport_profile_cache_key(
@@ -2395,11 +2853,14 @@ fn stable_json_cache_key(value: Option<&Value>) -> Option<String> {
 
 fn build_direct_reqwest_client_cache_entry_from_cache_key(
     cache_key: &DirectReqwestClientCacheKey,
+    proxy_url: Option<&str>,
 ) -> Result<DirectReqwestClientCacheEntry, ExecutionRuntimeTransportError> {
     let shard_count = direct_reqwest_client_shard_count(cache_key);
     let mut clients = Vec::with_capacity(shard_count);
     for _ in 0..shard_count {
-        clients.push(build_direct_reqwest_client_from_cache_key(cache_key)?);
+        clients.push(build_direct_reqwest_client_from_cache_key(
+            cache_key, proxy_url,
+        )?);
     }
     Ok(DirectReqwestClientCacheEntry::new(
         clients,
@@ -2513,11 +2974,15 @@ fn env_positive_usize(name: &str) -> Option<usize> {
 
 fn build_direct_reqwest_client_from_cache_key(
     cache_key: &DirectReqwestClientCacheKey,
+    proxy_url: Option<&str>,
 ) -> Result<reqwest::Client, ExecutionRuntimeTransportError> {
-    let mut builder = reqwest::Client::builder();
-    if !cache_key.follow_redirects {
-        builder = builder.redirect(Policy::none());
-    }
+    let mut builder = reqwest::Client::builder().no_proxy();
+    builder = builder.dns_resolver(Arc::new(ExecutionSafeDnsResolver));
+    builder = builder.redirect(if cache_key.follow_redirects {
+        same_origin_reqwest_redirect_policy()
+    } else {
+        Policy::none()
+    });
     if cache_key.http1_only
         || cache_key
             .transport_profile
@@ -2537,6 +3002,7 @@ fn build_direct_reqwest_client_from_cache_key(
         &HttpClientConfig {
             connect_timeout_ms: cache_key.connect_timeout_ms,
             pool_max_idle_per_host: Some(direct_reqwest_pool_max_idle_per_host()),
+            pool_idle_timeout_ms: Some(upstream_pool_idle_timeout_ms()),
             ..HttpClientConfig::default()
         },
     );
@@ -2545,21 +3011,29 @@ fn build_direct_reqwest_client_from_cache_key(
         cache_key.transport_profile.as_ref(),
         cache_key.http1_only,
     );
-    if cache_key.accept_invalid_certs {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
+
     builder
         .build()
         .map_err(ExecutionRuntimeTransportError::ClientBuild)
 }
 
 fn direct_reqwest_pool_max_idle_per_host() -> usize {
-    const DEFAULT_MAX_IDLE_PER_HOST: usize = 1024;
+    const DEFAULT_MAX_IDLE_PER_HOST: usize = 32;
     std::env::var("AETHER_GATEWAY_UPSTREAM_POOL_MAX_IDLE_PER_HOST")
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_MAX_IDLE_PER_HOST)
+        .min(1024)
+}
+
+fn upstream_pool_idle_timeout_ms() -> u64 {
+    std::env::var("AETHER_GATEWAY_UPSTREAM_POOL_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(15_000)
+        .min(300_000)
 }
 
 pub(crate) fn direct_reqwest_client_cache_metric_samples() -> Vec<MetricSample> {
@@ -2732,6 +3206,14 @@ pub(crate) fn direct_reqwest_client_cache_metric_samples() -> Vec<MetricSample> 
                 .load(Ordering::Relaxed),
         ),
         MetricSample::new(
+            "direct_reqwest_client_cache_evictions_total",
+            "Number of least-recently-used direct reqwest client cache entries evicted at the configured capacity.",
+            MetricKind::Counter,
+            DIRECT_REQWEST_CLIENT_CACHE_METRICS
+                .evictions
+                .load(Ordering::Relaxed),
+        ),
+        MetricSample::new(
             "direct_reqwest_client_http1_select_total",
             "Number of direct reqwest client selections using forced HTTP/1.",
             MetricKind::Counter,
@@ -2896,15 +3378,20 @@ pub(crate) fn build_browser_wreq_client(
     apply_total_timeout: bool,
 ) -> Result<wreq::Client, ExecutionRuntimeTransportError> {
     let emulation = browser_wreq_emulation_from_profile(transport_profile)?;
-    let mut builder = wreq::Client::builder().emulation(emulation);
-    if transport_controls.follow_redirects == Some(true) {
-        builder = builder.redirect(wreq::redirect::Policy::limited(10));
-    }
+
+    let mut builder = wreq::Client::builder()
+        .no_proxy()
+        .emulation(emulation)
+        .pool_max_idle_per_host(direct_reqwest_pool_max_idle_per_host())
+        .pool_idle_timeout(Duration::from_millis(upstream_pool_idle_timeout_ms()));
+    builder = builder.dns_resolver(ExecutionSafeDnsResolver);
+    builder = builder.redirect(if transport_controls.follow_redirects == Some(true) {
+        same_origin_wreq_redirect_policy()
+    } else {
+        wreq::redirect::Policy::none()
+    });
     if transport_controls.http1_only || transport_profile_http1_only(Some(transport_profile)) {
         builder = builder.http1_only();
-    }
-    if transport_controls.accept_invalid_certs {
-        builder = builder.cert_verification(false).verify_hostname(false);
     }
     if let Some(connect_ms) = timeouts.and_then(|timeouts| timeouts.connect_ms) {
         builder = builder.connect_timeout(Duration::from_millis(connect_ms));
@@ -2920,6 +3407,85 @@ pub(crate) fn build_browser_wreq_client(
     builder
         .build()
         .map_err(ExecutionRuntimeTransportError::BrowserClientBuild)
+}
+
+fn same_origin_reqwest_redirect_policy() -> Policy {
+    Policy::custom(|attempt| {
+        let same_origin = attempt
+            .previous()
+            .last()
+            .is_some_and(|previous| reqwest_urls_have_same_origin(previous, attempt.url()));
+        match safe_redirect_decision(attempt.previous().len(), same_origin) {
+            SafeRedirectDecision::Follow => attempt.follow(),
+            SafeRedirectDecision::Stop => attempt.stop(),
+            SafeRedirectDecision::TooMany => attempt.error("too many redirects"),
+        }
+    })
+}
+
+fn same_origin_wreq_redirect_policy() -> wreq::redirect::Policy {
+    wreq::redirect::Policy::custom(|attempt| {
+        let same_origin = attempt
+            .previous
+            .last()
+            .is_some_and(|previous| http_uris_have_same_origin(previous, &attempt.uri));
+        match safe_redirect_decision(attempt.previous.len(), same_origin) {
+            SafeRedirectDecision::Follow => attempt.follow(),
+            SafeRedirectDecision::Stop => attempt.stop(),
+            SafeRedirectDecision::TooMany => attempt.error("too many redirects"),
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafeRedirectDecision {
+    Follow,
+    Stop,
+    TooMany,
+}
+
+fn safe_redirect_decision(previous_len: usize, same_origin: bool) -> SafeRedirectDecision {
+    if previous_len > MAX_SAFE_REDIRECTS {
+        SafeRedirectDecision::TooMany
+    } else if same_origin {
+        SafeRedirectDecision::Follow
+    } else {
+        SafeRedirectDecision::Stop
+    }
+}
+
+fn reqwest_urls_have_same_origin(previous: &reqwest::Url, next: &reqwest::Url) -> bool {
+    previous.scheme().eq_ignore_ascii_case(next.scheme())
+        && previous
+            .host_str()
+            .zip(next.host_str())
+            .is_some_and(|(previous, next)| previous.eq_ignore_ascii_case(next))
+        && previous.port_or_known_default() == next.port_or_known_default()
+}
+
+fn http_uris_have_same_origin(previous: &http::Uri, next: &http::Uri) -> bool {
+    previous
+        .scheme_str()
+        .zip(next.scheme_str())
+        .is_some_and(|(previous, next)| previous.eq_ignore_ascii_case(next))
+        && previous
+            .host()
+            .zip(next.host())
+            .is_some_and(|(previous, next)| previous.eq_ignore_ascii_case(next))
+        && http_uri_effective_port(previous) == http_uri_effective_port(next)
+}
+
+fn http_uri_effective_port(uri: &http::Uri) -> Option<u16> {
+    uri.port_u16().or_else(|| {
+        let scheme = uri.scheme_str()?;
+        if scheme.eq_ignore_ascii_case("http") {
+            Some(80)
+        } else if scheme.eq_ignore_ascii_case("https") {
+            Some(443)
+        } else {
+            None
+        }
+    })
 }
 
 fn browser_wreq_emulation_from_profile(
@@ -3128,6 +3694,12 @@ pub(crate) fn build_request_headers(
     allow_passthrough_content_encoding: bool,
 ) -> Result<HeaderMap, ExecutionRuntimeTransportError> {
     let mut out = HeaderMap::new();
+    let connection_declared = aether_http::connection_declared_header_names(
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(http::header::CONNECTION.as_str()))
+            .map(|(_, value)| value.as_str()),
+    );
     let normalized_content_encoding = normalize_content_encoding(content_encoding);
     if let Some(encoding) = normalized_content_encoding.as_deref() {
         if !matches!(encoding, "gzip" | "zstd") && !allow_passthrough_content_encoding {
@@ -3140,10 +3712,11 @@ pub(crate) fn build_request_headers(
         let normalized_key = key.trim().to_ascii_lowercase();
         if crate::headers::should_skip_request_header(&normalized_key)
             || is_hop_by_hop_header(&normalized_key)
+            || connection_declared.contains(&normalized_key)
             || normalized_key == "content-encoding"
             || normalized_key == EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER
             || normalized_key == EXECUTION_REQUEST_HTTP1_ONLY_HEADER
-            || normalized_key == EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER
+            || normalized_key == LEGACY_EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER
             || normalized_key == EXECUTION_RESPONSE_BODY_MODE_HEADER
         {
             continue;
@@ -3178,12 +3751,6 @@ fn resolve_execution_transport_controls(
         http1_only: execution_transport_header_value(headers, EXECUTION_REQUEST_HTTP1_ONLY_HEADER)
             .and_then(|value| parse_execution_transport_bool(value))
             .unwrap_or(false),
-        accept_invalid_certs: execution_transport_header_value(
-            headers,
-            EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER,
-        )
-        .and_then(|value| parse_execution_transport_bool(value))
-        .unwrap_or(false),
     }
 }
 
@@ -3255,7 +3822,19 @@ fn is_hop_by_hop_header(name: &str) -> bool {
 }
 
 pub(crate) fn collect_response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let connection_declared = aether_http::connection_declared_header_names(
+        headers
+            .get_all(http::header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok()),
+    );
     header_map_to_string_map(headers)
+        .into_iter()
+        .filter(|(name, _)| {
+            !crate::headers::should_skip_response_header(name)
+                && !connection_declared.contains(&name.to_ascii_lowercase())
+        })
+        .collect()
 }
 
 pub(crate) fn decode_response_body_bytes<'a>(
@@ -3370,3 +3949,140 @@ pub(crate) fn build_execution_response_body(
         body_bytes_b64: Some(base64::engine::general_purpose::STANDARD.encode(body_bytes)),
     }))
 }
+
+pub(crate) fn decode_base64_body_with_limit(
+    body_base64: &str,
+    decoded_limit: usize,
+) -> Result<Vec<u8>, ExecutionRuntimeTransportError> {
+    if body_base64.len() > maximum_base64_len_for_decoded_limit(decoded_limit) {
+        return Err(ExecutionRuntimeTransportError::BodyTooLarge {
+            limit_bytes: decoded_limit,
+        });
+    }
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body_base64)
+        .map_err(ExecutionRuntimeTransportError::BodyDecode)?;
+    if bytes.len() > decoded_limit {
+        return Err(ExecutionRuntimeTransportError::BodyTooLarge {
+            limit_bytes: decoded_limit,
+        });
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn serialize_json_body_with_limit(
+    body: &Value,
+    limit_bytes: usize,
+) -> Result<Vec<u8>, ExecutionRuntimeTransportError> {
+    serialize_serializable_with_limit(body, limit_bytes)
+}
+
+pub(crate) fn validate_execution_upstream_url(
+    raw_url: &str,
+) -> Result<url::Url, ExecutionRuntimeTransportError> {
+    let url = url::Url::parse(raw_url).map_err(|_| {
+        ExecutionRuntimeTransportError::UpstreamRequest("invalid upstream URL".to_string())
+    })?;
+    if url.host().is_none() || !matches!(url.scheme(), "http" | "https") {
+        return Err(ExecutionRuntimeTransportError::UpstreamRequest(
+            "upstream URL must use HTTP or HTTPS and include a host".to_string(),
+        ));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ExecutionRuntimeTransportError::UpstreamRequest(
+            "upstream URL must not include credentials".to_string(),
+        ));
+    }
+    if url.fragment().is_some() {
+        return Err(ExecutionRuntimeTransportError::UpstreamRequest(
+            "upstream URL must not include a fragment".to_string(),
+        ));
+    }
+    let literal_ip = match url.host() {
+        Some(url::Host::Ipv4(address)) => Some(IpAddr::V4(address)),
+        Some(url::Host::Ipv6(address)) => Some(IpAddr::V6(address)),
+        _ => None,
+    };
+    if literal_ip.is_some_and(|ip| {
+        is_private_or_reserved_ip(ip) && !(url.scheme() == "http" && ip.is_loopback())
+    }) {
+        return Err(ExecutionRuntimeTransportError::UpstreamRequest(
+            "upstream URL must not target a private or reserved address".to_string(),
+        ));
+    }
+    Ok(url)
+}
+
+use aether_http::is_private_or_reserved_ip;
+
+pub(crate) fn maximum_base64_len_for_decoded_limit(decoded_limit: usize) -> usize {
+    decoded_limit
+        .checked_add(2)
+        .and_then(|value| value.checked_div(3))
+        .and_then(|value| value.checked_mul(4))
+        .unwrap_or(usize::MAX)
+}
+
+pub(crate) fn serialize_serializable_with_limit<T: Serialize>(
+    value: &T,
+    limit_bytes: usize,
+) -> Result<Vec<u8>, ExecutionRuntimeTransportError> {
+    let mut writer = LimitedJsonWriter::new(limit_bytes);
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => Ok(writer.bytes),
+        Err(_error) if writer.exceeded => {
+            Err(ExecutionRuntimeTransportError::BodyTooLarge { limit_bytes })
+        }
+        Err(error) => Err(ExecutionRuntimeTransportError::BodyEncode(error)),
+    }
+}
+
+struct LimitedJsonWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+impl LimitedJsonWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(limit.min(16 * 1024)),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+impl Write for LimitedJsonWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "json body exceeds configured limit",
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+const MAX_UPSTREAM_ERROR_DETAIL_BYTES: usize = 2_048;
+
+const MAX_SAFE_REDIRECTS: usize = 10;
+
+const LEGACY_EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER: &str =
+    "x-aether-execution-accept-invalid-certs";
+
+pub(crate) fn execution_result_envelope_limit_bytes(decoded_body_limit: usize) -> usize {
+    maximum_base64_len_for_decoded_limit(decoded_body_limit)
+        .saturating_add(decoded_body_limit)
+        .saturating_add(EXECUTION_RESULT_ENVELOPE_METADATA_BYTES)
+        .min(MAX_EXECUTION_RESULT_ENVELOPE_BYTES)
+}
+
+const EXECUTION_RESULT_ENVELOPE_METADATA_BYTES: usize = 8 * 1024 * 1024;
+
+const MAX_EXECUTION_RESULT_ENVELOPE_BYTES: usize = 256 * 1024 * 1024;

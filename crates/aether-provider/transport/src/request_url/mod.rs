@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::OnceLock;
 
 use aether_ai_formats::ApiOperation;
@@ -10,17 +11,31 @@ use crate::snapshot::GatewayProviderTransportSnapshot;
 use crate::url::{
     build_claude_count_tokens_url, build_claude_messages_url, build_gemini_content_url,
     build_openai_chat_url, build_openai_responses_url, build_openai_search_url,
-    build_passthrough_path_url, normalize_gemini_content_action_path,
+    build_passthrough_path_url, encode_url_path_segment, normalize_gemini_content_action_path,
     strip_gateway_credential_query_parameters, GATEWAY_CREDENTIAL_QUERY_KEYS,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct TransportRequestUrlParams<'a> {
     pub provider_api_format: &'a str,
     pub mapped_model: Option<&'a str>,
     pub upstream_is_stream: bool,
     pub request_query: Option<&'a str>,
     pub api_operation: Option<ApiOperation>,
+}
+
+impl fmt::Debug for TransportRequestUrlParams<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TransportRequestUrlParams")
+            .field("provider_api_format", &self.provider_api_format)
+            .field("mapped_model", &self.mapped_model)
+            .field("upstream_is_stream", &self.upstream_is_stream)
+            .field("has_request_query", &self.request_query.is_some())
+            .field("request_query_len", &self.request_query.map(str::len))
+            .field("api_operation", &self.api_operation)
+            .finish()
+    }
 }
 
 pub fn build_transport_request_url(
@@ -91,27 +106,28 @@ fn build_transport_request_url_inner(
         );
     }
 
+    let request_base_url = &transport.endpoint.base_url;
     let url = match provider_api_format.as_str() {
         "openai:chat" => Some(build_openai_chat_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.request_query,
         )),
         "openai:responses" => Some(build_openai_responses_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.request_query,
             false,
         )),
         "openai:responses:compact" => Some(build_openai_responses_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.request_query,
             true,
         )),
         "openai:search" => Some(build_openai_search_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.request_query,
         )),
         "openai:realtime" => build_passthrough_path_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             "/v1/realtime",
             params.request_query,
             GATEWAY_CREDENTIAL_QUERY_KEYS,
@@ -135,13 +151,13 @@ fn build_transport_request_url_inner(
             },
         ),
         "gemini:generate_content" => build_gemini_content_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.mapped_model?,
             params.upstream_is_stream,
             params.request_query,
         ),
         "gemini:embedding" => build_gemini_embedding_url(
-            &transport.endpoint.base_url,
+            request_base_url,
             params.mapped_model?,
             params.request_query,
             gemini_embedding_batch,
@@ -173,7 +189,7 @@ fn build_custom_path_url(
     let expanded = expand_custom_path_template(
         path_template,
         build_path_params(params, provider_api_format, gemini_embedding_batch),
-    );
+    )?;
     let path = if provider_api_format == "gemini:generate_content" {
         normalize_gemini_content_action_path(&expanded, params.upstream_is_stream)
     } else if provider_api_format == "gemini:embedding" {
@@ -299,6 +315,7 @@ fn build_gemini_embedding_url(
     } else {
         "embedContent"
     };
+    let model = encode_url_path_segment(model);
     let path = if trimmed_base_url.ends_with("/v1beta") {
         format!("/models/{model}:{action}")
     } else if trimmed_base_url.contains("/v1beta/models/") {
@@ -317,32 +334,47 @@ fn normalize_gemini_embedding_action_path(path: &str, batch: bool) -> String {
     }
 }
 
-fn expand_custom_path_template(path: &str, params: BTreeMap<&'static str, &str>) -> String {
+fn expand_custom_path_template(path: &str, params: BTreeMap<&'static str, &str>) -> Option<String> {
     if params.is_empty() {
-        return path.to_string();
+        return Some(path.to_string());
     }
+
+    let regex = custom_path_template_regex();
+    let query_start = path.find('?');
     let mut missing_key = false;
-    let replaced =
-        custom_path_template_regex().replace_all(path, |captures: &regex::Captures<'_>| {
-            let key = captures
-                .get(1)
-                .map(|value| value.as_str())
-                .unwrap_or_default();
-            match params.get(key).copied() {
-                Some(value) => value.to_string(),
-                None => {
-                    missing_key = true;
-                    captures
-                        .get(0)
-                        .map(|value| value.as_str().to_string())
-                        .unwrap_or_default()
+    let replaced = regex.replace_all(path, |captures: &regex::Captures<'_>| {
+        let key = captures
+            .get(1)
+            .map(|value| value.as_str())
+            .unwrap_or_default();
+        match params.get(key).copied() {
+            Some(value) => {
+                let capture_start = captures.get(0).map_or(0, |value| value.start());
+                if query_start.is_some_and(|query_start| capture_start > query_start) {
+                    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+                } else {
+                    encode_url_path_segment(value)
                 }
             }
-        });
+            None => {
+                missing_key = true;
+                captures
+                    .get(0)
+                    .map(|value| value.as_str().to_string())
+                    .unwrap_or_default()
+            }
+        }
+    });
+
     if missing_key {
-        path.to_string()
+        Some(path.to_string())
     } else {
-        replaced.into_owned()
+        let replaced = replaced.into_owned();
+        if dynamic_template_value_created_dot_path_segment(path, &replaced, regex) {
+            None
+        } else {
+            Some(replaced)
+        }
     }
 }
 
@@ -377,9 +409,80 @@ fn custom_path_template_regex() -> &'static Regex {
     })
 }
 
+fn dynamic_template_value_created_dot_path_segment(
+    template: &str,
+    expanded: &str,
+    regex: &Regex,
+) -> bool {
+    let template_path = template.split_once('?').map_or(template, |(path, _)| path);
+    let expanded_path = expanded.split_once('?').map_or(expanded, |(path, _)| path);
+    template_path.split('/').zip(expanded_path.split('/')).any(
+        |(template_segment, expanded_segment)| {
+            matches!(expanded_segment, "." | "..") && regex.is_match(template_segment)
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::replace_realtime_model_query;
+    use super::*;
+    use crate::snapshot::{
+        GatewayProviderTransportEndpoint, GatewayProviderTransportKey,
+        GatewayProviderTransportProvider,
+    };
+    fn sample_transport(
+        _provider_type: &str,
+        api_format: &str,
+        base_url: &str,
+        custom_path: Option<&str>,
+    ) -> GatewayProviderTransportSnapshot {
+        GatewayProviderTransportSnapshot {
+            provider: GatewayProviderTransportProvider {
+                id: "provider-1".to_string(),
+                name: "provider".to_string(),
+
+                is_active: true,
+
+                concurrent_limit: None,
+                max_retries: None,
+
+                request_timeout_secs: None,
+                stream_first_byte_timeout_secs: None,
+                config: None,
+            },
+            endpoint: GatewayProviderTransportEndpoint {
+                id: "endpoint-1".to_string(),
+                provider_id: "provider-1".to_string(),
+                api_format: api_format.to_string(),
+
+                is_active: true,
+                base_url: base_url.to_string(),
+                header_rules: None,
+                body_rules: None,
+                max_retries: None,
+                custom_path: custom_path.map(ToOwned::to_owned),
+                config: None,
+            },
+            key: GatewayProviderTransportKey {
+                id: "key-1".to_string(),
+                provider_id: "provider-1".to_string(),
+                name: "key".to_string(),
+                auth_type: "api_key".to_string(),
+                is_active: true,
+                api_formats: None,
+
+                allowed_models: None,
+                capabilities: None,
+                rate_multipliers: None,
+                global_priority_by_format: None,
+                expires_at_unix_secs: None,
+
+                fingerprint: None,
+
+                decrypted_api_key: "vertex-secret".to_string(),
+            },
+        }
+    }
 
     #[test]
     fn realtime_query_replaces_client_model_and_keeps_safe_hints() {
@@ -391,6 +494,87 @@ mod tests {
         assert_eq!(
             url,
             "https://api.example.test/v1/realtime?trace=1&model=provider-model"
+        );
+    }
+
+    #[test]
+    fn custom_path_template_encodes_dynamic_model_as_one_path_segment() {
+        let transport = sample_transport(
+            "custom",
+            "gemini:generate_content",
+            "https://generativelanguage.googleapis.com",
+            Some("/v1beta/models/{model}:{action}"),
+        );
+
+        let url = build_transport_request_url(
+            &transport,
+            TransportRequestUrlParams {
+                provider_api_format: "gemini:generate_content",
+                mapped_model: Some("model/../../admin?key=attacker#fragment"),
+                upstream_is_stream: false,
+                request_query: None,
+
+                api_operation: None,
+            },
+        )
+        .expect("custom path should remain on the configured origin");
+
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models/model%2F..%2F..%2Fadmin%3Fkey=attacker%23fragment:generateContent"
+        );
+    }
+
+    #[test]
+    fn custom_path_template_rejects_dot_only_dynamic_path_segments() {
+        let transport = sample_transport(
+            "custom",
+            "claude:messages",
+            "https://api.example.com",
+            Some("/v1/messages/{model}/invoke"),
+        );
+
+        assert_eq!(
+            build_transport_request_url(
+                &transport,
+                TransportRequestUrlParams {
+                    provider_api_format: "claude:messages",
+                    mapped_model: Some(".."),
+                    upstream_is_stream: false,
+                    request_query: None,
+
+                    api_operation: None,
+                },
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn custom_path_template_query_values_cannot_inject_parameters() {
+        let transport = sample_transport(
+            "custom",
+            "claude:messages",
+            "https://api.example.com",
+            Some("/v1/messages?model={model}"),
+        );
+
+        let url = build_transport_request_url(
+            &transport,
+            TransportRequestUrlParams {
+                provider_api_format: "claude:messages",
+                mapped_model: Some("claude&admin=true#fragment"),
+                upstream_is_stream: false,
+                request_query: None,
+
+                api_operation: None,
+            },
+        )
+        .expect("query template should build");
+
+        assert_eq!(
+            url,
+            "https://api.example.com/v1/messages?model=claude%26admin%3Dtrue%23fragment"
         );
     }
 }

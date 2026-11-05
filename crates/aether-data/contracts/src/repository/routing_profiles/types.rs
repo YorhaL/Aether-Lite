@@ -10,6 +10,9 @@ pub struct StoredRoutingGroup {
     pub description: Option<String>,
     pub enabled: bool,
     pub is_system_default: bool,
+    /// Stable administrator-defined display order. This is intentionally not
+    /// consulted by request routing or candidate selection.
+    pub sort_order: i64,
     pub config_json: Value,
     pub version: i64,
     pub created_at: i64,
@@ -28,6 +31,7 @@ impl StoredRoutingGroup {
             description: record.description,
             enabled: record.enabled,
             is_system_default: record.is_system_default,
+            sort_order: record.sort_order.max(0),
             config_json: record.config_json,
             version: record.version.max(1),
             created_at: record.created_at,
@@ -44,6 +48,7 @@ pub struct CreateRoutingGroupRecord {
     pub description: Option<String>,
     pub enabled: bool,
     pub is_system_default: bool,
+    pub sort_order: i64,
     pub config_json: Value,
     pub version: i64,
     pub created_at: i64,
@@ -53,10 +58,12 @@ pub struct CreateRoutingGroupRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UpdateRoutingGroupRecord {
+    pub expected_version: Option<i64>,
     pub name: Option<String>,
     pub description: Option<Option<String>>,
     pub enabled: Option<bool>,
     pub is_system_default: Option<bool>,
+    pub sort_order: Option<i64>,
     pub config_json: Option<Value>,
     pub version: Option<i64>,
     pub updated_at: i64,
@@ -238,6 +245,16 @@ pub fn apply_group_patch(
     group: &mut StoredRoutingGroup,
     patch: UpdateRoutingGroupRecord,
 ) -> Result<(), crate::DataLayerError> {
+    if patch
+        .expected_version
+        .is_some_and(|version| version != group.version)
+    {
+        return Err(crate::DataLayerError::InvalidInput(
+            "routing_group_version_conflict".to_string(),
+        ));
+    }
+    let previous_version = group.version;
+    let config_changed = patch.config_json.is_some();
     if let Some(name) = patch.name {
         if name.trim().is_empty() {
             return Err(crate::DataLayerError::InvalidInput(
@@ -255,6 +272,9 @@ pub fn apply_group_patch(
     if let Some(is_system_default) = patch.is_system_default {
         group.is_system_default = is_system_default;
     }
+    if let Some(sort_order) = patch.sort_order {
+        group.sort_order = sort_order.max(0);
+    }
     if let Some(config_json) = patch.config_json {
         if !config_json.is_object() {
             return Err(crate::DataLayerError::InvalidInput(
@@ -264,7 +284,13 @@ pub fn apply_group_patch(
         group.config_json = config_json;
     }
     if let Some(version) = patch.version {
-        group.version = version.max(1);
+        group.version = if config_changed {
+            version.max(previous_version.saturating_add(1))
+        } else {
+            version.max(previous_version)
+        };
+    } else if config_changed {
+        group.version = previous_version.saturating_add(1);
     }
     if let Some(published_at) = patch.published_at {
         group.published_at = published_at;

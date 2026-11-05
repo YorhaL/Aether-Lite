@@ -3,7 +3,7 @@ use crate::handlers::admin::shared::{
 };
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct AdminProviderKeyCreateRequest {
     #[serde(default)]
     pub(crate) api_formats: Option<Vec<String>>,
@@ -42,7 +42,27 @@ pub(crate) struct AdminProviderKeyCreateRequest {
     pub(crate) fingerprint: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
+impl std::fmt::Debug for AdminProviderKeyCreateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminProviderKeyCreateRequest")
+            .field("api_formats", &self.api_formats)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("auth_type", &self.auth_type)
+            .field("name", &self.name)
+            .field("internal_priority", &self.internal_priority)
+            .field("rpm_limit", &self.rpm_limit)
+            .field("concurrent_limit", &self.concurrent_limit)
+            .field("auto_fetch_models", &self.auto_fetch_models)
+            .field(
+                "fingerprint",
+                &self.fingerprint.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Deserialize)]
 pub(crate) struct AdminProviderKeyUpdateRequest {
     #[serde(default)]
     pub(crate) api_formats: Option<Vec<String>>,
@@ -86,6 +106,27 @@ pub(crate) struct AdminProviderKeyUpdateRequest {
     pub(crate) fingerprint: Option<serde_json::Value>,
 }
 
+impl std::fmt::Debug for AdminProviderKeyUpdateRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminProviderKeyUpdateRequest")
+            .field("api_formats", &self.api_formats)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("auth_type", &self.auth_type)
+            .field("name", &self.name)
+            .field("internal_priority", &self.internal_priority)
+            .field("rpm_limit", &self.rpm_limit)
+            .field("concurrent_limit", &self.concurrent_limit)
+            .field("is_active", &self.is_active)
+            .field("auto_fetch_models", &self.auto_fetch_models)
+            .field(
+                "fingerprint",
+                &self.fingerprint.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 pub(crate) type AdminProviderKeyUpdatePatch = AdminTypedObjectPatch<AdminProviderKeyUpdateRequest>;
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +142,8 @@ pub(crate) struct AdminProviderKeyBatchDeleteRequest {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct AdminProviderCreateRequest {
+    #[serde(default)]
+    pub(crate) routing_group_id: Option<String>,
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: Option<String>,

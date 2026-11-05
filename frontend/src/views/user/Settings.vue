@@ -1,7 +1,7 @@
 <template>
   <div class="container mx-auto px-4 py-8">
     <h2 class="text-2xl font-bold text-foreground mb-6">
-      个人设置
+      {{ t('breadcrumb.personalSettings') }}
     </h2>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -13,22 +13,22 @@
             class="space-y-4"
             @submit.prevent="updateProfile"
           >
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="text-lg font-medium text-foreground">
-                基本信息
+                {{ t('ui.basicInformation') }}
               </h3>
               <Button
                 type="submit"
                 :disabled="savingProfile || !hasProfileChanges"
                 class="shadow-none hover:shadow-none"
               >
-                {{ savingProfile ? '保存中...' : '保存' }}
+                {{ savingProfile ? t('ui.saving') : t('ui.save') }}
               </Button>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <Label for="username">用户名</Label>
+                <Label for="username">{{ t('auth.register.username') }}</Label>
                 <Input
                   id="username"
                   v-model="profileForm.username"
@@ -36,7 +36,7 @@
                 />
               </div>
               <div>
-                <Label for="avatar">头像 URL</Label>
+                <Label for="avatar">{{ t('ui.avatarUrl') }}</Label>
                 <Input
                   id="avatar"
                   v-model="preferencesForm.avatar_url"
@@ -47,7 +47,7 @@
             </div>
 
             <div>
-              <Label for="bio">个人简介</Label>
+              <Label for="bio">{{ t('ui.bio') }}</Label>
               <Textarea
                 id="bio"
                 v-model="preferencesForm.bio"
@@ -62,7 +62,7 @@
               class="grid grid-cols-1 md:grid-cols-2 gap-4"
             >
               <div>
-                <Label for="email">邮箱</Label>
+                <Label for="email">{{ t('auth.register.email') }}</Label>
                 <Input
                   id="email"
                   v-model="profileForm.email"
@@ -74,7 +74,7 @@
                   v-if="!emailConfigured && profileForm.email"
                   class="mt-1 text-xs text-muted-foreground"
                 >
-                  邮箱服务未配置，暂不可修改
+                  {{ t('ui.emailServiceIsNotConfiguredSoItCannotBeChanged') }}
                 </p>
               </div>
             </div>
@@ -82,38 +82,39 @@
         </Card>
 
         <Card class="p-6">
-          <div class="flex items-center justify-between mb-4">
-            <div>
+          <div class="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:justify-between">
+            <div class="min-w-0 flex-1">
               <h3 class="text-lg font-medium text-foreground">
-                敏感信息保护
+                {{ t('ui.sensitiveInformationProtection') }}
               </h3>
               <p class="text-sm text-muted-foreground mt-1">
-                管理员开启功能后，可默认应用到你的账户和 API Key
+                {{ t('ui.afterTheAdministratorEnablesThisFeatureItCanBeApplied') }}
               </p>
             </div>
             <Button
               variant="outline"
+              class="shrink-0"
               :disabled="savingFeatureSettings || !hasFeatureSettingsChanges"
               @click="updateFeatureSettings"
             >
-              {{ savingFeatureSettings ? '保存中...' : '保存' }}
+              {{ savingFeatureSettings ? t('ui.saving') : t('ui.save') }}
             </Button>
           </div>
           <div class="space-y-4">
             <div class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/30 px-4 py-3">
               <div>
-                <Label class="text-sm font-medium">默认启用</Label>
+                <Label class="text-sm font-medium">{{ t('ui.enabledByDefault') }}</Label>
                 <p class="mt-1 text-xs text-muted-foreground">
-                  未单独配置的 API Key 会跟随此设置
+                  {{ t('ui.apiKeysWithoutSeparateConfigurationFollowThisSetting') }}
                 </p>
               </div>
               <Switch v-model="featureSettingsForm.chatPiiRedactionEnabled" />
             </div>
             <div class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/30 px-4 py-3">
               <div>
-                <Label class="text-sm font-medium">占位符说明</Label>
+                <Label class="text-sm font-medium">{{ t('ui.placeholderNotes') }}</Label>
                 <p class="mt-1 text-xs text-muted-foreground">
-                  向模型说明占位符含义
+                  {{ t('ui.explainPlaceholderMeaningToTheModel') }}
                 </p>
               </div>
               <Switch
@@ -133,20 +134,20 @@
             class="space-y-4"
             @submit.prevent="changePassword"
           >
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-3">
               <h3 class="text-lg font-medium text-foreground">
-                {{ profile?.has_password ? '修改密码' : '设置密码' }}
+                {{ profile?.has_password ? t('ui.changePassword') : t('ui.setPassword') }}
               </h3>
               <Button
                 type="submit"
                 :disabled="changingPassword || !hasPasswordChanges"
                 class="shadow-none hover:shadow-none"
               >
-                {{ changingPassword ? '保存中...' : '保存' }}
+                {{ changingPassword ? t('ui.saving') : t('ui.save') }}
               </Button>
             </div>
             <div v-if="profile?.has_password">
-              <Label for="old-password">当前密码</Label>
+              <Label for="old-password">{{ t('ui.currentPassword') }}</Label>
               <Input
                 id="old-password"
                 v-model="passwordForm.old_password"
@@ -156,7 +157,7 @@
               />
             </div>
             <div>
-              <Label for="new-password">{{ profile?.has_password ? '新密码' : '密码' }}</Label>
+              <Label for="new-password">{{ profile?.has_password ? t('ui.newPassword') : t('auth.register.password') }}</Label>
               <Input
                 id="new-password"
                 v-model="passwordForm.new_password"
@@ -179,41 +180,42 @@
               </p>
             </div>
             <div>
-              <Label for="confirm-password">确认{{ profile?.has_password ? '新' : '' }}密码</Label>
+              <Label for="confirm-password">{{ profile?.has_password ? t('ui.confirmNewPassword') : t('auth.register.confirmPassword') }}</Label>
               <Input
                 id="confirm-password"
                 v-model="passwordForm.confirm_password"
                 type="text"
                 masked
-                placeholder="再次输入密码"
+                :placeholder="t('auth.register.confirmPasswordPlaceholder')"
                 class="mt-1"
               />
               <p
                 v-if="passwordForm.confirm_password && passwordForm.new_password !== passwordForm.confirm_password"
                 class="mt-1 text-xs text-destructive"
               >
-                两次输入的密码不一致
+                {{ t('auth.register.passwordMismatch') }}
               </p>
             </div>
           </form>
         </Card>
 
         <Card class="p-6">
-          <div class="flex items-center justify-between mb-4">
-            <div>
+          <div class="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:justify-between">
+            <div class="min-w-0 flex-1">
               <h3 class="text-lg font-medium text-foreground">
-                登录设备
+                {{ t('ui.signedInDevices') }}
               </h3>
               <p class="text-sm text-muted-foreground mt-1">
-                管理当前账号在各设备上的登录状态
+                {{ t('ui.manageSignInStatusForThisAccountAcrossDevices') }}
               </p>
             </div>
             <Button
               variant="outline"
+              class="shrink-0"
               :disabled="sessionsLoading || otherSessionCount === 0 || sessionActionLoading === 'others'"
               @click="handleRevokeOtherSessions"
             >
-              {{ sessionActionLoading === 'others' ? '处理中...' : '退出其他设备' }}
+              {{ sessionActionLoading === 'others' ? t('ui.processingc1fd812') : t('ui.signOutOtherDevices') }}
             </Button>
           </div>
 
@@ -221,13 +223,13 @@
             v-if="sessionsLoading"
             class="text-sm text-muted-foreground"
           >
-            正在加载设备列表...
+            {{ t('ui.loadingDevices') }}
           </div>
           <div
             v-else-if="userSessions.length === 0"
             class="text-sm text-muted-foreground"
           >
-            暂无登录设备记录
+            {{ t('ui.noSignInDevicesRecorded') }}
           </div>
           <div
             v-else
@@ -236,7 +238,7 @@
             <div
               v-for="session in userSessions"
               :key="session.id"
-              class="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 p-4"
+              class="flex min-w-0 flex-col items-start gap-3 rounded-lg border border-border/60 bg-muted/20 p-4 sm:flex-row sm:justify-between"
             >
               <div class="min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
@@ -244,38 +246,39 @@
                     <Input
                       v-model="sessionLabelDraft"
                       size="sm"
-                      class="h-8 w-56"
+                      class="h-8 w-full sm:w-56"
                       maxlength="120"
                       @keyup.enter="saveSessionLabel(session.id)"
                     />
                   </template>
                   <span
                     v-else
-                    class="font-medium text-foreground"
+                    translate="no"
+                    class="break-words font-medium text-foreground"
                   >{{ session.device_label }}</span>
                   <Badge
                     v-if="session.is_current"
                     variant="secondary"
                   >
-                    当前设备
+                    {{ t('ui.currentDevice') }}
                   </Badge>
                 </div>
                 <p class="mt-1 text-xs text-muted-foreground">
                   {{ formatSessionMeta(session) }}
                 </p>
                 <p class="mt-1 text-xs text-muted-foreground">
-                  最近活跃 {{ formatDate(session.last_seen_at || session.created_at) }}
+                  {{ t('ui.lastActive') }} {{ formatDate(session.last_seen_at || session.created_at) }}
                   <span v-if="session.ip_address"> · IP {{ session.ip_address }}</span>
                 </p>
               </div>
-              <div class="flex items-center gap-2">
+              <div class="flex shrink-0 flex-wrap items-center gap-2">
                 <template v-if="editingSessionId === session.id">
                   <Button
                     size="sm"
                     :disabled="sessionActionLoading === session.id || !sessionLabelDraft.trim()"
                     @click="saveSessionLabel(session.id)"
                   >
-                    {{ sessionActionLoading === session.id ? '保存中...' : '保存' }}
+                    {{ sessionActionLoading === session.id ? t('ui.saving') : t('ui.save') }}
                   </Button>
                   <Button
                     variant="outline"
@@ -283,7 +286,7 @@
                     :disabled="sessionActionLoading === session.id"
                     @click="cancelSessionLabelEdit"
                   >
-                    取消
+                    {{ t('common.cancel') }}
                   </Button>
                 </template>
                 <template v-else>
@@ -293,7 +296,7 @@
                     :disabled="sessionActionLoading !== null"
                     @click="startSessionLabelEdit(session)"
                   >
-                    重命名
+                    {{ t('ui.rename') }}
                   </Button>
                   <Button
                     v-if="!session.is_current"
@@ -302,7 +305,7 @@
                     :disabled="sessionActionLoading === session.id"
                     @click="handleRevokeSession(session.id)"
                   >
-                    {{ sessionActionLoading === session.id ? '处理中...' : '退出' }}
+                    {{ sessionActionLoading === session.id ? t('ui.processingc1fd812') : t('ui.signOut') }}
                   </Button>
                 </template>
               </div>
@@ -313,21 +316,21 @@
         <!-- OAuth 绑定 -->
         <Card class="p-6">
           <h3 class="text-lg font-medium text-foreground mb-4">
-            OAuth 绑定
+            {{ t('ui.oauthBindings') }}
           </h3>
 
           <div
             v-if="profile?.auth_source === 'ldap'"
             class="text-sm text-muted-foreground"
           >
-            LDAP 用户不支持 OAuth 绑定
+            {{ t('site.auth.ldapNoOauth') }}
           </div>
 
           <div
             v-else-if="oauthUnavailable"
             class="text-sm text-muted-foreground"
           >
-            OAuth 模块未启用或暂不可用
+            {{ t('ui.theOauthModuleIsDisabledOrUnavailable') }}
           </div>
 
           <div
@@ -339,7 +342,7 @@
               v-if="oauthLinks.length === 0 && bindableProviders.length === 0"
               class="text-sm text-muted-foreground"
             >
-              暂无可用的 OAuth Provider
+              {{ t('ui.noOauthProvidersAvailable') }}
             </div>
             <div
               v-else
@@ -363,7 +366,7 @@
                       {{ link.display_name }}
                     </div>
                     <div class="text-xs text-muted-foreground truncate">
-                      {{ link.provider_username || link.provider_email || '已绑定' }}
+                      {{ link.provider_username || link.provider_email || t('ui.linkedf70c000') }}
                     </div>
                   </div>
                 </div>
@@ -373,7 +376,7 @@
                   :disabled="oauthActionLoading"
                   @click="handleUnbind(link.provider_type)"
                 >
-                  解绑
+                  {{ t('ui.unlink') }}
                 </Button>
               </div>
 
@@ -395,7 +398,7 @@
                       {{ p.display_name }}
                     </div>
                     <div class="text-xs text-muted-foreground">
-                      未绑定
+                      {{ t('ui.notBound') }}
                     </div>
                   </div>
                 </div>
@@ -405,7 +408,7 @@
                   :disabled="oauthActionLoading"
                   @click="handleBind(p.provider_type)"
                 >
-                  绑定
+                  {{ t('ui.bind') }}
                 </Button>
               </div>
             </div>
@@ -415,12 +418,12 @@
         <!-- 偏好设置 -->
         <Card class="p-6">
           <h3 class="text-lg font-medium text-foreground mb-4">
-            偏好设置
+            {{ t('ui.preferences') }}
           </h3>
           <div class="space-y-4">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <Label for="theme">主题</Label>
+                <Label for="theme">{{ t('ui.theme') }}</Label>
                 <Select
                   v-model="preferencesForm.theme"
                   v-model:open="themeSelectOpen"
@@ -434,20 +437,20 @@
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="light">
-                      浅色
+                      {{ t('ui.light') }}
                     </SelectItem>
                     <SelectItem value="dark">
-                      深色
+                      {{ t('ui.dark') }}
                     </SelectItem>
                     <SelectItem value="system">
-                      跟随系统
+                      {{ t('theme.system') }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
               <div>
-                <Label for="language">语言</Label>
+                <Label for="language">{{ t('common.language') }}</Label>
                 <Select
                   v-model="preferencesForm.language"
                   v-model:open="languageSelectOpen"
@@ -461,9 +464,9 @@
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="zh-CN">
-                      简体中文
+                      {{ t('common.chinese') }}
                     </SelectItem>
-                    <SelectItem value="en">
+                    <SelectItem value="en-US">
                       English
                     </SelectItem>
                   </SelectContent>
@@ -471,7 +474,7 @@
               </div>
 
               <div>
-                <Label for="timezone">时区</Label>
+                <Label for="timezone">{{ t('ui.timeZone') }}</Label>
                 <Input
                   id="timezone"
                   v-model="preferencesForm.timezone"
@@ -483,7 +486,34 @@
 
             <div class="space-y-3">
               <h4 class="font-medium text-foreground">
-                通知设置
+                {{ t('ui.quotaUsage') }}
+              </h4>
+              <div class="flex items-center justify-between gap-4 py-2">
+                <div class="flex-1">
+                  <Label
+                    for="allow-wallet-overage"
+                    class="text-sm font-medium cursor-pointer"
+                  > {{ t('ui.useBalanceWhenPlanQuotaIsUnavailable') }} </Label>
+                  <p
+                    id="allow-wallet-overage-description"
+                    class="text-xs text-muted-foreground mt-1"
+                  >
+                    {{ t('ui.disabledByDefaultAnInsufficientPlanQuotaWillNotAutomatically') }}
+                  </p>
+                </div>
+                <Switch
+                  id="allow-wallet-overage"
+                  :model-value="allowWalletOverage"
+                  :disabled="!billingPreferencesLoaded || savingWalletOverage"
+                  aria-describedby="allow-wallet-overage-description"
+                  @update:model-value="updateWalletOverage"
+                />
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <h4 class="font-medium text-foreground">
+                {{ t('ui.notificationSettings') }}
               </h4>
               <div class="space-y-3">
                 <!-- 邮件通知：仅当系统配置了邮箱服务时显示 -->
@@ -495,11 +525,9 @@
                     <Label
                       for="email-notifications"
                       class="text-sm font-medium cursor-pointer"
-                    >
-                      邮件通知
-                    </Label>
+                    > {{ t('ui.emailNotifications') }} </Label>
                     <p class="text-xs text-muted-foreground mt-1">
-                      接收系统通知邮件
+                      {{ t('ui.receiveSystemNotificationsByEmail') }}
                     </p>
                   </div>
                   <Switch
@@ -513,11 +541,9 @@
                     <Label
                       for="usage-alerts"
                       class="text-sm font-medium cursor-pointer"
-                    >
-                      使用提醒
-                    </Label>
+                    > {{ t('ui.usageReminders') }} </Label>
                     <p class="text-xs text-muted-foreground mt-1">
-                      当余额接近不足时提醒
+                      {{ t('ui.notifyWhenBalanceIsGettingLow') }}
                     </p>
                   </div>
                   <Switch
@@ -531,11 +557,9 @@
                     <Label
                       for="announcement-notifications"
                       class="text-sm font-medium cursor-pointer"
-                    >
-                      公告通知
-                    </Label>
+                    > {{ t('ui.announcementNotifications') }} </Label>
                     <p class="text-xs text-muted-foreground mt-1">
-                      接收系统公告
+                      {{ t('ui.receiveSystemAnnouncements') }}
                     </p>
                   </div>
                   <Switch
@@ -555,31 +579,31 @@
         <!-- 账户信息 -->
         <Card class="p-6">
           <h3 class="text-lg font-medium text-foreground mb-4">
-            账户信息
+            {{ t('ui.accountInformation') }}
           </h3>
           <div class="space-y-3">
             <div class="flex justify-between">
-              <span class="text-muted-foreground">角色</span>
+              <span class="text-muted-foreground">{{ t('ui.role') }}</span>
               <Badge :variant="profile?.role === 'admin' ? 'default' : 'secondary'">
                 {{ profileRoleLabel }}
               </Badge>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted-foreground">账户状态</span>
+              <span class="text-muted-foreground">{{ t('ui.accountStatus') }}</span>
               <span :class="profile?.is_active ? 'text-success' : 'text-destructive'">
-                {{ profile?.is_active ? '活跃' : '停用' }}
+                {{ profile?.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted-foreground">注册时间</span>
+              <span class="text-muted-foreground">{{ t('ui.registeredAt') }}</span>
               <span class="text-foreground">
                 {{ formatDate(profile?.created_at) }}
               </span>
             </div>
             <div class="flex justify-between">
-              <span class="text-muted-foreground">最后登录</span>
+              <span class="text-muted-foreground">{{ t('ui.lastSignIn') }}</span>
               <span class="text-foreground">
-                {{ profile?.last_login_at ? formatDate(profile.last_login_at) : '未记录' }}
+                {{ profile?.last_login_at ? formatDate(profile.last_login_at) : t('ui.notRecorded') }}
               </span>
             </div>
           </div>
@@ -588,22 +612,20 @@
         <!-- 额度状态 -->
         <Card class="p-6">
           <h3 class="text-lg font-medium text-foreground mb-4">
-            额度状态
+            {{ t('lite.text9689f963') }}
           </h3>
           <div class="space-y-4">
             <div class="flex justify-between text-sm">
-              <span class="text-muted-foreground">当前可用额度</span>
+              <span class="text-muted-foreground"> {{ t('lite.text42ee6819') }} </span>
               <span class="text-foreground">
-                <template v-if="isUnlimitedBilling()">
-                  无限制
-                </template>
+                <template v-if="isUnlimitedBilling()"> {{ t('ui.unlimited9ee3c07') }} </template>
                 <template v-else>
                   {{ formatCurrency(profile?.billing?.balance || 0) }}
                 </template>
               </span>
             </div>
             <div class="flex justify-between text-sm">
-              <span class="text-muted-foreground">累计消费</span>
+              <span class="text-muted-foreground"> {{ t('lite.textbd94a663') }} </span>
               <span class="text-foreground">{{ formatCurrency(profile?.billing?.total_consumed || 0) }}</span>
             </div>
           </div>
@@ -614,14 +636,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { normalizeLocale, useI18n } from '@/i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { meApi, type Profile } from '@/api/me'
 import { type UserSession, formatSessionMeta } from '@/types/session'
 import { authApi } from '@/api/auth'
 import { oauthApi, type OAuthLinkInfo, type OAuthProviderInfo } from '@/api/oauth'
-import { getClientDeviceId } from '@/utils/deviceId'
 import { getOAuthIcon } from '@/utils/oauth-icons'
 import { useDarkMode, type ThemeMode } from '@/composables/useDarkMode'
 import {
@@ -644,9 +666,9 @@ import SelectContent from '@/components/ui/select-content.vue'
 import SelectItem from '@/components/ui/select-item.vue'
 import Switch from '@/components/ui/switch.vue'
 import { useToast } from '@/composables/useToast'
-import { formatCurrency } from '@/utils/format'
-import { getApiUrl } from '@/utils/url'
+import { formatCurrency, formatDate } from '@/utils/format'
 import { log } from '@/utils/logger'
+import { safeExternalHttpsUrl } from '@/utils/navigationSecurity'
 import { getErrorMessage, getErrorStatus } from '@/types/api-error'
 import {
   mergeChatPiiRedactionFeatureSettings,
@@ -658,13 +680,14 @@ const route = useRoute()
 const router = useRouter()
 const { success, error: showError } = useToast()
 const { setThemeMode } = useDarkMode()
+const { t, locale, setLocale } = useI18n()
 
 const profile = ref<Profile | null>(null)
 const userSessions = ref<UserSession[]>([])
 const profileRoleLabel = computed(() => {
-  if (profile.value?.role === 'admin') return '管理员'
-  if (profile.value?.role === 'audit_admin') return '审计管理员'
-  return '普通用户'
+  if (profile.value?.role === 'admin') return t('auth.role.admin')
+  if (profile.value?.role === 'audit_admin') return t('auth.role.auditAdmin')
+  return t('ui.user')
 })
 
 const profileForm = ref({
@@ -682,7 +705,7 @@ const preferencesForm = ref({
   avatar_url: '',
   bio: '',
   theme: 'light',
-  language: 'zh-CN',
+  language: locale.value,
   timezone: 'Asia/Shanghai',
   notifications: {
     email: true,
@@ -698,6 +721,9 @@ const featureSettingsForm = ref({
 
 const savingProfile = ref(false)
 const savingFeatureSettings = ref(false)
+const allowWalletOverage = ref(false)
+const billingPreferencesLoaded = ref(false)
+const savingWalletOverage = ref(false)
 const changingPassword = ref(false)
 const sessionsLoading = ref(false)
 const sessionActionLoading = ref<string | null>(null)
@@ -764,10 +790,17 @@ function handleThemeChange(value: string) {
 }
 
 function handleLanguageChange(value: string) {
-  preferencesForm.value.language = value
+  const nextLocale = normalizeLocale(value)
+  if (!nextLocale) return
+  preferencesForm.value.language = nextLocale
+  setLocale(nextLocale)
   languageSelectOpen.value = false
   updatePreferences()
 }
+
+watch(locale, value => {
+  preferencesForm.value.language = value
+})
 
 onMounted(async () => {
   const profilePromise = loadProfile()
@@ -807,7 +840,7 @@ async function loadProfile() {
     originalFeatureSettingsForm.value = { ...featureSettingsForm.value }
   } catch (error) {
     log.error('加载个人信息失败:', error)
-    showError('加载个人信息失败')
+    showError(t('ui.failedToLoadProfile'))
   }
 }
 
@@ -827,10 +860,10 @@ async function updateFeatureSettings() {
       })
     }
     originalFeatureSettingsForm.value = { ...featureSettingsForm.value }
-    success('敏感信息保护设置已保存')
+    success(t('ui.sensitiveDataProtectionSettingsSaved'))
   } catch (err) {
     log.error('更新敏感信息保护设置失败:', err)
-    showError(getErrorMessage(err), '更新敏感信息保护设置失败')
+    showError(getErrorMessage(err), t('ui.failedToUpdateSensitiveDataProtectionSettings'))
   } finally {
     savingFeatureSettings.value = false
   }
@@ -890,20 +923,22 @@ function handleBind(providerType: string) {
   // 保存返回路径（OAuth callback 会读取）
   sessionStorage.setItem('redirectPath', route.fullPath)
 
-  // 先获取一次性绑定令牌，再在新标签页打开（避免在 URL 中暴露 access_token）
+  // 后端以当前认证会话创建一次性 OAuth state；URL 中不携带任何绑定凭据。
   oauthActionLoading.value = true
-  oauthApi.createBindToken(providerType)
-    .then((bindToken) => {
-      // getApiUrl 可能返回相对路径，需要拼接完整 URL
-      const basePath = getApiUrl(`/api/user/oauth/${providerType}/bind`)
-      const bindUrl = basePath.startsWith('http')
-        ? new URL(basePath)
-        : new URL(basePath, window.location.origin)
-      bindUrl.searchParams.set('bind_token', bindToken)
-      bindUrl.searchParams.set('client_device_id', getClientDeviceId())
+  oauthApi.createBindAuthorization(providerType)
+    .then((authorizeUrl) => {
+      const bindUrl = safeExternalHttpsUrl(authorizeUrl)
+      if (!bindUrl) {
+        throw new Error(t('ui.theOauthServiceReturnedAnUnsafeAuthorizationUrl'))
+      }
 
-      // 新标签页打开 OAuth 流程
-      const newTab = window.open(bindUrl.toString(), '_blank')
+      // Keep a handle for close detection, but sever opener before the tab reaches
+      // the external OAuth provider so it cannot navigate the authenticated page.
+      const newTab = window.open('', '_blank')
+      if (newTab) {
+        newTab.opener = null
+        newTab.location.replace(bindUrl)
+      }
 
       // 监听标签页关闭，刷新绑定状态
       if (newTab) {
@@ -919,7 +954,7 @@ function handleBind(providerType: string) {
       } else {
         // 被浏览器阻止，回退到当前页面跳转
         oauthActionLoading.value = false
-        window.location.href = bindUrl.toString()
+        window.location.href = bindUrl
       }
     })
     .catch((err) => {
@@ -932,7 +967,7 @@ async function handleUnbind(providerType: string) {
   oauthActionLoading.value = true
   try {
     await oauthApi.unbind(providerType)
-    success('解绑成功')
+    success(t('ui.accountUnlinked'))
     await loadOAuthBindings()
   } catch (err) {
     showError(getErrorMessage(err, '解绑失败'))
@@ -944,6 +979,8 @@ async function handleUnbind(providerType: string) {
 async function loadPreferences() {
   try {
     const prefs = await meApi.getPreferences()
+    allowWalletOverage.value = prefs.allow_wallet_overage === true
+    billingPreferencesLoaded.value = true
 
     // 主题以本地 localStorage 为准（useDarkMode 在应用启动时已初始化）
     // 这样可以避免刷新页面时主题被服务端旧值覆盖
@@ -954,7 +991,7 @@ async function loadPreferences() {
       avatar_url: prefs.avatar_url || '',
       bio: prefs.bio || '',
       theme: localTheme,  // 使用本地主题，而非服务端返回值
-      language: prefs.language || 'zh-CN',
+      language: locale.value,
       timezone: prefs.timezone || 'Asia/Shanghai',
       notifications: {
         email: prefs.notifications?.email ?? true,
@@ -1007,11 +1044,11 @@ async function updateProfile() {
       bio: preferencesForm.value.bio
     }
 
-    success('个人信息已更新')
+    success(t('ui.profileUpdated'))
     authStore.fetchCurrentUser()
   } catch (err) {
     log.error('更新个人信息失败:', err)
-    showError(getErrorMessage(err), '更新个人信息失败')
+    showError(getErrorMessage(err), t('ui.failedToUpdateProfile'))
   } finally {
     savingProfile.value = false
   }
@@ -1019,12 +1056,12 @@ async function updateProfile() {
 
 async function changePassword() {
   if (passwordForm.value.new_password !== passwordForm.value.confirm_password) {
-    showError('两次输入的密码不一致', '密码错误')
+    showError(t('auth.register.passwordMismatch'), t('auth.register.passwordError'))
     return
   }
 
   if (passwordError.value) {
-    showError(passwordError.value, '密码错误')
+    showError(passwordError.value, t('auth.register.passwordError'))
     return
   }
 
@@ -1035,7 +1072,7 @@ async function changePassword() {
       old_password: isSettingPassword ? undefined : passwordForm.value.old_password,
       new_password: passwordForm.value.new_password
     })
-    success(isSettingPassword ? '密码设置成功，请重新登录' : '密码修改成功，请重新登录')
+    success(isSettingPassword ? t('ui.passwordSetSignInAgain') : t('ui.passwordChangedSignInAgain'))
     await authStore.logout()
     await router.replace('/')
   } catch (err) {
@@ -1061,7 +1098,7 @@ function cancelSessionLabelEdit() {
 async function saveSessionLabel(sessionId: string) {
   const nextLabel = sessionLabelDraft.value.trim()
   if (!nextLabel) {
-    showError('设备名称不能为空')
+    showError(t('ui.deviceNameIsRequired'))
     return
   }
 
@@ -1072,7 +1109,7 @@ async function saveSessionLabel(sessionId: string) {
       session.id === sessionId ? updated : session
     )
     cancelSessionLabelEdit()
-    success('设备名称已更新')
+    success(t('ui.deviceNameUpdated'))
   } catch (error) {
     log.error('更新设备名称失败:', error)
     showError(getErrorMessage(error, '更新设备名称失败'))
@@ -1088,7 +1125,7 @@ async function handleRevokeSession(sessionId: string) {
     if (editingSessionId.value === sessionId) {
       cancelSessionLabelEdit()
     }
-    success('设备已退出登录')
+    success(t('ui.deviceSignedOut'))
     await loadSessions()
   } catch (error) {
     log.error('退出设备失败:', error)
@@ -1102,13 +1139,30 @@ async function handleRevokeOtherSessions() {
   sessionActionLoading.value = 'others'
   try {
     const result = await meApi.revokeOtherSessions()
-    success(result.revoked_count > 0 ? `已退出 ${result.revoked_count} 个其他设备` : '没有其他在线设备')
+    success(result.revoked_count > 0 ? `已退出 ${result.revoked_count} 个其他设备` : t('ui.noOtherDevicesAreOnline'))
     await loadSessions()
   } catch (error) {
     log.error('退出其他设备失败:', error)
     showError(getErrorMessage(error, '退出其他设备失败'))
   } finally {
     sessionActionLoading.value = null
+  }
+}
+
+async function updateWalletOverage(enabled: boolean) {
+  if (!billingPreferencesLoaded.value || savingWalletOverage.value) return
+  const previous = allowWalletOverage.value
+  allowWalletOverage.value = enabled
+  savingWalletOverage.value = true
+  try {
+    await meApi.updatePreferences({ allow_wallet_overage: enabled })
+    success(t('ui.settingsSaved'))
+  } catch (error) {
+    allowWalletOverage.value = previous
+    log.error('更新额度使用设置失败:', error)
+    showError(t('ui.failedToSaveSettings'))
+  } finally {
+    savingWalletOverage.value = false
   }
 }
 
@@ -1126,10 +1180,10 @@ async function updatePreferences() {
         announcements: preferencesForm.value.notifications.announcements
       }
     })
-    success('设置已保存')
+    success(t('ui.settingsSaved'))
   } catch (error) {
     log.error('更新偏好设置失败:', error)
-    showError('保存设置失败')
+    showError(t('ui.failedToSaveSettings'))
   }
 }
 
@@ -1137,16 +1191,6 @@ function isUnlimitedBilling(): boolean {
   return profile.value?.billing?.unlimited === true
 }
 
-function formatDate(dateString?: string): string {
-  if (!dateString) return '未知'
-  return new Date(dateString).toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
 </script>
 
 <style scoped>

@@ -6,14 +6,15 @@ mod app;
 mod bootstrap_admin;
 mod cache;
 mod catalog;
+mod catalog_credentials;
+
 mod core;
 mod cors;
 mod integrations;
 mod oauth;
 mod routing_profiles;
 mod runtime;
-#[cfg(test)]
-mod testing;
+
 mod transport_snapshots;
 mod types;
 
@@ -35,3 +36,6 @@ pub(crate) use self::types::{
     LocalMutationOutcome, LocalProviderDeleteTaskState,
 };
 pub(crate) use super::provider_transport::ProviderTransportSnapshotCacheKey;
+
+#[cfg(test)]
+mod testing;

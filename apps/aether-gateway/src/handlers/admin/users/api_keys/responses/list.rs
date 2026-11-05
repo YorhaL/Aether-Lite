@@ -56,7 +56,7 @@ pub(crate) async fn build_admin_list_user_api_keys_response(
             json!({
                 "id": record.api_key_id,
                 "name": record.name,
-                "key_display": masked_user_api_key_display(state, record.key_encrypted.as_deref()),
+                "key_display": masked_user_api_key_display(state, &record),
                 "is_active": record.is_active,
                 "is_locked": is_locked,
                 "total_requests": record.total_requests,
@@ -65,6 +65,7 @@ pub(crate) async fn build_admin_list_user_api_keys_response(
                 "daily_usage_limit_usd": record.daily_usage_limit_usd,
                 "concurrent_limit": record.concurrent_limit,
                 "feature_settings": record.feature_settings,
+                "ip_rules": record.ip_rules,
                 "expires_at": format_optional_unix_secs_iso8601(record.expires_at_unix_secs),
                 "last_used_at": format_optional_unix_secs_iso8601(record.last_used_at_unix_secs),
                 "created_at": format_optional_unix_secs_iso8601(record.created_at_unix_secs),

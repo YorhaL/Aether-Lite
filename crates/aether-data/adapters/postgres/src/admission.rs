@@ -73,6 +73,38 @@ WHERE (p.scope_kind, p.subject_id) IN
 
 #[async_trait]
 impl AdmissionPolicyWriteRepository for PostgresAdmissionPolicyRepository {
+    async fn compare_exchange_policy(
+        &self,
+        scope: &AdmissionPolicyScope,
+        expected: Option<&AdmissionPolicyDocument>,
+        replacement: Option<&AdmissionPolicyDocument>,
+    ) -> Result<bool, DataLayerError> {
+        for document in [expected, replacement].into_iter().flatten() {
+            document.validate()?;
+        }
+        let json = |document: &AdmissionPolicyDocument| {
+            serde_json::to_value(document)
+                .map_err(|err| DataLayerError::UnexpectedValue(err.to_string()))
+        };
+        let result = match (expected, replacement) {
+            (Some(expected), Some(replacement)) => sqlx::query(
+                "UPDATE aether_lite.admission_policies SET document=$4, schema_version=$5, updated_at=now() WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$6")
+                .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(expected)?)
+                .bind(json(replacement)?).bind(i32::from(replacement.schema_version))
+                .bind(i32::from(expected.schema_version)).execute(&self.pool).await,
+            (Some(expected), None) => sqlx::query(
+                "DELETE FROM aether_lite.admission_policies WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$4")
+                .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(expected)?)
+                .bind(i32::from(expected.schema_version)).execute(&self.pool).await,
+            (None, Some(replacement)) => sqlx::query(
+                "INSERT INTO aether_lite.admission_policies (scope_kind, subject_id, document, schema_version, created_at, updated_at) VALUES ($1,$2,$3,$4,now(),now()) ON CONFLICT DO NOTHING")
+                .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(replacement)?)
+                .bind(i32::from(replacement.schema_version)).execute(&self.pool).await,
+            (None, None) => return Ok(self.get_policy(scope).await?.is_none()),
+        }.map_postgres_err()?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn put_policy(
         &self,
         scope: &AdmissionPolicyScope,

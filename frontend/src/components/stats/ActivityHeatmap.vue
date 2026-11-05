@@ -4,26 +4,33 @@
     <Teleport to="body">
       <div
         v-if="tooltip.visible && tooltip.day"
-        class="fixed z-50 rounded-lg border border-border/70 bg-background px-3 py-2 text-xs shadow-lg backdrop-blur pointer-events-none"
+        ref="tooltipRef"
+        class="fixed z-50 w-[200px] max-w-[calc(100vw-1rem)] break-words rounded-lg border border-border/70 bg-background px-3 py-2 text-xs shadow-lg backdrop-blur pointer-events-none"
         :style="tooltipStyle"
       >
         <p class="font-medium">
-          {{ tooltip.day.date }}
+          {{ formatDay(tooltip.day.date) }}
         </p>
         <p class="mt-0.5">
-          {{ tooltip.day.requests }} 次请求 · {{ formatTokens(tooltip.day.total_tokens) }}
+          {{ t('heatmap.requests', { count: tooltip.day.requests }) }}
+          <template v-if="tooltip.day.total_tokens != null">
+            · {{ formatTokens(tooltip.day.total_tokens) }}
+          </template>
         </p>
-        <p class="text-[11px] text-muted-foreground">
-          成本 {{ formatCurrency(tooltip.day.total_cost) }}
+        <p
+          v-if="tooltip.day.total_cost != null"
+          class="text-[11px] text-muted-foreground"
+        >
+          {{ t('heatmap.cost', { value: formatCurrency(tooltip.day.total_cost) }) }}
         </p>
       </div>
     </Teleport>
 
     <div
       v-if="showHeader"
-      class="flex items-center justify-between gap-4"
+      class="flex flex-wrap items-center justify-between gap-4"
     >
-      <div class="flex-shrink-0">
+      <div class="min-w-0 break-words">
         <p class="text-sm font-semibold">
           {{ title }}
         </p>
@@ -38,57 +45,42 @@
         v-if="weekColumns.length > 0"
         class="flex items-center gap-1 text-[11px] text-muted-foreground flex-shrink-0"
       >
-        <span class="flex-shrink-0">少</span>
+        <span class="flex-shrink-0">{{ t('heatmap.less') }}</span>
         <div
           v-for="(level, index) in legendLevels"
           :key="index"
           class="w-3 h-3 rounded-[3px] flex-shrink-0"
           :style="getLegendStyle(level)"
         />
-        <span class="flex-shrink-0">多</span>
+        <span class="flex-shrink-0">{{ t('heatmap.more') }}</span>
       </div>
     </div>
 
     <div
       v-if="weekColumns.length > 0"
-      class="flex w-full gap-3"
+      ref="heatmapScroller"
+      class="flex w-full gap-3 overflow-x-auto"
+      :class="compact ? 'overflow-y-hidden pb-1' : ''"
     >
       <div
         class="flex flex-col text-[10px] text-muted-foreground flex-shrink-0"
-        :style="verticalGapStyle"
+        :class="compact ? 'sticky left-0 z-10 bg-card pr-2' : ''"
+        :style="[verticalGapStyle, compact ? { paddingTop: '24px' } : undefined]"
       >
         <!-- Placeholder to align with month markers -->
-        <div class="text-[10px] mb-3 invisible">
+        <div
+          v-if="!compact"
+          class="text-[10px] mb-3 invisible"
+        >
           M
         </div>
         <span
-          :style="dayLabelStyle"
-          class="flex items-center invisible"
-        >周日</span>
-        <span
+          v-for="(weekday, index) in weekdayLabels"
+          :key="index"
           :style="dayLabelStyle"
           class="flex items-center"
-        >一</span>
-        <span
-          :style="dayLabelStyle"
-          class="flex items-center invisible"
-        >周二</span>
-        <span
-          :style="dayLabelStyle"
-          class="flex items-center"
-        >三</span>
-        <span
-          :style="dayLabelStyle"
-          class="flex items-center invisible"
-        >周四</span>
-        <span
-          :style="dayLabelStyle"
-          class="flex items-center"
-        >五</span>
-        <span
-          :style="dayLabelStyle"
-          class="flex items-center invisible"
-        >周六</span>
+          :class="{ invisible: index % 2 === 0 }"
+        >{{ weekday }}</span>
       </div>
       <div class="flex-1 min-w-[200px]">
         <div
@@ -96,6 +88,19 @@
           class="relative block w-full"
         >
           <div
+            v-if="compact"
+            class="relative mb-2 h-4 text-[10px] leading-4 text-muted-foreground/80"
+            :style="{ width: `${gridWidth}px` }"
+          >
+            <span
+              v-for="marker in compactMonthMarkers"
+              :key="marker.weekIndex"
+              class="absolute top-0 whitespace-nowrap"
+              :style="{ left: `${marker.left}px` }"
+            >{{ marker.label }}</span>
+          </div>
+          <div
+            v-else
             class="flex text-[10px] text-muted-foreground/80 mb-3"
             :style="horizontalGapStyle"
           >
@@ -103,7 +108,8 @@
               v-for="(week, weekIndex) in weekColumns"
               :key="`month-${weekIndex}`"
               :style="monthCellStyle"
-              class="text-center"
+              class="whitespace-nowrap text-left"
+              :class="compact ? 'shrink-0' : ''"
             >
               <span v-if="monthMarkers[weekIndex]">{{ monthMarkers[weekIndex] }}</span>
             </div>
@@ -116,6 +122,7 @@
               v-for="(week, weekIndex) in weekColumns"
               :key="weekIndex"
               class="flex flex-col"
+              :class="compact ? 'shrink-0' : ''"
               :style="verticalGapStyle"
             >
               <div
@@ -125,16 +132,19 @@
               >
                 <div
                   v-if="day"
-                  class="rounded-[4px] transition-all duration-200 hover:shadow-lg cursor-pointer cell-emerge"
-                  :style="[cellSquareStyle, getCellStyle(day.requests), getCellAnimationDelay(weekIndex, dayIndex)]"
+                  class="cursor-pointer cell-emerge rounded-[6px]"
+                  :class="compact
+                    ? 'transition-[filter] duration-150 hover:brightness-90'
+                    : 'transition-all duration-200 hover:shadow-lg'"
+                  :style="[cellStyle, getCellStyle(day.requests), getCellAnimationDelay(weekIndex, dayIndex)]"
                   :title="buildTooltip(day)"
                   @mouseenter="handleHover(day, $event)"
                   @mouseleave="clearHover"
                 />
                 <div
                   v-else
-                  :style="cellSquareStyle"
-                  class="rounded-[4px] bg-transparent"
+                  :style="cellStyle"
+                  class="bg-transparent rounded-[6px]"
                 />
               </div>
             </div>
@@ -146,35 +156,51 @@
       v-else
       class="text-xs text-muted-foreground"
     >
-      暂无活跃数据
+      {{ t('heatmap.empty') }}
     </p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ActivityHeatmap, ActivityHeatmapDay } from '@/types/activity'
 import { formatCurrency, formatTokens } from '@/utils/format'
+import { useI18n } from '@/i18n'
 
 const props = withDefaults(defineProps<{
   data?: ActivityHeatmap | null
   title?: string
   subtitle?: string
   showHeader?: boolean
+  compact?: boolean
 }>(), {
   data: undefined,
   title: undefined,
   subtitle: undefined,
-  showHeader: true
+  showHeader: true,
+  compact: false
 })
 
 const legendLevels = [0.08, 0.25, 0.45, 0.65, 0.85]
+const { locale, t } = useI18n()
+const weekdayLabels = computed(() => {
+  const formatter = new Intl.DateTimeFormat(locale.value, { weekday: 'short', timeZone: 'UTC' })
+  return Array.from({ length: 7 }, (_, day) => formatter.format(new Date(Date.UTC(2024, 0, 7 + day))))
+})
+
+function formatDay(value: string): string {
+  return new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeZone: 'UTC' })
+    .format(new Date(`${value}T00:00:00Z`))
+}
 
 type DayWithMeta = ActivityHeatmapDay & { dateObj: Date }
+const heatmapScroller = ref<HTMLElement | null>(null)
 const heatmapWrapper = ref<HTMLElement | null>(null)
 const heatmapWidth = ref(0)
 const cellSize = ref(10)
-const cellGap = ref(4)
+const wideScreen = ref(true)
+const cellGap = computed(() => !props.compact && wideScreen.value ? 4 : 2)
+const tooltipRef = ref<HTMLElement | null>(null)
 const tooltip = ref<{ day: ActivityHeatmapDay | null; x: number; y: number; visible: boolean; below: boolean }>({
   day: null,
   x: 0,
@@ -188,7 +214,7 @@ const tooltipStyle = computed(() => ({
   transform: tooltip.value.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
 }))
 
-const cellSquareStyle = computed(() => ({
+const cellStyle = computed(() => ({
   width: `${cellSize.value}px`,
   height: `${cellSize.value}px`,
 }))
@@ -211,16 +237,20 @@ const verticalGapStyle = computed(() => ({
 }))
 
 const weekColumns = computed(() => {
-  if (!props.data || !props.data.days || props.data.days.length === 0) {
+  if (!props.data) {
     return []
   }
 
-  const dayEntries: DayWithMeta[] = props.data.days.map(day => ({
+  const dayEntries: DayWithMeta[] = [...props.data.days].sort((a, b) => a.date.localeCompare(b.date)).map(day => ({
     ...day,
     dateObj: new Date(`${day.date}T00:00:00Z`)
   }))
 
-  const firstDay = dayEntries[0]?.dateObj
+  const firstDay = new Date(`${props.data.start_date}T00:00:00Z`)
+  const lastDay = new Date(`${props.data.end_date}T00:00:00Z`)
+  if (!Number.isFinite(firstDay.getTime()) || !Number.isFinite(lastDay.getTime()) || firstDay > lastDay) {
+    return []
+  }
   const padding: (DayWithMeta | null)[] = []
   if (firstDay) {
     const weekday = firstDay.getUTCDay() // 周日=0, 周一=1, ..., 周六=6
@@ -229,7 +259,18 @@ const weekColumns = computed(() => {
     }
   }
 
-  const paddedDays: (DayWithMeta | null)[] = [...padding, ...dayEntries]
+  // Keep every date in the declared range, including inactive dates before the
+  // first request and after the latest one.
+  const daysByDate = new Map(dayEntries.map(day => [day.date, day]))
+  const paddedDays: (DayWithMeta | null)[] = [...padding]
+  if (firstDay && lastDay) {
+    const cursor = new Date(firstDay)
+    while (cursor <= lastDay) {
+      const date = cursor.toISOString().slice(0, 10)
+      paddedDays.push(daysByDate.get(date) ?? { date, requests: 0, dateObj: new Date(cursor) })
+      cursor.setUTCDate(cursor.getUTCDate() + 1)
+    }
+  }
   const remainder = paddedDays.length % 7
   if (remainder !== 0) {
     for (let i = remainder; i < 7; i++) {
@@ -259,6 +300,7 @@ const weekColumns = computed(() => {
 const monthMarkers = computed(() => {
   const markers: Record<number, string> = {}
   const columns = weekColumns.value
+  const formatter = new Intl.DateTimeFormat(locale.value, { month: 'short', timeZone: 'UTC' })
   let lastMonth: number | null = null
 
   columns.forEach((week, index) => {
@@ -270,12 +312,52 @@ const monthMarkers = computed(() => {
     if (month === lastMonth) {
       return
     }
-    markers[index] = `${month + 1}月`
+    markers[index] = formatter.format(firstValid.dateObj)
     lastMonth = month
   })
 
   return markers
 })
+
+const gridWidth = computed(() => {
+  const columns = weekColumns.value.length
+  return columns * cellSize.value + Math.max(0, columns - 1) * cellGap.value
+})
+
+const compactMonthMarkers = computed(() => {
+  const markers = Object.entries(monthMarkers.value).map(([index, label]) => {
+    const weekIndex = Number(index)
+    // At 10px, digits and Latin letters need less room than full-width month labels.
+    const width = Array.from(label).reduce((total, character) => {
+      return total + (character.charCodeAt(0) <= 0xff ? 6 : 10)
+    }, 0)
+    return {
+      weekIndex,
+      label,
+      width,
+      left: Math.max(0, Math.min(weekIndex * (cellSize.value + cellGap.value), gridWidth.value - width)),
+    }
+  })
+
+  // Keep the most recent month visible when neighboring labels would overlap.
+  let nextLeft = Infinity
+  return markers.reverse().filter(marker => {
+    if (marker.left + marker.width + 8 > nextLeft) return false
+    nextLeft = marker.left
+    return true
+  }).reverse()
+})
+
+watch(
+  [() => props.compact, heatmapScroller, heatmapWidth, gridWidth],
+  async () => {
+    if (!props.compact) return
+    await nextTick()
+    const scroller = heatmapScroller.value
+    if (scroller) scroller.scrollLeft = scroller.scrollWidth
+  },
+  { flush: 'post' }
+)
 
 let resizeObserver: ResizeObserver | null = null
 let mediaQuery: MediaQueryList | null = null
@@ -290,12 +372,15 @@ const recalcCellSize = () => {
   const totalGap = Math.max(columnCount - 1, 0) * cellGap.value
   const availableSpace = Math.max(heatmapWidth.value - totalGap, 0)
   const rawSize = availableSpace / columnCount
-  // 自适应尺寸，最小 6px
-  cellSize.value = Math.max(6, rawSize)
+  // Let a complete year fill the card, while short histories never grow cells
+  // beyond the size they would have in a full calendar.
+  const yearCellSize = (heatmapWidth.value - 52 * cellGap.value) / 53
+  const maxSize = Math.max(props.compact ? 12 : 16, yearCellSize)
+  cellSize.value = Math.min(maxSize, Math.max(6, rawSize))
 }
 
 watch(
-  [() => heatmapWidth.value, () => weekColumns.value.length, () => cellGap.value],
+  [heatmapWidth, () => weekColumns.value.length, cellGap, () => props.compact],
   () => {
     recalcCellSize()
   },
@@ -328,8 +413,7 @@ onMounted(() => {
   }
   mediaQuery = window.matchMedia('(min-width: 640px)')
   const updateGap = () => {
-    cellGap.value = mediaQuery && mediaQuery.matches ? 4 : 2
-    recalcCellSize()
+    wideScreen.value = mediaQuery?.matches ?? false
   }
   mediaQueryHandler = () => updateGap()
   updateGap()
@@ -343,10 +427,14 @@ onBeforeUnmount(() => {
   }
 })
 
-function handleHover(day: ActivityHeatmapDay, event: MouseEvent) {
+async function handleHover(day: ActivityHeatmapDay, event: MouseEvent) {
   const cellRect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const tooltipWidth = 200
-  const tooltipHeight = 72
+  tooltip.value = { day, x: cellRect.left, y: cellRect.top, visible: true, below: false }
+  await nextTick()
+  if (!tooltip.value.visible || tooltip.value.day?.date !== day.date) return
+
+  const tooltipWidth = tooltipRef.value?.offsetWidth || 200
+  const tooltipHeight = tooltipRef.value?.offsetHeight || 72
 
   // Calculate horizontal position (centered on cell)
   let left = cellRect.left + cellRect.width / 2
@@ -401,11 +489,12 @@ function getCellStyle(requests: number) {
 }
 
 function buildTooltip(day: ActivityHeatmapDay): string {
-  const dateLabel = day.date
-  const costLabel = formatCurrency(day.total_cost || 0)
-  const parts = [`${dateLabel}`, `${day.requests} 次请求`, `${formatTokens(day.total_tokens)} tokens`, costLabel]
+  const dateLabel = formatDay(day.date)
+  const parts = [dateLabel, t('heatmap.requests', { count: day.requests })]
+  if (day.total_tokens != null) parts.push(`${formatTokens(day.total_tokens)} tokens`)
+  if (day.total_cost != null) parts.push(formatCurrency(day.total_cost))
   if (day.actual_total_cost !== undefined) {
-    parts.push(`倍率: ${formatCurrency(day.actual_total_cost)}`)
+    parts.push(t('heatmap.actualCost', { value: formatCurrency(day.actual_total_cost) }))
   }
   return parts.join(' · ')
 }

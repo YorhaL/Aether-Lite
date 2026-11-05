@@ -147,6 +147,36 @@ pub(super) fn classify_public_support_route(
             false,
         ))
     } else if method == http::Method::GET
+        && (matches!(
+            normalized_path,
+            "/api/users/me/health/v2/summary" | "/api/users/me/health/v2/objects"
+        ) || normalized_path
+            .strip_prefix("/api/users/me/health/v2/objects/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/')))
+    {
+        Some(classified(
+            "public_support",
+            "health_user",
+            "health_v2",
+            "user:health",
+            false,
+        ))
+    } else if method == http::Method::GET
+        && (matches!(
+            normalized_path,
+            "/api/public/health/v2/summary" | "/api/public/health/v2/objects"
+        ) || normalized_path
+            .strip_prefix("/api/public/health/v2/objects/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/')))
+    {
+        Some(classified(
+            "public_support",
+            "public_catalog",
+            "health_v2",
+            "public:catalog",
+            false,
+        ))
+    } else if method == http::Method::GET
         && matches!(
             normalized_path,
             "/api/public/site-info"
@@ -197,24 +227,30 @@ pub(super) fn classify_public_support_route(
             "public:auth",
             false,
         ))
-    } else if matches!(method, &http::Method::GET | &http::Method::POST)
+    // Authentication state-changing endpoints must never be dispatched for GET.
+    // Besides violating HTTP method semantics, accepting GET here would allow
+    // browser prefetches/cross-site requests to trigger login, refresh, logout,
+    // registration, or verification side effects. `/me` is the sole read route.
+    } else if (method == http::Method::POST
         && matches!(
             normalized_path,
             "/api/auth/login"
                 | "/api/auth/refresh"
                 | "/api/auth/register"
-                | "/api/auth/me"
                 | "/api/auth/logout"
                 | "/api/auth/send-verification-code"
                 | "/api/auth/verify-email"
                 | "/api/auth/verification-status"
-        )
+        ))
+        || (method == http::Method::GET
+            && matches!(normalized_path, "/api/auth/me" | "/api/auth/invite-code"))
     {
         let route_kind = match normalized_path {
             "/api/auth/login" => "login",
             "/api/auth/refresh" => "refresh",
             "/api/auth/register" => "register",
             "/api/auth/me" => "me",
+            "/api/auth/invite-code" => "invite_code",
             "/api/auth/logout" => "logout",
             "/api/auth/send-verification-code" => "send_verification_code",
             "/api/auth/verify-email" => "verify_email",
@@ -258,6 +294,19 @@ pub(super) fn classify_public_support_route(
             "monitoring_user",
             "rate_limit_status",
             "user:monitoring",
+            false,
+        ))
+    } else if method == http::Method::GET
+        && matches!(
+            normalized_path,
+            "/api/announcements/users/me" | "/api/announcements/users/me/"
+        )
+    {
+        Some(classified(
+            "public_support",
+            "announcement_user",
+            "list",
+            "user:announcements",
             false,
         ))
     } else if method == http::Method::GET
@@ -349,6 +398,7 @@ pub(super) fn classify_public_support_route(
                 | "/api/users/me/usage/interval-timeline"
                 | "/api/users/me/usage/heatmap"
                 | "/api/users/me/providers"
+                | "/api/users/me/routing-groups"
                 | "/api/users/me/available-models"
                 | "/api/users/me/client-config"
                 | "/api/users/me/endpoint-status"
@@ -365,6 +415,7 @@ pub(super) fn classify_public_support_route(
             "/api/users/me/usage/interval-timeline" => "usage_interval_timeline",
             "/api/users/me/usage/heatmap" => "usage_heatmap",
             "/api/users/me/providers" => "providers",
+            "/api/users/me/routing-groups" => "routing_groups",
             "/api/users/me/available-models" => "available_models",
             "/api/users/me/client-config" => "client_config",
             "/api/users/me/endpoint-status" => "endpoint_status",
@@ -593,11 +644,20 @@ pub(super) fn classify_public_support_route(
             "public:capabilities",
             false,
         ))
-    } else if method == http::Method::GET && normalized_path == "/api/modules/auth-status" {
+    } else if method == http::Method::GET
+        && matches!(
+            normalized_path,
+            "/api/modules/auth-status" | "/api/modules/user-status"
+        )
+    {
         Some(classified(
             "public_support",
             "modules",
-            "auth_status",
+            if normalized_path == "/api/modules/user-status" {
+                "user_status"
+            } else {
+                "auth_status"
+            },
             "public:modules",
             false,
         ))

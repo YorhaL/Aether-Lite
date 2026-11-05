@@ -60,6 +60,11 @@ type = "bool"
 default = false
 
 [[table.users.columns]]
+name = "security_version"
+type = "int64"
+default = 0
+
+[[table.users.columns]]
 name = "allowed_models"
 type = "json"
 nullable = true
@@ -784,6 +789,11 @@ type = "bool"
 default = true
 
 [[table.user_preferences.columns]]
+name = "allow_wallet_overage"
+type = "bool"
+default = false
+
+[[table.user_preferences.columns]]
 name = "created_at"
 type = "unix_seconds"
 
@@ -817,6 +827,11 @@ length = 64
 name = "user_id"
 type = "text_id"
 length = 64
+
+[[table.user_sessions.columns]]
+name = "security_version"
+type = "int64"
+default = 0
 
 [[table.user_sessions.columns]]
 name = "client_device_id"

@@ -5,6 +5,42 @@ use url::Url;
 
 pub(crate) const GATEWAY_CREDENTIAL_QUERY_KEYS: &[&str] = &["key"];
 
+pub(crate) fn encode_url_path_segment(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
 pub(crate) fn strip_gateway_credential_query_parameters(query: Option<&str>) -> Option<String> {
     let query = query.map(str::trim).filter(|value| !value.is_empty())?;
     let mut serializer = form_urlencoded::Serializer::new(String::new());
@@ -154,6 +190,7 @@ pub fn build_gemini_content_url(
     if trimmed_base_url.is_empty() || trimmed_model.is_empty() {
         return None;
     }
+    let encoded_model = encode_url_path_segment(trimmed_model);
 
     let operation = if stream {
         "streamGenerateContent"
@@ -161,12 +198,12 @@ pub fn build_gemini_content_url(
         "generateContent"
     };
     let mut url = if trimmed_base_url.ends_with("/v1") || trimmed_base_url.ends_with("/v1beta") {
-        format!("{trimmed_base_url}/models/{trimmed_model}:{operation}")
+        format!("{trimmed_base_url}/models/{encoded_model}:{operation}")
     } else if gemini_content_base_url_contains_model_path(trimmed_base_url) {
         let trimmed_base_url = strip_gemini_content_action(trimmed_base_url);
         format!("{trimmed_base_url}:{operation}")
     } else {
-        format!("{trimmed_base_url}/v1beta/models/{trimmed_model}:{operation}")
+        format!("{trimmed_base_url}/v1beta/models/{encoded_model}:{operation}")
     };
     append_merged_query(&mut url, base_query, None, query, &["key"]);
     Some(url)

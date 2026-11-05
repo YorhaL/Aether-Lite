@@ -351,18 +351,22 @@ async fn fetch_github_releases_with_client(
             rate_limited: false,
         })?;
     let status = response.status();
+    let body =
+        aether_http::read_response_bytes_with_limit(response, MAX_GITHUB_RELEASES_RESPONSE_BYTES)
+            .await
+            .map_err(|err| GitHubReleaseFetchError {
+                message: format!("读取 GitHub Releases 响应失败: {err}"),
+                rate_limited: false,
+            })?;
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = String::from_utf8_lossy(&body);
         return Err(github_release_response_error(status, &body));
     }
 
-    response
-        .json()
-        .await
-        .map_err(|err| GitHubReleaseFetchError {
-            message: format!("解析 GitHub Releases 失败: {err}"),
-            rate_limited: false,
-        })
+    serde_json::from_slice(&body).map_err(|err| GitHubReleaseFetchError {
+        message: format!("解析 GitHub Releases 失败: {err}"),
+        rate_limited: false,
+    })
 }
 
 fn github_release_response_error(
@@ -669,6 +673,8 @@ pub(crate) async fn apply_admin_system_settings_update(
 pub(crate) fn build_admin_api_formats_payload() -> serde_json::Value {
     build_admin_api_formats_payload_pure()
 }
+
+const MAX_GITHUB_RELEASES_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {

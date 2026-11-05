@@ -33,3 +33,12 @@ pub(crate) fn plan_kind_matches_api_operation(
     };
     resolved_operation == Some(expected_operation)
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OpenAiResponsesReasoningReplayPolicy {
+    #[default]
+    OpenAiItemIds,
+    DeepSeekOpaque,
+    /// xAI replays encrypted state without requiring OpenAI's item-ID prefix.
+    XaiEncrypted,
+}

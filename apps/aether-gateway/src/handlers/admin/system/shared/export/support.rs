@@ -1,8 +1,11 @@
 use super::super::configs::is_sensitive_admin_system_config_key;
 use crate::api::ai::admin_endpoint_signature_parts;
-use crate::handlers::admin::provider::write::normalize::retain_supported_provider_config;
-use crate::handlers::admin::request::AdminAppState;
+use crate::handlers::admin::request::{AdminAppState, SystemExportMode};
 use crate::handlers::shared::decrypt_catalog_secret_with_fallbacks;
+use aether_admin::provider::redaction::{
+    admin_secret_safe_body_rules, admin_secret_safe_header_rules, admin_secret_safe_json,
+    admin_secret_safe_url,
+};
 pub(crate) use aether_admin::system::ADMIN_SYSTEM_CONFIG_EXPORT_VERSION;
 use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint;
 
@@ -47,11 +50,60 @@ pub(super) fn collect_admin_system_export_provider_endpoint_formats(
     )
 }
 
-pub(super) fn admin_system_export_provider_config(
-    config: Option<&serde_json::Value>,
+pub(crate) fn project_admin_system_export_json(
+    mode: SystemExportMode,
+    value: Option<&serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    let mut config = config.cloned()?;
-    let object = config.as_object_mut()?;
-    retain_supported_provider_config(object);
-    (!object.is_empty()).then_some(config)
+    value.map(|value| {
+        if mode.credentials_are_exported() {
+            value.clone()
+        } else {
+            admin_secret_safe_json(Some(value))
+        }
+    })
+}
+
+pub(super) fn project_admin_system_export_header_rules(
+    mode: SystemExportMode,
+    value: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    value.map(|value| {
+        if mode.credentials_are_exported() {
+            value.clone()
+        } else {
+            admin_secret_safe_header_rules(Some(value))
+        }
+    })
+}
+
+pub(super) fn project_admin_system_export_body_rules(
+    mode: SystemExportMode,
+    value: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    value.map(|value| {
+        if mode.credentials_are_exported() {
+            value.clone()
+        } else {
+            admin_secret_safe_body_rules(Some(value))
+        }
+    })
+}
+
+pub(crate) fn project_admin_system_export_optional_url(
+    mode: SystemExportMode,
+    value: Option<&str>,
+) -> Option<String> {
+    value.and_then(|value| {
+        if mode.credentials_are_exported() {
+            Some(value.to_string())
+        } else {
+            admin_secret_safe_url(Some(value))
+                .as_str()
+                .map(ToOwned::to_owned)
+        }
+    })
+}
+
+pub(crate) fn project_admin_system_export_url(mode: SystemExportMode, value: &str) -> String {
+    project_admin_system_export_optional_url(mode, Some(value)).unwrap_or_default()
 }

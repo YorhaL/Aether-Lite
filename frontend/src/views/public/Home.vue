@@ -419,10 +419,10 @@ import { useSiteInfo } from '@/composables/useSiteInfo'
 import LanguageSwitcher from '@/components/common/LanguageSwitcher.vue'
 import ThemeModeButton from '@/components/common/ThemeModeButton.vue'
 import LoginDialog from '@/features/auth/components/LoginDialog.vue'
-import RippleLogo from '@/components/RippleLogo.vue'
-import HeaderLogo from '@/components/HeaderLogo.vue'
-import AetherLineByLineLogo from '@/components/AetherLineByLineLogo.vue'
-import GeminiStarCluster from '@/components/GeminiStarCluster.vue'
+import RippleLogo from '@/components/brand/RippleLogo.vue'
+import HeaderLogo from '@/components/brand/HeaderLogo.vue'
+import AetherLineByLineLogo from '@/components/brand/AetherLineByLineLogo.vue'
+import GeminiStarCluster from '@/components/brand/GeminiStarCluster.vue'
 import CliSection from './CliSection.vue'
 import { platformPresets, getInstallCommand } from '@/config/platform-presets'
 import {
@@ -586,7 +586,7 @@ const startTypewriter = () => {
 
     typeNextChar()
   }
-  
+
   // Start typing after a short delay
   typewriterTimer = setTimeout(typeLoop, 400)
 }

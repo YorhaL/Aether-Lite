@@ -1,10 +1,13 @@
+use aether_data_contracts::repository::usage::{
+    BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+    ROUTING_GROUP_ID_METADATA_KEY, ROUTING_GROUP_NAME_METADATA_KEY,
+};
 use std::collections::BTreeMap;
 
 use aether_ai_formats::UPSTREAM_IS_STREAM_KEY;
 use aether_contracts::{ExecutionPlan, ExecutionTelemetry};
 use aether_data_contracts::repository::usage::{UpsertUsageRecord, UsageBodyCaptureState};
 use aether_data_contracts::DataLayerError;
-use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
 use crate::body_capture::{
@@ -14,17 +17,18 @@ use crate::body_capture::{
 };
 use crate::request_metadata::{
     attach_client_request_body_metadata, attach_provider_actual_service_tier_metadata,
-    attach_provider_request_body_metadata, build_usage_request_metadata_seed,
-    merge_usage_request_metadata, merge_usage_request_metadata_owned,
-    refresh_provider_response_body_metadata, sanitize_usage_request_metadata,
+    attach_provider_request_body_metadata, attach_provider_response_model_metadata,
+    build_usage_request_metadata_seed, merge_usage_request_metadata,
+    merge_usage_request_metadata_owned, refresh_provider_response_body_metadata,
+    refresh_provider_response_model_metadata, sanitize_usage_request_metadata,
     sanitize_usage_request_metadata_ref,
 };
 use crate::{
-    map_usage_from_response, stream_capture_terminal_state, GatewayStreamReportRequest,
-    GatewaySyncReportRequest, StandardizedUsage, StreamCapturedTerminalState, UsageEvent,
-    UsageEventData, UsageEventType, STREAM_MISSING_TERMINAL_EVENT_CATEGORY,
-    STREAM_MISSING_TERMINAL_EVENT_MESSAGE, STREAM_TERMINAL_ERROR_CATEGORY,
-    STREAM_TERMINAL_ERROR_MESSAGE,
+    decode_internal_report_body_base64, map_usage_from_response, stream_capture_terminal_state,
+    GatewayStreamReportRequest, GatewaySyncReportRequest, StandardizedUsage,
+    StreamCapturedTerminalState, UsageEvent, UsageEventData, UsageEventType,
+    STREAM_MISSING_TERMINAL_EVENT_CATEGORY, STREAM_MISSING_TERMINAL_EVENT_MESSAGE,
+    STREAM_TERMINAL_ERROR_CATEGORY, STREAM_TERMINAL_ERROR_MESSAGE,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +72,20 @@ struct RuntimeRequestCaptureSeed {
     provider_request: Option<Value>,
     provider_request_body_ref: Option<String>,
     body_states: UsageBodyStatesSeed,
+    request_has_inline_body: bool,
+    provider_request_has_inline_body: bool,
+}
+
+/// Whether a seed keeps the request bodies it describes, or only describes them.
+///
+/// A holder that has to outlive the request itself pays for every byte it keeps,
+/// and a request body can be megabytes. [`RequestBodyCapture::Describe`] computes
+/// every capture state, reference and derived fact from the real plan and report
+/// context, and leaves out only the body values themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestBodyCapture {
+    Keep,
+    Describe,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +125,7 @@ pub enum UsageTerminalState {
 
 #[derive(Debug, Clone)]
 pub struct TerminalUsageContextSeed {
+    token_measurement_source: &'static str,
     pub client_contract: String,
     pub provider_contract: String,
     pub request_id: String,
@@ -171,6 +190,7 @@ pub struct StreamTerminalUsagePayloadSeed {
 
 #[derive(Debug, Clone)]
 pub struct TerminalUsageSeed {
+    token_measurement_source: &'static str,
     pub terminal_state: UsageTerminalState,
     pub client_contract: String,
     pub provider_contract: String,
@@ -559,6 +579,7 @@ fn build_lifecycle_usage_event_from_record(
             execution_path: record.execution_path,
             local_execution_runtime_miss_reason: record.local_execution_runtime_miss_reason,
             request_metadata: record.request_metadata,
+            capture_retention: record.capture_retention,
             ..UsageEventData::default()
         },
     }
@@ -627,6 +648,7 @@ fn build_terminal_usage_event_from_seed_impl(
     trusted_request_metadata: bool,
 ) -> Result<UsageEvent, DataLayerError> {
     let TerminalUsageSeed {
+        token_measurement_source,
         terminal_state,
         client_contract,
         provider_contract,
@@ -700,6 +722,15 @@ fn build_terminal_usage_event_from_seed_impl(
         Some(model.as_str()),
         provider_request.as_ref(),
     );
+    let request_metadata = attach_provider_response_model_metadata(
+        request_metadata,
+        request_body.as_ref(),
+        body_states.request_body_state,
+        Some(client_contract.as_str()),
+        provider_response.as_ref(),
+        body_states.response_body_state,
+        Some(provider_contract.as_str()),
+    );
 
     let mut data = UsageEventData {
         user_id,
@@ -760,7 +791,7 @@ fn build_terminal_usage_event_from_seed_impl(
     };
 
     if let Some(usage) = standardized_usage.as_ref() {
-        apply_standardized_usage_seed(usage, &mut data);
+        apply_standardized_usage_seed(usage, &mut data, token_measurement_source);
     }
 
     if data.total_tokens.is_none() {
@@ -770,6 +801,7 @@ fn build_terminal_usage_event_from_seed_impl(
             .and_then(extract_token_counts_from_value)
         {
             data.input_tokens = Some(tokens.0);
+            mark_analytics_measurement(&mut data, token_measurement_source);
             data.output_tokens = Some(tokens.1);
             data.total_tokens = Some(tokens.2);
         }
@@ -793,7 +825,8 @@ pub fn build_terminal_usage_context_seed(
     report_context: Option<&Value>,
 ) -> TerminalUsageContextSeed {
     let context = report_context.and_then(Value::as_object);
-    let request_capture = build_runtime_request_capture_seed(plan, context);
+    let request_capture =
+        build_runtime_request_capture_seed(plan, context, RequestBodyCapture::Keep);
     let client_contract = context_string(context, "client_contract")
         .or_else(|| context_string(context, "client_api_format"))
         .or_else(|| non_empty_str(Some(plan.client_api_format.as_str())))
@@ -808,6 +841,13 @@ pub fn build_terminal_usage_context_seed(
         request_capture.provider_request.as_ref(),
     );
     TerminalUsageContextSeed {
+        token_measurement_source: match context_value_ref(context, "usage_token_source")
+            .and_then(Value::as_str)
+        {
+            Some("estimated") => "estimated",
+            Some("mixed") => "mixed",
+            _ => "reported",
+        },
         client_contract,
         provider_contract,
         request_id: plan.request_id.clone(),
@@ -833,12 +873,12 @@ pub fn build_terminal_usage_context_seed(
         request_type,
         is_stream: plan.stream,
         routing: build_runtime_routing_seed(plan, context),
-        request_headers: mask_sensitive_headers_in_json_value(context_value(
+        request_headers: validate_usage_headers_in_json_value(context_value(
             context,
             "original_headers",
         )),
         request_body: request_capture.request_body,
-        provider_request_headers: mask_sensitive_headers_in_json_value(
+        provider_request_headers: validate_usage_headers_in_json_value(
             context_usage_value(context, "provider_request_headers")
                 .or_else(|| headers_to_json(&plan.headers)),
         ),
@@ -1002,6 +1042,21 @@ pub fn build_sync_terminal_usage_seed(
     let derived_standardized_usage = provider_response_full
         .as_ref()
         .map(|response| map_usage_from_response(response, context_seed.provider_contract.as_str()));
+    // Context usage here is Kiro's locally simulated input/cache usage. A
+    // standard response may still contribute independently reported output.
+    let token_measurement_source =
+        if standardized_usage.is_some() && context_seed.token_measurement_source != "estimated" {
+            if derived_standardized_usage
+                .as_ref()
+                .is_some_and(|usage| usage.output_tokens > 0 || usage.reasoning_tokens > 0)
+            {
+                "mixed"
+            } else {
+                "estimated"
+            }
+        } else {
+            context_seed.token_measurement_source
+        };
     let standardized_usage =
         merge_standardized_usage_with_context_cache(standardized_usage, derived_standardized_usage);
     let terminal_state = infer_sync_terminal_state(
@@ -1013,8 +1068,18 @@ pub fn build_sync_terminal_usage_seed(
         context_seed.request_metadata,
         provider_response_full.as_ref(),
     );
+    let request_metadata = refresh_provider_response_model_metadata(
+        request_metadata,
+        context_seed.request_body.as_ref(),
+        context_seed.body_states.request_body_state,
+        Some(context_seed.client_contract.as_str()),
+        provider_response_full.as_ref(),
+        provider_response_body_state,
+        Some(context_seed.provider_contract.as_str()),
+    );
 
     TerminalUsageSeed {
+        token_measurement_source,
         terminal_state,
         client_contract: context_seed.client_contract,
         provider_contract: context_seed.provider_contract,
@@ -1190,6 +1255,15 @@ pub fn build_stream_terminal_usage_seed(
         context_seed.request_metadata,
         provider_response_full.as_ref(),
     );
+    let request_metadata = refresh_provider_response_model_metadata(
+        request_metadata,
+        context_seed.request_body.as_ref(),
+        context_seed.body_states.request_body_state,
+        Some(context_seed.client_contract.as_str()),
+        provider_response_full.as_ref(),
+        provider_response_body_state,
+        Some(context_seed.provider_contract.as_str()),
+    );
     // The parser's terminal summary is authoritative when a response body is truncated or the
     // body and summary disagree; attach it after the body refresh so it wins.
     let request_metadata = attach_provider_actual_service_tier_metadata(
@@ -1198,6 +1272,7 @@ pub fn build_stream_terminal_usage_seed(
     );
 
     TerminalUsageSeed {
+        token_measurement_source: context_seed.token_measurement_source,
         terminal_state,
         client_contract: context_seed.client_contract,
         provider_contract: context_seed.provider_contract,
@@ -1484,6 +1559,7 @@ fn build_lifecycle_usage_record_owned(
     };
 
     Ok(UpsertUsageRecord {
+        capture_retention: Default::default(),
         request_id,
         user_id,
         api_key_id,
@@ -1580,6 +1656,7 @@ fn build_lifecycle_usage_record_impl(
     };
 
     Ok(UpsertUsageRecord {
+        capture_retention: Default::default(),
         request_id: seed.request_id.clone(),
         user_id: seed.user_id.clone(),
         api_key_id: seed.api_key_id.clone(),
@@ -1653,16 +1730,34 @@ pub fn build_usage_event_data_seed(
     plan: &ExecutionPlan,
     report_context: Option<&Value>,
 ) -> UsageEventData {
-    build_usage_event_data_seed_with_detail(plan, report_context)
+    build_usage_event_data_seed_with_detail(plan, report_context, RequestBodyCapture::Keep)
+}
+
+/// Builds the same seed as [`build_usage_event_data_seed`] without keeping the
+/// request bodies.
+///
+/// This is for a caller that has to hold a seed for the whole life of an attempt
+/// so it can still write a terminal row if the attempt is dropped: a request body
+/// can be megabytes, and holding one per in-flight attempt is far more expensive
+/// than the row it would eventually capture. Every capture state, body reference
+/// and derived request fact is still computed from the real plan and report
+/// context, so the resulting terminal write preserves the capture an earlier
+/// non-terminal write recorded rather than clearing it.
+pub fn build_usage_event_data_seed_describing_request_bodies(
+    plan: &ExecutionPlan,
+    report_context: Option<&Value>,
+) -> UsageEventData {
+    build_usage_event_data_seed_with_detail(plan, report_context, RequestBodyCapture::Describe)
 }
 
 fn build_usage_event_data_seed_with_detail(
     plan: &ExecutionPlan,
     report_context: Option<&Value>,
+    capture: RequestBodyCapture,
 ) -> UsageEventData {
     let context = report_context.and_then(Value::as_object);
     let routing = build_runtime_routing_seed(plan, context);
-    let request_capture = build_runtime_request_capture_seed(plan, context);
+    let request_capture = build_runtime_request_capture_seed(plan, context, capture);
     let api_format = context_string(context, "client_api_format")
         .or_else(|| non_empty_str(Some(plan.client_api_format.as_str())));
     let endpoint_api_format = context_string(context, "provider_api_format")
@@ -1676,7 +1771,10 @@ fn build_usage_event_data_seed_with_detail(
     let request_type = Some(infer_request_type_from_contracts(
         api_format.as_deref(),
         endpoint_api_format.as_deref(),
-        request_capture.provider_request.as_ref(),
+        request_capture
+            .provider_request
+            .as_ref()
+            .or_else(|| provider_request_body_ref_for_inference(plan, context)),
     ));
     let api_family = api_format
         .as_deref()
@@ -1699,9 +1797,9 @@ fn build_usage_event_data_seed_with_detail(
         build_runtime_request_metadata_seed_from_parts(
             plan,
             context,
-            request_capture.request_body.is_some(),
+            request_capture.request_has_inline_body,
             request_capture.request_body_ref.as_deref(),
-            request_capture.provider_request.is_some(),
+            request_capture.provider_request_has_inline_body,
             request_capture.provider_request_body_ref.as_deref(),
             plan.body.body_bytes_b64.as_deref(),
         ),
@@ -1935,17 +2033,29 @@ fn plan_has_inline_json_body_for_usage(plan: &ExecutionPlan) -> bool {
 fn build_runtime_request_capture_seed(
     plan: &ExecutionPlan,
     context: Option<&Map<String, Value>>,
+    capture: RequestBodyCapture,
 ) -> RuntimeRequestCaptureSeed {
-    let request_body = context_body_value(context, "original_request_body");
+    // Presence, not the value, is what every capture state and derived fact is
+    // built from, so both capture modes agree on all of them.
+    let request_has_inline_body = context_has_inline_body(context, "original_request_body");
+    let provider_request_has_inline_body =
+        context_has_inline_body(context, "provider_request_body")
+            || plan_has_inline_json_body_for_usage(plan);
+    let (request_body, provider_request) = match capture {
+        RequestBodyCapture::Keep => (
+            context_body_value(context, "original_request_body"),
+            context_body_value(context, "provider_request_body")
+                .or_else(|| plan_json_body_capture_for_usage(plan)),
+        ),
+        RequestBodyCapture::Describe => (None, None),
+    };
     let request_body_ref = context_string(context, "request_body_ref");
-    let provider_request = context_body_value(context, "provider_request_body")
-        .or_else(|| plan_json_body_capture_for_usage(plan));
     let provider_request_body_ref = context_string(context, "provider_request_body_ref")
         .or_else(|| non_empty_str(plan.body.body_ref.as_deref()));
     let body_states = build_runtime_body_states_seed_from_parts(
-        request_body.is_some(),
+        request_has_inline_body,
         request_body_ref.as_deref(),
-        provider_request.is_some(),
+        provider_request_has_inline_body,
         provider_request_body_ref.as_deref(),
         plan.body.body_bytes_b64.is_some(),
     );
@@ -1956,7 +2066,24 @@ fn build_runtime_request_capture_seed(
         provider_request,
         provider_request_body_ref,
         body_states,
+        request_has_inline_body,
+        provider_request_has_inline_body,
     }
+}
+
+/// Borrows the provider request body that request-type inference reads, without
+/// cloning it.
+fn provider_request_body_ref_for_inference<'a>(
+    plan: &'a ExecutionPlan,
+    context: Option<&'a Map<String, Value>>,
+) -> Option<&'a Value> {
+    context_value_ref(context, "provider_request_body")
+        .filter(|value| !value.is_null())
+        .or_else(|| {
+            plan_has_inline_json_body_for_usage(plan)
+                .then_some(plan.body.json_body.as_ref())
+                .flatten()
+        })
 }
 
 fn build_runtime_request_metadata_seed(
@@ -2008,6 +2135,28 @@ fn build_runtime_request_metadata_seed_from_parts(
     provider_request_body_base64: Option<&str>,
 ) -> Option<Value> {
     let mut metadata = Map::new();
+    // Lifecycle writes need the same immutable routing and billing identity as terminal
+    // writes, without retaining the larger report-context payloads.
+    let routing_snapshot = Map::from_iter(
+        [
+            ROUTING_GROUP_ID_METADATA_KEY,
+            ROUTING_GROUP_NAME_METADATA_KEY,
+            ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+            BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY,
+        ]
+        .into_iter()
+        .filter_map(|key| context_value_ref(context, key).map(|value| (key.into(), value.clone()))),
+    );
+    if let Some(Value::Object(snapshot)) =
+        sanitize_usage_request_metadata(Some(Value::Object(routing_snapshot)))
+    {
+        metadata.extend(snapshot);
+    }
+    for key in ["analytics_attribution", "analytics_failure"] {
+        if let Some(value) = context_value_ref(context, key) {
+            metadata.insert(key.into(), value.clone());
+        }
+    }
     if let Some(trace_id) = context_string(context, "trace_id") {
         metadata.insert("trace_id".to_string(), Value::String(trace_id));
     }
@@ -2306,12 +2455,8 @@ fn sanitize_usage_event_capture_fields(mut data: UsageEventData) -> UsageEventDa
     data
 }
 
-fn sanitize_usage_event_capture_fields_trusted(mut data: UsageEventData) -> UsageEventData {
-    data.request_headers = capture_usage_header_capture(data.request_headers);
-    data.provider_request_headers = capture_usage_header_capture(data.provider_request_headers);
-    data.response_headers = capture_usage_header_capture(data.response_headers);
-    data.client_response_headers = capture_usage_header_capture(data.client_response_headers);
-    data
+fn sanitize_usage_event_capture_fields_trusted(data: UsageEventData) -> UsageEventData {
+    sanitize_usage_event_capture_fields(data)
 }
 
 fn sanitize_usage_event_data(mut data: UsageEventData) -> UsageEventData {
@@ -2320,12 +2465,8 @@ fn sanitize_usage_event_data(mut data: UsageEventData) -> UsageEventData {
     data
 }
 
-fn capture_usage_header_capture(value: Option<Value>) -> Option<Value> {
-    value.map(capture_usage_storage_value)
-}
-
 fn sanitize_usage_header_capture(value: Option<Value>) -> Option<Value> {
-    mask_sensitive_headers_in_json_value(value).map(capture_usage_storage_value)
+    validate_usage_headers_in_json_value(value).map(capture_usage_storage_value)
 }
 
 fn trim_owned_non_empty_string(value: String) -> Option<String> {
@@ -2454,7 +2595,30 @@ fn infer_endpoint_kind(api_format: &str) -> Option<&str> {
     api_format.split_once(':').map(|(_, kind)| kind)
 }
 
-fn apply_standardized_usage_seed(usage: &StandardizedUsage, data: &mut UsageEventData) {
+fn apply_standardized_usage_seed(
+    usage: &StandardizedUsage,
+    data: &mut UsageEventData,
+    token_source: &str,
+) {
+    let token_source = usage
+        .token_source
+        .map(|source| source.as_str())
+        .unwrap_or(token_source);
+    // Dimensions such as image_count are not evidence of measured tokens.
+    if [
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_creation_tokens,
+        usage.cache_creation_ephemeral_5m_tokens,
+        usage.cache_creation_ephemeral_1h_tokens,
+        usage.cache_read_tokens,
+        usage.reasoning_tokens,
+    ]
+    .into_iter()
+    .any(|tokens| tokens > 0)
+    {
+        mark_analytics_measurement(data, token_source);
+    }
     if usage.input_tokens > 0 {
         data.input_tokens = Some(usage.input_tokens as u64);
     }
@@ -2547,78 +2711,20 @@ fn headers_to_json(headers: &BTreeMap<String, String>) -> Option<Value> {
         return None;
     }
     Some(Value::Object(Map::from_iter(headers.iter().map(
-        |(key, value)| (key.clone(), Value::String(mask_header_value(key, value))),
+        |(key, value)| (key.clone(), Value::String(value.clone())),
     ))))
 }
 
-/// 默认敏感请求头清单。与
-/// `apps/aether-gateway/src/handlers/admin/system/shared/configs.rs` 中
-/// `sensitive_headers` 系统配置默认值保持一致。
-const DEFAULT_SENSITIVE_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "api-key",
-    "x-goog-api-key",
-    "cookie",
-    "set-cookie",
-    "proxy-authorization",
-];
+const REDACTED_USAGE_VALUE: &str = "[redacted]";
 
-/// 判断 header 名是否属于敏感字段（大小写不敏感）。
-fn is_sensitive_header(name: &str) -> bool {
-    let trimmed = name.trim();
-    DEFAULT_SENSITIVE_HEADERS
-        .iter()
-        .any(|candidate| trimmed.eq_ignore_ascii_case(candidate))
+fn mask_sensitive_header_value(_value: &str) -> String {
+    REDACTED_USAGE_VALUE.to_string()
 }
 
-/// 对单个 header value 进行脱敏：保留前 4 + 后 4 字符，中间替换为 `****`。
-/// 长度小于等于 8 时整体替换为 `****`。
-fn mask_header_value(name: &str, value: &str) -> String {
-    if !is_sensitive_header(name) {
-        return value.to_string();
-    }
-    mask_sensitive_header_value(value)
-}
-
-fn mask_sensitive_header_value(value: &str) -> String {
-    if value.len() <= 8 {
-        return "****".to_string();
-    }
-    let prefix: String = value.chars().take(4).collect();
-    let suffix: String = value
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("{prefix}****{suffix}")
-}
-
-/// 对 JSON 形式的 headers 做就地脱敏。仅当 value 是 Object 时才会处理；
-/// 其它形式的值保持不变。
-fn mask_sensitive_headers_in_json_value(value: Option<Value>) -> Option<Value> {
-    let mut value = value?;
-    let Value::Object(map) = &mut value else {
-        return Some(value);
-    };
-    for (key, val) in map.iter_mut() {
-        if !is_sensitive_header(key) {
-            continue;
-        }
-        match val {
-            Value::String(text) => {
-                *text = mask_sensitive_header_value(text);
-            }
-            Value::Null => {}
-            other => {
-                *other = Value::String(mask_sensitive_header_value(&other.to_string()));
-            }
-        }
-    }
-    Some(value)
+/// Non-object values cannot be established as a valid header map and are
+/// discarded instead of being persisted verbatim.
+fn validate_usage_headers_in_json_value(value: Option<Value>) -> Option<Value> {
+    aether_data_contracts::repository::usage::sanitize_usage_headers_for_persistence(value)
 }
 
 fn mask_sensitive_body_fields(mut value: Value) -> Value {
@@ -2830,9 +2936,7 @@ fn extract_generic_error_message_from_json(value: &Value) -> Option<String> {
 
 fn decode_body_for_storage(body_base64: Option<&str>) -> Option<Value> {
     let body_base64 = body_base64?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body_base64)
-        .ok()?;
+    let bytes = decode_internal_report_body_base64(body_base64).ok()?;
     if let Ok(json_body) = serde_json::from_slice::<Value>(&bytes) {
         return Some(json_body);
     }
@@ -2903,14 +3007,26 @@ fn parse_sse_body_for_storage(text: &str) -> Option<Value> {
     let mut chunks = Vec::new();
     let mut total_chunks = 0_u64;
     let mut saw_done = false;
+    let mut first_parse_error = None;
     for_each_sse_payload(text, |payload| {
         if payload == "[DONE]" {
             saw_done = true;
             return;
         }
         total_chunks += 1;
-        if let Ok(json_body) = serde_json::from_str::<Value>(payload) {
-            chunks.push(json_body);
+        match serde_json::from_str::<Value>(payload) {
+            Ok(json_body) => chunks.push(json_body),
+            Err(error) if first_parse_error.is_none() => {
+                // A later valid event must not hide an earlier broken one.
+                // Store diagnostics only, without duplicating raw user content.
+                first_parse_error = Some(json!({
+                    "chunk_index": total_chunks - 1,
+                    "line": error.line(),
+                    "column": error.column(),
+                    "message": error.to_string(),
+                }));
+            }
+            Err(_) => {}
         }
     });
     if total_chunks == 0 && !saw_done {
@@ -2926,6 +3042,11 @@ fn parse_sse_body_for_storage(text: &str) -> Option<Value> {
     ]);
     if saw_done {
         metadata.insert("has_completion".to_string(), Value::Bool(true));
+    }
+    if let Some(error) = first_parse_error {
+        // Capture truncation can also cause a parse error; this describes the
+        // captured payload, not an assertion that the provider sent bad JSON.
+        metadata.insert("first_parse_error".to_string(), error);
     }
     if stored_chunks < total_chunks {
         metadata.insert(
@@ -2996,6 +3117,7 @@ fn apply_completed_image_usage_estimate(data: &mut UsageEventData) {
     if positive_tokens(data.input_tokens) == 0 {
         if let Some(usage) = request_usage.as_ref() {
             data.input_tokens = Some(usage.input_tokens);
+            mark_analytics_measurement(data, "estimated");
         }
     }
     apply_request_cache_usage_estimate(data, request_usage.as_ref());
@@ -3006,6 +3128,25 @@ fn apply_completed_image_usage_estimate(data: &mut UsageEventData) {
             data.total_tokens = Some(total_tokens);
         }
     }
+}
+
+fn mark_analytics_measurement(data: &mut UsageEventData, source: &str) {
+    let mut metadata = data
+        .request_metadata
+        .take()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let previous = metadata
+        .get("analytics_measurement")
+        .and_then(|value| value.get("source"))
+        .and_then(Value::as_str);
+    let source = match previous {
+        Some("mixed") => "mixed",
+        Some(old) if old != source && old != "unknown" => "mixed",
+        _ => source,
+    };
+    metadata.insert("analytics_measurement".into(), json!({"source":source}));
+    data.request_metadata = Some(Value::Object(metadata));
 }
 
 fn apply_completed_image_dimensions(data: &mut UsageEventData) {
@@ -3379,11 +3520,12 @@ mod tests {
         build_sync_terminal_usage_seed, build_terminal_usage_context_seed,
         build_terminal_usage_event_from_seed, build_usage_event_data_seed,
         extract_token_counts_from_json, extract_token_counts_from_value, headers_to_json,
-        mask_header_value, mask_sensitive_body_fields, mask_sensitive_headers_in_json_value,
-        parse_sse_body_for_storage, resolve_error_message, trim_owned_non_empty_string,
-        LifecycleUsageSeed, TerminalUsageSeed, UsageBodyRefsSeed, UsageBodyStatesSeed,
-        UsageRoutingSeed, UsageTerminalState, MAX_USAGE_CAPTURE_BYTES, MAX_USAGE_CAPTURE_DEPTH,
+        mask_sensitive_body_fields, parse_sse_body_for_storage, resolve_error_message,
+        trim_owned_non_empty_string, validate_usage_headers_in_json_value, LifecycleUsageSeed,
+        TerminalUsageSeed, UsageBodyRefsSeed, UsageBodyStatesSeed, UsageRoutingSeed,
+        UsageTerminalState, MAX_USAGE_CAPTURE_BYTES, MAX_USAGE_CAPTURE_DEPTH,
     };
+    use crate::build_usage_event_data_seed_describing_request_bodies;
     use crate::{
         build_upsert_usage_record_from_event, GatewayStreamReportRequest, GatewaySyncReportRequest,
         UsageEvent, UsageEventData, UsageEventType,
@@ -3729,6 +3871,14 @@ mod tests {
                 Some(&json!({
                     "candidate_id": "cand-streaming-event-1",
                     "candidate_index": 4,
+                    "routing_group_id": "group-discount",
+                    "routing_group_name": "折扣分组",
+                    "routing_group_billing_multiplier": 0.5,
+                    "billing_multiplier_snapshot": {
+                        "version": 1,
+                        "factors": {"routing_group": 0.5},
+                        "multiplier": 0.5
+                    },
                     "provider_request_body": {"input": "omit me"}
                 })),
             ),
@@ -3753,6 +3903,114 @@ mod tests {
             Some("cand-streaming-event-1")
         );
         assert_eq!(record.candidate_index, Some(4));
+        let metadata = record.request_metadata.as_ref().expect("routing snapshot");
+        assert_eq!(metadata["routing_group_id"], "group-discount");
+        assert_eq!(metadata["routing_group_name"], "折扣分组");
+        assert_eq!(metadata["routing_group_billing_multiplier"], 0.5);
+        assert_eq!(
+            aether_data_contracts::repository::usage::billing_multiplier_snapshot(Some(metadata))
+                .unwrap()
+                .unwrap()
+                .multiplier(),
+            0.5
+        );
+    }
+
+    #[test]
+    fn lifecycle_routing_snapshot_preserves_legacy_factors_and_invalid_markers() {
+        use aether_data_contracts::repository::usage::billing_multiplier_snapshot;
+
+        let plan = ExecutionPlan {
+            request_id: "req-lifecycle-snapshot".to_string(),
+            candidate_id: None,
+            provider_name: Some("OpenAI".to_string()),
+            provider_id: "provider-1".to_string(),
+            endpoint_id: "endpoint-1".to_string(),
+            key_id: "key-1".to_string(),
+            method: "POST".to_string(),
+            url: "https://example.com/v1/responses".to_string(),
+            headers: BTreeMap::new(),
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
+            stream: true,
+            client_api_format: "openai:responses".to_string(),
+            provider_api_format: "openai:responses".to_string(),
+            model_name: Some("gpt-5.4".to_string()),
+            transport_profile: None,
+            timeouts: None,
+        };
+
+        for (snapshot, expected_multiplier) in [
+            (json!({"routing_group_billing_multiplier": 2.0}), Some(2.0)),
+            (json!({"routing_group_billing_multiplier": -1}), None),
+            (
+                json!({
+                    "routing_group_billing_multiplier": 0.5,
+                    "billing_multiplier_snapshot": null
+                }),
+                None,
+            ),
+            (
+                json!({
+                    "routing_group_billing_multiplier": 0.5,
+                    "billing_multiplier_snapshot": {
+                        "version": 1,
+                        "factors": {"routing_group": 2.0},
+                        "multiplier": 1.0
+                    }
+                }),
+                None,
+            ),
+        ] {
+            let mut context = snapshot;
+            context["routing_group_id"] = json!("group-1");
+            context["routing_group_name"] = json!("请求时分组");
+            context["original_request_body"] = json!({"secret": "do not capture"});
+            context["billing_snapshot"] = json!({"payload": "x".repeat(32 * 1024)});
+            let seed = super::build_lifecycle_usage_seed(&plan, Some(&context));
+            let pending_event =
+                build_pending_usage_event_from_owned_seed(seed.clone(), 1_700_000_000).unwrap();
+            let streaming_event =
+                build_streaming_usage_event_from_owned_seed(seed.clone(), 200, None, 1_700_000_001)
+                    .unwrap();
+            let records = [
+                build_pending_usage_record(&plan, Some(&context), 1_700_000_000).unwrap(),
+                build_streaming_usage_record(&plan, Some(&context), 200, None, 1_700_000_001)
+                    .unwrap(),
+                build_upsert_usage_record_from_event(&pending_event).unwrap(),
+                build_upsert_usage_record_from_event(&streaming_event).unwrap(),
+            ];
+
+            for metadata in std::iter::once(seed.request_metadata.as_ref()).chain(
+                records.iter().map(|record| {
+                    assert!(record.request_body.is_none());
+                    assert!(record.provider_request_body.is_none());
+                    record.request_metadata.as_ref()
+                }),
+            ) {
+                let metadata = metadata.expect("lifecycle routing snapshot");
+                assert_eq!(metadata["routing_group_id"], "group-1");
+                assert_eq!(metadata["routing_group_name"], "请求时分组");
+                assert!(metadata.get("original_request_body").is_none());
+                assert!(metadata.get("billing_snapshot").is_none());
+                if let Some(expected) = expected_multiplier {
+                    assert_eq!(
+                        billing_multiplier_snapshot(Some(metadata))
+                            .unwrap()
+                            .unwrap()
+                            .multiplier(),
+                        expected
+                    );
+                } else {
+                    assert_eq!(
+                        metadata.get("billing_multiplier_snapshot"),
+                        Some(&Value::Null)
+                    );
+                    assert!(billing_multiplier_snapshot(Some(metadata)).is_err());
+                }
+            }
+        }
     }
 
     #[test]
@@ -3796,7 +4054,8 @@ mod tests {
             .expect("pending usage should keep request metadata");
         assert_eq!(metadata.get("api_key_is_standalone"), Some(&json!(true)));
         assert_eq!(metadata.get("client_ip"), Some(&json!("203.0.113.8")));
-        assert_eq!(metadata.get("user_agent"), Some(&json!("Claude-Code/1.0")));
+        assert_eq!(metadata.get("client_family"), Some(&json!("claude_code")));
+        assert!(metadata.get("user_agent").is_none());
         let body_size = metadata
             .get("body_size")
             .and_then(Value::as_object)
@@ -5039,6 +5298,10 @@ mod tests {
         assert_eq!(event.data.output_tokens.unwrap_or_default(), 0);
         assert_eq!(event.data.total_tokens, event.data.input_tokens);
         assert_eq!(
+            event.data.request_metadata.as_ref().unwrap()["analytics_measurement"]["source"],
+            "estimated"
+        );
+        assert_eq!(
             event
                 .data
                 .request_metadata
@@ -5479,16 +5742,54 @@ mod tests {
         assert_eq!(event.data.output_tokens, Some(6));
         assert_eq!(event.data.total_tokens, Some(10));
         assert_eq!(
+            event.data.request_metadata.as_ref().unwrap()["analytics_measurement"]["source"],
+            "reported"
+        );
+        for source in ["estimated", "mixed"] {
+            let mut payload = payload.clone();
+            payload.report_context.as_mut().unwrap()["usage_token_source"] = json!(source);
+            let event =
+                build_sync_terminal_usage_event(&plan, payload.report_context.as_ref(), &payload)
+                    .unwrap();
+            assert_eq!(event.data.input_tokens, Some(4));
+            assert_eq!(event.data.output_tokens, Some(6));
+            assert_eq!(event.data.total_tokens, Some(10));
+            assert_eq!(
+                event.data.request_metadata.as_ref().unwrap()["analytics_measurement"]["source"],
+                source
+            );
+            assert!(event
+                .data
+                .request_metadata
+                .as_ref()
+                .unwrap()
+                .get("usage_token_source")
+                .is_none());
+
+            payload.status_code = 500;
+            payload.body_json = Some(json!({"error": {"message": "no token measurement"}}));
+            let failed =
+                build_sync_terminal_usage_event(&plan, payload.report_context.as_ref(), &payload)
+                    .unwrap();
+            assert!(failed
+                .data
+                .request_metadata
+                .as_ref()
+                .unwrap()
+                .get("analytics_measurement")
+                .is_none());
+        }
+        assert_eq!(
             event.data.response_headers,
             Some(json!({
-                "authorization": "Bear****oken",
+                "authorization": "Bearer very-secret-token",
                 "content-type": "application/json"
             }))
         );
         assert_eq!(
             event.data.client_response_headers,
             Some(json!({
-                "authorization": "Bear****oken",
+                "authorization": "Bearer very-secret-token",
                 "content-type": "application/json"
             }))
         );
@@ -6307,8 +6608,9 @@ mod tests {
     }
 
     #[test]
-    fn manual_terminal_seed_event_builder_sanitizes_headers_and_metadata_but_preserves_bodies() {
+    fn manual_terminal_seed_event_builder_sanitizes_metadata_but_preserves_headers_and_bodies() {
         let event = build_terminal_usage_event_from_seed(TerminalUsageSeed {
+            token_measurement_source: "reported",
             terminal_state: UsageTerminalState::Completed,
             client_contract: "openai:chat".to_string(),
             provider_contract: "openai:chat".to_string(),
@@ -6377,26 +6679,26 @@ mod tests {
         assert_eq!(
             event.data.request_headers,
             Some(json!({
-                "authorization": "Bear****oken",
+                "authorization": "Bearer very-secret-token",
                 "accept": "application/json"
             }))
         );
         assert_eq!(
             event.data.provider_request_headers,
             Some(json!({
-                "x-api-key": "sk-p****cret"
+                "x-api-key": "sk-proj-super-secret"
             }))
         );
         assert_eq!(
             event.data.response_headers,
             Some(json!({
-                "set-cookie": "sess****okie"
+                "set-cookie": "session=extremely-secret-cookie"
             }))
         );
         assert_eq!(
             event.data.client_response_headers,
             Some(json!({
-                "authorization": "Bear****cret"
+                "authorization": "Bearer client-secret"
             }))
         );
         assert_eq!(
@@ -6423,14 +6725,7 @@ mod tests {
                 .request_metadata
                 .as_ref()
                 .and_then(|value| value.get("billing_snapshot")),
-            Some(&json!({
-                "truncated": true,
-                "reason": "usage_request_metadata_limits_exceeded",
-                "max_depth": 32,
-                "max_nodes": 4_000,
-                "max_bytes": 16 * 1024,
-                "value_kind": "object"
-            }))
+            None
         );
     }
 
@@ -6475,23 +6770,11 @@ mod tests {
         .expect("pending record should build");
 
         assert_eq!(record.candidate_id.as_deref(), Some("cand-1"));
-        assert_eq!(
-            record.request_metadata,
-            Some(json!({
-                "billing_snapshot": {
-                    "truncated": true,
-                    "reason": "usage_request_metadata_limits_exceeded",
-                    "max_depth": 32,
-                    "max_nodes": 4_000,
-                    "max_bytes": 16 * 1024,
-                    "value_kind": "object"
-                }
-            }))
-        );
+        assert_eq!(record.request_metadata, None);
     }
 
     #[test]
-    fn usage_event_data_seed_masks_headers_before_outcome_paths_use_it() {
+    fn usage_event_data_seed_preserves_headers_before_outcome_paths_use_it() {
         let plan = ExecutionPlan {
             request_id: "req-seed-sanitize-1".to_string(),
             candidate_id: Some("cand-seed-sanitize-1".to_string()),
@@ -6529,7 +6812,7 @@ mod tests {
         assert_eq!(
             data.request_headers,
             Some(json!({
-                "authorization": "Bear****cret",
+                "authorization": "Bearer outcome-secret",
                 "accept": "application/json"
             }))
         );
@@ -6585,10 +6868,7 @@ mod tests {
             metadata.get("end_to_end_first_byte_time_ms"),
             Some(&json!(10_120))
         );
-        assert_eq!(
-            metadata.get("db_timings_ms"),
-            Some(&json!({"query_count": 2}))
-        );
+        assert_eq!(metadata.get("db_timings_ms"), None);
         assert_eq!(
             metadata.get("trace_id"),
             Some(&json!("trace-seed-metadata-1"))
@@ -6602,31 +6882,113 @@ mod tests {
     }
 
     #[test]
-    fn masks_known_sensitive_header_values() {
-        let token = "Bearer eyJhbGciOiJSUzI1NiJ9.payload-here.signature-tail";
-        let masked = mask_header_value("authorization", token);
-        assert!(masked.starts_with("Bear"));
-        assert!(masked.ends_with("tail"));
-        assert!(masked.contains("****"));
-        assert!(!masked.contains("payload-here"));
+    fn describing_request_bodies_matches_the_capturing_seed_apart_from_the_bodies() {
+        let plan = ExecutionPlan {
+            request_id: "req-seed-describe-1".to_string(),
+            candidate_id: Some("cand-seed-describe-1".to_string()),
+            provider_name: Some("OpenAI".to_string()),
+            provider_id: "provider-1".to_string(),
+            endpoint_id: "endpoint-1".to_string(),
+            key_id: "key-1".to_string(),
+            method: "POST".to_string(),
+            url: "https://example.com/v1/chat/completions".to_string(),
+            headers: BTreeMap::new(),
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: RequestBody::from_json(json!({
+                "model": "gpt-5",
+                "service_tier": "priority",
+                "reasoning": {"effort": "high"}
+            })),
+            stream: false,
+            client_api_format: "openai:chat".to_string(),
+            provider_api_format: "openai:chat".to_string(),
+            model_name: Some("gpt-5".to_string()),
+            transport_profile: None,
+            timeouts: None,
+        };
+        let report_context = json!({
+            "client_api_format": "openai:chat",
+            "provider_api_format": "openai:chat",
+            "original_request_body": {"model": "gpt-5", "messages": []},
+            "original_headers": {"accept": "application/json"}
+        });
 
-        // 大小写不敏感
+        let captured = build_usage_event_data_seed(&plan, Some(&report_context));
+        let described =
+            build_usage_event_data_seed_describing_request_bodies(&plan, Some(&report_context));
+
+        // Only the two heavy values differ.
+        assert!(captured.request_body.is_some());
+        assert!(captured.provider_request_body.is_some());
+        assert_eq!(described.request_body, None);
+        assert_eq!(described.provider_request_body, None);
+
+        // Everything a terminal write reads to decide what to do with the stored
+        // capture is identical, so the described seed preserves it rather than
+        // clearing it.
         assert_eq!(
-            mask_header_value("Authorization", "12345678"),
-            "****",
-            "短值整体替换为 ****",
+            described.request_body_state,
+            Some(UsageBodyCaptureState::Inline)
         );
-        assert_eq!(mask_header_value("X-Api-Key", "abcdefghij"), "abcd****ghij",);
-
-        // 非敏感头保持原样
         assert_eq!(
-            mask_header_value("user-agent", "codex-tui/0.1"),
-            "codex-tui/0.1",
+            described.provider_request_body_state,
+            Some(UsageBodyCaptureState::Inline)
+        );
+        assert_eq!(described.request_body_state, captured.request_body_state);
+        assert_eq!(
+            described.provider_request_body_state,
+            captured.provider_request_body_state
+        );
+        assert_eq!(described.request_body_ref, captured.request_body_ref);
+        assert_eq!(
+            described.provider_request_body_ref,
+            captured.provider_request_body_ref
+        );
+        assert_eq!(described.request_type, captured.request_type);
+        assert_eq!(described.request_metadata, captured.request_metadata);
+        assert_eq!(
+            described.provider_request_headers,
+            captured.provider_request_headers
+        );
+        assert_eq!(described.request_headers, captured.request_headers);
+    }
+
+    #[test]
+    fn describing_request_bodies_keeps_the_unavailable_marker_for_raw_bodies() {
+        let mut plan = ExecutionPlan {
+            request_id: "req-seed-describe-2".to_string(),
+            candidate_id: None,
+            provider_name: Some("OpenAI".to_string()),
+            provider_id: "provider-1".to_string(),
+            endpoint_id: "endpoint-1".to_string(),
+            key_id: "key-1".to_string(),
+            method: "POST".to_string(),
+            url: "https://example.com/v1/chat/completions".to_string(),
+            headers: BTreeMap::new(),
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: RequestBody::from_json(json!({"model": "gpt-5"})),
+            stream: false,
+            client_api_format: "openai:chat".to_string(),
+            provider_api_format: "openai:chat".to_string(),
+            model_name: Some("gpt-5".to_string()),
+            transport_profile: None,
+            timeouts: None,
+        };
+        plan.body.json_body = None;
+        plan.body.body_bytes_b64 = Some("eyJtb2RlbCI6ICJncHQtNSJ9".to_string());
+
+        let described = build_usage_event_data_seed_describing_request_bodies(&plan, None);
+
+        assert_eq!(
+            described.provider_request_body_state,
+            Some(UsageBodyCaptureState::Unavailable)
         );
     }
 
     #[test]
-    fn headers_to_json_masks_sensitive_headers_at_source() {
+    fn headers_to_json_preserves_original_headers_at_source() {
         let mut headers = BTreeMap::new();
         headers.insert(
             "authorization".to_string(),
@@ -6645,17 +7007,13 @@ mod tests {
             .get("authorization")
             .and_then(|v| v.as_str())
             .expect("authorization should be string");
-        assert!(auth.starts_with("Bear"));
-        assert!(auth.contains("****"));
-        assert!(!auth.contains("eyJhbGciOiJSUzI1NiJ9"));
+        assert_eq!(auth, "Bearer eyJhbGciOiJSUzI1NiJ9.body.signature");
 
         let api_key = object
             .get("x-api-key")
             .and_then(|v| v.as_str())
             .expect("x-api-key should be string");
-        assert!(api_key.starts_with("sk-p"));
-        assert!(api_key.contains("****"));
-        assert!(!api_key.contains("1234567890"));
+        assert_eq!(api_key, "sk-proj-1234567890abcdef");
 
         assert_eq!(
             object.get("user-agent").and_then(|v| v.as_str()),
@@ -6669,29 +7027,27 @@ mod tests {
     }
 
     #[test]
-    fn mask_sensitive_headers_in_json_value_handles_object_form() {
+    fn validate_usage_headers_in_json_value_handles_object_form() {
         let value = json!({
             "Authorization": "Bearer eyJhbGciOiJSUzI1NiJ9.body.signature",
             "Cookie": "session=verylongcookievalue1234",
             "Accept": "application/json",
         });
-        let masked =
-            mask_sensitive_headers_in_json_value(Some(value)).expect("masked value should exist");
-        let object = masked.as_object().expect("expected object");
+        let captured =
+            validate_usage_headers_in_json_value(Some(value)).expect("captured value should exist");
+        let object = captured.as_object().expect("expected object");
 
         let auth = object
             .get("Authorization")
             .and_then(|v| v.as_str())
             .expect("Authorization should be string");
-        assert!(auth.contains("****"));
-        assert!(!auth.contains("eyJhbGciOiJSUzI1NiJ9"));
+        assert_eq!(auth, "Bearer eyJhbGciOiJSUzI1NiJ9.body.signature");
 
         let cookie = object
             .get("Cookie")
             .and_then(|v| v.as_str())
             .expect("Cookie should be string");
-        assert!(cookie.contains("****"));
-        assert!(!cookie.contains("verylongcookievalue"));
+        assert_eq!(cookie, "session=verylongcookievalue1234");
 
         assert_eq!(
             object.get("Accept").and_then(|v| v.as_str()),
@@ -6700,12 +7056,12 @@ mod tests {
     }
 
     #[test]
-    fn mask_sensitive_headers_passthrough_for_non_object() {
+    fn validate_usage_headers_discards_non_object() {
         // None 输入返回 None
-        assert!(mask_sensitive_headers_in_json_value(None).is_none());
-        // 非 object 输入原样返回
-        let masked = mask_sensitive_headers_in_json_value(Some(json!("not an object")));
-        assert_eq!(masked, Some(json!("not an object")));
+        assert!(validate_usage_headers_in_json_value(None).is_none());
+        // 非 object 不是可验证的 header map，直接丢弃。
+        let masked = validate_usage_headers_in_json_value(Some(json!("not an object")));
+        assert_eq!(masked, None);
     }
 
     #[test]
@@ -6749,6 +7105,20 @@ mod tests {
                 }
             })),
         );
+    }
+
+    #[test]
+    fn parse_sse_body_for_storage_reports_bad_event_before_valid_terminal() {
+        let body = concat!(
+            "data: {\"tools\":[}\n\n",
+            "data: {\"type\":\"response.completed\"}\n\n",
+        );
+        let parsed = parse_sse_body_for_storage(body).unwrap();
+        assert_eq!(parsed["metadata"]["dropped_chunks"], 1);
+        assert_eq!(parsed["metadata"]["first_parse_error"]["chunk_index"], 0);
+        assert!(parsed["metadata"]["first_parse_error"]["message"].is_string());
+        assert_eq!(parsed["chunks"][0]["type"], "response.completed");
+        assert!(parsed.get("raw_response").is_none());
     }
 
     #[test]

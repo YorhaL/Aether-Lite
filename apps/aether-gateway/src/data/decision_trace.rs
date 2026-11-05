@@ -169,9 +169,13 @@ mod tests {
                 final_status: RequestCandidateFinalStatus::Failed,
                 total_latency_ms: 37,
                 candidates: vec![DecisionTraceCandidate {
-                    candidate: sample_candidate("req-1"),
+                    candidate: {
+                        let mut candidate = sample_candidate("req-1");
+                        candidate.sanitize_for_persistence();
+                        candidate
+                    },
                     provider_name: Some("OpenAI".to_string()),
-                    provider_website: Some("https://openai.com".to_string()),
+                    provider_website: Some("https://openai.com/".to_string()),
                     provider_priority: Some(0),
                     endpoint_api_format: Some("openai:chat".to_string()),
                     endpoint_api_family: Some("openai".to_string()),

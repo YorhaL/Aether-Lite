@@ -1,3 +1,4 @@
+use crate::ai_serving::planner::report_context::mark_chat_pii_redaction;
 use serde_json::json;
 
 use aether_ai_serving::{AiRequestGzipPolicy, OriginalRequestPayload};
@@ -93,8 +94,10 @@ pub(crate) async fn maybe_build_local_same_format_provider_decision_payload_for_
     );
     let provider_api_format = resolved.provider_api_format.clone();
     let effective_headers = input.effective_headers(&parts.headers);
+    mark_chat_pii_redaction(&mut extra_fields, parts, request_redacted);
     let report_context = append_local_failover_policy_to_value(
         build_local_execution_report_context(LocalExecutionReportContextParts {
+            sticky_key_attempts: eligible.orchestration.sticky_key_attempts,
             auth_context: &input.auth_context,
             request_id: trace_id,
             candidate_id,

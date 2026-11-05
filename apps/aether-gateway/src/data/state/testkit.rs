@@ -12,6 +12,21 @@ use aether_data_contracts::repository::usage::{
 };
 
 use aether_data::repository::auth::AuthApiKeyReadRepository;
+use aether_data::repository::management_tokens::{
+    InMemoryManagementTokenRepository, ManagementTokenReadRepository,
+    ManagementTokenWriteRepository, StoredManagementToken, StoredManagementTokenUserSummary,
+    StoredManagementTokenWithUser,
+};
+
+use aether_data::repository::routing_profiles::InMemoryRoutingGroupRepository;
+use aether_data::repository::users::{
+    InMemoryUserReadRepository, StoredUserAuthRecord, UserReadRepository,
+};
+use aether_data_contracts::repository::routing_profiles::{
+    StoredRoutingGroup, StoredRoutingGroupBinding, StoredRoutingGroupVersion,
+};
+use aether_routing_core::RoutingGroupConfig;
+use sha2::{Digest, Sha256};
 
 use super::{GatewayDataConfig, GatewayDataState};
 
@@ -39,10 +54,30 @@ impl GatewayDataState {
             provider_catalog_repository;
         let usage_reader: Arc<dyn UsageReadRepository> = usage_repository.clone();
         let usage_writer: Arc<dyn UsageWriteRepository> = usage_repository;
+        let routing_groups = Arc::new(InMemoryRoutingGroupRepository::seed(
+            [StoredRoutingGroup {
+                id: "system-default".to_string(),
+                name: "system-default".to_string(),
+                description: Some("pressure harness routing strategy".to_string()),
+                enabled: true,
+                is_system_default: true,
+                sort_order: 0,
+                config_json: serde_json::to_value(RoutingGroupConfig::default())
+                    .expect("default routing config should serialize"),
+                version: 1,
+                created_at: 1,
+                updated_at: 1,
+                published_at: Some(1),
+            }],
+            std::iter::empty::<StoredRoutingGroupBinding>(),
+            std::iter::empty::<StoredRoutingGroupVersion>(),
+        ));
 
         Self {
             config: GatewayDataConfig::disabled().with_encryption_key(encryption_key),
             backends: None,
+            #[cfg(test)]
+            admission_test_policies: Default::default(),
             auth_api_key_reader: Some(auth_api_key_repository),
             auth_api_key_writer: None,
             auth_module_reader: None,

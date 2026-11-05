@@ -39,6 +39,88 @@ pub(super) async fn start_server(app: Router) -> (String, tokio::task::JoinHandl
     (format!("http://{addr}"), handle)
 }
 
+/// 在独立的大栈线程中运行需要深调用栈的异步测试。
+///
+/// 这些测试仍保留 16 MiB 栈空间；这里只统一线程和 runtime 的启动逻辑，
+/// 避免每个测试分区各自复制一份 helper，降低维护时误改测试执行语义的风险。
+pub(crate) fn run_async_test_on_large_stack<F, Fut>(
+    test_name: &'static str,
+    stack_size: usize,
+    make_future: F,
+) where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    run_async_test_on_large_stack_with_result(test_name, stack_size, make_future);
+}
+
+/// 与上面的 helper 相同，但允许深栈测试返回结果，供公共请求 helper 使用。
+pub(crate) fn run_async_test_on_large_stack_with_result<F, Fut, R>(
+    test_name: &'static str,
+    stack_size: usize,
+    make_future: F,
+) -> R
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = R> + 'static,
+    R: Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name(test_name.to_string())
+        .stack_size(stack_size)
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime should build");
+            runtime.block_on(make_future())
+        })
+        .expect("large-stack test thread should spawn");
+
+    match handle.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+pub(super) const OPERATIONAL_ADMIN_DEVICE_ID: &str = "device-operational-admin";
+
+pub(super) async fn start_authenticated_operational_server(
+    state: AppState,
+) -> (String, tokio::task::JoinHandle<()>, String) {
+    let access_token =
+        control::issue_shared_test_admin_access_token(&state, OPERATIONAL_ADMIN_DEVICE_ID).await;
+    let (url, handle) = start_server(build_router_with_state(state)).await;
+    (url, handle, access_token)
+}
+
+pub(super) fn authenticated_operational_client(access_token: &str) -> reqwest::Client {
+    authenticated_operational_client_with_builder(reqwest::Client::builder(), access_token)
+}
+
+pub(super) fn authenticated_operational_client_with_builder(
+    builder: reqwest::ClientBuilder,
+    access_token: &str,
+) -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {access_token}")
+            .parse()
+            .expect("operational authorization header should build"),
+    );
+    headers.insert(
+        "x-client-device-id",
+        OPERATIONAL_ADMIN_DEVICE_ID
+            .parse()
+            .expect("operational device header should build"),
+    );
+    builder
+        .default_headers(headers)
+        .build()
+        .expect("operational client should build")
+}
+
 pub(super) async fn send_request(app: Router, mut request: Request) -> Response {
     use tower::ServiceExt;
 

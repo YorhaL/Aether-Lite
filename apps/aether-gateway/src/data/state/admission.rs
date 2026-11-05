@@ -15,6 +15,8 @@ use super::GatewayDataState;
 pub(crate) struct GatewayAuthApiKeyExportRecord {
     #[serde(flatten)]
     stored: StoredAuthApiKeyExportRecord,
+    pub(crate) rate_limit: Option<i32>,
+    pub(crate) concurrent_limit: Option<i32>,
     pub(crate) daily_usage_limit_usd: Option<f64>,
 }
 
@@ -24,6 +26,8 @@ impl GatewayAuthApiKeyExportRecord {
         daily_usage_limit_usd: Option<f64>,
     ) -> Self {
         Self {
+            rate_limit: stored.rate_limit,
+            concurrent_limit: stored.concurrent_limit,
             stored,
             daily_usage_limit_usd,
         }
@@ -52,6 +56,8 @@ impl std::ops::DerefMut for GatewayAuthApiKeyExportRecord {
 pub(crate) struct GatewayUserGroup {
     #[serde(flatten)]
     stored: StoredUserGroup,
+    pub(crate) rate_limit: Option<i32>,
+    pub(crate) rate_limit_mode: String,
     pub(crate) daily_usage_limit_usd: Option<f64>,
     pub(crate) daily_usage_limit_mode: String,
     pub(crate) concurrent_limit: Option<u32>,
@@ -60,10 +66,10 @@ pub(crate) struct GatewayUserGroup {
 
 impl GatewayUserGroup {
     pub(crate) fn from_stored(
-        mut stored: StoredUserGroup,
+        stored: StoredUserGroup,
         document: &AdmissionPolicyDocument,
     ) -> Result<Self, DataLayerError> {
-        stored.rate_limit = document
+        let rate_limit = document
             .requests_per_minute()
             .map(i32::try_from)
             .transpose()
@@ -72,7 +78,7 @@ impl GatewayUserGroup {
                     "user group request limit exceeds the supported API range".to_string(),
                 )
             })?;
-        stored.rate_limit_mode = if stored.rate_limit.is_some() {
+        let rate_limit_mode = if rate_limit.is_some() {
             "custom".to_string()
         } else {
             "inherit".to_string()
@@ -81,6 +87,8 @@ impl GatewayUserGroup {
         let concurrent_limit = document.concurrent_requests();
         Ok(Self {
             stored,
+            rate_limit,
+            rate_limit_mode,
             daily_usage_limit_usd,
             daily_usage_limit_mode: if daily_usage_limit_usd.is_some() {
                 "custom".to_string()
@@ -116,6 +124,45 @@ impl std::ops::DerefMut for GatewayUserGroup {
 }
 
 impl GatewayDataState {
+    pub(crate) async fn compare_exchange_admission_policy(
+        &self,
+        scope: &AdmissionPolicyScope,
+        expected: Option<&AdmissionPolicyDocument>,
+        replacement: Option<&AdmissionPolicyDocument>,
+    ) -> Result<bool, DataLayerError> {
+        if let Some(repository) = self
+            .backends
+            .as_ref()
+            .and_then(|b| b.write().admission_policies())
+        {
+            return repository
+                .compare_exchange_policy(scope, expected, replacement)
+                .await;
+        }
+        #[cfg(test)]
+        {
+            let mut policies = self.admission_test_policies.write().unwrap();
+            if policies.get(scope).map(|p| &p.document) != expected {
+                return Ok(false);
+            }
+            if let Some(document) = replacement {
+                document.validate()?;
+                policies.insert(
+                    scope.clone(),
+                    StoredAdmissionPolicy {
+                        scope: scope.clone(),
+                        document: document.clone(),
+                    },
+                );
+            } else {
+                policies.remove(scope);
+            }
+            Ok(true)
+        }
+        #[cfg(not(test))]
+        Ok(false)
+    }
+
     pub(crate) async fn get_admission_policy(
         &self,
         scope: &AdmissionPolicyScope,
@@ -125,6 +172,14 @@ impl GatewayDataState {
             .as_ref()
             .and_then(|backends| backends.read().admission_policies())
         else {
+            #[cfg(test)]
+            return Ok(self
+                .admission_test_policies
+                .read()
+                .unwrap()
+                .get(scope)
+                .cloned());
+            #[cfg(not(test))]
             return Ok(None);
         };
         repository.get_policy(scope).await
@@ -139,6 +194,12 @@ impl GatewayDataState {
             .as_ref()
             .and_then(|backends| backends.read().admission_policies())
         else {
+            #[cfg(test)]
+            return Ok(scopes
+                .iter()
+                .filter_map(|s| self.admission_test_policies.read().unwrap().get(s).cloned())
+                .collect());
+            #[cfg(not(test))]
             return Ok(Vec::new());
         };
         repository.list_policies(scopes).await
@@ -154,6 +215,20 @@ impl GatewayDataState {
             .as_ref()
             .and_then(|backends| backends.write().admission_policies())
         else {
+            #[cfg(test)]
+            {
+                document.validate()?;
+                let policy = StoredAdmissionPolicy {
+                    scope: scope.clone(),
+                    document: document.clone(),
+                };
+                self.admission_test_policies
+                    .write()
+                    .unwrap()
+                    .insert(scope.clone(), policy.clone());
+                return Ok(policy);
+            }
+            #[cfg(not(test))]
             return Err(DataLayerError::InvalidInput(
                 "admission policy repository is unavailable".to_string(),
             ));
@@ -170,6 +245,14 @@ impl GatewayDataState {
             .as_ref()
             .and_then(|backends| backends.write().admission_policies())
         else {
+            #[cfg(test)]
+            return Ok(self
+                .admission_test_policies
+                .write()
+                .unwrap()
+                .remove(scope)
+                .is_some());
+            #[cfg(not(test))]
             return Ok(false);
         };
         repository.delete_policy(scope).await

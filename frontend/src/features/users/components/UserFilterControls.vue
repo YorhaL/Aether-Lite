@@ -17,10 +17,10 @@
     <div class="xl:hidden">
       <Select
         :model-value="filterRole"
-        @update:model-value="$emit('update:filterRole', $event)"
+        @update:model-value="updateRole"
       >
         <SelectTrigger :class="mobile ? 'w-24 h-8 text-xs border-border/60' : 'w-32 h-8 text-xs border-border/60'">
-          <SelectValue :placeholder="legacyT(mobile ? '角色' : '全部角色')" />
+          <SelectValue :placeholder="mobile ? t('ui.role') : t('ui.allRoles')" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem
@@ -28,7 +28,7 @@
             :key="option.value"
             :value="option.value"
           >
-            {{ legacyT(option.label) }}
+            {{ option.label }}
           </SelectItem>
         </SelectContent>
       </Select>
@@ -37,10 +37,10 @@
     <div class="xl:hidden">
       <Select
         :model-value="filterStatus"
-        @update:model-value="$emit('update:filterStatus', $event)"
+        @update:model-value="updateStatus"
       >
         <SelectTrigger :class="mobile ? 'w-20 h-8 text-xs border-border/60' : 'w-28 h-8 text-xs border-border/60'">
-          <SelectValue :placeholder="legacyT(mobile ? '状态' : '全部状态')" />
+          <SelectValue :placeholder="mobile ? t('ui.status6320b4a') : t('ui.allStatuses')" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem
@@ -48,7 +48,7 @@
             :key="option.value"
             :value="option.value"
           >
-            {{ legacyT(option.label) }}
+            {{ option.label }}
           </SelectItem>
         </SelectContent>
       </Select>
@@ -59,11 +59,11 @@
       @update:model-value="$emit('update:filterGroup', $event)"
     >
       <SelectTrigger :class="mobile ? 'w-24 h-8 text-xs border-border/60' : 'w-32 h-8 text-xs border-border/60'">
-        <SelectValue :placeholder="legacyT(mobile ? '分组' : '全部分组')" />
+        <SelectValue :placeholder="mobile ? t('ui.group') : t('ui.allGroups')" />
       </SelectTrigger>
       <SelectContent>
         <SelectItem value="all">
-          {{ legacyT(mobile ? '全部' : '全部分组') }}
+          {{ mobile ? t('ui.all5c55a67') : t('ui.allGroups') }}
         </SelectItem>
         <SelectItem
           v-for="group in userGroups"
@@ -78,10 +78,10 @@
     <div class="xl:hidden">
       <Select
         :model-value="sortOption"
-        @update:model-value="$emit('update:sortOption', $event)"
+        @update:model-value="updateSort"
       >
         <SelectTrigger :class="mobile ? 'w-32 h-8 text-xs border-border/60' : 'w-40 h-8 text-xs border-border/60'">
-          <SelectValue :placeholder="legacyT('排序')" />
+          <SelectValue :placeholder="t('common.sort')" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem
@@ -89,7 +89,7 @@
             :key="option.value"
             :value="option.value"
           >
-            {{ legacyT(option.label) }}
+            {{ option.label }}
           </SelectItem>
         </SelectContent>
       </Select>
@@ -133,7 +133,7 @@ const props = withDefaults(defineProps<{
   mobile: false,
 })
 
-defineEmits<{
+const emit = defineEmits<{
   'update:searchQuery': [value: string]
   'update:filterRole': [value: FilterRole]
   'update:filterGroup': [value: string]
@@ -141,6 +141,21 @@ defineEmits<{
   'update:sortOption': [value: SortOption]
 }>()
 
-const { legacyT } = useI18n()
-const searchPlaceholder = computed(() => props.mobile ? legacyT('搜索...') : legacyT('搜索用户名或邮箱...'))
+function updateRole(value: string) {
+  const option = props.roleOptions.find((option) => option.value === value)
+  if (option) emit('update:filterRole', option.value)
+}
+
+function updateStatus(value: string) {
+  const option = props.statusOptions.find((option) => option.value === value)
+  if (option) emit('update:filterStatus', option.value)
+}
+
+function updateSort(value: string) {
+  const option = props.sortOptions.find((option) => option.value === value)
+  if (option) emit('update:sortOption', option.value)
+}
+
+const { t } = useI18n()
+const searchPlaceholder = computed(() => props.mobile ? t('ui.searchc304ad3') : t('ui.searchUsernameOrEmail'))
 </script>

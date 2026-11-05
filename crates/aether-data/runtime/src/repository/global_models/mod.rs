@@ -12,6 +12,4 @@ pub(crate) use aether_data_contracts::repository::global_models::{
 };
 #[cfg(feature = "postgres")]
 pub use aether_data_postgres::SqlxGlobalModelReadRepository;
-#[cfg(feature = "sqlite")]
-pub use aether_data_sqlite::SqliteGlobalModelReadRepository;
 pub use memory::InMemoryGlobalModelReadRepository;

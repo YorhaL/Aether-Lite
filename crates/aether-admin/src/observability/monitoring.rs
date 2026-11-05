@@ -1,5 +1,9 @@
 use aether_data_contracts::repository::{
-    candidates::{DecisionTrace, DecisionTraceCandidate, RequestCandidateStatus},
+    candidates::{
+        sanitize_request_candidate_api_formats, sanitize_request_candidate_error_type,
+        sanitize_request_candidate_skip_reason, DecisionTrace, DecisionTraceCandidate,
+        RequestCandidateStatus,
+    },
     provider_catalog::StoredProviderCatalogKey,
     usage::StoredRequestUsageAudit,
 };
@@ -210,6 +214,10 @@ pub fn build_admin_monitoring_trace_request_payload_response(
         "total_candidates": trace.total_candidates,
         "final_status": trace.final_status,
         "total_latency_ms": trace.total_latency_ms,
+        "diagnostic_request": usage.filter(|usage| admin_monitoring_usage_matches_trace(usage, &trace.request_id)).map(|usage| json!({
+            "usage_id": usage.id,
+            "body_state": usage.request_body_state.map(|state| state.as_str()),
+        })),
         "candidates": candidates,
     }))
     .into_response()
@@ -217,9 +225,16 @@ pub fn build_admin_monitoring_trace_request_payload_response(
 
 pub fn build_admin_monitoring_trace_request_candidate_payload(
     item: &DecisionTraceCandidate,
-    usage: Option<&StoredRequestUsageAudit>,
+    _usage: Option<&StoredRequestUsageAudit>,
 ) -> Value {
     let candidate = &item.candidate;
+    let sanitized_key_api_formats =
+        sanitize_request_candidate_api_formats(item.provider_key_api_formats.clone());
+    let sanitized_extra_data =
+        aether_data_contracts::repository::candidates::sanitize_request_candidate_extra_data(
+            candidate.extra_data.clone(),
+        );
+    let sanitized_extra_data_ref = sanitized_extra_data.as_ref();
     json!({
         "id": candidate.id,
         "request_id": candidate.request_id,
@@ -237,25 +252,25 @@ pub fn build_admin_monitoring_trace_request_candidate_payload(
         "key_name": item.provider_key_name,
         "key_preview": serde_json::Value::Null,
         "key_auth_type": item.provider_key_auth_type,
-        "key_api_formats": item.provider_key_api_formats,
+        "key_api_formats": sanitized_key_api_formats,
         "key_internal_priority": item.provider_key_internal_priority,
         "key_global_priority_by_format": item.provider_key_global_priority_by_format,
         "key_capabilities": item.provider_key_capabilities,
         "required_capabilities": candidate.required_capabilities,
         "status": candidate.status,
-        "skip_reason": candidate.skip_reason,
+        "skip_reason": sanitize_request_candidate_skip_reason(candidate.skip_reason.clone()),
         "is_cached": candidate.is_cached,
         "status_code": candidate.status_code,
-        "error_type": candidate.error_type,
+        "error_type": sanitize_request_candidate_error_type(candidate.error_type.clone()),
         "error_message": candidate.error_message,
         "latency_ms": candidate.latency_ms,
         "concurrent_requests": candidate.concurrent_requests,
-        "ranking": build_admin_monitoring_trace_candidate_ranking(candidate.extra_data.as_ref()),
-        "image_progress": candidate.extra_data.as_ref()
+        "ranking": build_admin_monitoring_trace_candidate_ranking(sanitized_extra_data_ref),
+        "image_progress": sanitized_extra_data_ref
             .and_then(|value| value.get("image_progress"))
             .cloned()
             .unwrap_or(Value::Null),
-        "extra_data": build_admin_monitoring_trace_candidate_extra_data(candidate.extra_data.as_ref(), usage),
+        "extra_data": sanitized_extra_data,
         "created_at": unix_ms_to_rfc3339(candidate.created_at_unix_ms),
         "started_at": candidate.started_at_unix_ms.and_then(unix_ms_to_rfc3339),
         "finished_at": candidate.finished_at_unix_ms.and_then(unix_ms_to_rfc3339),
@@ -376,133 +391,6 @@ fn build_admin_monitoring_trace_candidate_ranking(existing: Option<&Value>) -> V
     }
 }
 
-fn build_admin_monitoring_trace_candidate_extra_data(
-    existing: Option<&Value>,
-    usage: Option<&StoredRequestUsageAudit>,
-) -> Value {
-    let mut extra_data = match existing {
-        Some(Value::Object(object)) => Some(object.clone()),
-        Some(other) => return other.clone(),
-        None => None,
-    };
-
-    if let Some(usage) = usage {
-        let extra_object = extra_data.get_or_insert_with(serde_json::Map::new);
-        if let Some(first_byte_time_ms) = usage.first_byte_time_ms {
-            extra_object
-                .entry("first_byte_time_ms".to_string())
-                .or_insert_with(|| json!(first_byte_time_ms));
-        }
-        if let Some(request_path) = admin_monitoring_usage_request_path(usage) {
-            extra_object
-                .entry("request_path".to_string())
-                .or_insert_with(|| json!(request_path));
-        }
-        if let Some(request_query_string) = admin_monitoring_usage_request_query_string(usage) {
-            extra_object
-                .entry("request_query_string".to_string())
-                .or_insert_with(|| json!(request_query_string));
-        }
-        if let Some(request_path_and_query) = admin_monitoring_usage_request_path_and_query(usage) {
-            extra_object
-                .entry("request_path_and_query".to_string())
-                .or_insert_with(|| json!(request_path_and_query));
-        }
-        if admin_monitoring_usage_is_error_node(usage) {
-            if let Some(response) = admin_monitoring_trace_response_data(
-                "upstream_response",
-                usage.status_code,
-                usage.response_headers.as_ref(),
-                usage.response_body.as_ref(),
-                usage.response_body_ref.as_deref(),
-                usage.response_body_state,
-            ) {
-                merge_admin_monitoring_trace_response(extra_object, "upstream_response", response);
-            }
-        }
-    }
-
-    match extra_data {
-        Some(object) => Value::Object(object),
-        None => Value::Null,
-    }
-}
-
-fn admin_monitoring_trace_response_data(
-    source: &str,
-    status_code: Option<u16>,
-    headers: Option<&Value>,
-    body: Option<&Value>,
-    body_ref: Option<&str>,
-    body_state: Option<aether_data_contracts::repository::usage::UsageBodyCaptureState>,
-) -> Option<Value> {
-    if status_code.is_none()
-        && headers.is_none()
-        && body.is_none()
-        && body_ref.is_none()
-        && body_state.is_none()
-    {
-        return None;
-    }
-
-    let body = admin_monitoring_trace_response_body(headers, body);
-    Some(json!({
-        "source": source,
-        "status_code": status_code,
-        "headers": headers.cloned().unwrap_or(Value::Null),
-        "body": body.unwrap_or(Value::Null),
-        "body_ref": body_ref,
-        "body_state": body_state.map(|state| state.as_str()),
-    }))
-}
-
-fn admin_monitoring_trace_response_body(
-    _headers: Option<&Value>,
-    body: Option<&Value>,
-) -> Option<Value> {
-    body.cloned()
-}
-
-fn merge_admin_monitoring_trace_response(
-    extra_object: &mut serde_json::Map<String, Value>,
-    key: &str,
-    response: Value,
-) {
-    let Some(response_object) = response.as_object() else {
-        extra_object.insert(key.to_string(), response);
-        return;
-    };
-    let Some(existing_object) = extra_object.get_mut(key).and_then(Value::as_object_mut) else {
-        extra_object.insert(key.to_string(), Value::Object(response_object.clone()));
-        return;
-    };
-
-    for (field, value) in response_object {
-        if admin_monitoring_trace_response_value_empty(value)
-            && existing_object
-                .get(field)
-                .is_some_and(|existing| !admin_monitoring_trace_response_value_empty(existing))
-        {
-            continue;
-        }
-        existing_object.insert(field.clone(), value.clone());
-    }
-}
-
-fn admin_monitoring_trace_response_value_empty(value: &Value) -> bool {
-    value.is_null()
-        || value.as_str().is_some_and(str::is_empty)
-        || value.as_array().is_some_and(Vec::is_empty)
-        || value.as_object().is_some_and(serde_json::Map::is_empty)
-}
-
-fn admin_monitoring_usage_is_error_node(usage: &StoredRequestUsageAudit) -> bool {
-    !usage.status.eq_ignore_ascii_case("completed")
-        || usage
-            .status_code
-            .is_some_and(|status| !(200..300).contains(&status))
-}
-
 fn admin_monitoring_trace_request_path(usage: Option<&StoredRequestUsageAudit>) -> Option<String> {
     usage.and_then(admin_monitoring_usage_request_path)
 }
@@ -521,27 +409,25 @@ fn admin_monitoring_trace_request_path_and_query(
 
 fn admin_monitoring_usage_request_path(usage: &StoredRequestUsageAudit) -> Option<String> {
     admin_monitoring_usage_metadata_string(usage, "request_path")
+        .and_then(|value| aether_ai_formats::api::sanitize_request_path(&value))
 }
 
 fn admin_monitoring_usage_request_query_string(usage: &StoredRequestUsageAudit) -> Option<String> {
     admin_monitoring_usage_metadata_string(usage, "request_query_string")
-        .map(|value| value.trim_start_matches('?').to_string())
-        .filter(|value| !value.is_empty())
+        .and_then(|value| aether_ai_formats::api::sanitize_request_query_string(&value))
 }
 
 fn admin_monitoring_usage_request_path_and_query(
     usage: &StoredRequestUsageAudit,
 ) -> Option<String> {
-    admin_monitoring_usage_metadata_string(usage, "request_path_and_query").or_else(|| {
-        let path = admin_monitoring_usage_metadata_string(usage, "request_path")?;
-        let query = admin_monitoring_usage_metadata_string(usage, "request_query_string")
-            .map(|value| value.trim_start_matches('?').to_string())
-            .filter(|value| !value.is_empty());
-        Some(match query {
-            Some(query) if !path.contains('?') => format!("{path}?{query}"),
-            _ => path,
+    admin_monitoring_usage_metadata_string(usage, "request_path_and_query")
+        .and_then(|value| aether_ai_formats::api::sanitize_request_path_and_query(&value, None))
+        .or_else(|| {
+            let path = admin_monitoring_usage_metadata_string(usage, "request_path")?;
+            let query = admin_monitoring_usage_metadata_string(usage, "request_query_string")
+                .and_then(|value| aether_ai_formats::api::sanitize_request_query_string(&value));
+            aether_ai_formats::api::sanitize_request_path_and_query(&path, query.as_deref())
         })
-    })
 }
 
 fn admin_monitoring_usage_metadata_string(

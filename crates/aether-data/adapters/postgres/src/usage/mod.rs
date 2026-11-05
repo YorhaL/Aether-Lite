@@ -1,4 +1,8 @@
 use aether_data_contracts::repository::usage::{
+    canonical_usage_body_ref_for, read_decompressed_usage_json, StoredUsageBodyPayload,
+    StoredUsageHealthTimelineRow, UsageHealthTimelineGroupBy, UsageHealthTimelineQuery,
+};
+use aether_data_contracts::repository::usage::{
     parse_usage_body_ref, usage_body_ref, ApiKeyLastUsedDelta, ManagementTokenCounterDelta,
     StoredUsageAuditAggregation, StoredUsageAuditSummary, StoredUsageBreakdownSummaryRow,
     StoredUsageCacheAffinityHitSummary, StoredUsageCacheAffinityIntervalRow,
@@ -34,7 +38,7 @@ use sqlx::{
     PgPool, Postgres, QueryBuilder, Row,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Write};
 use uuid::Uuid;
 
 use crate::{
@@ -42,30 +46,128 @@ use crate::{
     PostgresTransactionRunner,
 };
 use aether_data_contracts::repository::usage::{
-    api_key_usage_contribution, incoming_usage_can_recover_terminal_failure,
-    model_usage_contribution, provider_api_key_usage_contribution,
-    strip_deprecated_usage_display_fields, ApiKeyUsageDelta, ModelUsageDelta,
-    PendingUsageCleanupSummary, ProviderApiKeyUsageContribution, ProviderApiKeyUsageDelta,
-    ProviderApiKeyWindowUsageRequest, StoredProviderApiKeyUsageSummary,
-    StoredProviderApiKeyWindowUsageSummary, StoredProviderUsageSummary, StoredRequestUsageAudit,
-    StoredUsageDailySummary, UpsertUsageRecord, UsageAuditListQuery, UsageCounterFlushSummary,
-    UsageCounterHealthSnapshot, UsageCounterPendingHealthSnapshot, UsageDailyHeatmapQuery,
-    UsageReadRepository, UsageWriteRepository, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY,
-    PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_SERVICE_TIER_METADATA_KEY,
-    REQUESTED_REASONING_EFFORT_METADATA_KEY,
+    api_key_usage_contribution, model_usage_contribution, preserve_usage_routing_group_snapshot,
+    provider_api_key_usage_contribution, sanitize_usage_capture_controls_for_persistence,
+    sanitize_usage_for_persistence, sanitize_usage_request_metadata,
+    usage_can_recover_terminal_failure, usage_error_category_for_status_code,
+    usage_lifecycle_update_allowed, ApiKeyUsageDelta, ModelUsageDelta, PendingUsageCleanupSummary,
+    ProviderApiKeyUsageContribution, ProviderApiKeyUsageDelta, ProviderApiKeyWindowUsageRequest,
+    StoredProviderApiKeyUsageSummary, StoredProviderApiKeyWindowUsageSummary,
+    StoredProviderUsageSummary, StoredRequestUsageAudit, StoredUsageDailySummary,
+    UpsertUsageRecord, UsageAuditListQuery, UsageCounterFlushSummary, UsageCounterHealthSnapshot,
+    UsageCounterPendingHealthSnapshot, UsageDailyHeatmapQuery, UsageReadRepository,
+    UsageWriteRepository, BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY,
+    PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY, PROVIDER_REASONING_EFFORT_METADATA_KEY,
+    PROVIDER_SERVICE_TIER_METADATA_KEY, REQUESTED_REASONING_EFFORT_METADATA_KEY,
+    ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
+    ROUTING_GROUP_NAME_METADATA_KEY,
 };
 use aether_data_contracts::DataLayerError;
 
+mod analytics;
+#[cfg(test)]
+mod analytics_tests;
+mod attribution;
 pub mod cleanup;
+mod dashboard;
+mod dashboard_charts;
+mod dashboard_history;
+#[cfg(test)]
+mod dashboard_history_tests;
+mod dashboard_retention;
+mod dashboard_summary;
+#[cfg(test)]
+mod dashboard_summary_tests;
+mod health;
+mod overview_buckets;
+mod preparation;
+mod projection_reader;
+
+use preparation::prepare_usage_in_background;
 
 // Legacy inline body columns on public.usage are deprecated. Keep the threshold at zero so
 // newly captured bodies always spill to usage_body_blobs and resolve through usage_http_audits.
 const MAX_INLINE_USAGE_BODY_BYTES: usize = 0;
 const MAX_SUPPORTED_UNIX_SECS: u64 = 253_402_300_799;
-const FIND_USAGE_BODY_BLOB_BY_REF_SQL: &str =
-    r#"SELECT payload_gzip FROM usage_body_blobs WHERE body_ref = $1 LIMIT 1"#;
-const UPSERT_USAGE_BODY_BLOB_SQL: &str = include_str!("queries/upsert_usage_body_blob_sql.sql");
+const FIND_USAGE_BODY_BLOB_BY_REF_SQL: &str = r#"SELECT CASE WHEN octet_length(payload_gzip) <= $4 THEN payload_gzip END AS payload_gzip FROM usage_body_blobs WHERE body_ref = $1 AND request_id = $2 AND body_field = $3 LIMIT 1"#;
 const DELETE_USAGE_BODY_BLOB_SQL: &str = include_str!("queries/delete_usage_body_blob_sql.sql");
+static USAGE_BODY_DECODE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+struct UsageAnalyticsDrilldown<'a> {
+    provider_id: Option<&'a str>,
+    api_key_id: Option<&'a str>,
+    request_id: Option<&'a str>,
+    attribution_kind: Option<&'a str>,
+    actor_user_id: Option<&'a str>,
+    endpoint_kind: Option<&'a str>,
+    request_type: Option<&'a str>,
+    slow_threshold_ms: Option<u64>,
+    has_format_conversion: Option<bool>,
+}
+
+fn push_usage_analytics_drilldown(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    has_where: &mut bool,
+    filters: UsageAnalyticsDrilldown<'_>,
+) {
+    for (column, value) in [
+        ("provider_id", filters.provider_id),
+        ("api_key_id", filters.api_key_id),
+        ("request_id", filters.request_id),
+        ("endpoint_kind", filters.endpoint_kind),
+        ("request_type", filters.request_type),
+    ] {
+        if let Some(value) = value {
+            builder.push(if *has_where { " AND " } else { " WHERE " });
+            *has_where = true;
+            builder
+                .push("\"usage\".")
+                .push(column)
+                .push(" = ")
+                .push_bind(value.to_string());
+        }
+    }
+    for (column, value) in [
+        ("attribution_kind", filters.attribution_kind),
+        ("actor_user_id", filters.actor_user_id),
+    ] {
+        if let Some(value) = value {
+            builder.push(if *has_where { " AND " } else { " WHERE " });
+            *has_where = true;
+            builder.push("EXISTS(SELECT 1 FROM usage_analytics_facts_v1 f WHERE f.request_id=\"usage\".request_id AND f.").push(column).push(" = ").push_bind(value.to_string()).push(")");
+        }
+    }
+    if let Some(value) = filters.slow_threshold_ms {
+        builder.push(if *has_where { " AND " } else { " WHERE " });
+        *has_where = true;
+        builder
+            .push("\"usage\".response_time_ms >= ")
+            .push_bind(i64::try_from(value).unwrap_or(i64::MAX));
+    }
+    if let Some(value) = filters.has_format_conversion {
+        builder.push(if *has_where { " AND " } else { " WHERE " });
+        *has_where = true;
+        builder
+            .push("\"usage\".has_format_conversion = ")
+            .push_bind(value);
+    }
+}
+
+async fn decode_usage_body_in_background(
+    decode: impl FnOnce() -> Result<Option<Value>, DataLayerError> + Send + 'static,
+) -> Result<Option<Value>, DataLayerError> {
+    let permit = USAGE_BODY_DECODE_SLOTS.acquire().await.map_err(|error| {
+        DataLayerError::UnexpectedValue(format!("usage body decoder unavailable: {error}"))
+    })?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        decode()
+    })
+    .await
+    .map_err(|error| {
+        DataLayerError::UnexpectedValue(format!("usage body decoder failed: {error}"))
+    })?
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct AggregateRangeSplit {
@@ -106,6 +208,132 @@ fn push_postgres_usage_excluded_status_codes(
         separated.push_bind(i32::from(*status_code));
     }
     separated.push_unseparated("))");
+}
+
+/// 构建健康监控时间线条（History 状态条）的分段聚合 SQL。
+///
+/// 抽成独立函数是为了能在没有真实数据库的环境里断言生成的 SQL 结构
+/// （本仓库的 PostgreSQL 集成测试需要 AETHER_TEST_DATABASE_URL，默认不执行）。
+///
+/// Note: 为什么必须走库内全窗口聚合、放弃了哪些替代方案，见 `.agents/notes/implemented/bug-fix/2026-10-09-model-health-history-timeline-truncated-sample.md`。
+///
+/// 关键点：
+/// - 与 `summarize_usage_breakdown_raw` 使用同一张 `usage_billing_facts` 视图，
+///   并复用同样的 `status`/`provider_name` 过滤与成功判定表达式，保证时间线条
+///   与卡片头部的请求数、可用率可以逐字对账。
+/// - 分桶（`FLOOR(偏移秒 / 分段宽度)`）在数据库侧完成，因此不受事件样本条数影响。
+fn build_usage_health_timeline_query(
+    query: &UsageHealthTimelineQuery,
+) -> Option<QueryBuilder<'static, Postgres>> {
+    if query.segments == 0 || query.created_from_unix_secs >= query.created_until_unix_secs {
+        return None;
+    }
+    if query.group_values.is_empty() {
+        return None;
+    }
+
+    let group_key_expr = match query.group_by {
+        UsageHealthTimelineGroupBy::Model => "\"usage\".model",
+        UsageHealthTimelineGroupBy::Provider => "\"usage\".provider_name",
+        UsageHealthTimelineGroupBy::ApiFormat => "\"usage\".api_format",
+    };
+    let segments_i64 = i64::from(query.segments);
+    let width_secs = (query.created_until_unix_secs - query.created_from_unix_secs) as f64
+        / f64::from(query.segments);
+
+    let mut builder = QueryBuilder::<Postgres>::new("WITH filtered_usage AS ( SELECT ");
+    builder.push(group_key_expr).push(" AS group_key, ");
+    // 分段序号：先算出事件相对窗口起点的秒偏移，再按分段宽度向下取整；
+    // 最后夹取到 [0, segments-1]，避免浮点边界让事件落到窗口外。
+    builder
+        .push("GREATEST(0, LEAST(FLOOR(EXTRACT(EPOCH FROM (\"usage\".created_at - TO_TIMESTAMP(");
+    builder.push_bind(query.created_from_unix_secs as f64);
+    builder.push("::double precision))) / ");
+    builder.push_bind(width_secs);
+    builder.push(")::bigint, ");
+    builder.push_bind(segments_i64 - 1);
+    builder.push(")) AS segment_idx, ");
+    builder.push(
+        r#"
+    CASE
+      WHEN "usage".status <> 'failed'
+           AND ("usage".status_code IS NULL OR "usage".status_code < 400)
+           AND "usage".error_message IS NULL
+      THEN 1
+      ELSE 0
+    END AS success_flag,
+    CASE
+      WHEN "usage".response_time_ms IS NOT NULL
+      THEN GREATEST(COALESCE("usage".response_time_ms, 0), 0)::DOUBLE PRECISION
+      ELSE 0
+    END AS response_time_ms,
+    CASE WHEN "usage".response_time_ms IS NOT NULL THEN 1 ELSE 0 END AS response_time_sample,
+    CASE
+      WHEN "usage".first_byte_time_ms IS NOT NULL
+      THEN GREATEST(COALESCE("usage".first_byte_time_ms, 0), 0)::DOUBLE PRECISION
+      ELSE 0
+    END AS first_byte_time_ms,
+    CASE WHEN "usage".first_byte_time_ms IS NOT NULL THEN 1 ELSE 0 END AS first_byte_time_sample,
+    GREATEST(COALESCE("usage".output_tokens, 0), 0)::BIGINT AS output_tokens
+  FROM usage_billing_facts AS "usage"
+ WHERE "#,
+    );
+    builder
+        .push("\"usage\".created_at >= TO_TIMESTAMP(")
+        .push_bind(query.created_from_unix_secs as f64)
+        .push("::double precision)");
+    builder
+        .push(" AND \"usage\".created_at < TO_TIMESTAMP(")
+        .push_bind(query.created_until_unix_secs as f64)
+        .push("::double precision)");
+    // 与 summarize_usage_breakdown_raw 保持逐字一致的排除条件。
+    builder.push(" AND \"usage\".status NOT IN ('pending', 'streaming')");
+    builder.push(" AND \"usage\".provider_name NOT IN ('unknown', 'pending')");
+    // ApiFormat 维度需要排除空格式，与 breakdown 的 filtered_extra_where 一致。
+    if matches!(query.group_by, UsageHealthTimelineGroupBy::ApiFormat) {
+        builder.push(" AND \"usage\".api_format IS NOT NULL");
+    }
+    if let Some(provider_name) = query.provider_name.as_deref() {
+        builder.push(" AND \"usage\".provider_name = ");
+        builder.push_bind(provider_name.to_string());
+    }
+    if let Some(model) = query.model.as_deref() {
+        builder.push(" AND \"usage\".model = ");
+        builder.push_bind(model.to_string());
+    }
+    if let Some(api_format) = query.api_format.as_deref() {
+        builder.push(" AND \"usage\".api_format = ");
+        builder.push_bind(api_format.to_string());
+    }
+    builder.push(" AND ");
+    builder.push(group_key_expr);
+    builder.push(" = ANY(");
+    builder.push_bind(query.group_values.clone());
+    builder.push(")");
+    let mut has_where = true;
+    push_postgres_usage_excluded_status_codes(
+        &mut builder,
+        &mut has_where,
+        &query.exclude_status_codes,
+    );
+    builder.push(
+        r#"
+)
+SELECT
+  group_key,
+  segment_idx,
+  COUNT(*)::BIGINT AS request_count,
+  COALESCE(SUM(success_flag), 0)::BIGINT AS success_count,
+  COALESCE(SUM(response_time_ms), 0) AS response_time_sum_ms,
+  COALESCE(SUM(response_time_sample), 0)::BIGINT AS response_time_samples,
+  COALESCE(SUM(first_byte_time_ms), 0) AS first_byte_sum_ms,
+  COALESCE(SUM(first_byte_time_sample), 0)::BIGINT AS first_byte_samples,
+  COALESCE(SUM(output_tokens), 0)::BIGINT AS output_tokens
+FROM filtered_usage
+GROUP BY group_key, segment_idx
+"#,
+    );
+    Some(builder)
 }
 
 fn dashboard_utc_midnight(value: DateTime<Utc>) -> DateTime<Utc> {
@@ -1368,9 +1596,10 @@ SELECT
 FROM "usage" AS u
 WHERE u.request_id = ANY($1)
 "#;
-const UPSERT_USAGE_HTTP_AUDIT_SQL: &str = include_str!("queries/upsert_usage_http_audit_sql.sql");
 const UPSERT_USAGE_ROUTING_SNAPSHOT_SQL: &str =
     include_str!("queries/upsert_usage_routing_snapshot_sql.sql");
+const UPSERT_USAGE_HTTP_AUDIT_SQL: &str = include_str!("queries/upsert_usage_http_audit_sql.sql");
+const UPSERT_USAGE_BODY_BLOB_SQL: &str = include_str!("queries/upsert_usage_body_blob_sql.sql");
 const UPSERT_USAGE_SETTLEMENT_PRICING_SNAPSHOT_SQL: &str =
     include_str!("queries/upsert_usage_settlement_pricing_snapshot_sql.sql");
 
@@ -1414,6 +1643,7 @@ INSERT INTO usage_counter_deltas (
   request_id,
   kind,
   target_id,
+  target_tunnel_generation,
   request_count_delta,
   total_requests_delta,
   success_count_delta,
@@ -1436,6 +1666,7 @@ INSERT INTO usage_counter_deltas (
   request_id,
   kind,
   target_id,
+  target_tunnel_generation,
   request_count_delta,
   total_requests_delta,
   success_count_delta,
@@ -1466,6 +1697,7 @@ SELECT
   delta.id,
   delta.kind,
   delta.target_id,
+  delta.target_tunnel_generation,
   delta.request_count_delta,
   delta.total_requests_delta,
   delta.success_count_delta,
@@ -1792,6 +2024,33 @@ fn usage_leaderboard_sql_fragments(
     }
 }
 
+fn push_usage_user_scope(
+    builder: &mut QueryBuilder<'_, Postgres>,
+    column: &str,
+    user_id: Option<&str>,
+    user_ids: Option<&[String]>,
+) {
+    if let Some(user_id) = user_id {
+        builder
+            .push(" AND ")
+            .push(column)
+            .push(" = ")
+            .push_bind(user_id.to_string());
+    }
+    if let Some(user_ids) = user_ids {
+        if user_ids.is_empty() {
+            builder.push(" AND FALSE");
+        } else {
+            builder.push(" AND ").push(column).push(" IN (");
+            let mut separated = builder.separated(", ");
+            for user_id in user_ids {
+                separated.push_bind(user_id.clone());
+            }
+            separated.push_unseparated(")");
+        }
+    }
+}
+
 const LIST_RECENT_USAGE_AUDITS_PREFIX: &str =
     include_str!("queries/list_recent_usage_audits_prefix.sql");
 
@@ -1895,7 +2154,6 @@ INSERT INTO "usage" (
 const SELECT_STALE_PENDING_USAGE_BATCH_SQL: &str = r#"
 SELECT
   usage.request_id,
-  usage.status,
   COALESCE(usage_settlement_snapshots.billing_status, usage.billing_status) AS billing_status
 FROM usage
 LEFT JOIN usage_settlement_snapshots
@@ -1924,15 +2182,15 @@ const UPDATE_RECOVERED_STALE_USAGE_SQL: &str = r#"
 UPDATE usage
 SET status = 'completed',
     status_code = 200,
-    error_message = NULL
+    error_message = NULL,
+    error_category = NULL
 WHERE request_id = $1
 "#;
 
 const SELECT_LATEST_FAILED_CANDIDATE_FOR_STALE_REQUESTS_SQL: &str = r#"
 SELECT DISTINCT ON (request_id)
   request_id,
-  status_code,
-  error_message
+  status_code
 FROM request_candidates
 WHERE request_id = ANY($1)
   AND status IN ('failed', 'cancelled')
@@ -1946,8 +2204,9 @@ ORDER BY request_id,
 const UPDATE_FAILED_STALE_USAGE_SQL: &str = r#"
 UPDATE usage
 SET status = 'failed',
-    status_code = $3,
-    error_message = $2
+    status_code = $2,
+    error_message = NULL,
+    error_category = $3
 WHERE request_id = $1
 "#;
 
@@ -1955,10 +2214,11 @@ const UPDATE_FAILED_VOID_STALE_USAGE_SQL: &str = r#"
 WITH updated_usage AS (
     UPDATE usage
     SET status = 'failed',
-        status_code = $4,
-        error_message = $2,
+        status_code = $3,
+        error_message = NULL,
+        error_category = $4,
         billing_status = 'void',
-        finalized_at = $3,
+        finalized_at = $2,
         total_cost_usd = 0,
         request_cost_usd = 0,
         actual_total_cost_usd = 0,
@@ -1971,7 +2231,7 @@ INSERT INTO usage_settlement_snapshots (
     billing_status,
     finalized_at
 )
-SELECT request_id, 'void', $3
+SELECT request_id, 'void', $2
 FROM updated_usage
 ON CONFLICT (request_id)
 DO UPDATE SET
@@ -1995,7 +2255,8 @@ const UPDATE_FAILED_PENDING_CANDIDATES_SQL: &str = r#"
 UPDATE request_candidates
 SET status = 'failed',
     finished_at = $2,
-    error_message = '请求超时（服务器可能已重启）'
+    error_type = 'internal',
+    error_message = NULL
 WHERE request_id = $1
   AND status IN ('pending', 'streaming')
 "#;
@@ -2004,6 +2265,7 @@ WHERE request_id = $1
 pub struct SqlxUsageReadRepository {
     pool: PgPool,
     tx_runner: PostgresTransactionRunner,
+    overview_projection_reads: bool,
 }
 
 #[derive(Debug)]
@@ -2055,8 +2317,9 @@ impl PreparedPendingUsage {
             ));
         }
 
-        let usage = strip_deprecated_usage_display_fields(usage);
-        let prepared = prepare_usage_upsert_context(&usage)?;
+        // Prepare captures before the accounting sanitizer removes HTTP bodies/headers/states.
+        let (usage, prepared) = prepare_usage_for_persistence(usage);
+        let prepared = prepared?;
         let input_tokens = usage
             .input_tokens
             .map(to_i32)
@@ -2173,7 +2436,7 @@ impl PreparedFirstByteUsage {
             ));
         }
 
-        let usage = strip_deprecated_usage_display_fields(usage);
+        let usage = sanitize_usage_for_persistence(usage);
         let request_metadata_json = json_bind_text(usage.request_metadata.as_ref())?;
         let response_time_ms = usage.response_time_ms.map(to_i32).transpose()?;
         let first_byte_time_ms = usage.first_byte_time_ms.map(to_i32).transpose()?;
@@ -2209,6 +2472,7 @@ fn partition_first_byte_usages(
     let mut batch_rows = Vec::new();
     let mut fallback_rows = Vec::new();
     for (sequence, usage) in usages.into_iter().enumerate() {
+        let original_usage = usage.clone();
         let prepared = PreparedFirstByteUsage::try_from_usage(usage)?;
         if request_id_counts
             .get(&prepared.usage.request_id)
@@ -2218,7 +2482,10 @@ fn partition_first_byte_usages(
         {
             batch_rows.push(prepared);
         } else {
-            fallback_rows.push((sequence, prepared.usage));
+            // Duplicate rows are replayed through the canonical upsert, which owns the
+            // persistence sanitizer. Keep the original metadata here so replay semantics remain
+            // lossless up to that boundary.
+            fallback_rows.push((sequence, original_usage));
         }
     }
     Ok((batch_rows, fallback_rows))
@@ -2227,7 +2494,23 @@ fn partition_first_byte_usages(
 impl SqlxUsageReadRepository {
     pub fn new(pool: PgPool) -> Self {
         let tx_runner = PostgresTransactionRunner::new(pool.clone());
-        Self { pool, tx_runner }
+        let overview_projection_reads = !std::env::var("AETHER_OVERVIEW_PROJECTION_READS")
+            .is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "false" | "0" | "off"
+                )
+            });
+        Self {
+            pool,
+            tx_runner,
+            overview_projection_reads,
+        }
+    }
+
+    pub fn with_overview_projection_reads(mut self, enabled: bool) -> Self {
+        self.overview_projection_reads = enabled;
+        self
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -2805,33 +3088,82 @@ ORDER BY request_count DESC, "usage".provider_name ASC
         Ok(items)
     }
 
-    pub async fn resolve_body_ref(&self, body_ref: &str) -> Result<Option<Value>, DataLayerError> {
-        let blob_row = sqlx::query(FIND_USAGE_BODY_BLOB_BY_REF_SQL)
-            .bind(body_ref)
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        if let Some(row) = blob_row.as_ref() {
-            let payload_gzip = row
-                .try_get::<Vec<u8>, _>("payload_gzip")
-                .map_postgres_err()?;
-            return inflate_usage_json_value(&payload_gzip).map(Some);
-        }
+    pub async fn read_body_payload(
+        &self,
+        body_ref: &str,
+    ) -> Result<Option<StoredUsageBodyPayload>, DataLayerError> {
+        let json_limit =
+            aether_data_contracts::repository::usage::MAX_DECOMPRESSED_USAGE_JSON_BYTES as i64;
+        let encoded_limit = json_limit + 1024 * 1024;
         let Some((request_id, field)) = parse_usage_body_ref(body_ref) else {
             return Ok(None);
         };
+        let canonical_ref = usage_body_ref(&request_id, field);
+        let row = sqlx::query(FIND_USAGE_BODY_BLOB_BY_REF_SQL)
+            .bind(&canonical_ref)
+            .bind(&request_id)
+            .bind(field.as_storage_field())
+            .bind(encoded_limit)
+            .fetch_optional(&self.pool)
+            .await
+            .map_postgres_err()?;
+        if let Some(row) = row {
+            return row
+                .try_get::<Option<Vec<u8>>, _>("payload_gzip")
+                .map_postgres_err()?
+                .map(|bytes| Some(StoredUsageBodyPayload::Gzip(bytes)))
+                .ok_or_else(|| {
+                    DataLayerError::UnexpectedValue(format!(
+                        "encoded usage json exceeds {encoded_limit} bytes"
+                    ))
+                });
+        }
         let (inline_column, compressed_column) = usage_body_sql_columns(field);
         let row = sqlx::query(&format!(
-            "SELECT {inline_column} AS inline_body, {compressed_column} AS compressed_body FROM \"usage\" WHERE request_id = $1 LIMIT 1"
+            "SELECT CASE WHEN octet_length({inline_column}::text) <= $2 THEN {inline_column}::text END AS inline_body, CASE WHEN octet_length({compressed_column}) <= $3 THEN {compressed_column} END AS compressed_body, (COALESCE(octet_length({inline_column}::text) > $2, false) OR ({inline_column} IS NULL AND COALESCE(octet_length({compressed_column}) > $3, false))) AS too_large FROM \"usage\" WHERE request_id = $1 LIMIT 1"
         ))
         .bind(request_id)
+        .bind(json_limit)
+        .bind(encoded_limit)
         .fetch_optional(&self.pool)
         .await
         .map_postgres_err()?;
-        row.as_ref()
-            .map(|row| usage_json_column(row, "inline_body", "compressed_body", true))
-            .transpose()
-            .map(|value| value.and_then(|column| column.value))
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row.try_get::<bool, _>("too_large").map_postgres_err()? {
+            return Err(DataLayerError::UnexpectedValue(
+                "encoded usage json exceeds preview limit".to_string(),
+            ));
+        }
+        if let Some(body) = row
+            .try_get::<Option<String>, _>("inline_body")
+            .map_postgres_err()?
+        {
+            return Ok(Some(StoredUsageBodyPayload::Json(body.into_bytes())));
+        }
+        Ok(row
+            .try_get::<Option<Vec<u8>>, _>("compressed_body")
+            .map_postgres_err()?
+            .map(StoredUsageBodyPayload::Gzip))
+    }
+
+    pub async fn resolve_body_ref(&self, body_ref: &str) -> Result<Option<Value>, DataLayerError> {
+        let Some(payload) = self.read_body_payload(body_ref).await? else {
+            return Ok(None);
+        };
+        decode_usage_body_in_background(move || match payload {
+            StoredUsageBodyPayload::Gzip(bytes) => inflate_usage_json_value(&bytes).map(Some),
+            StoredUsageBodyPayload::Json(bytes) => {
+                let bytes = read_decompressed_usage_json(std::io::Cursor::new(bytes))?;
+                serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+                    DataLayerError::UnexpectedValue(format!(
+                        "failed to parse decompressed usage json: {error}"
+                    ))
+                })
+            }
+        })
+        .await
     }
 
     async fn hydrate_usage_body_refs(
@@ -2866,8 +3198,10 @@ ORDER BY request_count DESC, "usage".provider_name ASC
         usage: &StoredRequestUsageAudit,
         field: UsageBodyField,
     ) -> Result<Option<Value>, DataLayerError> {
-        let body_ref = usage.body_ref(field);
-        match body_ref {
+        let body_ref = usage
+            .body_ref(field)
+            .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, &usage.request_id, field));
+        match body_ref.as_deref() {
             Some(body_ref) => self.resolve_body_ref(body_ref).await,
             None => Ok(None),
         }
@@ -2928,6 +3262,21 @@ ORDER BY request_count DESC, "usage".provider_name ASC
                 .push_bind(created_until_unix_secs as f64)
                 .push("::double precision)");
         }
+        push_usage_analytics_drilldown(
+            &mut builder,
+            &mut has_where,
+            UsageAnalyticsDrilldown {
+                provider_id: query.provider_id.as_deref(),
+                api_key_id: query.api_key_id.as_deref(),
+                request_id: query.request_id.as_deref(),
+                attribution_kind: query.attribution_kind.as_deref(),
+                actor_user_id: query.actor_user_id.as_deref(),
+                endpoint_kind: query.endpoint_kind.as_deref(),
+                request_type: query.request_type.as_deref(),
+                slow_threshold_ms: query.slow_threshold_ms,
+                has_format_conversion: query.has_format_conversion,
+            },
+        );
         if let Some(user_id) = query.user_id.as_deref() {
             builder.push(if has_where { " AND " } else { " WHERE " });
             has_where = true;
@@ -3040,6 +3389,21 @@ OR (\"usage\".error_message IS NOT NULL AND BTRIM(\"usage\".error_message) <> ''
                 .push_bind(created_until_unix_secs as f64)
                 .push("::double precision)");
         }
+        push_usage_analytics_drilldown(
+            &mut builder,
+            &mut has_where,
+            UsageAnalyticsDrilldown {
+                provider_id: query.provider_id.as_deref(),
+                api_key_id: query.api_key_id.as_deref(),
+                request_id: query.request_id.as_deref(),
+                attribution_kind: query.attribution_kind.as_deref(),
+                actor_user_id: query.actor_user_id.as_deref(),
+                endpoint_kind: query.endpoint_kind.as_deref(),
+                request_type: query.request_type.as_deref(),
+                slow_threshold_ms: query.slow_threshold_ms,
+                has_format_conversion: query.has_format_conversion,
+            },
+        );
         if let Some(user_id) = query.user_id.as_deref() {
             builder.push(if has_where { " AND " } else { " WHERE " });
             has_where = true;
@@ -3233,6 +3597,21 @@ OR (\"usage\".error_message IS NOT NULL AND BTRIM(\"usage\".error_message) <> ''
                 .push_bind(created_until_unix_secs as f64)
                 .push("::double precision)");
         }
+        push_usage_analytics_drilldown(
+            &mut builder,
+            &mut has_where,
+            UsageAnalyticsDrilldown {
+                provider_id: query.provider_id.as_deref(),
+                api_key_id: query.api_key_id.as_deref(),
+                request_id: query.request_id.as_deref(),
+                attribution_kind: query.attribution_kind.as_deref(),
+                actor_user_id: query.actor_user_id.as_deref(),
+                endpoint_kind: query.endpoint_kind.as_deref(),
+                request_type: query.request_type.as_deref(),
+                slow_threshold_ms: query.slow_threshold_ms,
+                has_format_conversion: query.has_format_conversion,
+            },
+        );
         if let Some(user_id) = query.user_id.as_deref() {
             builder.push(if has_where { " AND " } else { " WHERE " });
             has_where = true;
@@ -3334,6 +3713,21 @@ OR (\"usage\".error_message IS NOT NULL AND BTRIM(\"usage\".error_message) <> ''
                 .push_bind(created_until_unix_secs as f64)
                 .push("::double precision)");
         }
+        push_usage_analytics_drilldown(
+            &mut builder,
+            &mut has_where,
+            UsageAnalyticsDrilldown {
+                provider_id: query.provider_id.as_deref(),
+                api_key_id: query.api_key_id.as_deref(),
+                request_id: query.request_id.as_deref(),
+                attribution_kind: query.attribution_kind.as_deref(),
+                actor_user_id: query.actor_user_id.as_deref(),
+                endpoint_kind: query.endpoint_kind.as_deref(),
+                request_type: query.request_type.as_deref(),
+                slow_threshold_ms: query.slow_threshold_ms,
+                has_format_conversion: query.has_format_conversion,
+            },
+        );
         if let Some(user_id) = query.user_id.as_deref() {
             builder.push(if has_where { " AND " } else { " WHERE " });
             has_where = true;
@@ -3496,14 +3890,15 @@ OR (\"usage\".error_message IS NOT NULL AND BTRIM(\"usage\".error_message) <> ''
         start_day_utc: DateTime<Utc>,
         end_day_utc: DateTime<Utc>,
         user_id: Option<&str>,
+        user_ids: Option<&[String]>,
     ) -> Result<StoredUsageAuditSummary, DataLayerError> {
         if start_day_utc >= end_day_utc {
             return Ok(StoredUsageAuditSummary::default());
         }
 
-        let row = if let Some(user_id) = user_id {
-            sqlx::query(
-                r#"
+        let scoped_to_users = user_id.is_some() || user_ids.is_some();
+        let mut builder = QueryBuilder::<Postgres>::new(
+            r#"
 SELECT
   COALESCE(SUM(total_requests), 0)::BIGINT AS total_requests,
   COALESCE(SUM(input_tokens), 0)::BIGINT AS input_tokens,
@@ -3528,68 +3923,41 @@ SELECT
   COALESCE(SUM(cache_read_cost), 0)::DOUBLE PRECISION AS cache_read_cost_usd,
   COALESCE(SUM(response_time_sum_ms), 0)::DOUBLE PRECISION AS total_response_time_ms,
   COALESCE(SUM(error_requests), 0)::BIGINT AS error_requests
-FROM stats_user_daily
-WHERE user_id = $1
-  AND date >= $2
-  AND date < $3
-"#,
-            )
-            .bind(user_id)
-            .bind(start_day_utc)
-            .bind(end_day_utc)
-            .fetch_one(&self.pool)
-            .await
-            .map_postgres_err()?
+FROM "#,
+        );
+        builder.push(if scoped_to_users {
+            "stats_user_daily"
         } else {
-            sqlx::query(
-                r#"
-SELECT
-  COALESCE(SUM(total_requests), 0)::BIGINT AS total_requests,
-  COALESCE(SUM(input_tokens), 0)::BIGINT AS input_tokens,
-  COALESCE(SUM(output_tokens), 0)::BIGINT AS output_tokens,
-  COALESCE(SUM(
-    CASE
-      WHEN effective_input_tokens = 0 AND total_input_context = 0 AND input_tokens > 0
-      THEN input_tokens
-      ELSE effective_input_tokens
-    END
-    + output_tokens + cache_creation_tokens + cache_read_tokens
-  ), 0)::BIGINT AS recorded_total_tokens,
-  COALESCE(SUM(cache_creation_tokens), 0)::BIGINT AS cache_creation_tokens,
-  COALESCE(SUM(cache_creation_ephemeral_5m_tokens), 0)::BIGINT
-    AS cache_creation_ephemeral_5m_tokens,
-  COALESCE(SUM(cache_creation_ephemeral_1h_tokens), 0)::BIGINT
-    AS cache_creation_ephemeral_1h_tokens,
-  COALESCE(SUM(cache_read_tokens), 0)::BIGINT AS cache_read_tokens,
-  COALESCE(SUM(total_cost), 0)::DOUBLE PRECISION AS total_cost_usd,
-  COALESCE(SUM(actual_total_cost), 0)::DOUBLE PRECISION AS actual_total_cost_usd,
-  COALESCE(SUM(cache_creation_cost), 0)::DOUBLE PRECISION AS cache_creation_cost_usd,
-  COALESCE(SUM(cache_read_cost), 0)::DOUBLE PRECISION AS cache_read_cost_usd,
-  COALESCE(SUM(response_time_sum_ms), 0)::DOUBLE PRECISION AS total_response_time_ms,
-  COALESCE(SUM(error_requests), 0)::BIGINT AS error_requests
-FROM stats_daily
-WHERE date >= $1
-  AND date < $2
-"#,
-            )
-            .bind(start_day_utc)
-            .bind(end_day_utc)
+            "stats_daily"
+        });
+        builder
+            .push(" WHERE date >= ")
+            .push_bind(start_day_utc)
+            .push(" AND date < ")
+            .push_bind(end_day_utc);
+        if scoped_to_users {
+            push_usage_user_scope(&mut builder, "user_id", user_id, user_ids);
+        }
+
+        let row = builder
+            .build()
             .fetch_one(&self.pool)
             .await
-            .map_postgres_err()?
-        };
-
+            .map_postgres_err()?;
         decode_usage_audit_summary_row(&row)
     }
 
     async fn summarize_usage_audits_raw(
         &self,
-        created_from_unix_secs: u64,
-        created_until_unix_secs: u64,
-        user_id: Option<&str>,
-        provider_name: Option<&str>,
-        model: Option<&str>,
+        query: &UsageAuditSummaryQuery,
     ) -> Result<StoredUsageAuditSummary, DataLayerError> {
+        let created_from_unix_secs = query.created_from_unix_secs;
+        let created_until_unix_secs = query.created_until_unix_secs;
+        let user_id = query.user_id.as_deref();
+        let user_ids = query.user_ids.as_deref();
+        let provider_names = query.provider_names.as_deref();
+        let provider_name = query.provider_name.as_deref();
+        let model = query.model.as_deref();
         if created_from_unix_secs >= created_until_unix_secs {
             return Ok(StoredUsageAuditSummary::default());
         }
@@ -3641,11 +4009,12 @@ FROM usage_billing_facts AS "usage"
             .push("\"usage\".created_at < TO_TIMESTAMP(")
             .push_bind(created_until_unix_secs as f64)
             .push("::double precision)");
-        if let Some(user_id) = user_id {
-            builder.push(if has_where { " AND " } else { " WHERE " });
+        push_usage_user_scope(&mut builder, "\"usage\".user_id", user_id, user_ids);
+        if let Some(names) = provider_names {
             builder
-                .push("\"usage\".user_id = ")
-                .push_bind(user_id.to_string());
+                .push(" AND \"usage\".provider_name = ANY(")
+                .push_bind(names.to_vec())
+                .push("::text[])");
         }
         if let Some(provider_name) = provider_name {
             builder.push(if has_where { " AND " } else { " WHERE " });
@@ -3673,55 +4042,32 @@ FROM usage_billing_facts AS "usage"
         &self,
         query: &UsageAuditSummaryQuery,
     ) -> Result<StoredUsageAuditSummary, DataLayerError> {
-        if query.provider_name.is_some() || query.model.is_some() {
-            return self
-                .summarize_usage_audits_raw(
-                    query.created_from_unix_secs,
-                    query.created_until_unix_secs,
-                    query.user_id.as_deref(),
-                    query.provider_name.as_deref(),
-                    query.model.as_deref(),
-                )
-                .await;
+        // Provider rollups lack cache-cost/error detail required by this response.
+        // Keep these scopes on canonical facts rather than inventing missing daily totals.
+        if query.provider_names.is_some() || query.provider_name.is_some() || query.model.is_some()
+        {
+            return self.summarize_usage_audits_raw(query).await;
         }
         let Some(cutoff_utc) = self.read_stats_daily_cutoff_date().await? else {
-            return self
-                .summarize_usage_audits_raw(
-                    query.created_from_unix_secs,
-                    query.created_until_unix_secs,
-                    query.user_id.as_deref(),
-                    None,
-                    None,
-                )
-                .await;
+            return self.summarize_usage_audits_raw(query).await;
         };
 
         let start_utc = dashboard_unix_secs_to_utc(query.created_from_unix_secs);
         let end_utc = dashboard_unix_secs_to_utc(query.created_until_unix_secs);
         let split = split_dashboard_daily_aggregate_range(start_utc, end_utc, cutoff_utc);
         let Some(_) = split.aggregate else {
-            return self
-                .summarize_usage_audits_raw(
-                    query.created_from_unix_secs,
-                    query.created_until_unix_secs,
-                    query.user_id.as_deref(),
-                    None,
-                    None,
-                )
-                .await;
+            return self.summarize_usage_audits_raw(query).await;
         };
 
         let mut summary = StoredUsageAuditSummary::default();
         if let Some((raw_start, raw_end)) = split.raw_leading {
             absorb_usage_audit_summary(
                 &mut summary,
-                self.summarize_usage_audits_raw(
-                    dashboard_utc_to_unix_secs(raw_start),
-                    dashboard_utc_to_unix_secs(raw_end),
-                    query.user_id.as_deref(),
-                    None,
-                    None,
-                )
+                self.summarize_usage_audits_raw(&UsageAuditSummaryQuery {
+                    created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
+                    created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
+                    ..query.clone()
+                })
                 .await?,
             );
         }
@@ -3732,6 +4078,7 @@ FROM usage_billing_facts AS "usage"
                     aggregate_start,
                     aggregate_end,
                     query.user_id.as_deref(),
+                    query.user_ids.as_deref(),
                 )
                 .await?,
             );
@@ -3739,13 +4086,11 @@ FROM usage_billing_facts AS "usage"
         if let Some((raw_start, raw_end)) = split.raw_trailing {
             absorb_usage_audit_summary(
                 &mut summary,
-                self.summarize_usage_audits_raw(
-                    dashboard_utc_to_unix_secs(raw_start),
-                    dashboard_utc_to_unix_secs(raw_end),
-                    query.user_id.as_deref(),
-                    None,
-                    None,
-                )
+                self.summarize_usage_audits_raw(&UsageAuditSummaryQuery {
+                    created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
+                    created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
+                    ..query.clone()
+                })
                 .await?,
             );
         }
@@ -5362,6 +5707,53 @@ ORDER BY request_count DESC, group_key ASC
         Ok(items)
     }
 
+    /// 按时间分段聚合健康监控时间线条（History 状态条）。
+    ///
+    /// 这里与 `summarize_usage_breakdown_raw` 使用同一张 `usage_billing_facts` 视图、
+    /// 同一套过滤条件与成功判定表达式，保证"时间线条"与卡片头部的请求数/可用率同源可对账；
+    /// 分桶在数据库侧完成，因此不会因为内存样本被 LIMIT 截断而丢失历史时段。
+    pub async fn aggregate_usage_health_timeline(
+        &self,
+        query: &UsageHealthTimelineQuery,
+    ) -> Result<Vec<StoredUsageHealthTimelineRow>, DataLayerError> {
+        let Some(mut builder) = build_usage_health_timeline_query(query) else {
+            return Ok(Vec::new());
+        };
+
+        let mut rows = builder.build().fetch(&self.pool);
+        let mut items = Vec::new();
+        while let Some(row) = rows.try_next().await.map_postgres_err()? {
+            let raw_segment_idx = row.try_get::<i64, _>("segment_idx").map_postgres_err()?;
+            items.push(StoredUsageHealthTimelineRow {
+                group_key: row.try_get("group_key").map_postgres_err()?,
+                segment_idx: u32::try_from(raw_segment_idx.max(0)).unwrap_or(u32::MAX),
+                request_count: row
+                    .try_get::<i64, _>("request_count")
+                    .map_postgres_err()?
+                    .max(0) as u64,
+                success_count: row
+                    .try_get::<i64, _>("success_count")
+                    .map_postgres_err()?
+                    .max(0) as u64,
+                response_time_sum_ms: row.try_get("response_time_sum_ms").map_postgres_err()?,
+                response_time_samples: row
+                    .try_get::<i64, _>("response_time_samples")
+                    .map_postgres_err()?
+                    .max(0) as u64,
+                first_byte_sum_ms: row.try_get("first_byte_sum_ms").map_postgres_err()?,
+                first_byte_samples: row
+                    .try_get::<i64, _>("first_byte_samples")
+                    .map_postgres_err()?
+                    .max(0) as u64,
+                output_tokens: row
+                    .try_get::<i64, _>("output_tokens")
+                    .map_postgres_err()?
+                    .max(0) as u64,
+            });
+        }
+        Ok(items)
+    }
+
     pub async fn summarize_usage_breakdown(
         &self,
         query: &UsageBreakdownSummaryQuery,
@@ -6686,12 +7078,17 @@ FROM usage_billing_facts AS "usage"
             .push("\"usage\".created_at < TO_TIMESTAMP(")
             .push_bind(query.created_until_unix_secs as f64)
             .push("::double precision)");
-        if let Some(user_id) = query.user_id.as_deref() {
-            builder.push(if has_where { " AND " } else { " WHERE " });
-            has_where = true;
+        push_usage_user_scope(
+            &mut builder,
+            "\"usage\".user_id",
+            query.user_id.as_deref(),
+            query.user_ids.as_deref(),
+        );
+        if let Some(names) = query.provider_names.as_ref() {
             builder
-                .push("\"usage\".user_id = ")
-                .push_bind(user_id.to_string());
+                .push(" AND \"usage\".provider_name = ANY(")
+                .push_bind(names.clone())
+                .push("::text[])");
         }
         if let Some(provider_name) = query.provider_name.as_deref() {
             builder.push(if has_where { " AND " } else { " WHERE " });
@@ -6732,62 +7129,54 @@ FROM usage_billing_facts AS "usage"
         start_day_utc: DateTime<Utc>,
         end_day_utc: DateTime<Utc>,
         user_id: Option<&str>,
+        user_ids: Option<&[String]>,
+        provider_names: Option<&[String]>,
     ) -> Result<Vec<StoredUsageTimeSeriesBucket>, DataLayerError> {
         if start_day_utc >= end_day_utc {
             return Ok(Vec::new());
         }
 
-        let rows = if let Some(user_id) = user_id {
-            sqlx::query(
-                r#"
+        let scoped_to_users = user_id.is_some() || user_ids.is_some();
+        let mut builder = QueryBuilder::<Postgres>::new(
+            r#"
 SELECT
   TO_CHAR(date, 'YYYY-MM-DD') AS bucket_key,
-  total_requests::BIGINT AS total_requests,
-  input_tokens::BIGINT AS input_tokens,
-  output_tokens::BIGINT AS output_tokens,
-  cache_creation_tokens::BIGINT AS cache_creation_tokens,
-  cache_read_tokens::BIGINT AS cache_read_tokens,
-  CAST(total_cost AS DOUBLE PRECISION) AS total_cost_usd,
-  CAST(response_time_sum_ms AS DOUBLE PRECISION) AS total_response_time_ms
-FROM stats_user_daily
-WHERE user_id = $1
-  AND date >= $2
-  AND date < $3
-ORDER BY date ASC
-"#,
-            )
-            .bind(user_id)
-            .bind(start_day_utc)
-            .bind(end_day_utc)
-            .fetch_all(&self.pool)
-            .await
-            .map_postgres_err()?
+  COALESCE(SUM(total_requests), 0)::BIGINT AS total_requests,
+  COALESCE(SUM(input_tokens), 0)::BIGINT AS input_tokens,
+  COALESCE(SUM(output_tokens), 0)::BIGINT AS output_tokens,
+  COALESCE(SUM(cache_creation_tokens), 0)::BIGINT AS cache_creation_tokens,
+  COALESCE(SUM(cache_read_tokens), 0)::BIGINT AS cache_read_tokens,
+  COALESCE(SUM(CAST(total_cost AS DOUBLE PRECISION)), 0) AS total_cost_usd,
+  COALESCE(SUM(CAST(response_time_sum_ms AS DOUBLE PRECISION)), 0)
+    AS total_response_time_ms
+FROM "#,
+        );
+        builder.push(if provider_names.is_some() {
+            "stats_user_daily_provider"
+        } else if scoped_to_users {
+            "stats_user_daily"
         } else {
-            sqlx::query(
-                r#"
-SELECT
-  TO_CHAR(date, 'YYYY-MM-DD') AS bucket_key,
-  total_requests::BIGINT AS total_requests,
-  input_tokens::BIGINT AS input_tokens,
-  output_tokens::BIGINT AS output_tokens,
-  cache_creation_tokens::BIGINT AS cache_creation_tokens,
-  cache_read_tokens::BIGINT AS cache_read_tokens,
-  CAST(total_cost AS DOUBLE PRECISION) AS total_cost_usd,
-  CAST(response_time_sum_ms AS DOUBLE PRECISION) AS total_response_time_ms
-FROM stats_daily
-WHERE date >= $1
-  AND date < $2
-ORDER BY date ASC
-"#,
-            )
-            .bind(start_day_utc)
-            .bind(end_day_utc)
-            .fetch_all(&self.pool)
-            .await
-            .map_postgres_err()?
-        };
+            "stats_daily"
+        });
+        builder
+            .push(" WHERE date >= ")
+            .push_bind(start_day_utc)
+            .push(" AND date < ")
+            .push_bind(end_day_utc);
+        if scoped_to_users {
+            push_usage_user_scope(&mut builder, "user_id", user_id, user_ids);
+        }
+        if let Some(names) = provider_names {
+            builder
+                .push(" AND provider_name = ANY(")
+                .push_bind(names.to_vec())
+                .push("::text[])");
+        }
+        builder.push(" GROUP BY date ORDER BY date ASC");
+
+        let mut rows = builder.build().fetch(&self.pool);
         let mut items = Vec::new();
-        for row in rows {
+        while let Some(row) = rows.try_next().await.map_postgres_err()? {
             items.push(decode_usage_time_series_bucket_row(&row)?);
         }
         Ok(items)
@@ -6868,11 +7257,13 @@ WHERE is_complete IS TRUE
                             &mut grouped,
                             self.summarize_usage_time_series_raw(
                                 &UsageTimeSeriesQuery {
+                                    provider_names: query.provider_names.clone(),
                                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                                     granularity: UsageTimeSeriesGranularity::Day,
                                     tz_offset_minutes: 0,
                                     user_id: query.user_id.clone(),
+                                    user_ids: query.user_ids.clone(),
                                     provider_name: None,
                                     model: None,
                                 },
@@ -6887,6 +7278,8 @@ WHERE is_complete IS TRUE
                             aggregate_start,
                             aggregate_end,
                             query.user_id.as_deref(),
+                            query.user_ids.as_deref(),
+                            query.provider_names.as_deref(),
                         )
                         .await?,
                     );
@@ -6894,11 +7287,13 @@ WHERE is_complete IS TRUE
                         &mut grouped,
                         self.summarize_usage_time_series_raw(
                             &UsageTimeSeriesQuery {
+                                provider_names: query.provider_names.clone(),
                                 created_from_unix_secs: dashboard_utc_to_unix_secs(aggregate_start),
                                 created_until_unix_secs: dashboard_utc_to_unix_secs(aggregate_end),
                                 granularity: UsageTimeSeriesGranularity::Day,
                                 tz_offset_minutes: 0,
                                 user_id: query.user_id.clone(),
+                                user_ids: query.user_ids.clone(),
                                 provider_name: None,
                                 model: None,
                             },
@@ -6911,11 +7306,13 @@ WHERE is_complete IS TRUE
                             &mut grouped,
                             self.summarize_usage_time_series_raw(
                                 &UsageTimeSeriesQuery {
+                                    provider_names: query.provider_names.clone(),
                                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                                     granularity: UsageTimeSeriesGranularity::Day,
                                     tz_offset_minutes: 0,
                                     user_id: query.user_id.clone(),
+                                    user_ids: query.user_ids.clone(),
                                     provider_name: None,
                                     model: None,
                                 },
@@ -6929,7 +7326,11 @@ WHERE is_complete IS TRUE
             }
         }
 
-        if query.user_id.is_none() && query.tz_offset_minutes % 60 == 0 {
+        if query.provider_names.is_none()
+            && query.user_id.is_none()
+            && query.user_ids.is_none()
+            && query.tz_offset_minutes % 60 == 0
+        {
             if let Some(cutoff_utc) = self.read_stats_hourly_cutoff().await? {
                 let start_utc = dashboard_unix_secs_to_utc(query.created_from_unix_secs);
                 let end_utc = dashboard_unix_secs_to_utc(query.created_until_unix_secs);
@@ -6941,11 +7342,13 @@ WHERE is_complete IS TRUE
                             &mut grouped,
                             self.summarize_usage_time_series_raw(
                                 &UsageTimeSeriesQuery {
+                                    provider_names: query.provider_names.clone(),
                                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                                     granularity: query.granularity,
                                     tz_offset_minutes: query.tz_offset_minutes,
                                     user_id: None,
+                                    user_ids: None,
                                     provider_name: None,
                                     model: None,
                                 },
@@ -6968,11 +7371,13 @@ WHERE is_complete IS TRUE
                         &mut grouped,
                         self.summarize_usage_time_series_raw(
                             &UsageTimeSeriesQuery {
+                                provider_names: query.provider_names.clone(),
                                 created_from_unix_secs: dashboard_utc_to_unix_secs(aggregate_start),
                                 created_until_unix_secs: dashboard_utc_to_unix_secs(aggregate_end),
                                 granularity: query.granularity,
                                 tz_offset_minutes: query.tz_offset_minutes,
                                 user_id: None,
+                                user_ids: None,
                                 provider_name: None,
                                 model: None,
                             },
@@ -6985,11 +7390,13 @@ WHERE is_complete IS TRUE
                             &mut grouped,
                             self.summarize_usage_time_series_raw(
                                 &UsageTimeSeriesQuery {
+                                    provider_names: query.provider_names.clone(),
                                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                                     granularity: query.granularity,
                                     tz_offset_minutes: query.tz_offset_minutes,
                                     user_id: None,
+                                    user_ids: None,
                                     provider_name: None,
                                     model: None,
                                 },
@@ -7029,6 +7436,8 @@ WHERE "usage".created_at >= TO_TIMESTAMP($1::double precision)
   AND ($3::varchar IS NULL OR "usage".user_id = $3)
   AND ($4::varchar IS NULL OR "usage".provider_name = $4)
   AND ($5::varchar IS NULL OR "usage".model = $5)
+  AND ($6::text[] IS NULL OR "usage".user_id::text = ANY($6))
+  AND ($7::text[] IS NULL OR "usage".provider_name = ANY($7))
 GROUP BY group_key
 ORDER BY group_key ASC
 "#,
@@ -7042,6 +7451,8 @@ ORDER BY group_key ASC
             .bind(query.user_id.as_deref())
             .bind(query.provider_name.as_deref())
             .bind(query.model.as_deref())
+            .bind(query.user_ids.clone())
+            .bind(query.provider_names.clone())
             .fetch(&self.pool);
         let mut items = Vec::new();
         while let Some(row) = rows.try_next().await.map_postgres_err()? {
@@ -7056,6 +7467,51 @@ ORDER BY group_key ASC
         end_day_utc: DateTime<Utc>,
         query: &UsageLeaderboardQuery,
     ) -> Result<Option<Vec<StoredUsageLeaderboardSummary>>, DataLayerError> {
+        if let Some(names) = query.provider_names.as_ref() {
+            let group_key = match query.group_by {
+                UsageLeaderboardGroupBy::User => "user_id",
+                UsageLeaderboardGroupBy::Model => "model",
+                UsageLeaderboardGroupBy::ApiKey => return Ok(None),
+            };
+            let mut builder = QueryBuilder::<Postgres>::new(format!(
+                r#"
+SELECT
+  {group_key} AS group_key,
+  MAX(NULLIF(BTRIM(username), '')) AS legacy_name,
+  COALESCE(SUM(total_requests), 0)::BIGINT AS request_count,
+  COALESCE(SUM(total_tokens), 0)::BIGINT AS total_tokens,
+  COALESCE(SUM(total_cost), 0)::DOUBLE PRECISION AS total_cost_usd
+FROM stats_user_daily_model_provider
+WHERE date >=
+"#
+            ));
+            builder
+                .push_bind(start_day_utc)
+                .push(" AND date < ")
+                .push_bind(end_day_utc);
+            builder
+                .push(" AND provider_name = ANY(")
+                .push_bind(names.clone())
+                .push("::text[])");
+            push_usage_user_scope(
+                &mut builder,
+                "user_id",
+                query.user_id.as_deref(),
+                query.user_ids.as_deref(),
+            );
+            if let Some(provider) = query.provider_name.as_ref() {
+                builder
+                    .push(" AND provider_name = ")
+                    .push_bind(provider.clone());
+            }
+            if let Some(model) = query.model.as_ref() {
+                builder.push(" AND model = ").push_bind(model.clone());
+            }
+            builder.push(format!(" GROUP BY {group_key} ORDER BY {group_key}"));
+            return fetch_usage_leaderboard_query(builder.build(), &self.pool)
+                .await
+                .map(Some);
+        }
         let items = match query.group_by {
             UsageLeaderboardGroupBy::Model => {
                 let mut builder = if let Some(user_id) = query.user_id.as_deref() {
@@ -7185,11 +7641,12 @@ WHERE date >=
                         .push_bind(end_day_utc)
                         .push(" AND provider_name = ")
                         .push_bind(provider_name.to_string());
-                    if let Some(user_id) = query.user_id.as_deref() {
-                        builder
-                            .push(" AND user_id = ")
-                            .push_bind(user_id.to_string());
-                    }
+                    push_usage_user_scope(
+                        &mut builder,
+                        "user_id",
+                        query.user_id.as_deref(),
+                        query.user_ids.as_deref(),
+                    );
                     builder.push(" GROUP BY user_id ORDER BY user_id ASC");
                     builder
                 } else if let Some(model) = query.model.as_deref() {
@@ -7211,11 +7668,12 @@ WHERE date >=
                         .push_bind(end_day_utc)
                         .push(" AND model = ")
                         .push_bind(model.to_string());
-                    if let Some(user_id) = query.user_id.as_deref() {
-                        builder
-                            .push(" AND user_id = ")
-                            .push_bind(user_id.to_string());
-                    }
+                    push_usage_user_scope(
+                        &mut builder,
+                        "user_id",
+                        query.user_id.as_deref(),
+                        query.user_ids.as_deref(),
+                    );
                     builder.push(" GROUP BY user_id ORDER BY user_id ASC");
                     builder
                 } else {
@@ -7239,11 +7697,12 @@ WHERE date >=
                         .push(" AND date < ")
                         .push_bind(end_day_utc)
                         .push(" AND user_id IS NOT NULL");
-                    if let Some(user_id) = query.user_id.as_deref() {
-                        builder
-                            .push(" AND user_id = ")
-                            .push_bind(user_id.to_string());
-                    }
+                    push_usage_user_scope(
+                        &mut builder,
+                        "user_id",
+                        query.user_id.as_deref(),
+                        query.user_ids.as_deref(),
+                    );
                     builder.push(" GROUP BY user_id ORDER BY user_id ASC");
                     builder
                 };
@@ -7328,6 +7787,7 @@ WHERE stats_daily_api_key.date >=
             absorb_usage_leaderboard_rows(
                 &mut grouped,
                 self.summarize_usage_leaderboard_raw(&UsageLeaderboardQuery {
+                    provider_names: query.provider_names.clone(),
                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                     ..query.clone()
@@ -7350,6 +7810,7 @@ WHERE stats_daily_api_key.date >=
                 absorb_usage_leaderboard_rows(
                     &mut grouped,
                     self.summarize_usage_leaderboard_raw(&UsageLeaderboardQuery {
+                        provider_names: query.provider_names.clone(),
                         created_from_unix_secs: dashboard_utc_to_unix_secs(aggregate_start),
                         created_until_unix_secs: dashboard_utc_to_unix_secs(aggregate_end),
                         ..query.clone()
@@ -7363,6 +7824,7 @@ WHERE stats_daily_api_key.date >=
             absorb_usage_leaderboard_rows(
                 &mut grouped,
                 self.summarize_usage_leaderboard_raw(&UsageLeaderboardQuery {
+                    provider_names: query.provider_names.clone(),
                     created_from_unix_secs: dashboard_utc_to_unix_secs(raw_start),
                     created_until_unix_secs: dashboard_utc_to_unix_secs(raw_end),
                     ..query.clone()
@@ -8365,40 +8827,41 @@ ORDER BY user_id ASC
         usage: UpsertUsageRecord,
     ) -> Result<StoredRequestUsageAudit, DataLayerError> {
         usage.validate()?;
-        let usage = strip_deprecated_usage_display_fields(usage);
-        let prepared = prepare_usage_upsert_context(&usage)?;
+        // Move the event before cloning or compressing captures, and do not hold a connection
+        // while preparing them. Stale lifecycle updates still ignore preparation errors below.
+        let (usage, prepared) =
+            prepare_usage_in_background(move || Ok(prepare_usage_for_persistence(usage))).await?;
         self.tx_runner
             .run_read_write(|tx| {
-                let PreparedUsageUpsert {
-                    request_headers_json,
-                    provider_request_headers_json,
-                    response_headers_json,
-                    client_response_headers_json,
-                    request_body_storage,
-                    provider_request_body_storage,
-                    response_body_storage,
-                    client_response_body_storage,
-                    http_audit_refs,
-                    http_audit_states,
-                    http_audit_capture_mode,
-                    routing_snapshot,
-                    settlement_pricing_snapshot,
-                    mut request_metadata_value,
-                    mut request_metadata_json,
-                    replace_client_request_body_facts,
-                    replace_provider_request_body_facts,
-                    clear_request_body,
-                    clear_provider_request_body,
-                    clear_response_body,
-                    clear_client_response_body,
-                } = prepared;
                 Box::pin(async move {
                     lock_usage_request_id_in_tx(tx, &usage.request_id).await?;
 
-                    if incoming_usage_can_recover_terminal_failure(
-                        usage.status.as_str(),
-                        usage.billing_status.as_str(),
-                    ) {
+                    let previous_usage =
+                        find_usage_by_request_id_in_tx(tx, &usage.request_id).await?;
+                    if let Some(previous) = previous_usage.as_ref() {
+                        if !usage_lifecycle_update_allowed(
+                            &previous.status,
+                            &previous.billing_status,
+                            previous.updated_at_unix_secs,
+                            previous.finalized_at_unix_secs,
+                            &usage.status,
+                            &usage.billing_status,
+                            usage.updated_at_unix_secs,
+                            usage.finalized_at_unix_secs,
+                        ) {
+                            return Ok(previous.clone());
+                        }
+                    }
+                    let recovers_terminal_failure =
+                        previous_usage.as_ref().is_some_and(|previous| {
+                            usage_can_recover_terminal_failure(
+                                &previous.status,
+                                &previous.billing_status,
+                                &usage.status,
+                                &usage.billing_status,
+                            )
+                        });
+                    if recovers_terminal_failure {
                         sqlx::query(RESET_STALE_VOID_USAGE_SQL)
                             .bind(&usage.request_id)
                             .execute(&mut **tx)
@@ -8411,14 +8874,36 @@ ORDER BY user_id ASC
                             .map_postgres_err()?;
                     }
 
-                    let previous_usage =
-                        find_usage_by_request_id_in_tx(tx, &usage.request_id).await?;
-                    let capture_update_allowed = usage_capture_update_allowed(
-                        previous_usage
-                            .as_ref()
-                            .map(|stored| (stored.status.as_str(), stored.billing_status.as_str())),
-                        usage.status.as_str(),
-                    );
+                    let PreparedUsageUpsert {
+                        request_headers_json,
+                        provider_request_headers_json,
+                        response_headers_json,
+                        client_response_headers_json,
+                        request_body_storage,
+                        provider_request_body_storage,
+                        response_body_storage,
+                        client_response_body_storage,
+                        http_audit_refs,
+                        http_audit_states,
+                        http_audit_capture_mode,
+                        routing_snapshot,
+                        settlement_pricing_snapshot,
+                        mut request_metadata_value,
+                        mut request_metadata_json,
+                        replace_client_request_body_facts,
+                        replace_provider_request_body_facts,
+                        clear_request_body,
+                        clear_provider_request_body,
+                        clear_response_body,
+                        clear_client_response_body,
+                    } = prepared?;
+                    let capture_update_allowed = recovers_terminal_failure
+                        || usage_capture_update_allowed(
+                            previous_usage.as_ref().map(|stored| {
+                                (stored.status.as_str(), stored.billing_status.as_str())
+                            }),
+                            usage.status.as_str(),
+                        );
                     let replace_terminal_snapshots =
                         matches!(usage.status.as_str(), "completed" | "failed" | "cancelled");
                     if capture_update_allowed
@@ -8430,7 +8915,10 @@ ORDER BY user_id ASC
                         let previous_metadata = previous_usage
                             .as_ref()
                             .and_then(|stored| stored.request_metadata.as_ref());
-                        request_metadata_value = Some(if replace_terminal_snapshots {
+                        let preserve_empty_tombstone = !replace_terminal_snapshots
+                            && (replace_client_request_body_facts
+                                || replace_provider_request_body_facts);
+                        let previous_metadata = if replace_terminal_snapshots {
                             retain_previous_request_audit_metadata(
                                 previous_metadata,
                                 !replace_client_request_body_facts,
@@ -8441,7 +8929,23 @@ ORDER BY user_id ASC
                                 replace_client_request_body_facts,
                                 replace_provider_request_body_facts,
                             )
-                        });
+                        };
+                        request_metadata_value = Some(
+                            project_usage_request_metadata(
+                                Some(previous_metadata),
+                                preserve_empty_tombstone,
+                            )
+                            .unwrap_or_else(|| Value::Object(Map::new())),
+                        );
+                        request_metadata_json = json_bind_text(request_metadata_value.as_ref())?;
+                    }
+                    if capture_update_allowed {
+                        request_metadata_value = preserve_usage_routing_group_snapshot(
+                            request_metadata_value,
+                            previous_usage
+                                .as_ref()
+                                .and_then(|stored| stored.request_metadata.as_ref()),
+                        );
                         request_metadata_json = json_bind_text(request_metadata_value.as_ref())?;
                     }
                     let _row = sqlx::query(UPSERT_SQL)
@@ -8819,30 +9323,36 @@ ORDER BY user_id ASC
             return Ok(());
         }
 
-        let mut request_id_counts = BTreeMap::<String, usize>::new();
-        for usage in &usages {
-            *request_id_counts
-                .entry(usage.request_id.clone())
-                .or_default() += 1;
-        }
-
-        // Duplicate request IDs must retain the caller's exact sequential merge order. They are
-        // uncommon in lifecycle batches, so keep them on the canonical single-row path.
-        let mut batch_rows = Vec::<(usize, PreparedPendingUsage)>::new();
-        let mut fallback_rows = Vec::<(usize, UpsertUsageRecord)>::new();
-        for (sequence, usage) in usages.into_iter().enumerate() {
-            let prepared = PreparedPendingUsage::try_from_usage(usage)?;
-            if request_id_counts
-                .get(&prepared.usage.request_id)
-                .copied()
-                .unwrap_or_default()
-                == 1
-            {
-                batch_rows.push((sequence, prepared));
-            } else {
-                fallback_rows.push((sequence, prepared.usage));
+        let (batch_rows, mut fallback_rows) = prepare_usage_in_background(move || {
+            let mut request_id_counts = BTreeMap::<String, usize>::new();
+            for usage in &usages {
+                *request_id_counts
+                    .entry(usage.request_id.clone())
+                    .or_default() += 1;
             }
-        }
+
+            // Duplicate request IDs must retain the caller's exact sequential merge order.
+            let mut batch_rows = Vec::<(usize, PreparedPendingUsage)>::new();
+            let mut fallback_rows = Vec::<(usize, UpsertUsageRecord)>::new();
+            for (sequence, usage) in usages.into_iter().enumerate() {
+                let duplicate = request_id_counts
+                    .get(&usage.request_id)
+                    .copied()
+                    .unwrap_or_default()
+                    > 1;
+                let original_usage = duplicate.then(|| usage.clone());
+                let prepared = PreparedPendingUsage::try_from_usage(usage)?;
+                if let Some(original_usage) = original_usage {
+                    // Preserve capture markers for the canonical fallback, including validation
+                    // of every row before starting the batch transaction.
+                    fallback_rows.push((sequence, original_usage));
+                } else {
+                    batch_rows.push((sequence, prepared));
+                }
+            }
+            Ok((batch_rows, fallback_rows))
+        })
+        .await?;
 
         let mut inserted_request_ids = BTreeSet::<String>::new();
         if !batch_rows.is_empty() {
@@ -9437,7 +9947,7 @@ removed_last_used_at_unix_secs, usage_created_at_unix_secs
             ));
         }
 
-        let usage = strip_deprecated_usage_display_fields(usage);
+        let usage = sanitize_usage_for_persistence(usage);
         let request_metadata_json = json_bind_text(usage.request_metadata.as_ref())?;
         let response_time_ms = usage.response_time_ms.map(to_i32).transpose()?;
         let first_byte_time_ms = usage.first_byte_time_ms.map(to_i32).transpose()?;
@@ -9640,9 +10150,13 @@ DO UPDATE SET
     COALESCE(NULLIF(EXCLUDED.updated_at_unix_secs, 0), 0),
     CAST(EXTRACT(EPOCH FROM "usage".created_at) AS BIGINT)
   )
-WHERE "usage".billing_status = 'pending'
+  WHERE "usage".billing_status = 'pending'
   AND "usage".status IN ('pending', 'streaming')
   AND "usage".finalized_at IS NULL
+  AND EXCLUDED.updated_at_unix_secs >= COALESCE(
+    NULLIF("usage".updated_at_unix_secs, 0),
+    CAST(EXTRACT(EPOCH FROM "usage".created_at) AS BIGINT)
+  )
 RETURNING
   request_id,
   provider_api_key_id,
@@ -9753,6 +10267,7 @@ RETURNING
                             request_id: &request_id,
                             kind: USAGE_COUNTER_KIND_MANAGEMENT_TOKEN,
                             target_id: &token_id,
+                            target_tunnel_generation: None,
                             request_count_delta: delta.usage_count_delta,
                             total_requests_delta: 0,
                             success_count_delta: 0,
@@ -9792,6 +10307,7 @@ RETURNING
                             request_id: &request_id,
                             kind: USAGE_COUNTER_KIND_API_KEY_LAST_USED,
                             target_id: &api_key_id,
+                            target_tunnel_generation: None,
                             request_count_delta: 0,
                             total_requests_delta: 0,
                             success_count_delta: 0,
@@ -9826,7 +10342,7 @@ RETURNING
         &self,
         cutoff_unix_secs: u64,
         now_unix_secs: u64,
-        timeout_minutes: u64,
+        _timeout_minutes: u64,
         batch_size: usize,
     ) -> Result<PendingUsageCleanupSummary, DataLayerError> {
         if batch_size == 0 {
@@ -9879,7 +10395,6 @@ RETURNING
                 .map(|row| {
                     Ok(StalePendingUsageRow {
                         request_id: row.try_get("request_id").map_postgres_err()?,
-                        status: row.try_get("status").map_postgres_err()?,
                         billing_status: row.try_get("billing_status").map_postgres_err()?,
                     })
                 })
@@ -9912,18 +10427,7 @@ RETURNING
                         .try_get::<Option<i32>, _>("status_code")
                         .map_postgres_err()?
                         .and_then(|value| u16::try_from(value).ok());
-                    let error_message = row
-                        .try_get::<Option<String>, _>("error_message")
-                        .map_postgres_err()?
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| !value.is_empty());
-                    failed_map.insert(
-                        request_id,
-                        FailedCandidateCleanupInfo {
-                            status_code,
-                            error_message,
-                        },
-                    );
+                    failed_map.insert(request_id, FailedCandidateCleanupInfo { status_code });
                 }
                 (completed, failed_map)
             };
@@ -9946,23 +10450,23 @@ RETURNING
                 }
 
                 let candidate_info = failed_candidate_info.get(&row.request_id);
-                let (status_code, error_message) =
-                    resolve_stale_pending_failure(candidate_info, &row.status, timeout_minutes);
+                let status_code = resolve_stale_pending_status_code(candidate_info);
+                let error_category = usage_error_category_for_status_code(status_code);
                 let status_code_i32 = i32::from(status_code);
                 if row.billing_status == "pending" {
                     sqlx::query(UPDATE_FAILED_VOID_STALE_USAGE_SQL)
                         .bind(&row.request_id)
-                        .bind(&error_message)
                         .bind(now)
                         .bind(status_code_i32)
+                        .bind(error_category)
                         .execute(&mut *tx)
                         .await
                         .map_postgres_err()?;
                 } else {
                     sqlx::query(UPDATE_FAILED_STALE_USAGE_SQL)
                         .bind(&row.request_id)
-                        .bind(&error_message)
                         .bind(status_code_i32)
+                        .bind(error_category)
                         .execute(&mut *tx)
                         .await
                         .map_postgres_err()?;
@@ -10058,7 +10562,7 @@ RETURNING
 
     pub async fn rebuild_api_key_usage_stats(&self) -> Result<u64, DataLayerError> {
         self.tx_runner
-            .run_read_write(|tx| {
+            .run(crate::PostgresTransactionOptions::maintenance(), |tx| {
                 Box::pin(async move {
                     sqlx::query(RESET_API_KEY_USAGE_STATS_SQL)
                         .execute(&mut **tx)
@@ -10077,7 +10581,7 @@ RETURNING
 
     pub async fn rebuild_provider_api_key_usage_stats(&self) -> Result<u64, DataLayerError> {
         self.tx_runner
-            .run_read_write(|tx| {
+            .run(crate::PostgresTransactionOptions::maintenance(), |tx| {
                 Box::pin(async move {
                     sqlx::query(RESET_PROVIDER_API_KEY_USAGE_STATS_SQL)
                         .execute(&mut **tx)
@@ -10097,6 +10601,40 @@ RETURNING
 
 #[async_trait]
 impl UsageReadRepository for SqlxUsageReadRepository {
+    async fn query_dashboard_summary(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
+    ) -> Result<aether_data_contracts::repository::usage::StoredDashboardSummary, DataLayerError>
+    {
+        Self::query_dashboard_summary(self, query).await
+    }
+
+    async fn query_dashboard_analytics(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
+    ) -> Result<
+        aether_data_contracts::repository::usage::StoredUsageDashboardAnalytics,
+        DataLayerError,
+    > {
+        Self::query_dashboard_analytics(self, query).await
+    }
+
+    async fn summarize_health_observations(
+        &self,
+        query: &aether_data_contracts::repository::usage::HealthObservationQuery,
+    ) -> Result<aether_data_contracts::repository::usage::HealthObservationSummary, DataLayerError>
+    {
+        SqlxUsageReadRepository::summarize_health_observations(self, query).await
+    }
+
+    async fn query_usage_analytics(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageAnalyticsQuery,
+    ) -> Result<aether_data_contracts::repository::usage::StoredUsageAnalytics, DataLayerError>
+    {
+        SqlxUsageReadRepository::query_usage_analytics(self, query).await
+    }
+
     async fn find_by_id(
         &self,
         id: &str,
@@ -10127,6 +10665,13 @@ impl UsageReadRepository for SqlxUsageReadRepository {
 
     async fn resolve_body_ref(&self, body_ref: &str) -> Result<Option<Value>, DataLayerError> {
         Self::resolve_body_ref(self, body_ref).await
+    }
+
+    async fn read_body_payload(
+        &self,
+        body_ref: &str,
+    ) -> Result<Option<StoredUsageBodyPayload>, DataLayerError> {
+        Self::read_body_payload(self, body_ref).await
     }
 
     async fn list_usage_audits(
@@ -10277,6 +10822,13 @@ GROUP BY u.user_id, u.api_key_id, 3
         query: &UsageBreakdownSummaryQuery,
     ) -> Result<Vec<StoredUsageBreakdownSummaryRow>, DataLayerError> {
         Self::summarize_usage_breakdown(self, query).await
+    }
+
+    async fn aggregate_usage_health_timeline(
+        &self,
+        query: &UsageHealthTimelineQuery,
+    ) -> Result<Vec<StoredUsageHealthTimelineRow>, DataLayerError> {
+        Self::aggregate_usage_health_timeline(self, query).await
     }
 
     async fn count_monitoring_usage_errors(
@@ -10532,33 +11084,17 @@ impl UsageWriteRepository for SqlxUsageReadRepository {
 
 struct StalePendingUsageRow {
     request_id: String,
-    status: String,
     billing_status: String,
 }
 
 struct FailedCandidateCleanupInfo {
     status_code: Option<u16>,
-    error_message: Option<String>,
 }
 
-fn stale_pending_error_message(status: &str, timeout_minutes: u64) -> String {
-    format!("请求超时: 状态 '{status}' 超过 {timeout_minutes} 分钟未完成")
-}
-
-fn resolve_stale_pending_failure(
-    candidate: Option<&FailedCandidateCleanupInfo>,
-    status: &str,
-    timeout_minutes: u64,
-) -> (u16, String) {
-    match candidate {
-        Some(info) => (
-            info.status_code.unwrap_or(502),
-            info.error_message
-                .clone()
-                .unwrap_or_else(|| stale_pending_error_message(status, timeout_minutes)),
-        ),
-        None => (504, stale_pending_error_message(status, timeout_minutes)),
-    }
+fn resolve_stale_pending_status_code(candidate: Option<&FailedCandidateCleanupInfo>) -> u16 {
+    candidate
+        .and_then(|info| info.status_code)
+        .unwrap_or(if candidate.is_some() { 502 } else { 504 })
 }
 
 async fn find_usage_by_request_id_in_tx(
@@ -10728,6 +11264,7 @@ fn prepare_first_byte_provider_contribution_transitions(
                 request_id: &transition.request_id,
                 kind: USAGE_COUNTER_KIND_PROVIDER_API_KEY,
                 target_id: &transition.key_id,
+                target_tunnel_generation: None,
                 request_count_delta: transition.delta.request_count,
                 total_requests_delta: 0,
                 success_count_delta: transition.delta.success_count,
@@ -10994,6 +11531,7 @@ async fn enqueue_api_key_usage_delta_in_tx(
             request_id,
             kind: USAGE_COUNTER_KIND_API_KEY,
             target_id: api_key_id,
+            target_tunnel_generation: None,
             request_count_delta: 0,
             total_requests_delta: delta.total_requests,
             success_count_delta: 0,
@@ -11026,6 +11564,7 @@ async fn enqueue_model_usage_delta_in_tx(
             request_id,
             kind: USAGE_COUNTER_KIND_MODEL,
             target_id: model,
+            target_tunnel_generation: None,
             request_count_delta: delta.request_count,
             total_requests_delta: 0,
             success_count_delta: 0,
@@ -11063,6 +11602,7 @@ async fn enqueue_provider_api_key_usage_delta_in_tx(
             request_id,
             kind: USAGE_COUNTER_KIND_PROVIDER_API_KEY,
             target_id: key_id,
+            target_tunnel_generation: None,
             request_count_delta: delta.request_count,
             total_requests_delta: 0,
             success_count_delta: delta.success_count,
@@ -11084,6 +11624,7 @@ struct UsageCounterDeltaInsert<'a> {
     request_id: &'a str,
     kind: &'a str,
     target_id: &'a str,
+    target_tunnel_generation: Option<&'a str>,
     request_count_delta: i64,
     total_requests_delta: i64,
     success_count_delta: i64,
@@ -11104,6 +11645,7 @@ struct PreparedUsageCounterDeltaInsert {
     request_id: String,
     kind: String,
     target_id: String,
+    target_tunnel_generation: Option<String>,
     request_count_delta: i64,
     total_requests_delta: i64,
     success_count_delta: i64,
@@ -11153,6 +11695,11 @@ fn prepare_usage_counter_delta_insert(
         request_id: request_id.to_string(),
         kind: input.kind.to_string(),
         target_id: target_id.to_string(),
+        target_tunnel_generation: input
+            .target_tunnel_generation
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned),
         request_count_delta: input.request_count_delta,
         total_requests_delta: input.total_requests_delta,
         success_count_delta: input.success_count_delta,
@@ -11185,6 +11732,7 @@ async fn insert_usage_counter_delta_in_tx(
         .bind(input.request_id)
         .bind(input.kind)
         .bind(input.target_id)
+        .bind(input.target_tunnel_generation)
         .bind(input.request_count_delta)
         .bind(input.total_requests_delta)
         .bind(input.success_count_delta)
@@ -11215,6 +11763,7 @@ async fn insert_usage_counter_deltas_batch_in_tx(
                 .push_bind(input.request_id.clone())
                 .push_bind(input.kind.clone())
                 .push_bind(input.target_id.clone())
+                .push_bind(input.target_tunnel_generation.clone())
                 .push_bind(input.request_count_delta)
                 .push_bind(input.total_requests_delta)
                 .push_bind(input.success_count_delta)
@@ -12034,6 +12583,10 @@ fn retain_previous_request_audit_metadata(
         "request_path",
         "request_query_string",
         "request_path_and_query",
+        ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+        BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY,
+        ROUTING_GROUP_ID_METADATA_KEY,
+        ROUTING_GROUP_NAME_METADATA_KEY,
     ] {
         if let Some(value) = previous_metadata.get(key) {
             retained.insert(key.to_string(), value.clone());
@@ -12076,24 +12629,35 @@ fn prepare_usage_body_storage(value: Option<&Value>) -> Result<UsageBodyStorage,
             detached_blob_bytes: None,
         });
     };
-    let bytes = serde_json::to_vec(value).map_err(|err| {
-        DataLayerError::UnexpectedValue(format!("failed to serialize usage json: {err}"))
-    })?;
-    if bytes.len() == MAX_INLINE_USAGE_BODY_BYTES {
-        return Ok(UsageBodyStorage {
-            inline_json: Some(String::from_utf8(bytes).map_err(|err| {
-                DataLayerError::UnexpectedValue(format!(
-                    "failed to encode inline usage body as utf-8: {err}"
-                ))
-            })?),
-            detached_blob_bytes: None,
-        });
-    }
-
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
-    encoder.write_all(&bytes).map_err(|err| {
-        DataLayerError::UnexpectedValue(format!("failed to compress usage json: {err}"))
-    })?;
+    if MAX_INLINE_USAGE_BODY_BYTES == 0 {
+        // Coalesce serde's punctuation/escape writes without allocating a full JSON buffer.
+        let mut writer = BufWriter::with_capacity(8 * 1024, &mut encoder);
+        serde_json::to_writer(&mut writer, value).map_err(|err| {
+            let operation = if err.is_io() { "compress" } else { "serialize" };
+            DataLayerError::UnexpectedValue(format!("failed to {operation} usage json: {err}"))
+        })?;
+        writer.into_inner().map_err(|err| {
+            DataLayerError::UnexpectedValue(format!("failed to compress usage json: {err}"))
+        })?;
+    } else {
+        let bytes = serde_json::to_vec(value).map_err(|err| {
+            DataLayerError::UnexpectedValue(format!("failed to serialize usage json: {err}"))
+        })?;
+        if bytes.len() == MAX_INLINE_USAGE_BODY_BYTES {
+            return Ok(UsageBodyStorage {
+                inline_json: Some(String::from_utf8(bytes).map_err(|err| {
+                    DataLayerError::UnexpectedValue(format!(
+                        "failed to encode inline usage body as utf-8: {err}"
+                    ))
+                })?),
+                detached_blob_bytes: None,
+            });
+        }
+        encoder.write_all(&bytes).map_err(|err| {
+            DataLayerError::UnexpectedValue(format!("failed to compress usage json: {err}"))
+        })?;
+    }
     let detached_blob_bytes = encoder.finish().map_err(|err| {
         DataLayerError::UnexpectedValue(format!("failed to finish usage json compression: {err}"))
     })?;
@@ -12132,6 +12696,49 @@ fn json_bind_text(value: Option<&Value>) -> Result<Option<String>, DataLayerErro
             })
         })
         .transpose()
+}
+
+fn project_usage_request_metadata(
+    value: Option<Value>,
+    preserve_empty_tombstone: bool,
+) -> Option<Value> {
+    let projected = sanitize_usage_request_metadata(value);
+    if preserve_empty_tombstone && projected.is_none() {
+        Some(Value::Object(Map::new()))
+    } else {
+        projected
+    }
+}
+
+fn prepare_usage_for_persistence(
+    mut usage: UpsertUsageRecord,
+) -> (
+    UpsertUsageRecord,
+    Result<PreparedUsageUpsert, DataLayerError>,
+) {
+    // Capture controls and accounting metadata have different sanitizers. Move the
+    // large payloads out before copying the metadata needed by both projections.
+    let request_body = usage.request_body.take();
+    let provider_request_body = usage.provider_request_body.take();
+    let response_body = usage.response_body.take();
+    let client_response_body = usage.client_response_body.take();
+    let request_headers = usage.request_headers.take();
+    let provider_request_headers = usage.provider_request_headers.take();
+    let response_headers = usage.response_headers.take();
+    let client_response_headers = usage.client_response_headers.take();
+    let mut capture = usage.clone();
+    capture.request_body = request_body;
+    capture.provider_request_body = provider_request_body;
+    capture.response_body = response_body;
+    capture.client_response_body = client_response_body;
+    capture.request_headers = request_headers;
+    capture.provider_request_headers = provider_request_headers;
+    capture.response_headers = response_headers;
+    capture.client_response_headers = client_response_headers;
+    capture.capture_retention = std::mem::take(&mut usage.capture_retention);
+    let capture = sanitize_usage_capture_controls_for_persistence(capture);
+    let prepared = prepare_usage_upsert_context(&capture);
+    (sanitize_usage_for_persistence(usage), prepared)
 }
 
 fn prepare_usage_upsert_context(
@@ -12273,6 +12880,14 @@ fn prepare_usage_upsert_context(
             clear_provider_request_body,
         ));
     }
+    // The raw event is used above to build the capture and billing snapshots, but only the
+    // allow-listed metadata may reach the accounting row.  Keep an explicit empty object when a
+    // body `none` marker cleared the last derived fact: PostgreSQL's sparse upsert uses COALESCE
+    // and would otherwise resurrect the previous candidate's provider metadata from NULL.
+    let preserve_empty_metadata_tombstone =
+        (clear_request_body || clear_provider_request_body) && request_metadata_value.is_some();
+    request_metadata_value =
+        project_usage_request_metadata(request_metadata_value, preserve_empty_metadata_tombstone);
     let http_audit_capture_mode = usage_http_audit_capture_mode(
         &http_audit_refs,
         [
@@ -12340,14 +12955,10 @@ fn resolved_read_usage_body_ref(
     http_audit_ref: Option<&str>,
 ) -> Option<String> {
     explicit_ref
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, request_id, field))
         .or_else(|| {
             http_audit_ref
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
+                .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, request_id, field))
         })
         .or_else(|| has_compressed_storage.then(|| usage_body_ref(request_id, field)))
         .or_else(|| metadata_usage_body_ref_value(metadata, request_id, field))
@@ -12361,15 +12972,11 @@ fn resolved_write_usage_body_ref(
     http_audit_ref: Option<&str>,
 ) -> Option<String> {
     explicit_ref
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
+        .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, request_id, field))
         .or_else(|| has_compressed_storage.then(|| usage_body_ref(request_id, field)))
         .or_else(|| {
             http_audit_ref
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
+                .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, request_id, field))
         })
 }
 
@@ -12391,11 +12998,7 @@ fn metadata_usage_body_ref_value(
     field: UsageBodyField,
 ) -> Option<String> {
     metadata_ref_value(metadata, field.as_ref_key())
-        .and_then(|value| parse_usage_body_ref(&value))
-        .filter(|(parsed_request_id, parsed_field)| {
-            parsed_request_id == request_id && *parsed_field == field
-        })
-        .map(|(parsed_request_id, parsed_field)| usage_body_ref(&parsed_request_id, parsed_field))
+        .and_then(|body_ref| canonical_usage_body_ref_for(&body_ref, request_id, field))
 }
 
 fn metadata_number_value(
@@ -12944,11 +13547,7 @@ fn usage_json_column(
 }
 
 fn inflate_usage_json_value(bytes: &[u8]) -> Result<Value, DataLayerError> {
-    let mut decoder = GzDecoder::new(bytes);
-    let mut json_bytes = Vec::new();
-    decoder.read_to_end(&mut json_bytes).map_err(|err| {
-        DataLayerError::UnexpectedValue(format!("failed to decompress usage json: {err}"))
-    })?;
+    let json_bytes = read_decompressed_usage_json(GzDecoder::new(bytes))?;
     serde_json::from_slice(&json_bytes).map_err(|err| {
         DataLayerError::UnexpectedValue(format!("failed to parse decompressed usage json: {err}"))
     })
@@ -13008,9 +13607,7 @@ where
             .execute(executor)
             .await
             .map_postgres_err()?;
-        return Ok(());
-    }
-    if let Some(payload_gzip) = storage.detached_blob_bytes.as_ref() {
+    } else if let Some(payload_gzip) = storage.detached_blob_bytes.as_ref() {
         sqlx::query(UPSERT_USAGE_BODY_BLOB_SQL)
             .bind(&body_ref)
             .bind(request_id)
@@ -13019,17 +13616,13 @@ where
             .execute(executor)
             .await
             .map_postgres_err()?;
-        return Ok(());
-    }
-
-    if value.is_some() {
+    } else if value.is_some() {
         sqlx::query(DELETE_USAGE_BODY_BLOB_SQL)
             .bind(&body_ref)
             .execute(executor)
             .await
             .map_postgres_err()?;
     }
-
     Ok(())
 }
 

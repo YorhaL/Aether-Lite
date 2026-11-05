@@ -1,3 +1,6 @@
+use crate::cache::OverviewTotalCache;
+use aether_http::build_http_client;
+use aether_runtime_state::RuntimeQueueStore;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -7,7 +10,8 @@ use std::time::Duration;
 use aether_data_contracts::repository::usage::{
     UsageCounterHealthSnapshot, UsageCounterPendingHealthSnapshot,
 };
-use aether_http::{build_http_client, HttpClientConfig};
+use aether_gateway_frontdoor::{HttpConnectionBudget, HttpConnectionBudgetSnapshot};
+use aether_http::{apply_http_client_config, HttpClientConfig};
 use aether_runtime::{
     service_up_sample, AdmissionPermit, ConcurrencyGate, ConcurrencySnapshot, MetricKind,
     MetricLabel, MetricSample,
@@ -209,6 +213,7 @@ impl AppState {
     }
 
     fn replace_foreground_data_state(&mut self, data: Arc<GatewayDataState>) {
+        self.overview_total_cache = Arc::new(OverviewTotalCache::default());
         self.clear_provider_transport_snapshot_cache();
         self.invalidate_scheduler_affinity_cache();
         self.invalidate_auth_context_cache();
@@ -266,6 +271,14 @@ impl AppState {
             ..HttpClientConfig::default()
         })?;
         let frontdoor_runtime_guards = Arc::new(FrontdoorRuntimeGuardConfig::from_env());
+        let internal_gateway_auth =
+            Arc::new(crate::internal_gateway_auth::InternalGatewayAuthConfig::for_process());
+        if internal_gateway_auth.status() == "misconfigured" {
+            warn!(
+                environment_variable = crate::internal_gateway_auth::INTERNAL_GATEWAY_AUTH_SECRET_ENV,
+                "internal gateway control plane is fail-closed because its authentication secret is invalid"
+            );
+        }
         Ok(Self {
             #[cfg(test)]
             execution_runtime_override_base_url: execution_runtime_override_base_url
@@ -277,11 +290,15 @@ impl AppState {
             background_data: Arc::clone(&data),
             background_data_isolated: false,
             runtime_state: runtime_state.clone(),
+            internal_gateway_auth,
+            request_activity: Arc::new(crate::request_activity::RequestActivity::default()),
+            execution_activity: Arc::new(crate::execution_activity::ExecutionActivity::default()),
             usage_runtime: Arc::new(usage::UsageRuntime::disabled()),
             frontdoor_runtime_guards: Arc::clone(&frontdoor_runtime_guards),
             request_body_buffer_budget: Arc::new(tokio::sync::Semaphore::new(
                 frontdoor_runtime_guards.request_body_buffer_budget_permits,
             )),
+            http_connection_budget: None,
             request_gate: None,
             websocket_connection_gate: None,
             auth_snapshot_load_gate: frontdoor_runtime_guards
@@ -319,6 +336,7 @@ impl AppState {
             scheduler_affinity_cache: Arc::new(SchedulerAffinityCache::default()),
             scheduler_affinity_epoch: Arc::new(AtomicU64::new(0)),
             dashboard_response_cache: Arc::new(DashboardResponseCache::default()),
+            overview_total_cache: Arc::new(OverviewTotalCache::default()),
             system_config_cache: Arc::new(SystemConfigCache::default()),
             endpoint_response_header_rules_cache: Arc::new(JsonValueCache::default()),
             candidate_row_page_cache: Arc::new(crate::cache::CandidateRowPageCache::default()),
@@ -357,6 +375,7 @@ impl AppState {
             local_execution_runtime_miss_diagnostics: Arc::new(DashMap::new()),
             admin_monitoring_error_stats_reset_at: Arc::new(StdMutex::new(None)),
             provider_delete_tasks: Arc::new(StdMutex::new(HashMap::new())),
+
             #[cfg(test)]
             turnstile_siteverify_url_override: None,
             #[cfg(test)]
@@ -388,6 +407,10 @@ impl AppState {
 
     pub const fn execution_runtime_configured(&self) -> bool {
         true
+    }
+
+    pub(crate) fn internal_gateway_auth_status(&self) -> &'static str {
+        self.internal_gateway_auth.status()
     }
 
     #[cfg(test)]
@@ -649,22 +672,40 @@ impl AppState {
         &self,
         key: &str,
     ) -> Result<Option<serde_json::Value>, GatewayError> {
-        self.read_system_config_json_value_with_cache_windows(
-            key,
-            SYSTEM_CONFIG_CACHE_TTL,
-            SYSTEM_CONFIG_CACHE_MAX_STALENESS,
-        )
-        .await
+        let value = self
+            .read_system_config_json_value_with_cache_windows(
+                key,
+                SYSTEM_CONFIG_CACHE_TTL,
+                SYSTEM_CONFIG_CACHE_MAX_STALENESS,
+            )
+            .await?;
+        Ok(value)
     }
 
     pub(crate) async fn read_system_config_json_value_strong(
         &self,
         key: &str,
     ) -> Result<Option<serde_json::Value>, GatewayError> {
-        self.data
+        let value = self
+            .data
             .find_system_config_value_strong(key)
             .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
+            .map_err(|err| GatewayError::Internal(err.to_string()))?;
+        Ok(value)
+    }
+
+    pub(crate) async fn compare_and_set_system_config_string_value(
+        &self,
+        key: &str,
+        expected: &str,
+        replacement: &str,
+    ) -> Result<bool, GatewayError> {
+        let result = self
+            .data
+            .compare_and_set_system_config_string_value(key, expected, replacement)
+            .await;
+        self.system_config_cache.invalidate(key);
+        result.map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
     async fn read_system_config_json_value_with_cache_windows(
@@ -734,7 +775,7 @@ impl AppState {
                 }
                 Err(error) => {
                     guard.fail(GatewayError::Internal(error.to_string()));
-                    warn!(error = %error, "background system config refresh failed");
+                    warn!(error = %crate::error::redact_error_detail(&error), "background system config refresh failed");
                 }
             }
             drop(guard);
@@ -859,7 +900,7 @@ impl AppState {
         self.candidate_resolved_page_cache.clear();
     }
 
-    fn remember_system_config_write(&self, key: &str, value: Option<serde_json::Value>) {
+    pub(super) fn remember_system_config_write(&self, key: &str, value: Option<serde_json::Value>) {
         self.system_config_cache
             .insert(key.to_string(), value, SYSTEM_CONFIG_CACHE_MAX_STALENESS);
         if system_config_key_affects_scheduler(key) {
@@ -935,10 +976,9 @@ impl AppState {
             .import_admin_system_usage_aggregates(snapshot, user_id_map, api_key_id_map, mode)
             .await
             .map_err(|err| match err {
-                aether_data::DataLayerError::InvalidInput(detail) => GatewayError::Client {
-                    status: http::StatusCode::BAD_REQUEST,
-                    message: detail,
-                },
+                aether_data::DataLayerError::InvalidInput(detail) => {
+                    admin_usage_aggregate_import_error(detail)
+                }
                 other => GatewayError::Internal(other.to_string()),
             })
     }
@@ -1308,6 +1348,9 @@ impl AppState {
                 .unwrap_or(u64::MAX),
             ),
         ]);
+        if let Some(budget) = &self.http_connection_budget {
+            samples.extend(http_connection_metric_samples(&budget.snapshot()));
+        }
         if let Some(snapshot) = self.request_concurrency_snapshot() {
             samples.extend(snapshot.to_metric_samples("gateway_requests"));
         }
@@ -1468,10 +1511,12 @@ impl AppState {
             &self.task_supervisor_metrics.snapshot(),
         ));
         samples.extend(crate::tokio_metrics::gateway_tokio_runtime_metric_samples());
+        samples.extend(aether_runtime::logging_metric_samples());
         samples.extend(
             crate::execution_runtime::transport::direct_reqwest_client_cache_metric_samples(),
         );
         samples.extend(self.upstream_target_admission.metric_samples());
+
         samples.extend(crate::cache::candidate_page_cache_metric_samples());
         samples.extend(crate::stage_metrics::gateway_stage_metric_samples());
         samples.extend(self.fallback_metrics.metric_samples());
@@ -1739,6 +1784,36 @@ impl AppState {
         state
     }
 
+    pub async fn shutdown_usage_runtime(
+        &self,
+        timeout: Duration,
+    ) -> Result<(), aether_data_contracts::DataLayerError> {
+        tokio::time::timeout(timeout, async {
+            let local_queue = self.runtime_state.is_memory().then(|| {
+                let queue: Arc<dyn RuntimeQueueStore> = self.runtime_state.clone();
+                queue
+            });
+            self.usage_runtime
+                .shutdown_with_local_queue(timeout, local_queue)
+                .await?;
+            while self
+                .request_candidate_queue
+                .as_ref()
+                .is_some_and(|queue| queue.pending_writes() != 0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| {
+            aether_data_contracts::DataLayerError::TimedOut(
+                "gateway usage or candidate persistence did not drain before shutdown deadline"
+                    .to_string(),
+            )
+        })?
+    }
+
     pub fn spawn_background_tasks(&self) -> crate::task_runtime::TaskSupervisor {
         let background_state = self.background_worker_state();
         let mut supervisor =
@@ -1813,6 +1888,7 @@ impl AppState {
             crate::task_runtime::TASK_KEY_MODEL_FETCH_WORKER,
             spawn_model_fetch_worker(background_state.clone()),
         );
+
         supervise_worker(
             crate::backup::worker::S3_BACKUP_WORKER_TASK_KEY,
             crate::backup::worker::spawn_s3_backup_worker(background_state.clone()),
@@ -1833,6 +1909,41 @@ fn database_bounded_auth_load_limit(
         let database_limit = (database_max_connections as usize / 2).max(1);
         configured_limit.max(1).min(database_limit)
     })
+}
+
+fn http_connection_metric_samples(snapshot: &HttpConnectionBudgetSnapshot) -> Vec<MetricSample> {
+    vec![
+        MetricSample::new(
+            "gateway_http_connections_limit",
+            "Maximum admitted inbound TCP connections across gateway listeners.",
+            MetricKind::Gauge,
+            u64::try_from(snapshot.limit).unwrap_or(u64::MAX),
+        ),
+        MetricSample::new(
+            "gateway_http_connections_in_flight",
+            "Currently admitted inbound TCP connections, including upgraded connections.",
+            MetricKind::Gauge,
+            u64::try_from(snapshot.in_flight).unwrap_or(u64::MAX),
+        ),
+        MetricSample::new(
+            "gateway_http_connections_high_watermark",
+            "Highest simultaneous admitted inbound TCP connection count.",
+            MetricKind::Gauge,
+            u64::try_from(snapshot.high_watermark).unwrap_or(u64::MAX),
+        ),
+        MetricSample::new(
+            "gateway_http_connections_rejected_total",
+            "Inbound TCP connections closed because the connection budget was full.",
+            MetricKind::Counter,
+            snapshot.rejected_total,
+        ),
+        MetricSample::new(
+            "gateway_http_connections_accept_errors_total",
+            "Listener accept errors retried with bounded backoff.",
+            MetricKind::Counter,
+            snapshot.accept_errors_total,
+        ),
+    ]
 }
 
 fn task_supervisor_metric_samples(
@@ -2749,6 +2860,18 @@ fn usage_runtime_metric_samples(
 ) -> Vec<MetricSample> {
     vec![
         MetricSample::new(
+            "usage_runtime_shutdown_started", "Whether local usage admission is closed for shutdown.",
+            MetricKind::Gauge, u64::from(snapshot.shutdown_started),
+        ),
+        MetricSample::new(
+            "usage_runtime_producers_in_flight", "Tracked requests and finalizers that can still submit usage events.",
+            MetricKind::Gauge, snapshot.producers_in_flight as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_delayed_lifecycle_pending", "Delayed lifecycle events still held in this process.",
+            MetricKind::Gauge, snapshot.delayed_lifecycle_pending as u64,
+        ),
+        MetricSample::new(
             "usage_runtime_enabled",
             "Whether the gateway usage runtime is enabled.",
             MetricKind::Gauge,
@@ -2879,6 +3002,132 @@ fn usage_runtime_metric_samples(
             "Whether deferred lifecycle usage events are scheduled for local enqueue retry.",
             MetricKind::Gauge,
             u64::from(snapshot.retry_deferred_lifecycle_events),
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_payload_max_bytes",
+            "Maximum serialized JSON payload bytes for a new usage queue message.",
+            MetricKind::Gauge,
+            snapshot.queue_payload_max_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_payload_downgraded_total",
+            "Process-wide enqueue and retry validation encoding attempts that omitted diagnostic data after exceeding the payload limit; not unique events.",
+            MetricKind::Counter,
+            snapshot.queue_payload_downgraded_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_payload_rejected_total",
+            "Process-wide enqueue and retry validation encoding attempts rejected because the payload exceeded its limit or billing facts could not be preserved; not unique events.",
+            MetricKind::Counter,
+            snapshot.queue_payload_rejected_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_payload_budget_bytes",
+            "Process-wide payload reservation limit for usage worker reads and reclaims; not a wire or heap limit.",
+            MetricKind::Gauge,
+            snapshot.queue_read_payload_budget_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_batch_payload_bytes",
+            "Target payload reservation per usage worker batch, allowing at least one configured maximum payload.",
+            MetricKind::Gauge,
+            snapshot.queue_read_batch_payload_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_payload_reserved_bytes",
+            "Process-wide logical payload bytes reserved by usage worker reads, reclaims and unprocessed batches.",
+            MetricKind::Gauge,
+            snapshot.queue_read_payload_reserved_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_payload_waiters",
+            "Usage workers currently waiting for shared payload reservation capacity.",
+            MetricKind::Gauge,
+            snapshot.queue_read_payload_waiters as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_payload_wait_total",
+            "Process-wide usage worker batch reservation attempts that had to wait for capacity.",
+            MetricKind::Counter,
+            snapshot.queue_read_payload_wait_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_actual_field_bytes_total",
+            "Cumulative key and value bytes observed in reserved usage worker batches, including repeated reclaims; excludes Redis framing and allocations.",
+            MetricKind::Counter,
+            snapshot.queue_read_actual_field_bytes_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_oversized_entries_total",
+            "Observed usage entries whose combined field value bytes exceed the consumer payload estimate, including repeated reclaims.",
+            MetricKind::Counter,
+            snapshot.queue_read_oversized_entries_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_queue_read_oversized_batches_total",
+            "Observed usage batches whose combined field value bytes exceed their initial reservation; entries remain eligible for processing.",
+            MetricKind::Counter,
+            snapshot.queue_read_oversized_batches_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_event_capture_memory_budget_bytes",
+            "Process-wide diagnostic JSON heap estimate budget for retained usage events.",
+            MetricKind::Gauge,
+            snapshot.event_capture_memory_budget_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_budget_bytes",
+            "Process-wide logical raw string and JSON reservation limit for dead letter encoding; excludes Redis buffers.",
+            MetricKind::Gauge,
+            snapshot.dlq_encoding_budget_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_max_jobs",
+            "Maximum admitted dead letter encoding and write jobs per process.",
+            MetricKind::Gauge,
+            snapshot.dlq_encoding_max_jobs as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_reserved_bytes",
+            "Logical raw string and JSON bytes reserved by admitted dead letter jobs.",
+            MetricKind::Gauge,
+            snapshot.dlq_encoding_reserved_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_active_jobs",
+            "Admitted dead letter jobs awaiting or performing encoding or queue writes.",
+            MetricKind::Gauge,
+            snapshot.dlq_encoding_active_jobs as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_capacity_rejected_total",
+            "Dead letter attempts rejected because encoding byte or job capacity was occupied; source remains pending.",
+            MetricKind::Counter,
+            snapshot.dlq_encoding_capacity_rejected_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_oversized_rejected_total",
+            "Dead letter attempts rejected because the conservative encoding reservation exceeded the total budget or overflowed.",
+            MetricKind::Counter,
+            snapshot.dlq_encoding_oversized_rejected_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_dlq_encoding_encoded_total",
+            "Completed dead letter JSON encodings, including repeated attempts; not successful archives.",
+            MetricKind::Counter,
+            snapshot.dlq_encoding_encoded_total,
+        ),
+        MetricSample::new(
+            "usage_runtime_event_capture_memory_retained_bytes",
+            "Estimated diagnostic JSON heap retained by budgeted usage events and their clones.",
+            MetricKind::Gauge,
+            snapshot.event_capture_memory_retained_bytes as u64,
+        ),
+        MetricSample::new(
+            "usage_runtime_event_capture_memory_downgraded_total",
+            "Usage event diagnostic captures omitted after memory budget exhaustion.",
+            MetricKind::Counter,
+            snapshot.event_capture_memory_downgraded_total,
         ),
         MetricSample::new(
             "usage_runtime_terminal_submission_limit",
@@ -3259,6 +3508,12 @@ fn usage_runtime_metric_samples(
             snapshot.enqueue_retry_failed_total,
         ),
         MetricSample::new(
+            "usage_runtime_enqueue_retry_permanent_failure_total",
+            "Usage enqueue retry submissions rejected or queued events terminated because of permanent input errors.",
+            MetricKind::Counter,
+            snapshot.enqueue_retry_permanent_failure_total,
+        ),
+        MetricSample::new(
             "usage_runtime_enqueue_retry_closed_or_unavailable_total",
             "Total usage events rejected because the local enqueue dispatcher was full, closed, or unavailable.",
             MetricKind::Counter,
@@ -3476,6 +3731,31 @@ fn runtime_miss_diagnostic_has_candidate_signal(
     diagnostic.candidate_count.unwrap_or(0) > 0
         || diagnostic.skipped_candidate_count.unwrap_or(0) > 0
         || !diagnostic.skip_reasons.is_empty()
+}
+
+fn admin_usage_aggregate_import_error(detail: String) -> GatewayError {
+    // Import validation errors can include source row IDs, table names, and
+    // adapter-specific details. Keep those details in process memory only;
+    // the public/admin response receives a stable client-safe message.
+    warn!(
+        event_name = "admin_usage_aggregate_import_rejected",
+        error_length = detail.len(),
+        "usage aggregate import input was rejected"
+    );
+    GatewayError::Client {
+        status: http::StatusCode::BAD_REQUEST,
+        message: ADMIN_USAGE_AGGREGATE_INVALID_INPUT_DETAIL.to_string(),
+    }
+}
+
+const ADMIN_USAGE_AGGREGATE_INVALID_INPUT_DETAIL: &str =
+    "usage aggregate import payload is invalid";
+
+impl AppState {
+    pub fn with_http_connection_budget(mut self, budget: Arc<HttpConnectionBudget>) -> Self {
+        self.http_connection_budget = Some(budget);
+        self
+    }
 }
 
 #[cfg(test)]

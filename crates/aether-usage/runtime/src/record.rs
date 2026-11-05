@@ -1,11 +1,14 @@
 use aether_data_contracts::repository::usage::UpsertUsageRecord;
+use aether_data_contracts::repository::usage::{
+    USAGE_AVAILABLE_METADATA_KEY, USAGE_PRICING_AVAILABLE_METADATA_KEY,
+};
 use aether_data_contracts::DataLayerError;
 
 use crate::request_metadata::{
     attach_client_request_body_metadata, attach_provider_request_body_metadata,
-    clear_client_request_body_metadata, clear_provider_request_body_metadata,
-    request_body_derived_facts_action, sanitize_usage_request_metadata,
-    RequestBodyDerivedFactsAction,
+    attach_provider_response_model_metadata, clear_client_request_body_metadata,
+    clear_provider_request_body_metadata, request_body_derived_facts_action,
+    sanitize_usage_request_metadata, RequestBodyDerivedFactsAction,
 };
 use crate::{UsageEvent, UsageEventType};
 
@@ -33,7 +36,8 @@ fn metadata_u64(metadata: Option<&serde_json::Value>, key: &str) -> Option<u64> 
 pub fn build_upsert_usage_record_from_event(
     event: &UsageEvent,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    let (status, billing_status) = lifecycle_status_and_billing(event.event_type);
+    let (status, billing_status) =
+        lifecycle_status_and_billing(event.event_type, event.data.request_metadata.as_ref());
     let finalized_at_unix_secs = match event.event_type {
         UsageEventType::Pending | UsageEventType::Streaming => None,
         UsageEventType::Completed | UsageEventType::Failed | UsageEventType::Cancelled => {
@@ -41,6 +45,11 @@ pub fn build_upsert_usage_record_from_event(
         }
     };
     let mut data = event.data.clone();
+    if usage_is_explicitly_unavailable(data.request_metadata.as_ref()) {
+        clear_unavailable_usage_fields(&mut data);
+    } else if usage_pricing_is_explicitly_unavailable(data.request_metadata.as_ref()) {
+        clear_unavailable_pricing_fields(&mut data);
+    }
     // Request-derived facts are captured before body capture policy is applied. Do not let a
     // truncation/disabled placeholder clear those facts while converting the queued event into a
     // database record. Inline (or ref-loaded) bodies remain authoritative and may clear stale
@@ -77,6 +86,16 @@ pub fn build_upsert_usage_record_from_event(
         }
         RequestBodyDerivedFactsAction::Preserve => {}
     }
+    // 响应模型必须在 body 被裁剪前从客户端请求体和上游响应体共同派生；缺少权威 body 时保留已派生事实。
+    data.request_metadata = attach_provider_response_model_metadata(
+        data.request_metadata,
+        data.request_body.as_ref(),
+        data.request_body_state,
+        data.api_format.as_deref(),
+        data.response_body.as_ref(),
+        data.response_body_state,
+        data.endpoint_api_format.as_deref(),
+    );
     let now_unix_secs = event.timestamp_ms / 1_000;
 
     Ok(UpsertUsageRecord {
@@ -173,15 +192,32 @@ pub fn build_upsert_usage_record_from_event(
         finalized_at_unix_secs,
         created_at_unix_ms: Some(now_unix_secs),
         updated_at_unix_secs: now_unix_secs,
+        capture_retention: data.capture_retention,
     })
 }
 
-fn lifecycle_status_and_billing(event_type: UsageEventType) -> (&'static str, &'static str) {
+fn lifecycle_status_and_billing(
+    event_type: UsageEventType,
+    request_metadata: Option<&serde_json::Value>,
+) -> (&'static str, &'static str) {
     match event_type {
         UsageEventType::Pending => ("pending", "pending"),
         UsageEventType::Streaming => ("streaming", "pending"),
+        UsageEventType::Completed
+            if usage_is_explicitly_unavailable(request_metadata)
+                || usage_pricing_is_explicitly_unavailable(request_metadata) =>
+        {
+            ("completed", "void")
+        }
         UsageEventType::Completed => ("completed", "pending"),
         UsageEventType::Failed => ("failed", "void"),
+        UsageEventType::Cancelled
+            if aether_data_contracts::repository::usage::cancelled_request_fee_is_billable(
+                request_metadata,
+            ) =>
+        {
+            ("cancelled", "pending")
+        }
         UsageEventType::Cancelled => ("cancelled", "void"),
     }
 }
@@ -192,6 +228,43 @@ fn empty_to_none(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn usage_is_explicitly_unavailable(request_metadata: Option<&serde_json::Value>) -> bool {
+    request_metadata
+        .and_then(serde_json::Value::as_object)
+        .and_then(|metadata| metadata.get(USAGE_AVAILABLE_METADATA_KEY))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
+fn usage_pricing_is_explicitly_unavailable(request_metadata: Option<&serde_json::Value>) -> bool {
+    request_metadata
+        .and_then(serde_json::Value::as_object)
+        .and_then(|metadata| metadata.get(USAGE_PRICING_AVAILABLE_METADATA_KEY))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
+fn clear_unavailable_usage_fields(data: &mut crate::UsageEventData) {
+    data.input_tokens = None;
+    data.output_tokens = None;
+    data.total_tokens = None;
+    data.cache_creation_input_tokens = None;
+    data.cache_creation_ephemeral_5m_input_tokens = None;
+    data.cache_creation_ephemeral_1h_input_tokens = None;
+    data.cache_read_input_tokens = None;
+    data.cache_creation_cost_usd = None;
+    data.cache_read_cost_usd = None;
+    data.total_cost_usd = None;
+    data.actual_total_cost_usd = None;
+}
+
+fn clear_unavailable_pricing_fields(data: &mut crate::UsageEventData) {
+    data.cache_creation_cost_usd = None;
+    data.cache_read_cost_usd = None;
+    data.total_cost_usd = None;
+    data.actual_total_cost_usd = None;
+}
+
 #[cfg(test)]
 mod tests {
     use aether_data_contracts::repository::usage::UsageBodyCaptureState;
@@ -199,6 +272,49 @@ mod tests {
     use crate::{UsageEvent, UsageEventData, UsageEventType};
 
     use super::build_upsert_usage_record_from_event;
+
+    #[test]
+    fn capture_retention_follows_event_bodies_into_record_and_its_clones() {
+        use aether_data_contracts::repository::usage::{
+            usage_json_heap_estimate, UsageCaptureMemoryBudget,
+        };
+        use std::sync::Arc;
+
+        let body = serde_json::Value::String("retained diagnostic".repeat(8));
+        let estimate =
+            4 * (std::mem::size_of::<serde_json::Value>() + usage_json_heap_estimate(&body));
+        let budget = Arc::new(UsageCaptureMemoryBudget::new(3 * estimate));
+        let mut event = UsageEvent::new(
+            UsageEventType::Completed,
+            "retained-record",
+            UsageEventData {
+                provider_name: "provider".to_owned(),
+                model: "model".to_owned(),
+                input_tokens: Some(5),
+                output_tokens: Some(7),
+                cache_read_input_tokens: Some(0),
+                request_body: Some(body.clone()),
+                provider_request_body: Some(body.clone()),
+                response_body: Some(body.clone()),
+                client_response_body: Some(body),
+                ..UsageEventData::default()
+            },
+        );
+        event.data.apply_capture_memory_budget(Arc::clone(&budget));
+        assert_eq!(budget.retained_bytes(), estimate);
+        let record = build_upsert_usage_record_from_event(&event).unwrap();
+        assert_eq!(budget.retained_bytes(), 2 * estimate);
+        drop(event);
+        assert_eq!(budget.retained_bytes(), estimate);
+        let cloned = record.clone();
+        assert_eq!(budget.retained_bytes(), 2 * estimate);
+        assert_eq!(cloned.cache_read_input_tokens, Some(0));
+        assert_eq!(cloned.response_body, record.response_body);
+        drop(record);
+        assert_eq!(budget.retained_bytes(), estimate);
+        drop(cloned);
+        assert_eq!(budget.retained_bytes(), 0);
+    }
 
     #[test]
     fn builds_upsert_record_from_terminal_event() {
@@ -462,8 +578,33 @@ mod tests {
         assert_eq!(
             record.request_metadata,
             Some(serde_json::json!({
-                "billing_snapshot": { "status": "complete" }
+                "billing_snapshot": { "status": "complete" },
+                "billing_snapshot_status": "complete"
             }))
+        );
+    }
+    #[test]
+    fn cancelled_request_fee_keeps_cancelled_status_and_pending_billing() {
+        let event = UsageEvent::new(
+            UsageEventType::Cancelled,
+            "req-cancelled-fee",
+            UsageEventData {
+                provider_name: "OpenAI".to_string(),
+                model: "gpt-5".to_string(),
+                total_cost_usd: Some(0.02),
+                actual_total_cost_usd: Some(0.01),
+                request_metadata: Some(serde_json::json!({"cancelled_request_fee": true})),
+                ..Default::default()
+            },
+        );
+        let record = build_upsert_usage_record_from_event(&event).unwrap();
+        assert_eq!(record.status, "cancelled");
+        assert_eq!(record.billing_status, "pending");
+        assert_eq!(record.total_cost_usd, Some(0.02));
+        assert_eq!(record.actual_total_cost_usd, Some(0.01));
+        assert_eq!(
+            record.request_metadata.unwrap()["cancelled_request_fee"],
+            true
         );
     }
 }

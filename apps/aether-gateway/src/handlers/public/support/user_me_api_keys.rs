@@ -1,3 +1,6 @@
+use crate::handlers::shared::decrypt_or_migrate_auth_api_key_secret;
+use crate::handlers::shared::open_auth_api_key_secret;
+use crate::handlers::shared::seal_auth_api_key_secret;
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
@@ -17,14 +20,29 @@ use crate::handlers::shared::{
 };
 
 use super::{
-    build_auth_error_response, decrypt_catalog_secret_with_fallbacks,
-    encrypt_catalog_secret_with_fallbacks, format_users_me_optional_unix_secs_iso8601,
-    known_capability_names, normalize_user_model_capability_settings_input,
-    query_param_optional_bool, resolve_authenticated_local_user,
-    user_configurable_capability_names, AppState, GatewayPublicRequestContext,
+    build_auth_error_response, format_users_me_optional_unix_secs_iso8601, known_capability_names,
+    normalize_user_model_capability_settings_input, query_param_optional_bool,
+    resolve_authenticated_local_user, user_configurable_capability_names, AppState,
+    GatewayPublicRequestContext,
 };
 
 const USERS_ME_API_KEY_WRITE_UNAVAILABLE_DETAIL: &str = "用户 API 密钥写入暂不可用";
+
+#[path = "user_me_api_key_routing.rs"]
+mod routing_selection;
+use routing_selection::{
+    api_key_routing_group_id, deserialize_routing_group_patch, merge_api_key_feature_settings,
+    normalize_api_key_feature_settings_patch, routing_group_names, routing_group_payload_fields,
+    validate_routing_group_patch,
+};
+
+fn users_me_api_key_secret_response(mut response: Response<Body>) -> Response<Body> {
+    response.headers_mut().insert(
+        http::header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 
 #[derive(Debug, Deserialize)]
 struct UsersMeCreateApiKeyRequest {
@@ -37,6 +55,8 @@ struct UsersMeCreateApiKeyRequest {
     concurrent_limit: Option<i32>,
     #[serde(default)]
     feature_settings: Option<serde_json::Value>,
+    #[serde(default)]
+    routing_group_id: Option<String>,
     #[serde(default, alias = "allowed_ips")]
     ip_rules: Option<Vec<String>>,
 }
@@ -53,6 +73,8 @@ struct UsersMeUpdateApiKeyRequest {
     concurrent_limit: Option<i32>,
     #[serde(default, deserialize_with = "deserialize_optional_json_patch")]
     feature_settings: Option<Option<serde_json::Value>>,
+    #[serde(default, deserialize_with = "deserialize_routing_group_patch")]
+    routing_group_id: Option<Option<String>>,
     #[serde(
         default,
         alias = "allowed_ips",
@@ -136,15 +158,14 @@ pub(super) fn users_me_api_key_capabilities_path_matches(request_path: &str) -> 
     users_me_api_key_nested_id_from_path(request_path, "capabilities").is_some()
 }
 
-fn users_me_masked_api_key_display(state: &AppState, ciphertext: Option<&str>) -> String {
-    let Some(ciphertext) = ciphertext.map(str::trim).filter(|value| !value.is_empty()) else {
+fn users_me_masked_api_key_display(
+    state: &AppState,
+    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+) -> String {
+    let Ok(projection) = open_auth_api_key_secret(state, record) else {
         return api_key_placeholder_display();
     };
-    let Some(full_key) = decrypt_catalog_secret_with_fallbacks(state.encryption_key(), ciphertext)
-    else {
-        return api_key_placeholder_display();
-    };
-    masked_gateway_api_key_display(Some(full_key.as_str()))
+    masked_gateway_api_key_display(Some(projection.plaintext.as_str()))
 }
 
 fn build_users_me_api_key_writer_unavailable_response() -> Response<Body> {
@@ -155,15 +176,24 @@ fn build_users_me_api_key_writer_unavailable_response() -> Response<Body> {
     )
 }
 
+fn build_users_me_api_key_mutation_conflict_response() -> Response<Body> {
+    build_auth_error_response(
+        http::StatusCode::CONFLICT,
+        "API密钥已锁定或状态已发生变化，请刷新后重试",
+        false,
+    )
+}
+
 fn build_users_me_api_key_list_payload(
     state: &AppState,
     record: &crate::data::GatewayAuthApiKeyExportRecord,
     is_locked: bool,
+    group_names: &BTreeMap<String, String>,
 ) -> serde_json::Value {
-    json!({
+    let mut payload = json!({
         "id": record.api_key_id,
         "name": record.name,
-        "key_display": users_me_masked_api_key_display(state, record.key_encrypted.as_deref()),
+        "key_display": users_me_masked_api_key_display(state, record),
         "is_active": record.is_active,
         "is_locked": is_locked,
         "last_used_at": format_users_me_optional_unix_secs_iso8601(record.last_used_at_unix_secs),
@@ -177,18 +207,27 @@ fn build_users_me_api_key_list_payload(
         "ip_rules": record.ip_rules,
         "force_capabilities": record.force_capabilities,
         "feature_settings": record.feature_settings,
-    })
+    });
+    payload
+        .as_object_mut()
+        .expect("API key payload is an object")
+        .extend(routing_group_payload_fields(
+            record.feature_settings.as_ref(),
+            group_names,
+        ));
+    payload
 }
 
 fn build_users_me_api_key_detail_payload(
     state: &AppState,
     record: &crate::data::GatewayAuthApiKeyExportRecord,
     is_locked: bool,
+    group_names: &BTreeMap<String, String>,
 ) -> serde_json::Value {
-    json!({
+    let mut payload = json!({
         "id": record.api_key_id,
         "name": record.name,
-        "key_display": users_me_masked_api_key_display(state, record.key_encrypted.as_deref()),
+        "key_display": users_me_masked_api_key_display(state, record),
         "is_active": record.is_active,
         "is_locked": is_locked,
         "allowed_providers": record.allowed_providers,
@@ -201,7 +240,15 @@ fn build_users_me_api_key_detail_payload(
         "last_used_at": format_users_me_optional_unix_secs_iso8601(record.last_used_at_unix_secs),
         "expires_at": format_users_me_optional_unix_secs_iso8601(record.expires_at_unix_secs),
         "created_at": format_users_me_optional_unix_secs_iso8601(record.created_at_unix_secs),
-    })
+    });
+    payload
+        .as_object_mut()
+        .expect("API key payload is an object")
+        .extend(routing_group_payload_fields(
+            record.feature_settings.as_ref(),
+            group_names,
+        ));
+    payload
 }
 
 fn normalize_users_me_required_api_key_name(value: &str) -> Result<String, String> {
@@ -327,6 +374,13 @@ pub(super) async fn handle_users_me_api_keys_get(
     };
     records.retain(|record| !record.is_standalone);
     records.sort_by(|left, right| left.api_key_id.cmp(&right.api_key_id));
+    let group_names = routing_group_names(
+        state,
+        records
+            .iter()
+            .any(|record| api_key_routing_group_id(record.feature_settings.as_ref()).is_some()),
+    )
+    .await;
 
     let snapshot_ids = records
         .iter()
@@ -358,7 +412,7 @@ pub(super) async fn handle_users_me_api_keys_get(
                     .get(&record.api_key_id)
                     .map(|snapshot| snapshot.api_key_is_locked)
                     .unwrap_or(false);
-                build_users_me_api_key_list_payload(state, record, is_locked)
+                build_users_me_api_key_list_payload(state, record, is_locked, &group_names)
             })
             .collect::<Vec<_>>(),
     )
@@ -419,16 +473,17 @@ pub(super) async fn handle_users_me_api_key_detail_get(
                 false,
             );
         }
-        let Some(full_key) =
-            decrypt_catalog_secret_with_fallbacks(state.encryption_key(), ciphertext)
-        else {
-            return build_auth_error_response(
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                "解密密钥失败",
-                false,
-            );
+        let full_key = match decrypt_or_migrate_auth_api_key_secret(state, &record).await {
+            Ok(value) => value,
+            Err(_) => {
+                return build_auth_error_response(
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    "解密或校验密钥失败",
+                    false,
+                );
+            }
         };
-        return Json(json!({ "key": full_key })).into_response();
+        return users_me_api_key_secret_response(Json(json!({ "key": full_key })).into_response());
     }
 
     let snapshot_ids = vec![api_key_id.clone()];
@@ -451,8 +506,16 @@ pub(super) async fn handle_users_me_api_key_detail_get(
         }
     };
 
+    let group_names = routing_group_names(
+        state,
+        api_key_routing_group_id(record.feature_settings.as_ref()).is_some(),
+    )
+    .await;
     Json(build_users_me_api_key_detail_payload(
-        state, &record, is_locked,
+        state,
+        &record,
+        is_locked,
+        &group_names,
     ))
     .into_response()
 }
@@ -567,8 +630,17 @@ pub(super) async fn handle_users_me_api_key_create(
                 return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
             }
         };
-    let feature_settings = match normalize_feature_settings(payload.feature_settings) {
-        Ok(value) => value,
+    let routing_group_patch =
+        match validate_routing_group_patch(state, None, Some(payload.routing_group_id)).await {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+    let feature_settings = match merge_api_key_feature_settings(
+        None,
+        Some(payload.feature_settings),
+        routing_group_patch,
+    ) {
+        Ok(value) => value.flatten(),
         Err(detail) => {
             return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
         }
@@ -581,7 +653,16 @@ pub(super) async fn handle_users_me_api_key_create(
     };
 
     let plaintext_key = generate_users_me_api_key_plaintext();
-    let Some(key_encrypted) = encrypt_catalog_secret_with_fallbacks(state, &plaintext_key) else {
+    let api_key_id = uuid::Uuid::new_v4().to_string();
+    let key_hash = hash_users_me_api_key(&plaintext_key);
+    let Ok(key_encrypted) = seal_auth_api_key_secret(
+        state,
+        &auth.user.id,
+        &api_key_id,
+        &key_hash,
+        false,
+        &plaintext_key,
+    ) else {
         return build_auth_error_response(
             http::StatusCode::INTERNAL_SERVER_ERROR,
             "API密钥加密失败",
@@ -590,8 +671,8 @@ pub(super) async fn handle_users_me_api_key_create(
     };
     let record = aether_data::repository::auth::CreateUserApiKeyRecord {
         user_id: auth.user.id.clone(),
-        api_key_id: uuid::Uuid::new_v4().to_string(),
-        key_hash: hash_users_me_api_key(&plaintext_key),
+        api_key_id,
+        key_hash,
         key_encrypted: Some(key_encrypted),
         name: Some(name.clone()),
         allowed_providers: None,
@@ -601,6 +682,7 @@ pub(super) async fn handle_users_me_api_key_create(
         rate_limit,
         concurrent_limit,
         force_capabilities: None,
+        feature_settings,
         is_active: true,
         expires_at_unix_secs: None,
         auto_delete_on_expiry: false,
@@ -623,34 +705,17 @@ pub(super) async fn handle_users_me_api_key_create(
     }) else {
         return build_users_me_api_key_writer_unavailable_response();
     };
-    let created = if feature_settings.is_some() {
-        match state
-            .set_user_api_key_feature_settings(
-                &auth.user.id,
-                &created.api_key_id,
-                feature_settings.clone(),
-            )
-            .await
-        {
-            Ok(Some(record)) => record,
-            Ok(None) => return build_users_me_api_key_writer_unavailable_response(),
-            Err(err) => {
-                return build_auth_error_response(
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("user api key feature settings update failed: {err:?}"),
-                    false,
-                )
-            }
-        }
-    } else {
-        created
-    };
 
-    Json(json!({
+    let group_names = routing_group_names(
+        state,
+        api_key_routing_group_id(created.feature_settings.as_ref()).is_some(),
+    )
+    .await;
+    let mut payload = json!({
         "id": created.api_key_id,
         "name": created.name,
         "key": plaintext_key,
-        "key_display": users_me_masked_api_key_display(state, created.key_encrypted.as_deref()),
+        "key_display": users_me_masked_api_key_display(state, &created),
         "is_active": created.is_active,
         "is_locked": false,
         "rate_limit": created.rate_limit,
@@ -663,8 +728,15 @@ pub(super) async fn handle_users_me_api_key_create(
         "total_requests": created.total_requests,
         "total_cost_usd": created.total_cost_usd,
         "message": "API密钥创建成功",
-    }))
-    .into_response()
+    });
+    payload
+        .as_object_mut()
+        .expect("API key payload is an object")
+        .extend(routing_group_payload_fields(
+            created.feature_settings.as_ref(),
+            &group_names,
+        ));
+    users_me_api_key_secret_response(Json(payload).into_response())
 }
 
 pub(super) async fn handle_users_me_api_key_update(
@@ -740,14 +812,39 @@ pub(super) async fn handle_users_me_api_key_update(
                 return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
             }
         };
-    let feature_settings = match payload.feature_settings {
-        Some(value) => match normalize_feature_settings(value) {
-            Ok(value) => Some(value),
-            Err(detail) => {
-                return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
+    let current_features = if matches!(payload.routing_group_id.as_ref(), Some(Some(_))) {
+        match state
+            .read_auth_api_key_feature_settings(&auth.user.id, &snapshot.api_key_id, false)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                return build_auth_error_response(
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("user API key feature settings lookup failed: {error:?}"),
+                    false,
+                )
             }
-        },
-        None => None,
+        }
+    } else {
+        None
+    };
+    let routing_group_patch = match validate_routing_group_patch(
+        state,
+        current_features.as_ref(),
+        payload.routing_group_id,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let feature_settings = match normalize_api_key_feature_settings_patch(payload.feature_settings)
+    {
+        Ok(value) => value,
+        Err(detail) => {
+            return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false)
+        }
     };
     let ip_rules = match payload.ip_rules {
         Some(value) => match normalize_users_me_ip_rules(value) {
@@ -758,10 +855,24 @@ pub(super) async fn handle_users_me_api_key_update(
         },
         None => None,
     };
+    let name_present = name.is_some();
+    let rate_limit_present = rate_limit.is_some();
+    let concurrent_limit_present = concurrent_limit.is_some();
 
     let Some(updated) = (match state
-        .update_user_api_key_basic(
+        .update_user_api_key_basic_if_unlocked(
             aether_data::repository::auth::UpdateUserApiKeyBasicRecord {
+                key_encrypted: None,
+                key_encrypted_present: false,
+                name_present,
+                rate_limit_present,
+                concurrent_limit_present,
+                feature_settings,
+                routing_group_selection: Some(
+                    aether_data::repository::auth::UpdateApiKeyRoutingGroupSelection {
+                        group_id: routing_group_patch,
+                    },
+                ),
                 user_id: auth.user.id.clone(),
                 api_key_id: snapshot.api_key_id.clone(),
                 name,
@@ -782,33 +893,20 @@ pub(super) async fn handle_users_me_api_key_update(
             )
         }
     }) else {
-        return build_users_me_api_key_writer_unavailable_response();
-    };
-    let updated = if let Some(feature_settings) = feature_settings {
-        match state
-            .set_user_api_key_feature_settings(
-                &auth.user.id,
-                &snapshot.api_key_id,
-                feature_settings,
-            )
-            .await
-        {
-            Ok(Some(record)) => record,
-            Ok(None) => return build_users_me_api_key_writer_unavailable_response(),
-            Err(err) => {
-                return build_auth_error_response(
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("user api key feature settings update failed: {err:?}"),
-                    false,
-                )
-            }
-        }
-    } else {
-        updated
+        return build_users_me_api_key_mutation_conflict_response();
     };
 
-    let mut payload =
-        build_users_me_api_key_detail_payload(state, &updated, snapshot.api_key_is_locked);
+    let group_names = routing_group_names(
+        state,
+        api_key_routing_group_id(updated.feature_settings.as_ref()).is_some(),
+    )
+    .await;
+    let mut payload = build_users_me_api_key_detail_payload(
+        state,
+        &updated,
+        snapshot.api_key_is_locked,
+        &group_names,
+    );
     payload["message"] = json!("API密钥已更新");
     Json(payload).into_response()
 }
@@ -854,7 +952,7 @@ pub(super) async fn handle_users_me_api_key_patch(
     };
 
     let Some(updated) = (match state
-        .set_user_api_key_active(&auth.user.id, &snapshot.api_key_id, desired_is_active)
+        .set_user_api_key_active_if_unlocked(&auth.user.id, &snapshot.api_key_id, desired_is_active)
         .await
     {
         Ok(value) => value,
@@ -866,7 +964,7 @@ pub(super) async fn handle_users_me_api_key_patch(
             )
         }
     }) else {
-        return build_users_me_api_key_writer_unavailable_response();
+        return build_users_me_api_key_mutation_conflict_response();
     };
 
     Json(json!({
@@ -903,11 +1001,11 @@ pub(super) async fn handle_users_me_api_key_delete(
     }
 
     match state
-        .delete_user_api_key(&auth.user.id, &snapshot.api_key_id)
+        .delete_user_api_key_if_unlocked(&auth.user.id, &snapshot.api_key_id)
         .await
     {
         Ok(true) => Json(json!({ "message": "API密钥已删除" })).into_response(),
-        Ok(false) => build_auth_error_response(http::StatusCode::NOT_FOUND, "API密钥不存在", false),
+        Ok(false) => build_users_me_api_key_mutation_conflict_response(),
         Err(err) => build_auth_error_response(
             http::StatusCode::INTERNAL_SERVER_ERROR,
             format!("user api key delete failed: {err:?}"),
@@ -1029,7 +1127,11 @@ pub(super) async fn handle_users_me_api_key_providers_put(
     };
 
     let Some(updated) = (match state
-        .set_user_api_key_allowed_providers(&auth.user.id, &snapshot.api_key_id, allowed_providers)
+        .set_user_api_key_allowed_providers_if_unlocked(
+            &auth.user.id,
+            &snapshot.api_key_id,
+            allowed_providers,
+        )
         .await
     {
         Ok(value) => value,
@@ -1041,7 +1143,7 @@ pub(super) async fn handle_users_me_api_key_providers_put(
             )
         }
     }) else {
-        return build_users_me_api_key_writer_unavailable_response();
+        return build_users_me_api_key_mutation_conflict_response();
     };
 
     Json(json!({
@@ -1099,7 +1201,7 @@ pub(super) async fn handle_users_me_api_key_capabilities_put(
     };
 
     let Some(updated) = (match state
-        .set_user_api_key_force_capabilities(
+        .set_user_api_key_force_capabilities_if_unlocked(
             &auth.user.id,
             &snapshot.api_key_id,
             force_capabilities,
@@ -1115,13 +1217,12 @@ pub(super) async fn handle_users_me_api_key_capabilities_put(
             )
         }
     }) else {
-        return build_users_me_api_key_writer_unavailable_response();
+        return build_users_me_api_key_mutation_conflict_response();
     };
 
     Json(json!({
         "message": "API密钥能力配置已更新",
         "force_capabilities": updated
-            .into_stored()
             .force_capabilities
             .unwrap_or(serde_json::Value::Null),
     }))
@@ -1130,8 +1231,46 @@ pub(super) async fn handle_users_me_api_key_capabilities_put(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_users_me_ip_rules, UsersMeUpdateApiKeyRequest};
+    use axum::{response::IntoResponse, Json};
+
+    use super::{
+        normalize_users_me_ip_rules, users_me_api_key_secret_response, UsersMeCreateApiKeyRequest,
+        UsersMeUpdateApiKeyRequest,
+    };
     use serde_json::json;
+
+    #[test]
+    fn plaintext_api_key_responses_are_never_cacheable() {
+        let response =
+            users_me_api_key_secret_response(Json(json!({ "key": "sk-secret" })).into_response());
+
+        assert_eq!(
+            response.headers().get(axum::http::header::CACHE_CONTROL),
+            Some(&axum::http::HeaderValue::from_static("no-store"))
+        );
+    }
+
+    #[test]
+    fn routing_group_selection_patch_distinguishes_missing_clear_and_valid_string() {
+        let unchanged: UsersMeUpdateApiKeyRequest =
+            serde_json::from_value(json!({"name": "renamed"})).unwrap();
+        assert_eq!(unchanged.routing_group_id, None);
+        let cleared: UsersMeUpdateApiKeyRequest =
+            serde_json::from_value(json!({"routing_group_id": null})).unwrap();
+        assert_eq!(cleared.routing_group_id, Some(None));
+        let selected: UsersMeUpdateApiKeyRequest =
+            serde_json::from_value(json!({"routing_group_id": "group-1"})).unwrap();
+        assert_eq!(selected.routing_group_id, Some(Some("group-1".to_string())));
+        let created: UsersMeCreateApiKeyRequest =
+            serde_json::from_value(json!({"name": "created", "routing_group_id": "group-1"}))
+                .unwrap();
+        assert_eq!(created.routing_group_id.as_deref(), Some("group-1"));
+        for invalid in [json!(true), json!(3), json!([]), json!({})] {
+            let request = json!({"name": "invalid", "routing_group_id": invalid});
+            assert!(serde_json::from_value::<UsersMeCreateApiKeyRequest>(request.clone()).is_err());
+            assert!(serde_json::from_value::<UsersMeUpdateApiKeyRequest>(request).is_err());
+        }
+    }
 
     #[test]
     fn normalize_ip_rules_trims_ip_and_cidr_values() {

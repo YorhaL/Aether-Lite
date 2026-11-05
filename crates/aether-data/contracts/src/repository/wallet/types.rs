@@ -20,6 +20,18 @@ pub struct StoredWalletSnapshot {
     pub updated_at_unix_secs: u64,
 }
 
+/// Result of an idempotent authentication-wallet initialization.
+///
+/// Callers that may need to compensate a partially completed operation must
+/// know whether the returned row was created by that operation or was already
+/// present.  Returning this bit from the same atomic repository operation
+/// avoids the racy `find -> initialize` ownership inference used previously.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InitializeAuthWalletOutcome {
+    pub wallet: StoredWalletSnapshot,
+    pub created: bool,
+}
+
 impl StoredWalletSnapshot {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -68,6 +80,7 @@ impl StoredWalletSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct AdminWalletListQuery {
+    pub user_id: Option<String>,
     pub status: Option<String>,
     pub owner_type: Option<String>,
     pub limit: usize,
@@ -100,6 +113,10 @@ pub struct StoredAdminWalletListPage {
 pub struct AdjustWalletBalanceInput {
     pub wallet_id: String,
     pub amount_usd: f64,
+    #[serde(default)]
+    pub clamp_deduction_to_available_balance: bool,
+    #[serde(default)]
+    pub batch_context: Option<AdminUserWalletBalanceBatchContext>,
 }
 
 #[async_trait]
@@ -128,12 +145,32 @@ pub trait WalletReadRepository: Send + Sync {
         unlimited: bool,
     ) -> Result<Option<StoredWalletSnapshot>, crate::DataLayerError>;
 
+    /// Atomically initialize a user wallet and report whether this call won
+    /// the create race. Implementations that cannot provide the creation bit
+    /// must fail explicitly; callers use it to decide whether compensation is
+    /// allowed during an aggregate import rollback.
+    async fn initialize_auth_user_wallet_with_outcome(
+        &self,
+        user_id: &str,
+        initial_gift_usd: f64,
+        unlimited: bool,
+    ) -> Result<Option<InitializeAuthWalletOutcome>, crate::DataLayerError>;
+
     async fn initialize_auth_api_key_wallet(
         &self,
         api_key_id: &str,
         initial_balance_usd: f64,
         unlimited: bool,
     ) -> Result<Option<StoredWalletSnapshot>, crate::DataLayerError>;
+
+    /// Atomically initialize an API-key wallet and report whether this call
+    /// created the row. See the user-wallet variant for the rollback contract.
+    async fn initialize_auth_api_key_wallet_with_outcome(
+        &self,
+        api_key_id: &str,
+        initial_gift_usd: f64,
+        unlimited: bool,
+    ) -> Result<Option<InitializeAuthWalletOutcome>, crate::DataLayerError>;
 
     #[allow(clippy::too_many_arguments)]
     async fn update_auth_user_wallet_snapshot(
@@ -177,6 +214,48 @@ pub trait WalletReadRepository: Send + Sync {
 
 #[async_trait]
 pub trait WalletWriteRepository: Send + Sync {
+    async fn delete_wallet_if_unreferenced(
+        &self,
+        wallet_id: &str,
+        owner: WalletLookupKey<'_>,
+    ) -> Result<bool, crate::DataLayerError>;
+    async fn delete_wallet_if_snapshot_matches_and_unreferenced(
+        &self,
+        expected: &StoredWalletSnapshot,
+        owner: WalletLookupKey<'_>,
+    ) -> Result<bool, crate::DataLayerError>;
+    async fn restore_wallet_if_snapshot_matches(
+        &self,
+        before: &StoredWalletSnapshot,
+        after: &StoredWalletSnapshot,
+        owner: WalletLookupKey<'_>,
+    ) -> Result<bool, crate::DataLayerError>;
+    async fn delete_provisional_auth_user_wallet(
+        &self,
+        wallet_id: &str,
+        user_id: &str,
+    ) -> Result<bool, crate::DataLayerError>;
+    async fn prepare_admin_user_wallet_balance_batch(
+        &self,
+        _input: PrepareAdminUserWalletBalanceBatchInput,
+    ) -> Result<PrepareAdminUserWalletBalanceBatchOutcome, crate::DataLayerError>;
+    async fn get_admin_user_wallet_balance_batch(
+        &self,
+        _admin_user_id: &str,
+        _idempotency_key: &str,
+        _request_fingerprint: &str,
+    ) -> Result<Option<PrepareAdminUserWalletBalanceBatchOutcome>, crate::DataLayerError>;
+    async fn adjust_admin_user_wallet_balance_batch_user(
+        &self,
+        _input: AdjustWalletBalanceInBatchInput,
+    ) -> Result<AdminUserWalletBalanceBatchUserOutcome, crate::DataLayerError>;
+    async fn record_admin_user_wallet_balance_batch_failure(
+        &self,
+        _admin_user_id: &str,
+        _idempotency_key: &str,
+        _user_id: &str,
+        _reason: &str,
+    ) -> Result<AdminUserWalletBalanceBatchUserOutcome, crate::DataLayerError>;
     async fn adjust_wallet_balance(
         &self,
         input: AdjustWalletBalanceInput,
@@ -186,3 +265,61 @@ pub trait WalletWriteRepository: Send + Sync {
 pub trait WalletRepository: WalletReadRepository + WalletWriteRepository + Send + Sync {}
 
 impl<T> WalletRepository for T where T: WalletReadRepository + WalletWriteRepository + Send + Sync {}
+
+pub fn stored_timestamp_unix_secs(value: u64) -> u64 {
+    const MILLIS_THRESHOLD: u64 = 10_000_000_000;
+    if value >= MILLIS_THRESHOLD {
+        value / 1000
+    } else {
+        value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AdminUserWalletBalanceBatchContext {
+    pub admin_user_id: String,
+    pub idempotency_key: String,
+    pub user_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PrepareAdminUserWalletBalanceBatchInput {
+    pub admin_user_id: String,
+    pub idempotency_key: String,
+    pub request_fingerprint: String,
+    pub target_user_ids: Vec<String>,
+    pub missing_user_ids: Vec<String>,
+    pub warnings: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StoredAdminUserWalletBalanceBatch {
+    pub admin_user_id: String,
+    pub idempotency_key: String,
+    pub request_fingerprint: String,
+    pub target_user_ids: Vec<String>,
+    pub missing_user_ids: Vec<String>,
+    pub warnings: Vec<serde_json::Value>,
+    pub user_outcomes: std::collections::BTreeMap<String, AdminUserWalletBalanceBatchUserOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum PrepareAdminUserWalletBalanceBatchOutcome {
+    Ready(StoredAdminUserWalletBalanceBatch),
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
+pub enum AdminUserWalletBalanceBatchUserOutcome {
+    Succeeded,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AdjustWalletBalanceInBatchInput {
+    pub admin_user_id: String,
+    pub idempotency_key: String,
+    pub user_id: String,
+    pub adjustment: AdjustWalletBalanceInput,
+}

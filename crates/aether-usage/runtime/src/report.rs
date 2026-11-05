@@ -60,6 +60,40 @@ pub struct GatewayStreamReportRequest {
     pub telemetry: Option<ExecutionTelemetry>,
 }
 
+/// Decode an internal report body only after checking the decoded-size bound.
+/// The report payload itself is JSON, so the base64 text may be larger than the
+/// raw body by roughly one third.  Checking the encoded length first avoids
+/// asking the base64 engine to allocate for an attacker-controlled oversized
+/// value.
+pub fn decode_internal_report_body_base64(body_base64: &str) -> Result<Vec<u8>, String> {
+    if body_base64.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let max_encoded_len = MAX_INTERNAL_REPORT_BODY_BYTES
+        .checked_add(2)
+        .and_then(|value| value.checked_div(3))
+        .and_then(|value| value.checked_mul(4))
+        .unwrap_or(usize::MAX);
+    if body_base64.len() > max_encoded_len {
+        return Err(format!(
+            "internal report body exceeds {} decoded bytes",
+            MAX_INTERNAL_REPORT_BODY_BYTES
+        ));
+    }
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body_base64)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_INTERNAL_REPORT_BODY_BYTES {
+        return Err(format!(
+            "internal report body exceeds {} decoded bytes",
+            MAX_INTERNAL_REPORT_BODY_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InternalFinalizeRoute {
     pub public_path: &'static str,
@@ -180,6 +214,7 @@ pub fn is_local_ai_sync_report_kind(report_kind: &str) -> bool {
             | "claude_chat_sync_error"
             | "gemini_chat_sync_error"
             | "openai_responses_sync_success"
+            | "openai_memories_sync_success"
             | "openai_responses_compact_sync_success"
             | "openai_responses_sync_error"
             | "openai_responses_compact_sync_error"
@@ -450,9 +485,7 @@ fn stream_capture_terminal_state_from_base64(
     body_state: Option<UsageBodyCaptureState>,
 ) -> Option<StreamCapturedTerminalState> {
     let body_base64 = body_base64?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body_base64)
-        .ok()?;
+    let bytes = decode_internal_report_body_base64(body_base64).ok()?;
     let state = if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
         stream_capture_terminal_state(&value)
     } else {
@@ -655,6 +688,8 @@ pub fn should_handle_local_stream_report(
         && is_local_ai_stream_report_kind(report_kind)
 }
 
+pub const MAX_INTERNAL_REPORT_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -730,6 +765,7 @@ mod tests {
         ));
         assert!(is_local_ai_sync_report_kind("openai_image_sync_success"));
         assert!(is_local_ai_sync_report_kind("openai_search_sync_success"));
+        assert!(is_local_ai_sync_report_kind("openai_memories_sync_success"));
         assert!(is_local_ai_sync_report_kind("openai_image_sync_error"));
         assert!(is_local_ai_sync_report_kind(
             "openai_embedding_sync_success"
@@ -1032,5 +1068,30 @@ mod tests {
             })),
             "openai_chat_stream_error"
         ));
+    }
+
+    #[test]
+    fn bounded_report_body_decode_rejects_oversized_encoded_values_before_allocation() {
+        let encoded = "A".repeat(
+            super::MAX_INTERNAL_REPORT_BODY_BYTES
+                .div_ceil(3)
+                .saturating_mul(4)
+                .saturating_add(4),
+        );
+        let error = super::decode_internal_report_body_base64(&encoded)
+            .expect_err("oversized report body must be rejected before decoding");
+        assert!(error.contains("internal report body exceeds"));
+    }
+
+    #[test]
+    fn bounded_report_body_decode_preserves_empty_and_valid_payloads() {
+        assert!(super::decode_internal_report_body_base64("")
+            .expect("empty report body should decode")
+            .is_empty());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"report-body");
+        assert_eq!(
+            super::decode_internal_report_body_base64(&encoded).expect("valid body should decode"),
+            b"report-body"
+        );
     }
 }

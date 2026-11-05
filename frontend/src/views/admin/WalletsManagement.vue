@@ -4,10 +4,10 @@
       <div class="flex flex-col gap-3 border-b border-border/60 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h3 class="text-base font-semibold">
-            额度管理
+            {{ t('lite.text3fd0810a') }}
           </h3>
           <p class="mt-1 text-xs text-muted-foreground">
-            查看内部 API 额度并进行管理员调整
+            {{ t('lite.text02146bee') }}
           </p>
         </div>
         <RefreshButton
@@ -20,37 +20,37 @@
         <div class="flex flex-wrap items-center gap-2">
           <Select v-model="ownerTypeFilter">
             <SelectTrigger class="w-[160px]">
-              <SelectValue placeholder="额度归属" />
+              <SelectValue :placeholder="t('lite.text61119502')" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">
-                全部归属
+                {{ t('lite.text5320c54a') }}
               </SelectItem>
               <SelectItem value="user">
-                用户
+                {{ t('lite.text9ba763ea') }}
               </SelectItem>
               <SelectItem value="api_key">
-                独立密钥
+                {{ t('lite.text1ed3cfd9') }}
               </SelectItem>
             </SelectContent>
           </Select>
 
           <Select v-model="statusFilter">
             <SelectTrigger class="w-[150px]">
-              <SelectValue placeholder="状态" />
+              <SelectValue :placeholder="t('lite.text62e951a6')" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">
-                全部状态
+                {{ t('lite.text1a4c26d9') }}
               </SelectItem>
               <SelectItem value="active">
-                正常
+                {{ t('lite.textf78d037a') }}
               </SelectItem>
               <SelectItem value="suspended">
-                已冻结
+                {{ t('lite.textf3075006') }}
               </SelectItem>
               <SelectItem value="closed">
-                已关闭
+                {{ t('lite.textf628761b') }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -61,13 +61,13 @@
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>归属</TableHead>
-                  <TableHead>类型</TableHead>
-                  <TableHead>可用额度</TableHead>
-                  <TableHead>累计消耗</TableHead>
-                  <TableHead>状态</TableHead>
+                  <TableHead> {{ t('lite.texteee0f5ae') }} </TableHead>
+                  <TableHead> {{ t('lite.texte4e46c72') }} </TableHead>
+                  <TableHead> {{ t('lite.text32c1807e') }} </TableHead>
+                  <TableHead> {{ t('lite.text075a9943') }} </TableHead>
+                  <TableHead> {{ t('lite.text62e951a6') }} </TableHead>
                   <TableHead class="text-right">
-                    操作
+                    {{ t('lite.textf3ea6d34') }}
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -115,8 +115,8 @@
                     class="py-12"
                   >
                     <EmptyState
-                      title="暂无额度记录"
-                      description="当前筛选条件下没有钱包"
+                      :title="t('lite.text44969510')"
+                      :description="t('lite.text7390fa01')"
                     />
                   </TableCell>
                 </TableRow>
@@ -148,6 +148,9 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from "@/i18n"
+const { t } = useI18n()
+
 import { onMounted, ref, watch } from 'vue'
 import {
   Badge,
@@ -172,7 +175,7 @@ import { adminWalletApi, type AdminWallet } from '@/api/admin-wallets'
 import WalletOpsDrawer from '@/features/wallet/components/WalletOpsDrawer.vue'
 import { useToast } from '@/composables/useToast'
 import { parseApiError } from '@/utils/errorParser'
-import { formatWalletCurrency, walletStatusBadge, walletStatusLabel } from '@/utils/walletDisplay'
+import { formatWalletCurrency, walletStatusBadge, walletStatusLabel } from '@/features/wallet/utils/walletDisplay'
 
 const { error: showError } = useToast()
 const wallets = ref<AdminWallet[]>([])

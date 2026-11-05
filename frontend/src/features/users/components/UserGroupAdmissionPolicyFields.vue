@@ -2,7 +2,7 @@
   <div class="space-y-4 border-t border-border/60 pt-5">
     <div class="border-b border-border/60 pb-2">
       <div class="text-sm font-medium">
-        {{ legacyT('流控策略') }}
+        {{ t('lite.textd36ec292') }}
       </div>
       <p class="mt-1 text-xs text-muted-foreground">
         {{ description }}
@@ -19,7 +19,7 @@
           :for="`user-group-admission-${field.valueKey}`"
           class="text-sm font-medium"
         >
-          {{ legacyT(field.label) }}（{{ legacyT(field.unit) }}）
+          {{ t(field.label) }}（{{ t(field.unit) }}）
         </Label>
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div class="flex min-h-10 w-full items-center gap-2 sm:w-auto sm:shrink-0">
@@ -28,7 +28,7 @@
               @update:model-value="setSystemMode(field.modeKey, $event)"
             />
             <span class="text-xs text-muted-foreground sm:sr-only">
-              {{ legacyT(form[field.modeKey] === 'system' ? '系统默认' : '自定义') }}
+              {{ form[field.modeKey] === 'system' ? t('lite.text52298037') : t('lite.textc493338e') }}
             </span>
           </div>
           <div class="min-w-0 flex-1">
@@ -41,15 +41,15 @@
               :step="field.step"
               class="h-10"
               :disabled="form[field.modeKey] === 'system'"
-              :placeholder="legacyT(form[field.modeKey] === 'system' ? '使用系统默认' : '0 = 不限制')"
+              :placeholder="form[field.modeKey] === 'system' ? t('lite.text5c4ded66') : t('lite.text215300fc')"
               @update:model-value="updatePolicyValue(field, $event)"
             />
           </div>
         </div>
         <p class="text-xs text-muted-foreground">
-          {{ legacyT('0 表示不限制') }}
+          {{ t('lite.text19b148c9') }}
           <span v-if="form[field.modeKey] === 'system'">
-            · {{ legacyT('当前跟随系统设置') }}
+            · {{ t('lite.textdc8f5bf0') }}
           </span>
         </p>
       </div>
@@ -77,7 +77,7 @@ const emit = defineEmits<{
   'update:form': [value: UserGroupFormState]
 }>()
 
-const { legacyT, locale } = useI18n()
+const { t, locale } = useI18n()
 const description = computed(() => locale.value === 'en-US'
   ? 'Use the system default or set a group value. Multiple groups grant the highest value; 0 means unlimited.'
   : '可跟随系统默认或单独设置；多个用户组取更高额度，0 表示不限制。')

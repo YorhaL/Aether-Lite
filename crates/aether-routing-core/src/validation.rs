@@ -10,6 +10,10 @@ pub const MAX_ROUTING_ALLOWED_KEYS: usize = 512;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RoutingValidationError {
+    #[error("routing group billing multiplier must be a non-negative finite number")]
+    InvalidBillingMultiplier,
+    #[error("routing failover rules are invalid: {0}")]
+    InvalidFailoverRules(String),
     #[error("routing rule id is empty")]
     EmptyRuleId,
     #[error("duplicate routing rule id: {0}")]
@@ -29,11 +33,30 @@ pub enum RoutingValidationError {
         count: usize,
         max: usize,
     },
+    #[error("routing pool policy {selector} has an empty provider id")]
+    EmptyPoolProviderId { selector: String },
+    #[error("routing pool policy {selector} uses unsupported preset: {preset}")]
+    UnsupportedPoolPreset { selector: String, preset: String },
+    #[error("routing pool policy {selector} contains duplicate preset: {preset}")]
+    DuplicatePoolPreset { selector: String, preset: String },
+    #[error("routing pool policy {selector} preset {preset} has invalid mode: {mode}")]
+    InvalidPoolPresetMode {
+        selector: String,
+        preset: String,
+        mode: String,
+    },
+    #[error("routing pool policy {selector} enables mutually exclusive distribution presets: {presets:?}")]
+    ConflictingPoolDistributionPresets {
+        selector: String,
+        presets: Vec<String>,
+    },
 }
 
 pub fn validate_routing_group_config(
     config: &RoutingGroupConfig,
 ) -> Result<(), RoutingValidationError> {
+    crate::validate_routing_failover_rules(&config.default_policy.execution_policy.failover_rules)
+        .map_err(RoutingValidationError::InvalidFailoverRules)?;
     let mut rule_ids = BTreeSet::new();
     for model_policy in &config.model_policies {
         if model_policy.model.trim().is_empty() {
@@ -108,5 +131,180 @@ fn routing_action_name(action: &RoutingAction) -> &'static str {
         RoutingAction::SetKeyPriority { .. } => "set_key_priority",
         RoutingAction::JsonPatchBody { .. } => "json_patch_body",
         RoutingAction::PatchHeaders { .. } => "patch_headers",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{
+        RoutingCondition, RoutingGroupConfig, RoutingHeaderPatch, RoutingJsonPatchOperation,
+        RoutingModelPolicy, RoutingRule,
+    };
+
+    use super::*;
+
+    fn provider_request_config(actions: Vec<RoutingAction>) -> RoutingGroupConfig {
+        RoutingGroupConfig {
+            rules: vec![RoutingRule {
+                id: "provider-rule".to_string(),
+                priority: 0,
+                enabled: true,
+                phase: RoutingRulePhase::ProviderRequest,
+                conditions: RoutingCondition::default(),
+                actions,
+                stop_processing: false,
+            }],
+            ..RoutingGroupConfig::default()
+        }
+    }
+
+    #[test]
+    fn rejects_non_mutation_actions_in_provider_request_phase() {
+        let actions = [
+            (
+                RoutingAction::RestrictModels {
+                    models: vec!["gpt-5".to_string()],
+                },
+                "restrict_models",
+            ),
+            (
+                RoutingAction::RestrictProviders {
+                    provider_ids: vec!["provider-1".to_string()],
+                },
+                "restrict_providers",
+            ),
+            (
+                RoutingAction::RestrictKeys {
+                    key_ids: vec!["key-1".to_string()],
+                },
+                "restrict_keys",
+            ),
+            (
+                RoutingAction::SetScheduling {
+                    priority_mode: None,
+                    scheduling_mode: None,
+
+                    sticky_key_attempts: None,
+                },
+                "set_scheduling",
+            ),
+            (
+                RoutingAction::SetProviderPriority {
+                    provider_id: "provider-1".to_string(),
+                    priority: 1,
+                },
+                "set_provider_priority",
+            ),
+            (
+                RoutingAction::SetKeyPriority {
+                    key_id: "key-1".to_string(),
+                    priority: 1,
+                    api_format: None,
+                },
+                "set_key_priority",
+            ),
+        ];
+
+        for (action, action_name) in actions {
+            let error = validate_routing_group_config(&provider_request_config(vec![action]))
+                .expect_err("provider_request must only accept mutations");
+            assert_eq!(
+                error,
+                RoutingValidationError::ProviderRequestActionNotAllowed {
+                    rule_id: "provider-rule".to_string(),
+                    action: action_name,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_mutation_actions_in_provider_request_phase() {
+        let config = provider_request_config(vec![
+            RoutingAction::JsonPatchBody {
+                patch: vec![RoutingJsonPatchOperation::Add {
+                    path: "/metadata/routed".to_string(),
+                    value: json!(true),
+                }],
+            },
+            RoutingAction::PatchHeaders {
+                patch: vec![RoutingHeaderPatch::Set {
+                    name: "x-routing-profile".to_string(),
+                    value: "provider-rule".to_string(),
+                }],
+            },
+        ]);
+
+        validate_routing_group_config(&config)
+            .expect("provider_request mutation actions should remain valid");
+    }
+
+    #[test]
+    fn rejects_oversized_model_allowed_key_selector() {
+        let config = RoutingGroupConfig {
+            model_policies: vec![RoutingModelPolicy {
+                model: "gpt-5".to_string(),
+                allowed_keys: key_ids(MAX_ROUTING_ALLOWED_KEYS + 1),
+                ..RoutingModelPolicy::default()
+            }],
+            ..RoutingGroupConfig::default()
+        };
+
+        assert_eq!(
+            validate_routing_group_config(&config),
+            Err(RoutingValidationError::TooManyAllowedKeys {
+                selector: "model:gpt-5".to_string(),
+                count: MAX_ROUTING_ALLOWED_KEYS + 1,
+                max: MAX_ROUTING_ALLOWED_KEYS,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_rule_allowed_key_selector() {
+        let config = RoutingGroupConfig {
+            rules: vec![RoutingRule {
+                id: "restrict-keys".to_string(),
+                priority: 0,
+                enabled: true,
+                phase: RoutingRulePhase::ClientRequest,
+                conditions: RoutingCondition::default(),
+                actions: vec![RoutingAction::RestrictKeys {
+                    key_ids: key_ids(MAX_ROUTING_ALLOWED_KEYS + 1),
+                }],
+                stop_processing: false,
+            }],
+            ..RoutingGroupConfig::default()
+        };
+
+        assert_eq!(
+            validate_routing_group_config(&config),
+            Err(RoutingValidationError::TooManyAllowedKeys {
+                selector: "rule:restrict-keys".to_string(),
+                count: MAX_ROUTING_ALLOWED_KEYS + 1,
+                max: MAX_ROUTING_ALLOWED_KEYS,
+            })
+        );
+    }
+
+    #[test]
+    fn accepts_allowed_key_selectors_at_the_limit() {
+        let config = RoutingGroupConfig {
+            model_policies: vec![RoutingModelPolicy {
+                model: "gpt-5".to_string(),
+                allowed_keys: key_ids(MAX_ROUTING_ALLOWED_KEYS),
+                ..RoutingModelPolicy::default()
+            }],
+            ..RoutingGroupConfig::default()
+        };
+
+        validate_routing_group_config(&config)
+            .expect("allowed key selectors at the scan limit should remain valid");
+    }
+
+    fn key_ids(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("key-{index}")).collect()
     }
 }

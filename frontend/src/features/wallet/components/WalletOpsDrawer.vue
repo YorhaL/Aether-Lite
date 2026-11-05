@@ -23,7 +23,7 @@
             <Button
               variant="ghost"
               size="icon"
-              title="关闭"
+              :title="t('lite.text6c14bd7f')"
               @click="handleClose"
             >
               <X class="h-4 w-4" />
@@ -33,7 +33,7 @@
           <div class="space-y-5 p-5">
             <Card class="p-5">
               <div class="text-xs uppercase tracking-wider text-muted-foreground">
-                当前可用额度
+                {{ t('lite.text42ee6819') }}
               </div>
               <div class="mt-2 text-3xl font-bold tabular-nums">
                 {{ localWallet.unlimited ? '无限制' : formatWalletCurrency(localWallet.balance) }}
@@ -49,31 +49,31 @@
             <Card class="space-y-4 p-5">
               <div>
                 <h4 class="font-medium">
-                  调整额度
+                  {{ t('lite.texta4306ee9') }}
                 </h4>
                 <p class="mt-1 text-xs text-muted-foreground">
-                  正数增加额度，负数扣减额度。
+                  {{ t('lite.text88295a20') }}
                 </p>
               </div>
 
               <div class="space-y-2">
-                <Label for="wallet-adjust-amount">额度 (USD)</Label>
+                <Label for="wallet-adjust-amount"> {{ t('lite.text256d5db2') }} </Label>
                 <Input
                   id="wallet-adjust-amount"
                   :model-value="amount ?? ''"
                   type="number"
                   step="0.01"
-                  placeholder="例如 10 或 -5"
+                  :placeholder="t('lite.texte264c90f')"
                   @update:model-value="amount = parseNumberInput($event, { allowFloat: true })"
                 />
               </div>
 
               <div class="space-y-2">
-                <Label for="wallet-adjust-description">说明</Label>
+                <Label for="wallet-adjust-description"> {{ t('lite.text26670dda') }} </Label>
                 <Input
                   id="wallet-adjust-description"
                   v-model="description"
-                  placeholder="可选的内部备注"
+                  :placeholder="t('lite.textb5f03f92')"
                 />
               </div>
 
@@ -82,7 +82,7 @@
                   variant="outline"
                   @click="handleClose"
                 >
-                  取消
+                  {{ t('lite.text4d0b4688') }}
                 </Button>
                 <Button
                   :disabled="submitting || !amount"
@@ -100,15 +100,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { X } from 'lucide-vue-next'
-import { Badge, Button, Card, Input, Label } from '@/components/ui'
-import { adminWalletApi, type AdminWallet } from '@/api/admin-wallets'
-import { useToast } from '@/composables/useToast'
-import { parseApiError } from '@/utils/errorParser'
-import { parseNumberInput } from '@/utils/form'
-import { formatWalletCurrency, walletStatusBadge, walletStatusLabel } from '@/utils/walletDisplay'
-
+import { useI18n } from "@/i18n"
 const props = withDefaults(defineProps<{
   open: boolean
   wallet: AdminWallet | null
@@ -125,6 +117,17 @@ const emit = defineEmits<{
   close: []
   changed: []
 }>()
+
+const { t } = useI18n()
+
+import { ref, watch } from 'vue'
+import { X } from 'lucide-vue-next'
+import { Badge, Button, Card, Input, Label } from '@/components/ui'
+import { adminWalletApi, type AdminWallet } from '@/api/admin-wallets'
+import { useToast } from '@/composables/useToast'
+import { parseApiError } from '@/utils/errorParser'
+import { parseNumberInput } from '@/utils/form'
+import { formatWalletCurrency, walletStatusBadge, walletStatusLabel } from '@/features/wallet/utils/walletDisplay'
 
 const { success, error: showError } = useToast()
 const localWallet = ref<AdminWallet | null>(null)

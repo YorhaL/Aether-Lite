@@ -7,6 +7,7 @@ use aether_runtime::{
     ConcurrencyError, ConcurrencyGate, ConcurrencyPermit, MetricKind, MetricLabel, MetricSample,
 };
 use dashmap::DashMap;
+use sha2::{Digest as _, Sha256};
 use tokio::time::timeout;
 use url::Url;
 
@@ -374,9 +375,49 @@ pub(crate) fn upstream_target_key_from_url(upstream_url: &str) -> Option<String>
 
 fn fallback_target_key(plan: &ExecutionPlan) -> String {
     format!(
-        "unparsed|provider={}|endpoint={}|url={}",
-        plan.provider_id, plan.endpoint_id, plan.url
+        "unparsed|provider_sha256={}|endpoint_sha256={}|url_sha256={}",
+        short_target_hash(&plan.provider_id),
+        short_target_hash(&plan.endpoint_id),
+        short_target_hash(&plan.url)
     )
+}
+
+/// Return a proxy identity suitable for an in-memory key and a Prometheus
+/// label.  Proxy URLs frequently contain credentials, query-string tokens, or
+/// fragments; none of those are relevant to target admission and must never be
+/// copied into a metric label or log message.
+fn safe_proxy_origin(raw_proxy: &str) -> String {
+    let Ok(proxy) = Url::parse(raw_proxy) else {
+        return "invalid".to_string();
+    };
+    let Some(host) = proxy.host_str() else {
+        return "invalid".to_string();
+    };
+    let scheme = proxy.scheme().trim().to_ascii_lowercase();
+    if scheme.is_empty() {
+        return "invalid".to_string();
+    }
+    let port = proxy
+        .port_or_known_default()
+        .map(|port| port.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    format!("{scheme}://{}:{port}", format_target_host(host))
+}
+
+fn format_target_host(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+fn short_target_hash(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn upstream_target_metric_limit() -> usize {

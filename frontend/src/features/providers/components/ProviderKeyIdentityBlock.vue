@@ -4,11 +4,11 @@
       <span
         class="text-sm font-medium truncate"
         :class="apiKey.name ? 'cursor-pointer hover:text-primary transition-colors' : ''"
-        :title="apiKey.name ? legacyT('点击复制') : ''"
+        :title="apiKey.name ? t('ui.clickToCopy') : ''"
         data-testid="provider-key-name"
         @click.stop="apiKey.name && $emit('copyName', apiKey.name)"
       >
-        {{ apiKey.name || legacyT('未命名密钥') }}
+        {{ apiKey.name || t('ui.unnamedKey') }}
       </span>
     </div>
 
@@ -21,7 +21,7 @@
         variant="ghost"
         size="icon"
         class="h-4 w-4 shrink-0"
-        :title="legacyT('复制密钥')"
+        :title="t('ui.copyKey')"
         @click.stop="$emit('copyFullKey')"
       >
         <Copy class="w-2.5 h-2.5" />
@@ -46,6 +46,6 @@ defineEmits<{
   (e: 'copyFullKey'): void
 }>()
 
-const { legacyT } = useI18n()
+const { t } = useI18n()
 
 </script>

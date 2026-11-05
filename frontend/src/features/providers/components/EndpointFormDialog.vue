@@ -1,7 +1,7 @@
 <template>
   <Dialog
     :model-value="internalOpen"
-    title="端点管理"
+    :title="t('lite.textc13c568e')"
     :description="`管理 ${provider?.name} 的 API 端点`"
     :icon="Settings"
     size="2xl"
@@ -13,7 +13,7 @@
         v-if="localEndpoints.length > 0"
         class="space-y-3 max-h-[50vh] overflow-y-auto scrollbar-hide"
       >
-        <Label class="text-muted-foreground">已配置的端点</Label>
+        <Label class="text-muted-foreground"> {{ t('lite.text500dc530') }} </Label>
 
         <!-- 端点卡片列表 -->
         <div class="space-y-3">
@@ -32,7 +32,7 @@
                   variant="secondary"
                   class="text-xs"
                 >
-                  停用
+                  {{ t('lite.textd989e551') }}
                 </Badge>
               </div>
               <div class="flex items-center gap-1.5">
@@ -52,7 +52,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7 hover:text-destructive"
-                  title="删除"
+                  :title="t('lite.text3755f56f')"
                   :disabled="deletingEndpointId === endpoint.id"
                   @click="handleDeleteEndpoint(endpoint)"
                 >
@@ -75,7 +75,7 @@
                     />
                   </div>
                   <div class="space-y-1.5">
-                    <Label class="text-xs text-muted-foreground">自定义路径</Label>
+                    <Label class="text-xs text-muted-foreground"> {{ t('lite.text74b154be') }} </Label>
                     <Input
                       :model-value="getDisplayedPath(endpoint)"
                       :placeholder="getEndpointDefaultPath(endpoint) || '留空使用默认'"
@@ -86,7 +86,7 @@
                       class="text-[10px] text-muted-foreground truncate"
                       :title="getEndpointDefaultPath(endpoint)"
                     >
-                      当前默认路径：{{ getEndpointDefaultPath(endpoint) }}
+                      {{ t('lite.textbbb63fa7') }} {{ getEndpointDefaultPath(endpoint) }}
                     </p>
                   </div>
                 </div>
@@ -99,7 +99,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-9 w-9"
-                    title="保存"
+                    :title="t('lite.textfadf24db')"
                     :disabled="savingEndpointId === endpoint.id"
                     @click="saveEndpoint(endpoint)"
                   >
@@ -109,7 +109,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-9 w-9"
-                    title="撤销"
+                    :title="t('lite.text9fcefd8d')"
                     @click="resetEndpointChanges(endpoint)"
                   >
                     <RotateCcw class="w-4 h-4" />
@@ -135,12 +135,12 @@
                         class="w-4 h-4 transition-transform text-muted-foreground"
                         :class="{ 'rotate-90': endpointRulesExpanded[endpoint.id] }"
                       />
-                      <span class="text-sm font-medium">请求/响应规则</span>
+                      <span class="text-sm font-medium"> {{ t('lite.text2b7222ec') }} </span>
                       <Badge
                         variant="secondary"
                         class="text-xs"
                       >
-                        {{ getTotalRulesCount(endpoint) }} 条
+                        {{ getTotalRulesCount(endpoint) }} {{ t('lite.textbce2ef61') }}
                       </Badge>
                     </button>
                   </CollapsibleTrigger>
@@ -148,9 +148,7 @@
                   <span
                     v-else
                     class="text-sm text-muted-foreground py-1.5"
-                  >
-                    请求/响应规则
-                  </span>
+                  > {{ t('lite.text2b7222ec') }} </span>
                   <div class="flex-1" />
                   <div class="flex items-center gap-1 shrink-0">
                     <Button
@@ -158,7 +156,7 @@
                       variant="ghost"
                       size="icon"
                       class="h-7 w-7"
-                      title="保存规则"
+                      :title="t('lite.textf5d41261')"
                       :disabled="savingEndpointId === endpoint.id"
                       @click="saveEndpoint(endpoint)"
                     >
@@ -179,44 +177,40 @@
                       variant="ghost"
                       size="sm"
                       class="h-7 px-2 text-xs"
-                      title="格式化 JSON"
+                      :title="t('lite.textd71193da')"
                       @click="formatEndpointRulesJson(endpoint.id)"
                     >
-                      <AlignLeft class="w-3 h-3 mr-1" />
-                      格式化
+                      <AlignLeft class="w-3 h-3 mr-1" /> {{ t('lite.text7cc2d4ca') }}
                     </Button>
                     <Button
                       v-if="!isEndpointRulesJsonMode(endpoint.id)"
                       variant="ghost"
                       size="sm"
                       class="h-7 text-xs px-2"
-                      title="添加请求头规则"
+                      :title="t('lite.text5a98215e')"
                       @click="handleAddEndpointRule(endpoint.id)"
                     >
-                      <Plus class="w-3 h-3 mr-1" />
-                      请求头
+                      <Plus class="w-3 h-3 mr-1" /> {{ t('lite.text7cabf2e2') }}
                     </Button>
                     <Button
                       v-if="!isEndpointRulesJsonMode(endpoint.id)"
                       variant="ghost"
                       size="sm"
                       class="h-7 text-xs px-2"
-                      title="添加请求体规则"
+                      :title="t('lite.text5baf6ca9')"
                       @click="handleAddEndpointBodyRule(endpoint.id)"
                     >
-                      <Plus class="w-3 h-3 mr-1" />
-                      请求体
+                      <Plus class="w-3 h-3 mr-1" /> {{ t('lite.texta526db39') }}
                     </Button>
                     <Button
                       v-if="!isEndpointRulesJsonMode(endpoint.id)"
                       variant="ghost"
                       size="sm"
                       class="h-7 text-xs px-2"
-                      title="添加响应头规则"
+                      :title="t('lite.textc9e1e974')"
                       @click="handleAddEndpointResponseRule(endpoint.id)"
                     >
-                      <Plus class="w-3 h-3 mr-1" />
-                      响应头
+                      <Plus class="w-3 h-3 mr-1" /> {{ t('lite.textd68c8cad') }}
                     </Button>
                   </div>
                 </div>
@@ -248,7 +242,7 @@
                       class="flex items-center gap-1.5 text-xs text-muted-foreground px-2"
                     >
                       <GripVertical class="w-3.5 h-3.5" />
-                      <span>拖拽左侧手柄可调整规则执行顺序</span>
+                      <span> {{ t('lite.text39fe16a7') }} </span>
                     </div>
                     <!-- 请求头规则列表 - 主题色边框 -->
                     <template
@@ -269,7 +263,7 @@
                         <button
                           type="button"
                           class="h-7 w-6 shrink-0 inline-flex items-center justify-center rounded-sm text-muted-foreground/60 hover:text-muted-foreground hover:bg-muted cursor-grab active:cursor-grabbing"
-                          title="拖拽排序"
+                          :title="t('lite.text344bb448')"
                           draggable="true"
                           @dragstart="(e) => handleHeaderRuleDragStart(endpoint.id, index, e)"
                           @dragend="() => handleHeaderRuleDragEnd(endpoint.id)"
@@ -278,7 +272,7 @@
                         </button>
                         <span
                           class="text-[10px] font-semibold text-primary shrink-0"
-                          title="请求头"
+                          :title="t('lite.text7cabf2e2')"
                         >H</span>
                         <Switch
                           :model-value="rule.enabled"
@@ -295,15 +289,15 @@
                           <SelectTrigger class="w-[88px] h-7 text-xs shrink-0">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent class="max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)]">
                             <SelectItem value="set">
-                              覆写
+                              {{ t('lite.text24cde9aa') }}
                             </SelectItem>
                             <SelectItem value="drop">
-                              删除
+                              {{ t('lite.text3755f56f') }}
                             </SelectItem>
                             <SelectItem value="rename">
-                              重命名
+                              {{ t('lite.text1cd80fd7') }}
                             </SelectItem>
                           </SelectContent>
                         </Select>
@@ -312,7 +306,7 @@
                           size="icon"
                           class="h-7 w-7 shrink-0"
                           :class="rule.condition ? 'text-primary' : ''"
-                          title="条件触发"
+                          :title="t('lite.text87d624be')"
                           @click="toggleEndpointRuleCondition(endpoint.id, index)"
                         >
                           <Filter class="w-3 h-3" />
@@ -320,7 +314,7 @@
                         <template v-if="rule.action === 'set'">
                           <Input
                             :model-value="rule.key"
-                            placeholder="名称"
+                            :placeholder="t('lite.text1be7ae4f')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointRuleField(endpoint.id, index, 'key', v)"
@@ -328,7 +322,7 @@
                           <span class="text-muted-foreground text-xs">=</span>
                           <Input
                             :model-value="rule.value"
-                            placeholder="值"
+                            :placeholder="t('lite.text321b9558')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointRuleField(endpoint.id, index, 'value', v)"
@@ -337,7 +331,7 @@
                         <template v-else-if="rule.action === 'drop'">
                           <Input
                             :model-value="rule.key"
-                            placeholder="要删除的名称"
+                            :placeholder="t('lite.text20d28699')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointRuleField(endpoint.id, index, 'key', v)"
@@ -346,7 +340,7 @@
                         <template v-else-if="rule.action === 'rename'">
                           <Input
                             :model-value="rule.from"
-                            placeholder="原名"
+                            :placeholder="t('lite.text3837a0be')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointRuleField(endpoint.id, index, 'from', v)"
@@ -354,7 +348,7 @@
                           <span class="text-muted-foreground text-xs">→</span>
                           <Input
                             :model-value="rule.to"
-                            placeholder="新名"
+                            :placeholder="t('lite.text87e3be69')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointRuleField(endpoint.id, index, 'to', v)"
@@ -372,7 +366,7 @@
                       <EndpointConditionEditor
                         v-if="rule.condition"
                         :model-value="rule.condition"
-                        path-hint="请求体字段路径"
+                        :path-hint="t('lite.text3b2bfc8e')"
                         removable
                         @update:model-value="(condition) => updateEndpointRuleCondition(endpoint.id, index, condition)"
                         @remove="clearEndpointRuleCondition(endpoint.id, index)"
@@ -398,7 +392,7 @@
                         <button
                           type="button"
                           class="h-7 w-6 shrink-0 inline-flex items-center justify-center rounded-sm text-muted-foreground/60 hover:text-muted-foreground hover:bg-muted cursor-grab active:cursor-grabbing"
-                          title="拖拽排序"
+                          :title="t('lite.text344bb448')"
                           draggable="true"
                           @dragstart="(e) => handleResponseRuleDragStart(endpoint.id, index, e)"
                           @dragend="() => handleResponseRuleDragEnd(endpoint.id)"
@@ -407,7 +401,7 @@
                         </button>
                         <span
                           class="text-[10px] font-semibold text-sky-600 dark:text-sky-400 shrink-0"
-                          title="响应头"
+                          :title="t('lite.textd68c8cad')"
                         >R</span>
                         <Switch
                           :model-value="rule.enabled"
@@ -424,15 +418,15 @@
                           <SelectTrigger class="w-[88px] h-7 text-xs shrink-0">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent class="max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)]">
                             <SelectItem value="set">
-                              覆写
+                              {{ t('lite.text24cde9aa') }}
                             </SelectItem>
                             <SelectItem value="drop">
-                              删除
+                              {{ t('lite.text3755f56f') }}
                             </SelectItem>
                             <SelectItem value="rename">
-                              重命名
+                              {{ t('lite.text1cd80fd7') }}
                             </SelectItem>
                           </SelectContent>
                         </Select>
@@ -441,7 +435,7 @@
                           size="icon"
                           class="h-7 w-7 shrink-0"
                           :class="rule.condition ? 'text-primary' : ''"
-                          title="条件触发"
+                          :title="t('lite.text87d624be')"
                           @click="toggleEndpointResponseRuleCondition(endpoint.id, index)"
                         >
                           <Filter class="w-3 h-3" />
@@ -449,7 +443,7 @@
                         <template v-if="rule.action === 'set'">
                           <Input
                             :model-value="rule.key"
-                            placeholder="响应头名称"
+                            :placeholder="t('lite.text1d752f15')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointResponseRuleField(endpoint.id, index, 'key', v)"
@@ -457,7 +451,7 @@
                           <span class="text-muted-foreground text-xs">=</span>
                           <Input
                             :model-value="rule.value"
-                            placeholder="值"
+                            :placeholder="t('lite.text321b9558')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointResponseRuleField(endpoint.id, index, 'value', v)"
@@ -466,7 +460,7 @@
                         <template v-else-if="rule.action === 'drop'">
                           <Input
                             :model-value="rule.key"
-                            placeholder="要删除的响应头"
+                            :placeholder="t('lite.text1e34282a')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointResponseRuleField(endpoint.id, index, 'key', v)"
@@ -475,7 +469,7 @@
                         <template v-else-if="rule.action === 'rename'">
                           <Input
                             :model-value="rule.from"
-                            placeholder="原名"
+                            :placeholder="t('lite.text3837a0be')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointResponseRuleField(endpoint.id, index, 'from', v)"
@@ -483,7 +477,7 @@
                           <span class="text-muted-foreground text-xs">→</span>
                           <Input
                             :model-value="rule.to"
-                            placeholder="新名"
+                            :placeholder="t('lite.text87e3be69')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointResponseRuleField(endpoint.id, index, 'to', v)"
@@ -501,7 +495,7 @@
                       <EndpointConditionEditor
                         v-if="rule.condition"
                         :model-value="rule.condition"
-                        path-hint="响应体字段路径"
+                        :path-hint="t('lite.text2a91533c')"
                         removable
                         @update:model-value="(condition) => updateEndpointResponseRuleCondition(endpoint.id, index, condition)"
                         @remove="clearEndpointResponseRuleCondition(endpoint.id, index)"
@@ -512,7 +506,7 @@
                       v-if="getEndpointEditBodyRules(endpoint.id).length > 0"
                       class="flex items-center gap-1 text-xs text-muted-foreground px-2"
                     >
-                      <span><code class="bg-muted px-1 rounded">.</code> 嵌套字段 / <code class="bg-muted px-1 rounded">[N]</code> 数组索引 / <code class="bg-muted px-1 rounded">[*]</code> 通配符；值为 JSON 格式</span>
+                      <span><code class="bg-muted px-1 rounded">.</code> {{ t('lite.text02c56837') }} <code class="bg-muted px-1 rounded">[N]</code> {{ t('lite.text65d37a13') }} <code class="bg-muted px-1 rounded">[*]</code> {{ t('lite.text795db0ad') }} </span>
                       <div class="flex-1" />
                       <Popover
                         :open="bodyRuleHelpOpenEndpointId === endpoint.id"
@@ -522,8 +516,8 @@
                           <button
                             type="button"
                             class="shrink-0 h-6 w-6 inline-flex items-center justify-center rounded-md hover:bg-muted/60"
-                            title="规则说明"
-                            aria-label="规则说明"
+                            :title="t('lite.text6bae6191')"
+                            :aria-label="t('lite.text6bae6191')"
                           >
                             <HelpCircle class="w-3.5 h-3.5 text-muted-foreground/60" />
                           </button>
@@ -537,47 +531,45 @@
                           <div class="text-xs space-y-2">
                             <div>
                               <div class="font-medium mb-0.5">
-                                路径语法
+                                {{ t('lite.texte97ce3c4') }}
                               </div>
                               <div class="text-muted-foreground">
-                                <code>metadata.user_id</code> 嵌套字段<br>
-                                <code>messages[0].content</code> 数组索引<br>
-                                <code>tools[*].name</code> 通配符（遍历所有元素）<br>
-                                <code>tools[0-4].name</code> 范围（遍历索引 0~4）<br>
-                                <code>config\.v1.key</code> 转义点号
+                                <code>metadata.user_id</code> {{ t('lite.texta1fb2adf') }} <br>
+                                <code>messages[0].content</code> {{ t('lite.textf92b9b1e') }} <br>
+                                <code>tools[*].name</code> {{ t('lite.text26df6d32') }} <br>
+                                <code>tools[0-4].name</code> {{ t('lite.text9ecdd623') }} <br>
+                                <code>config\.v1.key</code> {{ t('lite.text924fba0c') }}
                               </div>
                             </div>
                             <div>
                               <div class="font-medium mb-0.5">
-                                值格式 (JSON)
+                                {{ t('lite.textc8a9e570') }}
                               </div>
                               <div class="text-muted-foreground">
-                                <code>123</code> 数字 / <code>"text"</code> 字符串 / <code>true</code> 布尔<br>
-                                <code>{"k":"v"}</code> 对象 / <code>[1,2]</code> 数组 / <code>null</code><br>
-                                <code v-pre>{{$original}}</code> 引用原值
+                                <code>123</code> {{ t('lite.text1edcfdbc') }} <code>"text"</code> {{ t('lite.text6eaa48e7') }} <code>true</code> {{ t('lite.texta091ff14') }} <br>
+                                <code>{"k":"v"}</code> {{ t('lite.text5b0503fd') }} <code>[1,2]</code> {{ t('lite.text39f90e1e') }} <code>null</code><br>
+                                <code v-pre>{{$original}}</code> {{ t('lite.texta61e90d5') }}
                               </div>
                             </div>
                             <div>
                               <div class="font-medium mb-0.5">
-                                条件运算符
+                                {{ t('lite.texte3ba8f5f') }}
                               </div>
                               <div class="text-muted-foreground">
-                                <code>eq</code> <code>neq</code> 等于/不等于<br>
-                                <code>gt</code> <code>lt</code> <code>gte</code> <code>lte</code> 大小比较<br>
-                                <code>starts_with</code> <code>ends_with</code> <code>contains</code> 字符串匹配<br>
-                                <code>matches</code> 正则匹配<br>
-                                <code>exists</code> <code>not_exists</code> 字段存在性<br>
-                                <code>in</code> 在列表中（值填 <code>["a","b"]</code>）<br>
-                                <code>type_is</code> 类型判断（string/number/boolean/array/object/null）<br>
-                                条件路径支持 <code>$item.xxx</code> 引用通配符当前元素<br>
-                                可切换 <code>请求体</code>/<code>请求头</code> 数据源，并支持 <code>ALL</code>/<code>ANY</code> 组合条件
+                                <code>eq</code> <code>neq</code> {{ t('lite.text2065fe9c') }} <br>
+                                <code>gt</code> <code>lt</code> <code>gte</code> <code>lte</code> {{ t('lite.textbd36fd15') }} <br>
+                                <code>starts_with</code> <code>ends_with</code> <code>contains</code> {{ t('lite.text0a0a13a1') }} <br>
+                                <code>matches</code> {{ t('lite.text3cc4ad18') }} <br>
+                                <code>exists</code> <code>not_exists</code> {{ t('lite.text562ac46f') }} <br>
+                                <code>in</code> {{ t('lite.texte92c4c94') }} <code>["a","b"]</code>）<br>
+                                <code>type_is</code> {{ t('lite.text9a6c8766') }} <br> {{ t('lite.textb564f7a8') }} <code>$item.xxx</code> {{ t('lite.texte2328681') }} <br> {{ t('lite.text23c60f81') }} <code>请求体</code>/<code>请求头</code> {{ t('lite.textfb20e96c') }} <code>ALL</code>/<code>ANY</code> {{ t('lite.texte853272a') }}
                               </div>
                             </div>
                             <div class="text-muted-foreground">
-                              规则按顺序执行；条件判断使用客户端原始请求体或原始请求头，不受前面规则修改影响。
+                              {{ t('lite.textd9c8b83a') }}
                             </div>
                             <div class="text-muted-foreground">
-                              条件默认按客户端原始请求体匹配；切到 <code>请求头</code> 时按客户端原始请求头匹配。
+                              {{ t('lite.textaec3c489') }} <code>请求头</code> {{ t('lite.text6c4d46d9') }}
                             </div>
                           </div>
                         </PopoverContent>
@@ -603,7 +595,7 @@
                         <button
                           type="button"
                           class="h-7 w-6 shrink-0 inline-flex items-center justify-center rounded-sm text-muted-foreground/60 hover:text-muted-foreground hover:bg-muted cursor-grab active:cursor-grabbing"
-                          title="拖拽排序"
+                          :title="t('lite.text344bb448')"
                           draggable="true"
                           @dragstart="(e) => handleBodyRuleDragStart(endpoint.id, index, e)"
                           @dragend="() => handleBodyRuleDragEnd(endpoint.id)"
@@ -612,7 +604,7 @@
                         </button>
                         <span
                           class="text-[10px] font-semibold text-muted-foreground shrink-0"
-                          title="请求体"
+                          :title="t('lite.texta526db39')"
                         >B</span>
                         <Switch
                           :model-value="rule.enabled"
@@ -629,24 +621,24 @@
                           <SelectTrigger class="w-[88px] h-7 text-xs shrink-0">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent class="max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)]">
                             <SelectItem value="set">
-                              覆写
+                              {{ t('lite.text24cde9aa') }}
                             </SelectItem>
                             <SelectItem value="drop">
-                              删除
+                              {{ t('lite.text3755f56f') }}
                             </SelectItem>
                             <SelectItem value="rename">
-                              重命名
+                              {{ t('lite.text1cd80fd7') }}
                             </SelectItem>
                             <SelectItem value="append">
-                              追加
+                              {{ t('lite.textaec344de') }}
                             </SelectItem>
                             <SelectItem value="insert">
-                              插入
+                              {{ t('lite.text022bf328') }}
                             </SelectItem>
                             <SelectItem value="regex_replace">
-                              正则替换
+                              {{ t('lite.text6c26a9bb') }}
                             </SelectItem>
                           </SelectContent>
                         </Select>
@@ -655,7 +647,7 @@
                           size="icon"
                           class="h-7 w-7 shrink-0"
                           :class="rule.condition ? 'text-primary' : ''"
-                          title="条件触发"
+                          :title="t('lite.text87d624be')"
                           @click="toggleBodyRuleCondition(endpoint.id, index)"
                         >
                           <Filter class="w-3 h-3" />
@@ -663,7 +655,7 @@
                         <template v-if="rule.action === 'set'">
                           <Input
                             :model-value="rule.path"
-                            placeholder="字段路径（如 metadata.user_id）"
+                            :placeholder="t('lite.textaa1cf96f')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'path', v)"
@@ -685,7 +677,7 @@
                         <template v-else-if="rule.action === 'drop'">
                           <Input
                             :model-value="rule.path"
-                            placeholder="要删除的字段路径"
+                            :placeholder="t('lite.text0ae8da65')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'path', v)"
@@ -694,7 +686,7 @@
                         <template v-else-if="rule.action === 'rename'">
                           <Input
                             :model-value="rule.from"
-                            placeholder="原路径"
+                            :placeholder="t('lite.text3c234a4b')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'from', v)"
@@ -702,7 +694,7 @@
                           <span class="text-muted-foreground text-xs">→</span>
                           <Input
                             :model-value="rule.to"
-                            placeholder="新路径"
+                            :placeholder="t('lite.text07116f5f')"
                             size="sm"
                             class="flex-1 min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'to', v)"
@@ -711,7 +703,7 @@
                         <template v-else-if="rule.action === 'append'">
                           <Input
                             :model-value="rule.path"
-                            placeholder="数组路径（如 messages）"
+                            :placeholder="t('lite.text5ede7c4c')"
                             size="sm"
                             class="flex-[2] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'path', v)"
@@ -719,7 +711,7 @@
                           <span class="text-muted-foreground text-xs">+=</span>
                           <Input
                             :model-value="rule.value"
-                            placeholder="值 (JSON)"
+                            :placeholder="t('lite.textbe47fc86')"
                             size="sm"
                             class="flex-[3] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'value', v)"
@@ -733,22 +725,22 @@
                         <template v-else-if="rule.action === 'insert'">
                           <Input
                             :model-value="rule.path"
-                            placeholder="数组路径（如 messages）"
+                            :placeholder="t('lite.text5ede7c4c')"
                             size="sm"
                             class="flex-[2] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'path', v)"
                           />
                           <Input
                             :model-value="rule.index"
-                            placeholder="位置"
+                            :placeholder="t('lite.text88c34452')"
                             size="sm"
                             class="w-14 h-7 text-xs shrink-0"
-                            title="插入位置（支持负数）"
+                            :title="t('lite.text6b17b501')"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'index', v)"
                           />
                           <Input
                             :model-value="rule.value"
-                            placeholder="值 (JSON)"
+                            :placeholder="t('lite.textbe47fc86')"
                             size="sm"
                             class="flex-[3] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'value', v)"
@@ -762,14 +754,14 @@
                         <template v-else-if="rule.action === 'regex_replace'">
                           <Input
                             :model-value="rule.path"
-                            placeholder="字段路径"
+                            :placeholder="t('lite.texta53410a0')"
                             size="sm"
                             class="flex-[2] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'path', v)"
                           />
                           <Input
                             :model-value="rule.pattern"
-                            placeholder="正则"
+                            :placeholder="t('lite.textfd769f85')"
                             size="sm"
                             class="flex-[2] min-w-0 h-7 text-xs font-mono"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'pattern', v)"
@@ -777,7 +769,7 @@
                           <span class="text-muted-foreground text-xs">→</span>
                           <Input
                             :model-value="rule.replacement"
-                            placeholder="替换为"
+                            :placeholder="t('lite.text301a4745')"
                             size="sm"
                             class="flex-[2] min-w-0 h-7 text-xs"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'replacement', v)"
@@ -787,15 +779,15 @@
                             placeholder="ims"
                             size="sm"
                             class="w-12 h-7 text-xs shrink-0 font-mono"
-                            title="正则标志：i=忽略大小写 m=多行 s=dotall"
+                            :title="t('lite.textaf3a0ed1')"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'flags', v)"
                           />
                           <Input
                             :model-value="rule.count"
-                            placeholder="全部"
+                            :placeholder="t('lite.text778fc8f9')"
                             size="sm"
                             class="w-14 h-7 text-xs shrink-0"
-                            title="替换次数；留空=默认全部，0=全部"
+                            :title="t('lite.text35bf634d')"
                             @update:model-value="(v) => updateEndpointBodyRuleField(endpoint.id, index, 'count', v)"
                           />
                           <CheckCircle
@@ -839,13 +831,14 @@
         <div class="flex items-center justify-between px-4 py-2.5 bg-muted/30 border-b border-dashed">
           <Select
             v-model="newEndpoint.api_format"
+            :disable-portal="false"
             :open="formatSelectOpen"
             @update:open="handleFormatSelectOpen"
           >
             <SelectTrigger class="h-auto w-auto gap-1.5 !border-0 bg-transparent !shadow-none p-0 font-medium rounded-none flex-row-reverse !ring-0 !ring-offset-0 !outline-none [&>svg]:h-4 [&>svg]:w-4 [&>svg]:opacity-70">
-              <SelectValue placeholder="选择格式..." />
+              <SelectValue :placeholder="t('lite.text191bf841')" />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent class="max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)]">
               <SelectItem
                 v-for="format in availableFormats"
                 :key="format.value"
@@ -862,7 +855,7 @@
             :disabled="!newEndpoint.api_format || (!newEndpoint.base_url?.trim() && !provider?.website?.trim()) || addingEndpoint"
             @click="handleAddEndpoint"
           >
-            添加
+            {{ t('lite.text94191ce2') }}
           </Button>
         </div>
         <!-- 卡片内容：URL 配置 -->
@@ -878,7 +871,7 @@
                 />
               </div>
               <div class="space-y-1.5">
-                <Label class="text-xs text-muted-foreground">自定义路径</Label>
+                <Label class="text-xs text-muted-foreground"> {{ t('lite.text74b154be') }} </Label>
                 <Input
                   v-model="newEndpoint.custom_path"
                   size="sm"
@@ -889,7 +882,7 @@
                   class="text-[10px] text-muted-foreground truncate"
                   :title="newEndpointDefaultPath"
                 >
-                  当前默认路径：{{ newEndpointDefaultPath }}
+                  {{ t('lite.textbbb63fa7') }} {{ newEndpointDefaultPath }}
                 </p>
               </div>
             </div>
@@ -902,7 +895,7 @@
         v-if="localEndpoints.length === 0 && availableFormats.length === 0"
         class="text-center py-8 text-muted-foreground"
       >
-        <p>所有 API 格式都已配置</p>
+        <p> {{ t('lite.text4457a659') }} </p>
       </div>
     </div>
 
@@ -911,7 +904,7 @@
         variant="outline"
         @click="handleClose"
       >
-        {{ legacyT('关闭') }}
+        {{ t('lite.text6c14bd7f') }}
       </Button>
     </template>
   </Dialog>
@@ -919,10 +912,10 @@
   <!-- 删除端点确认弹窗 -->
   <AlertDialog
     :model-value="deleteConfirmOpen"
-    :title="legacyT('删除端点')"
+    :title="t('lite.text430a8c73')"
     :description="deleteConfirmDescription"
-    :confirm-text="legacyT('删除')"
-    :cancel-text="legacyT('取消')"
+    :confirm-text="t('lite.text3755f56f')"
+    :cancel-text="t('lite.text4d0b4688')"
     type="danger"
     @update:model-value="deleteConfirmOpen = $event"
     @confirm="confirmDeleteEndpoint"
@@ -931,6 +924,9 @@
 </template>
 
 <script setup lang="ts">
+import type { BodyRuleEditableField } from "./endpoint-rule-editing"
+import { type EditableRule, type BodyRuleAction, type EditableBodyRule, RESPONSE_HEADER_RULES_CONFIG_KEY, RESPONSE_HEADER_RULES_CAMEL_CONFIG_KEY,   prepareValueForJsonParse, restoreOriginalPlaceholder, initBodyRuleSetValueForEditor, emptyHeaderRule, editableHeaderRulesFromRules, emptyBodyRule, editableBodyRulesFromRules, getBodySetValueValidation, getRegexPatternValidation, isStrictIntegerString, isStrictNonNegativeIntegerString, isBodyRuleEffective, rulesToBodyRules, editableHeaderRulesChanged, rulesToHeaderRules, endpointConfigWithResponseHeaderRules } from "./endpoint-rule-editing"
+import { retainsEndpointSecret } from "./endpoint-secret-markers"
 import { ref, computed, onMounted, watch } from 'vue'
 import {
   Dialog,
@@ -969,7 +965,7 @@ import {
   type ProviderWithEndpointsSummary,
   type HeaderRule,
   type BodyRule,
-  type BodyRuleRegexReplace,
+
 } from '@/api/endpoints'
 import { adminApi } from '@/api/admin'
 import { formatApiFormat } from '@/api/endpoints/types/api-format'
@@ -977,40 +973,19 @@ import {
   conditionEquals,
   conditionToEditable,
   createEmptyConditionLeaf,
-  editableConditionToApi,
+
   getBodyRuleConditionPathPlaceholder,
   type EditableConditionNode,
   validateEditableCondition,
 } from './endpoint-rule-condition'
 
 // 编辑用的规则类型（统一的可编辑结构）
-interface EditableRule {
-  action: 'set' | 'drop' | 'rename'
-  enabled: boolean
-  key: string      // set/drop 用
-  value: string    // set 用
-  from: string     // rename 用
-  to: string       // rename 用
-  condition: EditableConditionNode | null
-}
+
 
 // 编辑用的请求体规则类型
-type BodyRuleAction = 'set' | 'drop' | 'rename' | 'append' | 'insert' | 'regex_replace'
 
-interface EditableBodyRule {
-  action: BodyRuleAction
-  enabled: boolean
-  path: string     // set/drop/append/insert/regex_replace 用
-  value: string    // set/append/insert 用（JSON 格式）
-  from: string     // rename 用
-  to: string       // rename 用
-  index: string    // insert 用（字符串输入，保存时解析为 int）
-  pattern: string  // regex_replace 用
-  replacement: string // regex_replace 用
-  flags: string    // regex_replace 用（i/m/s）
-  count: string    // regex_replace 用（空=默认全部；0=全部）
-  condition: EditableConditionNode | null
-}
+
+
 
 // 端点编辑状态（仅 URL、路径和规则）
 interface EndpointEditState {
@@ -1040,10 +1015,10 @@ const emit = defineEmits<{
 }>()
 
 const { success, error: showError } = useToast()
-const { legacyT, locale } = useI18n()
+const { t, locale } = useI18n()
 
 function localizedApiError(error: unknown, fallback: string): string {
-  return legacyT(parseApiError(error, fallback))
+  return parseApiError(error, fallback)
 }
 
 // 规则 Select 的展开状态（与 Collapsible 分开管理）
@@ -1361,8 +1336,8 @@ const RESERVED_RESPONSE_HEADERS = new Set([
   'content-length',
 ])
 
-const RESPONSE_HEADER_RULES_CONFIG_KEY = 'response_header_rules'
-const RESPONSE_HEADER_RULES_CAMEL_CONFIG_KEY = 'responseHeaderRules'
+
+
 
 const RESERVED_BODY_FIELDS = new Set([
   'stream',
@@ -1384,14 +1359,14 @@ function formatJsonRuleFieldLabel(label: string, index: number, field: string): 
 
 function formatJsonRuleError(label: string, index: number, message: string): string {
   return locale.value === 'en-US'
-    ? `${label} entry ${index + 1}: ${legacyT(message)}`
-    : `${label}第 ${index + 1} 条：${legacyT(message)}`
+    ? `${label} entry ${index + 1}: ${message}`
+    : `${label}第 ${index + 1} 条：${message}`
 }
 
 function readJsonRulesArray(root: Record<string, unknown>, key: keyof EndpointRulesJsonPayload, label: string): { value: unknown[]; error: string | null } {
   const raw = root[key]
   if (raw === undefined || raw === null) return { value: [], error: null }
-  if (!Array.isArray(raw)) return { value: [], error: `${label} ${legacyT('必须是数组或 null')}` }
+  if (!Array.isArray(raw)) return { value: [], error: `${label} ${t('lite.textdc00515c')}` }
   return { value: raw, error: null }
 }
 
@@ -1401,45 +1376,45 @@ function validateJsonCondition(rule: Record<string, unknown>, label: string, ind
   if (!isJsonObject(raw)) return formatJsonRuleError(label, index, 'condition 必须是对象')
   const shapeError = validateJsonConditionShape(raw, formatJsonRuleFieldLabel(label, index, 'condition'))
   if (shapeError) return shapeError
-  const editable = conditionToEditable(raw as BodyRule['condition'])
+  const editable = conditionToEditable(raw as unknown as BodyRule['condition'])
   const err = validateEditableCondition(editable)
   return err ? formatJsonRuleError(label, index, err) : null
 }
 
 function validateJsonConditionShape(condition: Record<string, unknown>, label: string): string | null {
   if (Object.prototype.hasOwnProperty.call(condition, 'all')) {
-    if (!Array.isArray(condition.all)) return `${label}.all ${legacyT('必须是数组')}`
+    if (!Array.isArray(condition.all)) return `${label}.all ${t('lite.textae5def43')}`
     for (let i = 0; i < condition.all.length; i++) {
       const child = condition.all[i]
-      if (!isJsonObject(child)) return `${label}.all[${i}] ${legacyT('必须是对象')}`
+      if (!isJsonObject(child)) return `${label}.all[${i}] ${t('lite.text390e8da1')}`
       const err = validateJsonConditionShape(child, `${label}.all[${i}]`)
       if (err) return err
     }
     return null
   }
   if (Object.prototype.hasOwnProperty.call(condition, 'any')) {
-    if (!Array.isArray(condition.any)) return `${label}.any ${legacyT('必须是数组')}`
+    if (!Array.isArray(condition.any)) return `${label}.any ${t('lite.textae5def43')}`
     for (let i = 0; i < condition.any.length; i++) {
       const child = condition.any[i]
-      if (!isJsonObject(child)) return `${label}.any[${i}] ${legacyT('必须是对象')}`
+      if (!isJsonObject(child)) return `${label}.any[${i}] ${t('lite.text390e8da1')}`
       const err = validateJsonConditionShape(child, `${label}.any[${i}]`)
       if (err) return err
     }
     return null
   }
 
-  if (typeof condition.path !== 'string') return `${label}.path ${legacyT('必须是字符串')}`
+  if (typeof condition.path !== 'string') return `${label}.path ${t('lite.text49ab0337')}`
   if (typeof condition.op !== 'string' || !CONDITION_JSON_OPS.has(condition.op)) {
-    return `${label}.op ${legacyT('无效')}`
+    return `${label}.op ${t('lite.texteb645ab4')}`
   }
   if (condition.source !== undefined && (typeof condition.source !== 'string' || !CONDITION_JSON_SOURCES.has(condition.source))) {
-    return `${label}.source ${legacyT('无效')}`
+    return `${label}.source ${t('lite.texteb645ab4')}`
   }
   return null
 }
 
 function requireJsonString(rule: Record<string, unknown>, key: string, label: string, index: number): string | null {
-  return typeof rule[key] === 'string' ? null : formatJsonRuleError(label, index, `${key} ${legacyT('必须是字符串')}`)
+  return typeof rule[key] === 'string' ? null : formatJsonRuleError(label, index, `${key} ${t('lite.text49ab0337')}`)
 }
 
 function normalizeHeaderRuleName(raw: string): string {
@@ -1448,12 +1423,12 @@ function normalizeHeaderRuleName(raw: string): string {
 
 function reservedHeaderRuleError(raw: string): string | null {
   const name = normalizeHeaderRuleName(raw)
-  return name && RESERVED_HEADERS.has(name) ? `"${raw}" ${legacyT('是系统保留的请求头')}` : null
+  return name && RESERVED_HEADERS.has(name) ? `"${raw}" ${t('lite.textc76cb1ad')}` : null
 }
 
 function reservedResponseHeaderRuleError(raw: string): string | null {
   const name = normalizeHeaderRuleName(raw)
-  return name && RESERVED_RESPONSE_HEADERS.has(name) ? `"${raw}" ${legacyT('是系统保留的响应头')}` : null
+  return name && RESERVED_RESPONSE_HEADERS.has(name) ? `"${raw}" ${t('lite.texte3bd8083')}` : null
 }
 
 function bodyRuleTopLevelField(rawPath: string): string | null {
@@ -1467,7 +1442,7 @@ function bodyRuleTopLevelField(rawPath: string): string | null {
 function reservedBodyRuleFieldError(rawPath: string): string | null {
   const topField = bodyRuleTopLevelField(rawPath)
   return topField && RESERVED_BODY_FIELDS.has(topField)
-    ? `"${topField}" ${legacyT('是系统保留的顶层字段')}`
+    ? `"${topField}" ${t('lite.texta7968120')}`
     : null
 }
 
@@ -1560,9 +1535,9 @@ function parseEndpointRulesJsonDraft(draft: string): { value: EndpointRulesJsonP
   try {
     parsed = JSON.parse(raw)
   } catch (error: unknown) {
-    return { value: null, error: error instanceof Error ? error.message : legacyT('JSON 格式无效') }
+    return { value: null, error: error instanceof Error ? error.message : t('lite.text6d4c12f2') }
   }
-  if (!isJsonObject(parsed)) return { value: null, error: legacyT('规则 JSON 必须是对象') }
+  if (!isJsonObject(parsed)) return { value: null, error: t('lite.textaabffc6f') }
 
   const header = readJsonRulesArray(parsed, 'header_rules', 'header_rules')
   if (header.error) return { value: null, error: header.error }
@@ -1607,14 +1582,14 @@ function applyEndpointRulesJsonDraft(
   const parsed = parseEndpointRulesJsonDraft(endpointRulesJsonDraft.value[endpointId] ?? '')
   if (!parsed.value) {
     endpointRulesJsonError.value[endpointId] = parsed.error
-    if (notifyError) showError(legacyT(parsed.error || '规则 JSON 无效'))
+    if (notifyError) showError(parsed.error || '规则 JSON 无效')
     return false
   }
 
   const state = ensureEndpointEditState(endpointId)
   if (!state) {
-    endpointRulesJsonError.value[endpointId] = legacyT('端点编辑状态不可用')
-    if (notifyError) showError(legacyT('端点编辑状态不可用'))
+    endpointRulesJsonError.value[endpointId] = t('lite.text3bf34d71')
+    if (notifyError) showError(t('lite.text3bf34d71'))
     return false
   }
 
@@ -1634,74 +1609,27 @@ function applyEndpointRulesJsonDraft(
     || getBodyValidationErrorForEndpoint(endpointId)
   if (validationError) {
     endpointRulesJsonError.value[endpointId] = validationError
-    if (notifyError) showError(legacyT(validationError))
+    if (notifyError) showError(validationError)
     return false
   }
 
   endpointRulesJsonDraft.value[endpointId] = stringifyEndpointRulesJsonPayload(parsed.value)
   endpointRulesJsonError.value[endpointId] = null
   endpointRulesJsonDirty.value[endpointId] = false
-  if (options.notify !== false) success(legacyT('JSON 规则已应用'))
+  if (options.notify !== false) success(t('lite.text44a15019'))
   return true
 }
 
 // {{$original}} 占位符处理
-const ORIGINAL_PLACEHOLDER = '{{$original}}'
-const ORIGINAL_SENTINEL = '__AETHER_ORIGINAL__'
+
+
 
 // 将 {{$original}} 替换为合法 JSON 以便 JSON.parse 校验
 // 处理三种写法：裸占位符 {{$original}}、带引号 "{{$original}}"、引号内拼接 "prefix_{{$original}}_suffix"
-function prepareValueForJsonParse(raw: string): string {
-  // Step 1: 纯文本替换占位符为 sentinel
-  const result = raw.replaceAll(ORIGINAL_PLACEHOLDER, ORIGINAL_SENTINEL)
 
-  // Step 2: 尝试直接 parse（占位符在引号内时已经是合法 JSON）
-  try { JSON.parse(result); return result } catch { /* sentinel not in valid JSON position */ }
-
-  // Step 3: 有裸 sentinel 不在引号内，需要扫描并补引号
-  let out = ''
-  let inStr = false
-  let i = 0
-  while (i < result.length) {
-    if (result[i] === '\\' && inStr) {
-      out += result[i] + (result[i + 1] || '')
-      i += 2
-      continue
-    }
-    if (result[i] === '"') {
-      inStr = !inStr
-      out += result[i]
-      i++
-      continue
-    }
-    if (!inStr && result.startsWith(ORIGINAL_SENTINEL, i)) {
-      out += `"${  ORIGINAL_SENTINEL  }"`
-      i += ORIGINAL_SENTINEL.length
-      continue
-    }
-    out += result[i]
-    i++
-  }
-  return out
-}
 
 // 递归还原: 将 sentinel 字符串还原为 {{$original}}
-function restoreOriginalPlaceholder(value: unknown): unknown {
-  if (typeof value === 'string') {
-    if (value === ORIGINAL_SENTINEL) return ORIGINAL_PLACEHOLDER
-    if (value.includes(ORIGINAL_SENTINEL)) {
-      return value.replaceAll(ORIGINAL_SENTINEL, ORIGINAL_PLACEHOLDER)
-    }
-    return value
-  }
-  if (Array.isArray(value)) return value.map(item => restoreOriginalPlaceholder(item))
-  if (value !== null && typeof value === 'object') {
-    const result: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) result[k] = restoreOriginalPlaceholder(v)
-    return result
-  }
-  return value
-}
+
 
 function parseBodyRulePathParts(path: string): string[] | null {
   const raw = path.trim()
@@ -1730,16 +1658,7 @@ function parseBodyRulePathParts(path: string): string[] | null {
   return parts
 }
 
-function initBodyRuleSetValueForEditor(value: unknown): { value: string } {
-  if (value === undefined) return { value: '' }
 
-  // 所有值都用 JSON 格式回显
-  try {
-    return { value: JSON.stringify(value) }
-  } catch {
-    return { value: String(value) }
-  }
-}
 
 // 内部状态
 const internalOpen = computed(() => props.modelValue)
@@ -1848,75 +1767,13 @@ function getDisplayedPath(endpoint: ProviderEndpoint): string {
   return getEndpointEditState(endpoint.id)?.path ?? (endpoint.custom_path || '')
 }
 
-function emptyHeaderRule(): EditableRule {
-  return { action: 'set', enabled: true, key: '', value: '', from: '', to: '', condition: null }
-}
 
-function editableHeaderRulesFromRules(rules: HeaderRule[] | null | undefined): EditableRule[] {
-  if (!Array.isArray(rules)) return []
-  const editableRules: EditableRule[] = []
-  for (const rule of rules) {
-    if (rule.action === 'set') {
-      editableRules.push({ ...emptyHeaderRule(), action: 'set', enabled: rule.enabled !== false, key: rule.key, value: rule.value || '', condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'drop') {
-      editableRules.push({ ...emptyHeaderRule(), action: 'drop', enabled: rule.enabled !== false, key: rule.key, condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'rename') {
-      editableRules.push({ ...emptyHeaderRule(), action: 'rename', enabled: rule.enabled !== false, from: rule.from, to: rule.to, condition: conditionToEditable(rule.condition) })
-    }
-  }
-  return editableRules
-}
 
-function emptyBodyRule(action: BodyRuleAction = 'set'): EditableBodyRule {
-  return {
-    action,
-    enabled: true,
-    path: '',
-    value: '',
-    from: '',
-    to: '',
-    index: '',
-    pattern: '',
-    replacement: '',
-    flags: '',
-    count: '',
-    condition: null,
-  }
-}
 
-function editableBodyRulesFromRules(rules: BodyRule[] | null | undefined): EditableBodyRule[] {
-  const bodyRules: EditableBodyRule[] = []
-  if (!Array.isArray(rules)) return bodyRules
 
-  for (const rule of rules) {
-    if (rule.action === 'set') {
-      const { value } = initBodyRuleSetValueForEditor(rule.value)
-      bodyRules.push({ ...emptyBodyRule('set'), enabled: rule.enabled !== false, path: rule.path, value, condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'drop') {
-      bodyRules.push({ ...emptyBodyRule('drop'), enabled: rule.enabled !== false, path: rule.path, condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'rename') {
-      bodyRules.push({ ...emptyBodyRule('rename'), enabled: rule.enabled !== false, from: rule.from, to: rule.to, condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'append') {
-      const { value } = initBodyRuleSetValueForEditor(rule.value)
-      bodyRules.push({ ...emptyBodyRule('append'), enabled: rule.enabled !== false, path: rule.path || '', value, condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'insert') {
-      const { value } = initBodyRuleSetValueForEditor(rule.value)
-      bodyRules.push({ ...emptyBodyRule('insert'), enabled: rule.enabled !== false, path: rule.path || '', value, index: String(rule.index ?? ''), condition: conditionToEditable(rule.condition) })
-    } else if (rule.action === 'regex_replace') {
-      bodyRules.push({
-        ...emptyBodyRule('regex_replace'),
-        enabled: rule.enabled !== false,
-        path: rule.path || '',
-        pattern: rule.pattern || '',
-        replacement: rule.replacement || '',
-        flags: rule.flags || '',
-        count: rule.count === undefined || rule.count === null ? '' : String(rule.count),
-        condition: conditionToEditable(rule.condition),
-      })
-    }
-  }
-  return bodyRules
-}
+
+
+
 
 // 初始化端点的编辑状态
 function initEndpointEditState(endpoint: ProviderEndpoint): EndpointEditState {
@@ -2133,6 +1990,7 @@ function updateEndpointRuleField(endpointId: string, index: number, field: 'key'
   const rules = getEndpointEditRules(endpointId)
   if (rules[index]) {
     rules[index][field] = value
+    if (field === 'value') rules[index].retainValue = false
   }
 }
 
@@ -2140,6 +1998,7 @@ function updateEndpointResponseRuleField(endpointId: string, index: number, fiel
   const rules = getEndpointEditResponseRules(endpointId)
   if (rules[index]) {
     rules[index][field] = value
+    if (field === 'value') rules[index].retainValue = false
   }
 }
 
@@ -2203,7 +2062,7 @@ function validateRuleKeyForEndpoint(endpointId: string, key: string, index: numb
     )
   )
   if (duplicate >= 0) {
-    return legacyT('请求头名称重复')
+    return t('lite.text685fa762')
   }
 
   return null
@@ -2227,7 +2086,7 @@ function validateRenameFromForEndpoint(endpointId: string, from: string, index: 
        (r.action === 'rename' && r.from.trim().toLowerCase() === trimmedFrom))
   )
   if (duplicate >= 0) {
-    return legacyT('该请求头已被其他规则处理')
+    return t('lite.textc8efdf91')
   }
 
   return null
@@ -2250,7 +2109,7 @@ function validateRenameToForEndpoint(endpointId: string, to: string, index: numb
        (r.action === 'rename' && r.to.trim().toLowerCase() === trimmedTo))
   )
   if (duplicate >= 0) {
-    return legacyT('请求头名称重复')
+    return t('lite.text685fa762')
   }
 
   return null
@@ -2342,10 +2201,13 @@ function updateEndpointBodyRuleEnabled(endpointId: string, index: number, enable
 }
 
 // 更新请求体规则字段
-function updateEndpointBodyRuleField(endpointId: string, index: number, field: 'path' | 'value' | 'from' | 'to' | 'index' | 'pattern' | 'replacement' | 'flags' | 'count', value: string) {
+function updateEndpointBodyRuleField(endpointId: string, index: number, field: BodyRuleEditableField, value: string) {
   const rules = getEndpointEditBodyRules(endpointId)
   if (rules[index]) {
     rules[index][field] = value
+    if (field === 'value') rules[index].retainValue = false
+    if (field === 'pattern') rules[index].retainPattern = false
+    if (field === 'replacement') rules[index].retainReplacement = false
   }
 }
 
@@ -2379,7 +2241,7 @@ function validateBodyRulePathForEndpoint(endpointId: string, path: string, index
   const dotPart = raw.includes('[') ? raw.slice(0, raw.indexOf('[')) : raw
   const parts = dotPart ? parseBodyRulePathParts(dotPart) : [raw.split('[')[0] || raw]
   if (!parts) {
-    return legacyT('路径格式无效')
+    return t('lite.textd0de4bf0')
   }
 
   const reservedErr = reservedBodyRuleFieldError(raw)
@@ -2398,7 +2260,7 @@ function validateBodyRulePathForEndpoint(endpointId: string, path: string, index
     )
   )
   if (duplicate >= 0) {
-    return legacyT('字段路径重复')
+    return t('lite.text9adb5f91')
   }
 
   return null
@@ -2411,7 +2273,7 @@ function validateBodyRenameFromForEndpoint(endpointId: string, from: string, ind
 
   const parts = parseBodyRulePathParts(raw)
   if (!parts) {
-    return legacyT('路径格式无效（不允许 .a / a. / a..b）')
+    return t('lite.text60046e27')
   }
 
   const reservedErr = reservedBodyRuleFieldError(raw)
@@ -2429,7 +2291,7 @@ function validateBodyRenameFromForEndpoint(endpointId: string, from: string, ind
        (r.action === 'rename' && r.from.trim().toLowerCase() === normalizedFrom))
   )
   if (duplicate >= 0) {
-    return legacyT('该路径已被其他规则处理')
+    return t('lite.text695f0571')
   }
 
   return null
@@ -2442,7 +2304,7 @@ function validateBodyRenameToForEndpoint(endpointId: string, to: string, index: 
 
   const parts = parseBodyRulePathParts(raw)
   if (!parts) {
-    return legacyT('路径格式无效（不允许 .a / a. / a..b）')
+    return t('lite.text60046e27')
   }
 
   const reservedErr = reservedBodyRuleFieldError(raw)
@@ -2459,7 +2321,7 @@ function validateBodyRenameToForEndpoint(endpointId: string, to: string, index: 
        (r.action === 'rename' && r.to.trim().toLowerCase() === normalizedTo))
   )
   if (duplicate >= 0) {
-    return legacyT('字段路径重复')
+    return t('lite.text9adb5f91')
   }
 
   return null
@@ -2469,7 +2331,7 @@ function validateBodySetValue(rule: EditableBodyRule): string | null {
   if (rule.action !== 'set' && rule.action !== 'append' && rule.action !== 'insert') return null
 
   const raw = rule.value.trim()
-  if (!raw) return legacyT('值不能为空')
+  if (!raw) return t('lite.text1f88f683')
   try {
     JSON.parse(prepareValueForJsonParse(raw))
   } catch (err: unknown) {
@@ -2480,48 +2342,20 @@ function validateBodySetValue(rule: EditableBodyRule): string | null {
 }
 
 // 获取值验证状态：true=有效, false=无效, null=空
-function getBodySetValueValidation(rule: EditableBodyRule): boolean | null {
-  if (rule.action !== 'set' && rule.action !== 'append' && rule.action !== 'insert') return null
-  const raw = rule.value.trim()
-  if (!raw) return null
-  try {
-    JSON.parse(prepareValueForJsonParse(raw))
-    return true
-  } catch {
-    return false
-  }
-}
+
 
 // 正则表达式验证状态：true=有效, false=无效, null=空
-function getRegexPatternValidation(rule: EditableBodyRule): boolean | null {
-  if (rule.action !== 'regex_replace') return null
-  const pattern = rule.pattern.trim()
-  if (!pattern) return null
-  try {
-    new RegExp(pattern)
-    // 校验 flags
-    const flags = rule.flags.trim()
-    if (flags) {
-      const validFlags = new Set(['i', 'm', 's'])
-      for (const f of flags) {
-        if (!validFlags.has(f)) return false
-      }
-    }
-    return true
-  } catch {
-    return false
-  }
-}
+
 
 // 获取正则验证提示
 function getRegexPatternValidationTip(rule: EditableBodyRule): string {
   const validation = getRegexPatternValidation(rule)
-  if (validation === null) return legacyT('输入正则表达式')
-  if (validation === true) return legacyT('有效的正则表达式')
+  if (validation === null) return t('lite.textcd51f505')
+  if (validation === true) return t('lite.text8b421e8f')
   try {
     new RegExp(rule.pattern.trim())
     // 正则有效但 flags 无效
-    return legacyT('无效的 flags（仅允许 i/m/s）')
+    return t('lite.text29552584')
   } catch (err: unknown) {
     return err instanceof Error ? err.message : String(err)
   }
@@ -2530,21 +2364,21 @@ function getRegexPatternValidationTip(rule: EditableBodyRule): string {
 // 获取验证提示
 function getBodySetValueValidationTip(rule: EditableBodyRule): string {
   const validation = getBodySetValueValidation(rule)
-  if (validation === null) return legacyT('点击验证 JSON')
+  if (validation === null) return t('lite.textd3bca7b4')
   if (validation === true) {
     const parsed = restoreOriginalPlaceholder(JSON.parse(prepareValueForJsonParse(rule.value.trim())))
     const type = Array.isArray(parsed)
-      ? legacyT('数组')
+      ? t('lite.text6bc9a995')
       : typeof parsed === 'object' && parsed !== null
-        ? legacyT('对象')
+        ? t('lite.text539cb3b0')
         : typeof parsed === 'string'
-          ? legacyT('字符串')
+          ? t('lite.text4dc9621a')
           : typeof parsed === 'number'
-            ? legacyT('数字')
+            ? t('lite.text7a4dc825')
             : typeof parsed === 'boolean'
-              ? legacyT('布尔')
+              ? t('lite.texta091ff14')
               : 'null'
-    return `${legacyT('有效的 JSON')} (${type})`
+    return `${t('lite.text7e64b98f')} (${type})`
   }
   try {
     JSON.parse(prepareValueForJsonParse(rule.value.trim()))
@@ -2554,32 +2388,12 @@ function getBodySetValueValidationTip(rule: EditableBodyRule): string {
   }
 }
 
-function isStrictIntegerString(value: string): boolean {
-  return /^-?\d+$/.test(value.trim())
-}
 
-function isStrictNonNegativeIntegerString(value: string): boolean {
-  return /^\d+$/.test(value.trim())
-}
+
+
 
 // 判断请求体规则是否有效（必填字段已填写）
-function isBodyRuleEffective(r: EditableBodyRule): boolean {
-  switch (r.action) {
-    case 'set':
-    case 'drop':
-      return !!r.path.trim()
-    case 'rename':
-      return !!(r.from.trim() && r.to.trim())
-    case 'append':
-      return !!r.path.trim()
-    case 'insert':
-      return !!(r.path.trim() && r.index.trim())
-    case 'regex_replace':
-      return !!(r.path.trim() && r.pattern.trim())
-    default:
-      return false
-  }
-}
+
 
 // 获取端点的请求体规则数量（有效的规则）
 function getEndpointBodyRulesCount(endpoint: ProviderEndpoint): number {
@@ -2607,43 +2421,43 @@ function getTotalRulesCount(endpoint: ProviderEndpoint): number {
 // 格式化请求头规则的显示标签
 function _formatHeaderRuleLabel(rule: EditableRule): string {
   if (rule.action === 'set') {
-    if (!rule.key) return legacyT('(未设置)')
+    if (!rule.key) return t('lite.textca4fd706')
     return `${rule.key}=${rule.value || '...'}`
   } else if (rule.action === 'drop') {
-    if (!rule.key) return legacyT('(未设置)')
+    if (!rule.key) return t('lite.textca4fd706')
     return `-${rule.key}`
   } else if (rule.action === 'rename') {
-    if (!rule.from || !rule.to) return legacyT('(未设置)')
+    if (!rule.from || !rule.to) return t('lite.textca4fd706')
     return `${rule.from}→${rule.to}`
   }
-  return legacyT('(未知)')
+  return t('lite.text6765e8dc')
 }
 
 // 格式化请求体规则的显示标签
 function _formatBodyRuleLabel(rule: EditableBodyRule): string {
   if (rule.action === 'set') {
-    if (!rule.path) return legacyT('(未设置)')
+    if (!rule.path) return t('lite.textca4fd706')
     return `${rule.path}=${rule.value || '...'}`
   } else if (rule.action === 'drop') {
-    if (!rule.path) return legacyT('(未设置)')
+    if (!rule.path) return t('lite.textca4fd706')
     return `-${rule.path}`
   } else if (rule.action === 'rename') {
-    if (!rule.from || !rule.to) return legacyT('(未设置)')
+    if (!rule.from || !rule.to) return t('lite.textca4fd706')
     return `${rule.from}→${rule.to}`
   } else if (rule.action === 'append') {
-    if (!rule.path) return legacyT('(未设置)')
+    if (!rule.path) return t('lite.textca4fd706')
     return `${rule.path}[]+=${rule.value || '...'}`
   } else if (rule.action === 'insert') {
-    if (!rule.path) return legacyT('(未设置)')
-    const idx = rule.index?.trim() || legacyT('末尾')
+    if (!rule.path) return t('lite.textca4fd706')
+    const idx = rule.index?.trim() || t('lite.text40151c75')
     return `${rule.path}[${idx}]+=${rule.value || '...'}`
   } else if (rule.action === 'regex_replace') {
-    if (!rule.path || !rule.pattern) return legacyT('(未设置)')
+    if (!rule.path || !rule.pattern) return t('lite.textca4fd706')
     const flags = rule.flags.trim()
     const count = rule.count.trim()
     return `${rule.path}: s/${rule.pattern}/${rule.replacement || ''}/${flags}${count ? ` ×${count}` : ''}`
   }
-  return legacyT('(未知)')
+  return t('lite.text6765e8dc')
 }
 
 // 检查端点请求体规则是否有修改
@@ -2664,6 +2478,7 @@ function hasBodyRulesChanges(endpoint: ProviderEndpoint): boolean {
       const baseline = initBodyRuleSetValueForEditor(original.value)
       if (edited.path !== original.path) return true
       if (edited.value !== baseline.value) return true
+      if (edited.retainValue !== retainsEndpointSecret(original.value, original.has_value)) return true
     } else if (edited.action === 'drop' && original.action === 'drop') {
       if (edited.path !== original.path) return true
     } else if (edited.action === 'rename' && original.action === 'rename') {
@@ -2672,15 +2487,19 @@ function hasBodyRulesChanges(endpoint: ProviderEndpoint): boolean {
       const baseline = initBodyRuleSetValueForEditor(original.value)
       if (edited.path !== original.path) return true
       if (edited.value !== baseline.value) return true
+      if (edited.retainValue !== retainsEndpointSecret(original.value, original.has_value)) return true
     } else if (edited.action === 'insert' && original.action === 'insert') {
       const baseline = initBodyRuleSetValueForEditor(original.value)
       if (edited.path !== original.path) return true
       if (edited.index !== String(original.index ?? '')) return true
       if (edited.value !== baseline.value) return true
+      if (edited.retainValue !== retainsEndpointSecret(original.value, original.has_value)) return true
     } else if (edited.action === 'regex_replace' && original.action === 'regex_replace') {
       if (edited.path !== original.path) return true
       if (edited.pattern !== (original.pattern ?? '')) return true
       if (edited.replacement !== (original.replacement ?? '')) return true
+      if (edited.retainPattern !== retainsEndpointSecret(original.pattern, original.has_pattern)) return true
+      if (edited.retainReplacement !== retainsEndpointSecret(original.replacement, original.has_replacement)) return true
       if (edited.flags !== (original.flags ?? '')) return true
       if (edited.count !== (original.count === undefined || original.count === null ? '' : String(original.count))) return true
     }
@@ -2690,45 +2509,7 @@ function hasBodyRulesChanges(endpoint: ProviderEndpoint): boolean {
 }
 
 // 将可编辑请求体规则数组转换为 API 需要的 BodyRule[]
-function rulesToBodyRules(rules: EditableBodyRule[]): BodyRule[] | null {
-  const result: BodyRule[] = []
 
-  for (const rule of rules) {
-    const condition = editableConditionToApi(rule.condition)
-    const common = { ...(rule.enabled ? {} : { enabled: false }), ...(condition ? { condition } : {}) }
-    if (rule.action === 'set' && rule.path.trim()) {
-      let value: unknown = rule.value
-      try { value = restoreOriginalPlaceholder(JSON.parse(prepareValueForJsonParse(rule.value.trim()))) } catch { value = rule.value }
-      result.push({ action: 'set', path: rule.path.trim(), value, ...common })
-    } else if (rule.action === 'drop' && rule.path.trim()) {
-      result.push({ action: 'drop', path: rule.path.trim(), ...common })
-    } else if (rule.action === 'rename' && rule.from.trim() && rule.to.trim()) {
-      result.push({ action: 'rename', from: rule.from.trim(), to: rule.to.trim(), ...common })
-    } else if (rule.action === 'append' && rule.path.trim()) {
-      let value: unknown = rule.value
-      try { value = restoreOriginalPlaceholder(JSON.parse(prepareValueForJsonParse(rule.value.trim()))) } catch { value = rule.value }
-      result.push({ action: 'append', path: rule.path.trim(), value, ...common })
-    } else if (rule.action === 'insert' && rule.path.trim()) {
-      let value: unknown = rule.value
-      try { value = restoreOriginalPlaceholder(JSON.parse(prepareValueForJsonParse(rule.value.trim()))) } catch { value = rule.value }
-      if (!isStrictIntegerString(rule.index)) continue
-      const idx = parseInt(rule.index.trim(), 10)
-      result.push({ action: 'insert', path: rule.path.trim(), index: idx, value, ...common })
-    } else if (rule.action === 'regex_replace' && rule.path.trim() && rule.pattern.trim()) {
-      const entry: BodyRuleRegexReplace = {
-        action: 'regex_replace',
-        path: rule.path.trim(),
-        pattern: rule.pattern,
-        replacement: rule.replacement || '',
-        ...(rule.flags.trim() ? { flags: rule.flags.trim() } : {}),
-        ...(isStrictNonNegativeIntegerString(rule.count) ? { count: parseInt(rule.count.trim(), 10) } : {}),
-      }
-      result.push({ ...entry, ...common })
-    }
-  }
-
-  return result.length > 0 ? result : null
-}
 
 function getBodyValidationErrorForEndpoint(endpointId: string): string | null {
   const rules = getEndpointEditBodyRules(endpointId)
@@ -2758,14 +2539,14 @@ function getBodyValidationErrorForEndpoint(endpointId: string): string | null {
       const pathErr = validateBodyRulePathForEndpoint(endpointId, rule.path, i)
       if (pathErr) return `${prefix}${pathErr}`
       const indexStr = rule.index.trim()
-      if (!indexStr) return `${prefix}${legacyT('插入位置不能为空')}`
-      if (!isStrictIntegerString(indexStr)) return `${prefix}${legacyT('位置必须为整数')}`
+      if (!indexStr) return `${prefix}${t('lite.textce11e2ac')}`
+      if (!isStrictIntegerString(indexStr)) return `${prefix}${t('lite.text338beae1')}`
       const valueErr = validateBodySetValue(rule)
       if (valueErr) return `${prefix}${valueErr}`
     } else if (rule.action === 'regex_replace') {
       const pathErr = validateBodyRulePathForEndpoint(endpointId, rule.path, i)
       if (pathErr) return `${prefix}${pathErr}`
-      if (!rule.pattern.trim()) return `${prefix}${legacyT('正则表达式不能为空')}`
+      if (!rule.pattern.trim()) return `${prefix}${t('lite.textf42f4f12')}`
       try {
         new RegExp(rule.pattern.trim())
       } catch (err: unknown) {
@@ -2778,12 +2559,12 @@ function getBodyValidationErrorForEndpoint(endpointId: string): string | null {
       if (flags) {
         const validFlags = new Set(['i', 'm', 's'])
         for (const f of flags) {
-          if (!validFlags.has(f)) return `${prefix}${legacyT('flags 仅允许 i/m/s，非法字符')}: ${f}`
+          if (!validFlags.has(f)) return `${prefix}${t('lite.textf8de52b6')}: ${f}`
         }
       }
       const count = rule.count.trim()
       if (count) {
-        if (!isStrictNonNegativeIntegerString(count)) return `${prefix}${legacyT('替换次数必须是大于等于 0 的整数')}`
+        if (!isStrictNonNegativeIntegerString(count)) return `${prefix}${t('lite.text24589dfb')}`
       }
     }
 
@@ -2808,30 +2589,7 @@ function hasUrlChanges(endpoint: ProviderEndpoint): boolean {
 }
 
 // 检查端点规则是否有修改
-function editableHeaderRulesChanged(edited: EditableRule[], originalRules: HeaderRule[]): boolean {
-  const editedRules = edited.filter(r => {
-    if (r.action === 'set' || r.action === 'drop') return r.key.trim()
-    if (r.action === 'rename') return r.from.trim() && r.to.trim()
-    return false
-  })
-  if (editedRules.length !== originalRules.length) return true
-  for (let i = 0; i < editedRules.length; i++) {
-    const edited = editedRules[i]
-    const original = originalRules[i]
-    if (!original) return true
-    if (edited.action !== original.action) return true
-    if (edited.enabled !== (original.enabled !== false)) return true
-    if (edited.action === 'set' && original.action === 'set') {
-      if (edited.key !== original.key || edited.value !== (original.value || '')) return true
-    } else if (edited.action === 'drop' && original.action === 'drop') {
-      if (edited.key !== original.key) return true
-    } else if (edited.action === 'rename' && original.action === 'rename') {
-      if (edited.from !== original.from || edited.to !== original.to) return true
-    }
-    if (!conditionEquals(edited.condition, conditionToEditable(original.condition))) return true
-  }
-  return false
-}
+
 
 function hasRulesChanges(endpoint: ProviderEndpoint): boolean {
   const state = endpointEditStates.value[endpoint.id]
@@ -2870,33 +2628,9 @@ function resetEndpointChanges(endpoint: ProviderEndpoint) {
 }
 
 // 将可编辑规则数组转换为 API 需要的 HeaderRule[]
-function rulesToHeaderRules(rules: EditableRule[]): HeaderRule[] | null {
-  const result: HeaderRule[] = []
 
-  for (const rule of rules) {
-    const condition = editableConditionToApi(rule.condition)
-    const common = { ...(rule.enabled ? {} : { enabled: false }), ...(condition ? { condition } : {}) }
-    if (rule.action === 'set' && rule.key.trim()) {
-      result.push({ action: 'set', key: rule.key.trim(), value: rule.value, ...common })
-    } else if (rule.action === 'drop' && rule.key.trim()) {
-      result.push({ action: 'drop', key: rule.key.trim(), ...common })
-    } else if (rule.action === 'rename' && rule.from.trim() && rule.to.trim()) {
-      result.push({ action: 'rename', from: rule.from.trim(), to: rule.to.trim(), ...common })
-    }
-  }
 
-  return result.length > 0 ? result : null
-}
 
-function endpointConfigWithResponseHeaderRules(endpoint: ProviderEndpoint, rules: HeaderRule[] | null): Record<string, unknown> | null {
-  const merged: Record<string, unknown> = { ...(endpoint.config || {}) }
-  delete merged[RESPONSE_HEADER_RULES_CONFIG_KEY]
-  delete merged[RESPONSE_HEADER_RULES_CAMEL_CONFIG_KEY]
-  if (rules && rules.length > 0) {
-    merged[RESPONSE_HEADER_RULES_CONFIG_KEY] = rules
-  }
-  return Object.keys(merged).length > 0 ? merged : null
-}
 
 function getHeaderValidationErrorForEndpoint(endpointId: string): string | null {
   const rules = getEndpointEditRules(endpointId)
@@ -2938,7 +2672,7 @@ function validateResponseHeaderNameForEndpoint(endpointId: string, name: string,
     )
   )
   if (duplicate >= 0) {
-    return legacyT(field === 'from' ? '该响应头已被其他规则处理' : '响应头名称重复')
+    return field === 'from' ? '该响应头已被其他规则处理' : '响应头名称重复'
   }
 
   return null
@@ -2987,7 +2721,7 @@ onMounted(() => {
 })
 
 // 监听 props 变化
-watch(() => props.modelValue, (open) => {
+watch(() => [props.modelValue, props.provider?.id] as const, ([open]) => {
   bodyRuleHelpOpenEndpointId.value = null
   ruleSelectOpen.value = {}
   responseRuleSelectOpen.value = {}
@@ -3018,6 +2752,8 @@ watch(() => props.modelValue, (open) => {
   } else {
     // 关闭对话框时完全清空新端点表单
     newEndpoint.value = { api_format: '', base_url: '', custom_path: '' }
+    endpointEditStates.value = {}
+    localEndpoints.value = []
   }
 }, { immediate: true })
 
@@ -3054,20 +2790,20 @@ async function saveEndpoint(endpoint: ProviderEndpoint) {
   // 检查规则是否有验证错误
   const headerErr = getHeaderValidationErrorForEndpoint(endpoint.id)
   if (headerErr) {
-    showError(legacyT(headerErr))
+    showError(headerErr)
     return
   }
 
   const responseHeaderErr = getResponseHeaderValidationErrorForEndpoint(endpoint.id)
   if (responseHeaderErr) {
-    showError(legacyT(responseHeaderErr))
+    showError(responseHeaderErr)
     return
   }
 
   // 检查请求体规则是否有验证错误
   const bodyErr = getBodyValidationErrorForEndpoint(endpoint.id)
   if (bodyErr) {
-    showError(legacyT(bodyErr))
+    showError(bodyErr)
     return
   }
 
@@ -3089,11 +2825,19 @@ async function saveEndpoint(endpoint: ProviderEndpoint) {
 
     if (Object.keys(payload).length === 0) return
 
-    await updateEndpoint(endpoint.id, payload)
-    success(legacyT('端点已更新'))
+    const submittedState = JSON.stringify(state)
+    const submittedJsonDraft = endpointRulesJsonDraft.value[endpoint.id]
+    const updatedEndpoint = await updateEndpoint(endpoint.id, payload)
+    if (endpointEditStates.value[endpoint.id] === state) {
+      localEndpoints.value = localEndpoints.value.map(current => current.id === endpoint.id ? updatedEndpoint : current)
+      if (JSON.stringify(state) === submittedState && endpointRulesJsonDraft.value[endpoint.id] === submittedJsonDraft) {
+        resetEndpointChanges(updatedEndpoint)
+      }
+    }
+    success(t('lite.texta8593ffc'))
     emit('endpointUpdated')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '更新失败'), legacyT('错误'))
+    showError(localizedApiError(error, '更新失败'), t('lite.textb859c7be'))
   } finally {
     savingEndpointId.value = null
   }
@@ -3106,7 +2850,7 @@ async function handleAddEndpoint() {
   // 如果没有输入 base_url，使用按格式规范化后的提供商 website 作为默认值。
   const baseUrl = getNewEndpointBaseUrl()
   if (!baseUrl) {
-    showError(legacyT('请输入 Base URL'))
+    showError(t('lite.text375dc0a7'))
     return
   }
 
@@ -3126,7 +2870,7 @@ async function handleAddEndpoint() {
     newEndpoint.value = { api_format: '', base_url: baseUrl, custom_path: '' }
     emit('endpointCreated')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '添加失败'), legacyT('错误'))
+    showError(localizedApiError(error, '添加失败'), t('lite.textb859c7be'))
   } finally {
     addingEndpoint.value = false
   }
@@ -3138,10 +2882,10 @@ async function handleToggleEndpoint(endpoint: ProviderEndpoint) {
   try {
     const newStatus = !endpoint.is_active
     await updateEndpoint(endpoint.id, { is_active: newStatus })
-    success(legacyT(newStatus ? '端点已启用' : '端点已停用'))
+    success(newStatus ? t('ui.endpointEnabled') : t('ui.endpointDisabledeac0740'))
     emit('endpointUpdated')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '操作失败'), legacyT('错误'))
+    showError(localizedApiError(error, '操作失败'), t('lite.textb859c7be'))
   } finally {
     togglingEndpointId.value = null
   }
@@ -3168,7 +2912,7 @@ async function confirmDeleteEndpoint() {
       : `已删除 ${formatApiFormat(endpoint.api_format)} 端点`)
     emit('endpointUpdated')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '删除失败'), legacyT('错误'))
+    showError(localizedApiError(error, '删除失败'), t('lite.textb859c7be'))
   } finally {
     deletingEndpointId.value = null
     endpointToDelete.value = null

@@ -67,6 +67,14 @@ pub(super) async fn perform_usage_cleanup_once(
     perform_usage_cleanup_once_with_override(data, None, true).await
 }
 
+pub(super) async fn perform_automatic_usage_cleanup_once(
+    data: &GatewayDataState,
+) -> Result<UsageCleanupSummary, DataLayerError> {
+    let mut summary = perform_usage_cleanup_once(data).await?;
+
+    Ok(summary)
+}
+
 pub(super) async fn perform_usage_cleanup_once_with_override(
     data: &GatewayDataState,
     override_older_than: Option<chrono::Duration>,

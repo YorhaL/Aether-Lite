@@ -12,6 +12,7 @@ impl GatewayDataState {
         Self {
             config: GatewayDataConfig::disabled(),
             backends: None,
+            admission_test_policies: Default::default(),
             auth_api_key_reader: None,
             auth_api_key_writer: None,
             auth_module_reader: None,
@@ -61,6 +62,7 @@ impl GatewayDataState {
         Self {
             config: GatewayDataConfig::disabled(),
             backends: None,
+            admission_test_policies: Default::default(),
             auth_api_key_reader: None,
             auth_api_key_writer: None,
             auth_module_reader: None,

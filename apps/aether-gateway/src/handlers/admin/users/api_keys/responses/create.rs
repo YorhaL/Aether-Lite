@@ -11,7 +11,9 @@ use super::super::helpers::{
 use super::super::paths::admin_user_id_from_api_keys_path;
 
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::handlers::admin::shared::mark_sensitive_admin_response_no_store;
 use crate::handlers::shared::normalize_optional_api_key_concurrent_limit;
+use crate::handlers::shared::seal_auth_api_key_secret;
 use crate::GatewayError;
 use axum::{
     body::Body,
@@ -151,7 +153,16 @@ pub(crate) async fn build_admin_create_user_api_key_response(
         };
 
     let plaintext_key = generate_admin_user_api_key_plaintext();
-    let Some(key_encrypted) = state.encrypt_catalog_secret_with_fallbacks(&plaintext_key) else {
+    let api_key_id = uuid::Uuid::new_v4().to_string();
+    let key_hash = hash_admin_user_api_key(&plaintext_key);
+    let Ok(key_encrypted) = seal_auth_api_key_secret(
+        state.app(),
+        &target_user_id,
+        &api_key_id,
+        &key_hash,
+        false,
+        &plaintext_key,
+    ) else {
         return Ok((
             http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "detail": "API密钥加密失败" })),
@@ -162,6 +173,7 @@ pub(crate) async fn build_admin_create_user_api_key_response(
     let Some(created) = state
         .create_user_api_key(
             aether_data::repository::auth::CreateUserApiKeyRecord {
+                feature_settings: None,
                 user_id: target_user_id.clone(),
                 api_key_id: uuid::Uuid::new_v4().to_string(),
                 key_hash: hash_admin_user_api_key(&plaintext_key),
@@ -224,7 +236,7 @@ pub(crate) async fn build_admin_create_user_api_key_response(
             "id": created.api_key_id,
             "key": plaintext_key,
             "name": created.name,
-            "key_display": masked_user_api_key_display(state, created.key_encrypted.as_deref()),
+            "key_display": masked_user_api_key_display(state, &created),
             "rate_limit": created.rate_limit,
             "daily_usage_limit_usd": created.daily_usage_limit_usd,
             "concurrent_limit": created.concurrent_limit,

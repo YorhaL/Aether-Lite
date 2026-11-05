@@ -11,7 +11,7 @@ mod oauth;
 mod public_support;
 
 use super::auth::{
-    resolve_control_decision_auth, resolve_gateway_credential_carrier,
+    resolve_control_decision_auth_with_trusted_auth, resolve_gateway_credential_carrier,
     ControlDecisionAuthResolution, GatewayCredentialCarrier,
 };
 use super::{GatewayAdminPrincipalContext, GatewayControlAuthContext, GatewayLocalAuthRejection};
@@ -176,6 +176,17 @@ pub(crate) async fn resolve_control_route(
     headers: &http::HeaderMap,
     trace_id: &str,
 ) -> Result<Option<GatewayControlDecision>, GatewayError> {
+    resolve_control_route_with_trusted_auth(state, method, uri, headers, trace_id, cfg!(test)).await
+}
+
+pub(crate) async fn resolve_control_route_with_trusted_auth(
+    state: &AppState,
+    method: &http::Method,
+    uri: &Uri,
+    headers: &http::HeaderMap,
+    trace_id: &str,
+    trusted_auth_verified: bool,
+) -> Result<Option<GatewayControlDecision>, GatewayError> {
     let Some(mut decision) = classify_control_route(method, uri, headers) else {
         return Ok(None);
     };
@@ -185,7 +196,16 @@ pub(crate) async fn resolve_control_route(
             crate::system_features::ModelDirectivePolicySnapshot::load(state).await;
     }
 
-    match resolve_control_decision_auth(state, headers, uri, trace_id, decision).await? {
+    match resolve_control_decision_auth_with_trusted_auth(
+        state,
+        headers,
+        uri,
+        trace_id,
+        decision,
+        trusted_auth_verified,
+    )
+    .await?
+    {
         ControlDecisionAuthResolution::Resolved(decision) => Ok(Some(decision)),
     }
 }
@@ -196,6 +216,9 @@ pub(crate) fn classify_control_route(
     headers: &http::HeaderMap,
 ) -> Option<GatewayControlDecision> {
     let path = uri.path();
+    if path.contains(":predictLongRunning") {
+        return None;
+    }
     let normalized_path = if path.starts_with('/') {
         path.to_string()
     } else {
@@ -302,12 +325,49 @@ pub(super) fn is_gemini_models_route(path: &str) -> bool {
         && (path.contains(":generateContent")
             || path.contains(":streamGenerateContent")
             || path.contains(":embedContent")
-            || path.contains(":batchEmbedContents")
-            || path.contains(":predictLongRunning"))
+            || path.contains(":batchEmbedContents"))
 }
 
 pub(super) fn is_gemini_operation_route(path: &str) -> bool {
     (path.starts_with("/v1beta/models/") && path.contains("/operations/"))
         || path == "/v1beta/operations"
         || path.starts_with("/v1beta/operations/")
+}
+
+#[cfg(test)]
+mod lite_route_boundaries {
+    use super::*;
+    #[test]
+    fn removed_lite_domains_have_no_control_route() {
+        for path in [
+            "/api/admin/system/referral-settings",
+            "/api/admin/payment-orders",
+            "/api/admin/redeem-codes",
+            "/api/admin/plans",
+            "/api/admin/proxy-nodes",
+            "/api/admin/providers/provider-1/pool-status",
+            "/api/admin/providers/provider-1/pool/accounts",
+            "/api/admin/provider-oauth/authorize",
+            "/api/vscodex/status",
+            "/api/install-tunnel",
+            "/v1/videos",
+            "/v1beta/files",
+            "/upload/v1beta/files",
+            "/v1beta/models/veo:predictLongRunning",
+            "/v1/memories/summarize",
+        ] {
+            for method in [
+                http::Method::GET,
+                http::Method::POST,
+                http::Method::PUT,
+                http::Method::DELETE,
+            ] {
+                let uri = path.parse().unwrap();
+                assert!(
+                    classify_control_route(&method, &uri, &http::HeaderMap::new()).is_none(),
+                    "{method} {path}"
+                );
+            }
+        }
+    }
 }

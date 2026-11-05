@@ -17,9 +17,9 @@ pub(crate) use self::adaptive::{
     LocalAdaptiveRateLimitProjection, LocalAdaptiveSuccessProjection,
 };
 pub(crate) use self::attempt::{
-    attempt_identity_from_report_context, build_local_attempt_identities, local_attempt_slot_count,
-    local_execution_candidate_metadata_from_report_context, ExecutionAttemptIdentity,
-    LocalExecutionCandidateMetadata, SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD,
+    attempt_identity_from_report_context, local_execution_candidate_metadata_from_report_context,
+    ExecutionAttemptIdentity, LocalExecutionCandidateMetadata,
+    SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD,
 };
 pub(crate) use self::classifier::{
     classify_anthropic_failure_disposition, classify_failure_disposition, classify_local_failover,
@@ -38,10 +38,10 @@ pub(crate) use self::health::{
     project_local_key_circuit_failure, project_local_success_health,
 };
 pub(crate) use self::policy::{
-    append_local_failover_policy_to_value, cyber_continue_failover_enabled,
-    local_failover_policy_from_report_context, local_failover_policy_from_transport,
-    resolve_local_failover_policy, responses_websocket_enabled, LocalFailoverPolicy,
-    LocalFailoverRegexRule, CYBER_CONTINUE_FAILOVER_CONFIG_KEY, RESPONSES_WEBSOCKET_CONFIG_KEY,
+    append_local_failover_policy_to_value, local_failover_policy_from_report_context,
+    local_failover_policy_from_transport, resolve_local_failover_policy,
+    responses_websocket_enabled, LocalFailoverPolicy, LocalFailoverRegexRule,
+    RESPONSES_WEBSOCKET_CONFIG_KEY,
 };
 pub(crate) use self::recovery::{
     analyze_local_failover, analyze_local_transport_error, apply_provider_failure_disposition,
@@ -130,6 +130,17 @@ pub(crate) fn with_error_flow_report_context(
     error_flow: Value,
 ) -> Option<Value> {
     let mut object = report_context?.as_object()?.clone();
+    if !object.contains_key("analytics_failure")
+        && error_flow.get("source").and_then(Value::as_str) == Some("upstream_response")
+        && error_flow
+            .get("status_code")
+            .and_then(Value::as_u64)
+            .is_some_and(|status| status >= 400)
+    {
+        object.insert("analytics_failure".into(), json!({
+            "origin": "upstream", "stage": "response", "reason": "upstream_response_error", "schema_version": 1,
+        }));
+    }
     object.insert("error_flow".to_string(), error_flow);
     Some(Value::Object(object))
 }
@@ -239,7 +250,16 @@ fn mask_trace_header_value(name: &str, value: &str) -> String {
     if value.len() <= 8 {
         return "****".to_string();
     }
-    format!("{}****{}", &value[..4], &value[value.len() - 4..])
+    let prefix = value.chars().take(4).collect::<String>();
+    let suffix = value
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
+    format!("{prefix}****{suffix}")
 }
 
 fn trace_header_is_sensitive(name: &str) -> bool {
@@ -254,4 +274,25 @@ fn trace_header_is_sensitive(name: &str) -> bool {
     ]
     .iter()
     .any(|candidate| name.trim().eq_ignore_ascii_case(candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_trace_header_value;
+
+    #[test]
+    fn sensitive_header_masking_is_safe_for_unicode_values() {
+        let masked = mask_trace_header_value("authorization", "令牌值-абвгдеж");
+        assert!(masked.starts_with("令牌值-"));
+        assert!(masked.contains("****"));
+        assert!(masked.ends_with("гдеж"));
+    }
+
+    #[test]
+    fn sensitive_header_masking_preserves_ascii_shape() {
+        assert_eq!(
+            mask_trace_header_value("x-api-key", "abcdefghijk"),
+            "abcd****hijk"
+        );
+    }
 }

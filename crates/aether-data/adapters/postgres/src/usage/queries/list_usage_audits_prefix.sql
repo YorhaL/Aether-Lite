@@ -18,6 +18,7 @@ SELECT
   "usage".endpoint_api_format,
   "usage".provider_api_family,
   "usage".provider_endpoint_kind,
+  COALESCE("usage".has_format_conversion, FALSE) AS has_format_conversion,
   COALESCE("usage".is_stream, FALSE) AS is_stream,
   CAST("usage".input_tokens AS INTEGER) AS input_tokens,
   CAST(COALESCE(usage_settlement_snapshots.billing_output_tokens, "usage".output_tokens) AS INTEGER) AS output_tokens,
@@ -175,6 +176,10 @@ SELECT
   NULL::bytea AS client_response_body_compressed,
   CASE
     WHEN NULLIF(BTRIM("usage".request_metadata->>'client_ip'), '') IS NOT NULL
+      OR NULLIF(BTRIM("usage".request_metadata->>'routing_group_id'), '') IS NOT NULL
+      OR NULLIF(BTRIM("usage".request_metadata->>'routing_group_name'), '') IS NOT NULL
+      OR json_typeof("usage".request_metadata->'routing_group_billing_multiplier') = 'number'
+      OR "usage".request_metadata->'billing_multiplier_snapshot' IS NOT NULL
       OR NULLIF(BTRIM("usage".request_metadata->>'user_agent'), '') IS NOT NULL
       OR NULLIF(BTRIM("usage".request_metadata->>'request_path'), '') IS NOT NULL
       OR NULLIF(BTRIM("usage".request_metadata->>'request_path_and_query'), '') IS NOT NULL
@@ -182,9 +187,27 @@ SELECT
       OR NULLIF(BTRIM("usage".request_metadata->>'provider_reasoning_effort'), '') IS NOT NULL
       OR NULLIF(BTRIM("usage".request_metadata->>'provider_service_tier'), '') IS NOT NULL
       OR NULLIF(BTRIM("usage".request_metadata->>'provider_actual_service_tier'), '') IS NOT NULL
+      OR NULLIF(BTRIM("usage".request_metadata->>'provider_response_model'), '') IS NOT NULL
       OR ("usage".request_metadata->>'client_requested_stream') IN ('true', 'false')
       OR ("usage".request_metadata->>'upstream_is_stream') IN ('true', 'false')
-      THEN jsonb_strip_nulls(jsonb_build_object(
+      OR ("usage".request_metadata->>'websocket_mode') IN ('true', 'false')
+      OR NULLIF(BTRIM("usage".request_metadata->>'websocket_transport'), '') IS NOT NULL
+      OR ("usage".request_metadata->>'usage_available') IN ('true', 'false')
+      OR ("usage".request_metadata->>'usage_pricing_available') IN ('true', 'false')
+      OR json_typeof("usage".request_metadata->'chat_pii_redaction') = 'boolean'
+      OR json_typeof("usage".request_metadata->'live_session') = 'object'
+      OR json_typeof("usage".request_metadata->'realtime_session') = 'object'
+      THEN (jsonb_strip_nulls(jsonb_build_object(
+        'routing_group_id',
+        NULLIF(BTRIM("usage".request_metadata->>'routing_group_id'), ''),
+        'routing_group_name',
+        NULLIF(BTRIM("usage".request_metadata->>'routing_group_name'), ''),
+        'routing_group_billing_multiplier',
+        CASE
+          WHEN json_typeof("usage".request_metadata->'routing_group_billing_multiplier') = 'number'
+            THEN "usage".request_metadata->'routing_group_billing_multiplier'
+          ELSE NULL
+        END,
         'client_ip',
         NULLIF(BTRIM("usage".request_metadata->>'client_ip'), ''),
         'user_agent',
@@ -201,6 +224,8 @@ SELECT
         NULLIF(BTRIM("usage".request_metadata->>'provider_service_tier'), ''),
         'provider_actual_service_tier',
         NULLIF(BTRIM("usage".request_metadata->>'provider_actual_service_tier'), ''),
+        'provider_response_model',
+        NULLIF(BTRIM("usage".request_metadata->>'provider_response_model'), ''),
         'client_requested_stream',
         CASE
           WHEN ("usage".request_metadata->>'client_requested_stream') IN ('true', 'false')
@@ -212,8 +237,50 @@ SELECT
           WHEN ("usage".request_metadata->>'upstream_is_stream') IN ('true', 'false')
             THEN ("usage".request_metadata->>'upstream_is_stream')::boolean
           ELSE NULL
+        END,
+        'websocket_mode',
+        CASE
+          WHEN ("usage".request_metadata->>'websocket_mode') IN ('true', 'false')
+            THEN ("usage".request_metadata->>'websocket_mode')::boolean
+          ELSE NULL
+        END,
+        'websocket_transport',
+        NULLIF(BTRIM("usage".request_metadata->>'websocket_transport'), ''),
+        'usage_available',
+        CASE
+          WHEN ("usage".request_metadata->>'usage_available') IN ('true', 'false')
+            THEN ("usage".request_metadata->>'usage_available')::boolean
+          ELSE NULL
+        END,
+        'usage_pricing_available',
+        CASE
+          WHEN ("usage".request_metadata->>'usage_pricing_available') IN ('true', 'false')
+            THEN ("usage".request_metadata->>'usage_pricing_available')::boolean
+          ELSE NULL
+        END,
+        'chat_pii_redaction',
+        CASE
+          WHEN json_typeof("usage".request_metadata->'chat_pii_redaction') = 'boolean'
+            THEN "usage".request_metadata->'chat_pii_redaction'
+          ELSE NULL
+        END,
+        'live_session',
+        CASE
+          WHEN json_typeof("usage".request_metadata->'live_session') = 'object'
+            THEN "usage".request_metadata->'live_session'
+          ELSE NULL
+        END,
+        'realtime_session',
+        CASE
+          WHEN json_typeof("usage".request_metadata->'realtime_session') = 'object'
+            THEN "usage".request_metadata->'realtime_session'
+          ELSE NULL
         END
-      ))::json
+      )) || CASE
+        WHEN "usage".request_metadata->'billing_multiplier_snapshot' IS NOT NULL
+          THEN jsonb_build_object('billing_multiplier_snapshot', "usage".request_metadata->'billing_multiplier_snapshot')
+        ELSE '{}'::jsonb
+      END)::json
     ELSE NULL::json
   END AS request_metadata,
   NULL::varchar AS http_request_body_ref,
@@ -263,6 +330,7 @@ SELECT
   usage_settlement_snapshots.billing_snapshot_schema_version AS settlement_billing_snapshot_schema_version,
   usage_settlement_snapshots.billing_snapshot_status AS settlement_billing_snapshot_status,
   CAST(usage_settlement_snapshots.rate_multiplier AS DOUBLE PRECISION) AS settlement_rate_multiplier,
+  usage_settlement_snapshots.is_free_tier AS settlement_is_free_tier,
   CAST(usage_settlement_snapshots.input_price_per_1m AS DOUBLE PRECISION) AS settlement_input_price_per_1m,
   CAST(usage_settlement_snapshots.output_price_per_1m AS DOUBLE PRECISION) AS settlement_output_price_per_1m,
   CAST(usage_settlement_snapshots.cache_creation_price_per_1m AS DOUBLE PRECISION) AS settlement_cache_creation_price_per_1m,
@@ -287,11 +355,13 @@ SELECT
   usage_settlement_snapshots.billing_rule_id AS settlement_billing_rule_id,
   usage_settlement_snapshots.billing_rule_version AS settlement_billing_rule_version,
   CAST(EXTRACT(EPOCH FROM "usage".created_at) AS BIGINT) AS created_at_unix_ms,
-  GREATEST(
-    COALESCE(NULLIF("usage".updated_at_unix_secs, 0), 0),
-    COALESCE(CAST(EXTRACT(EPOCH FROM usage_settlement_snapshots.finalized_at) AS BIGINT), 0),
-    COALESCE(CAST(EXTRACT(EPOCH FROM "usage".finalized_at) AS BIGINT), 0),
-    CAST(EXTRACT(EPOCH FROM "usage".created_at) AS BIGINT)
+  COALESCE(
+    NULLIF("usage".updated_at_unix_secs, 0),
+    GREATEST(
+      COALESCE(CAST(EXTRACT(EPOCH FROM usage_settlement_snapshots.finalized_at) AS BIGINT), 0),
+      COALESCE(CAST(EXTRACT(EPOCH FROM "usage".finalized_at) AS BIGINT), 0),
+      CAST(EXTRACT(EPOCH FROM "usage".created_at) AS BIGINT)
+    )
   ) AS updated_at_unix_secs,
   CAST(
     EXTRACT(

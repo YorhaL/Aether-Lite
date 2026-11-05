@@ -32,3 +32,6 @@ pub(crate) use scheduler_affinity::{
     SchedulerAffinityCache, SchedulerAffinitySnapshotEntry, SchedulerAffinityTarget,
 };
 pub(crate) use system_config::{SystemConfigCache, SystemConfigInflightRegistration};
+
+mod overview_total;
+pub(crate) use overview_total::{OverviewTotalCache, OverviewTotalRead};

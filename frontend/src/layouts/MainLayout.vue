@@ -3,13 +3,14 @@
     :show-notice="showAuthError"
     :main-class="mainClasses"
     :sidebar-class="sidebarClasses"
+    :sidebar-style="{ width: `${sidebarCollapsed ? 64 : sidebarWidth}px` }"
     :content-class="contentClasses"
   >
     <template #notice>
-      <div class="flex w-full max-w-3xl items-center justify-between rounded-3xl bg-orange-500 px-6 py-3 text-white shadow-2xl ring-1 ring-white/30">
-        <div class="flex items-center gap-3">
-          <AlertTriangle class="h-5 w-5" />
-          <span>{{ t('auth.expired') }}</span>
+      <div class="flex w-full max-w-3xl flex-wrap items-center justify-between gap-3 rounded-3xl bg-orange-500 px-6 py-3 text-white shadow-2xl ring-1 ring-white/30">
+        <div class="flex min-w-0 items-center gap-3">
+          <AlertTriangle class="h-5 w-5 shrink-0" />
+          <span class="break-words">{{ t('auth.expired') }}</span>
         </div>
         <Button
           variant="outline"
@@ -23,6 +24,20 @@
     </template>
 
     <template #sidebar>
+      <div
+        v-if="!sidebarCollapsed"
+        role="separator"
+        aria-orientation="vertical"
+        :aria-label="locale === 'zh-CN' ? t('ui.resizeNavigationSidebar') : 'Resize navigation sidebar'"
+        :aria-valuenow="sidebarWidth"
+        :aria-valuemin="sidebarMinWidth"
+        :aria-valuemax="sidebarMaxWidth"
+        tabindex="0"
+        class="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none hover:bg-primary/20 focus-visible:bg-primary/20 focus-visible:outline-none"
+        :class="{ 'bg-primary/20': sidebarResizing }"
+        @pointerdown="startSidebarResize"
+        @keydown="handleSidebarResizeKey"
+      />
       <div class="flex h-full w-full min-w-0 flex-col overflow-hidden">
         <!-- HEADER (Brand) -->
         <div
@@ -149,20 +164,20 @@
               </div>
 
               <div
-                class="flex items-center gap-1"
+                class="flex shrink-0 items-center gap-1"
                 :class="sidebarCollapsed ? 'flex-col' : ''"
               >
                 <RouterLink
                   to="/dashboard/settings"
                   class="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
-                  :aria-label="sidebarCollapsed ? t('common.settings') : undefined"
+                  :aria-label="t('common.settings')"
                   :title="t('common.settings')"
                 >
                   <Settings class="h-4 w-4" />
                 </RouterLink>
                 <button
                   class="rounded-md p-1.5 text-muted-foreground transition-colors hover:text-red-500"
-                  :aria-label="sidebarCollapsed ? t('common.logout') : undefined"
+                  :aria-label="t('common.logout')"
                   :title="t('common.logout')"
                   @click="handleLogout"
                 >
@@ -178,27 +193,43 @@
     <template #header>
       <!-- Mobile Header (matches Home page style) -->
       <header class="lg:hidden fixed top-0 left-0 right-0 z-50 border-b border-[var(--shell-border)] bg-[var(--shell-glass)] backdrop-blur-xl transition-all">
-        <div class="mx-auto max-w-7xl px-6 py-4">
-          <div class="flex items-center justify-between">
+        <div class="mx-auto max-w-7xl px-4 py-4 sm:px-6">
+          <div class="flex min-w-0 items-center justify-between gap-2">
             <!-- Logo & Brand -->
             <RouterLink
               to="/"
-              class="flex items-center gap-3 group"
+              class="group flex min-w-0 items-center gap-2 sm:gap-3"
             >
               <HeaderLogo
                 size="h-9 w-9"
-                class-name="text-[#191919] dark:text-white"
+                class-name="shrink-0 text-[#191919] dark:text-white"
               />
-              <div class="flex flex-col justify-center">
-                <h1 class="text-lg font-bold text-[#191919] dark:text-white leading-none">
+              <div class="flex min-w-0 flex-col justify-center">
+                <h1 class="truncate text-lg font-bold text-[#191919] dark:text-white leading-none">
                   {{ siteName }}
                 </h1>
-                <span class="text-[10px] text-[#91918d] dark:text-muted-foreground leading-none mt-1.5 font-medium tracking-wide">{{ siteSubtitle }}</span>
+                <span class="mt-1.5 truncate text-[10px] font-medium leading-none tracking-normal text-[#91918d] dark:text-muted-foreground">{{ siteSubtitle }}</span>
               </div>
             </RouterLink>
 
             <!-- Right Actions -->
-            <div class="flex items-center gap-3">
+            <div class="flex shrink-0 items-center gap-0 sm:gap-3 max-sm:[&_button]:h-8 max-sm:[&_button]:w-8">
+              <AnnouncementBell
+                :open="announcementPanel === 'mobile'"
+                :items="announcementStore.items"
+                :unread-count="announcementStore.unreadCount"
+                :loading="announcementStore.loading"
+                :error="announcementStore.error"
+                :has-more="announcementStore.hasMore"
+                :marking-all="announcementStore.markingAll"
+                :can-manage="authStore.canOperateAdmin"
+                @update:open="setAnnouncementPanel('mobile', $event)"
+                @select="openAnnouncement"
+                @refresh="refreshAnnouncements"
+                @load-more="announcementStore.loadList(true)"
+                @read-all="markAllAnnouncementsRead"
+                @create="openAnnouncementComposer"
+              />
               <VersionButton
                 v-if="isAdmin"
                 :status="versionStatus"
@@ -219,7 +250,10 @@
               <LanguageSwitcher />
               <ThemeModeButton />
               <button
-                class="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition"
+                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/50 transition"
+                :aria-label="mobileMenuOpen ? t('common.closeMenu') : t('common.openMenu')"
+                :aria-expanded="mobileMenuOpen"
+                aria-controls="mobile-navigation"
                 @click="mobileMenuOpen = !mobileMenuOpen"
               >
                 <div class="relative w-5 h-5">
@@ -258,6 +292,7 @@
         >
           <div
             v-if="mobileMenuOpen"
+            id="mobile-navigation"
             class="absolute inset-x-0 top-full max-h-[calc(100dvh-73px)] overflow-y-auto overscroll-contain border-t border-[var(--shell-border)] bg-background shadow-xl [-webkit-overflow-scrolling:touch] touch-pan-y"
           >
             <div class="mx-auto max-w-7xl px-6 py-4 pb-28">
@@ -278,7 +313,7 @@
                       v-for="item in group.items"
                       :key="item.href"
                       :to="item.href"
-                      class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-all"
+                      class="flex min-w-0 items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium transition-all"
                       :class="isNavActive(item.href)
                         ? 'bg-[#cc785c]/10 dark:bg-[#cc785c]/20 text-[#cc785c] dark:text-[#d4a27f]'
                         : 'text-[#666663] dark:text-muted-foreground hover:bg-black/5 dark:hover:bg-white/5 hover:text-[#191919] dark:hover:text-white'"
@@ -291,7 +326,7 @@
                         :is="item.icon"
                         class="h-4 w-4 shrink-0"
                       />
-                      <span class="truncate">{{ item.name }}</span>
+                      <span class="min-w-0 break-words leading-5">{{ item.name }}</span>
                     </RouterLink>
                   </div>
                 </div>
@@ -309,11 +344,12 @@
                       <span class="text-[10px] text-[#91918d] dark:text-muted-foreground leading-none mt-1">{{ currentRoleLabel }}</span>
                     </div>
                   </div>
-                  <div class="flex items-center gap-1">
+                  <div class="flex shrink-0 items-center gap-1">
                     <RouterLink
                       to="/dashboard/settings"
                       class="p-2 hover:bg-muted/50 rounded-lg text-muted-foreground hover:text-foreground transition-colors"
                       :title="t('common.settings')"
+                      :aria-label="t('common.settings')"
                       @click="mobileMenuOpen = false"
                     >
                       <Settings class="w-4 h-4" />
@@ -321,6 +357,7 @@
                     <button
                       class="p-2 rounded-lg text-muted-foreground hover:text-red-500 transition-colors"
                       :title="t('common.logout')"
+                      :aria-label="t('common.logout')"
                       @click="handleLogout"
                     >
                       <LogOut class="w-4 h-4" />
@@ -334,25 +371,26 @@
       </header>
 
       <!-- Desktop Page Header -->
-      <header class="hidden lg:flex h-16 px-8 items-center justify-between shrink-0 border-b border-[#3d3929]/5 dark:border-white/5 sticky top-0 z-40 backdrop-blur-md bg-[#faf9f5]/90 dark:bg-[#191714]/90">
-        <div class="flex flex-col gap-0.5">
-          <div class="flex items-center gap-2 text-sm text-muted-foreground">
+      <header class="hidden lg:flex min-h-16 gap-4 px-8 py-3 items-center justify-between shrink-0 border-b border-[#3d3929]/5 dark:border-white/5 sticky top-0 z-40 backdrop-blur-md bg-[#faf9f5]/90 dark:bg-[#191714]/90">
+        <div class="flex min-w-0 flex-col gap-0.5">
+          <div class="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <template
               v-for="(crumb, index) in breadcrumbs"
               :key="index"
             >
               <template v-if="index > 0">
-                <ChevronRight class="w-3 h-3 opacity-50" />
+                <ChevronRight class="w-3 h-3 shrink-0 opacity-50" />
               </template>
               <RouterLink
                 v-if="crumb.href && index < breadcrumbs.length - 1"
                 :to="crumb.href"
-                class="hover:text-foreground transition-colors"
+                class="min-w-0 break-words hover:text-foreground transition-colors"
               >
                 {{ crumb.label }}
               </RouterLink>
               <span
                 v-else
+                class="min-w-0 break-words"
                 :class="index === breadcrumbs.length - 1 ? 'text-foreground font-medium' : ''"
               >
                 {{ crumb.label }}
@@ -366,17 +404,33 @@
         <!-- Demo Mode Badge (center) -->
         <div
           v-if="isDemo"
-          class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 text-xs font-medium"
+          class="flex shrink-0 items-center gap-2 px-3 py-1.5 rounded-full bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 text-xs font-medium"
         >
           <AlertTriangle class="w-3.5 h-3.5" />
           <span>{{ t('demo.mode') }}</span>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex shrink-0 items-center gap-2">
           <!-- Page-level header actions (right side) -->
           <div
             id="header-actions-right"
             class="flex items-center"
+          />
+          <AnnouncementBell
+            :open="announcementPanel === 'desktop'"
+            :items="announcementStore.items"
+            :unread-count="announcementStore.unreadCount"
+            :loading="announcementStore.loading"
+            :error="announcementStore.error"
+            :has-more="announcementStore.hasMore"
+            :marking-all="announcementStore.markingAll"
+            :can-manage="authStore.canOperateAdmin"
+            @update:open="setAnnouncementPanel('desktop', $event)"
+            @select="openAnnouncement"
+            @refresh="refreshAnnouncements"
+            @load-more="announcementStore.loadList(true)"
+            @read-all="markAllAnnouncementsRead"
+            @create="openAnnouncementComposer"
           />
           <VersionButton
             v-if="isAdmin"
@@ -404,42 +458,15 @@
 
     <RouterView />
 
-    <Dialog
+    <AnnouncementDialog
       v-model="requiredAnnouncementOpen"
-      persistent
-      size="lg"
-      :title="t('announcement.requiredTitle')"
-      :description="t('announcement.requiredDescription')"
-    >
-      <div
-        v-if="currentRequiredAnnouncement"
-        class="space-y-4"
-      >
-        <div>
-          <h3 class="text-lg font-semibold text-foreground">
-            {{ currentRequiredAnnouncement.title }}
-          </h3>
-          <p class="mt-1 text-xs text-muted-foreground">
-            {{ formatRequiredAnnouncementDate(currentRequiredAnnouncement.created_at) }}
-          </p>
-        </div>
-        <!-- eslint-disable vue/no-v-html -->
-        <div
-          class="prose prose-sm dark:prose-invert max-h-[50vh] max-w-none overflow-y-auto"
-          v-html="renderRequiredAnnouncement(currentRequiredAnnouncement.content)"
-        />
-        <!-- eslint-enable vue/no-v-html -->
-      </div>
-      <template #footer>
-        <Button
-          type="button"
-          :disabled="acknowledgingRequiredAnnouncement"
-          @click="acknowledgeRequiredAnnouncement"
-        >
-          {{ acknowledgingRequiredAnnouncement ? t('common.confirming') : t('common.confirmRead') }}
-        </Button>
-      </template>
-    </Dialog>
+      :announcement="currentRequiredAnnouncement"
+      :persistent="announcementNeedsConfirmation"
+      :confirm-read="!!currentRequiredAnnouncement && !currentRequiredAnnouncement.is_read"
+      :confirming="acknowledgingRequiredAnnouncement"
+      :error="announcementReadError"
+      @confirm="acknowledgeRequiredAnnouncement"
+    />
 
     <!-- 更新提示弹窗 -->
     <UpdateDialog
@@ -472,28 +499,33 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, provide, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
-import { marked } from 'marked'
 import { useAuthStore } from '@/stores/auth'
 import { useModuleStore } from '@/stores/modules'
+import { useNavigationModules } from '@/layouts/main-layout/modules'
 import { useSiteInfo } from '@/composables/useSiteInfo'
 import { useToast } from '@/composables/useToast'
+import { useSidebarResize } from '@/composables/useSidebarResize'
 import { isDemoMode } from '@/config/demo'
 import { adminApi, type CheckUpdateResponse, type ReleaseEntry, type SystemUpdateCapabilityResponse, type UpdateTaskStatusResponse } from '@/api/admin'
-import { announcementApi, type Announcement } from '@/api/announcements'
+import type { Announcement } from '@/api/announcements'
+import { useAnnouncementStore } from '@/stores/announcements'
 import { parseApiError } from '@/utils/errorParser'
 import Button from '@/components/ui/button.vue'
-import { Dialog } from '@/components/ui'
 import AppShell from '@/components/layout/AppShell.vue'
 import SidebarNav from '@/components/layout/SidebarNav.vue'
-import HeaderLogo from '@/components/HeaderLogo.vue'
+import HeaderLogo from '@/components/brand/HeaderLogo.vue'
 import LanguageSwitcher from '@/components/common/LanguageSwitcher.vue'
 import ThemeModeButton from '@/components/common/ThemeModeButton.vue'
 import UpdateDialog from '@/components/common/UpdateDialog.vue'
 import VersionButton from '@/components/common/VersionButton.vue'
+import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
+import AnnouncementDialog from '@/components/common/AnnouncementDialog.vue'
+import { openAnnouncementKey } from '@/components/common/announcementContext'
 import { buildUpdateErrorStatus } from '@/utils/updateStatus'
+import { safeExternalHttpsUrl } from '@/utils/navigationSecurity'
 import {
   Settings,
   AlertTriangle,
@@ -506,7 +538,6 @@ import {
 } from 'lucide-vue-next'
 
 import { prefetchNavigationTarget } from '@/utils/adminNavigationPrefetch'
-import { sanitizeMarkdown } from '@/utils/sanitize'
 import { useI18n, type MessageKey } from '@/i18n'
 import { buildBreadcrumbs, buildNavigation } from './main-layout/navigation'
 
@@ -516,6 +547,8 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const moduleStore = useModuleStore()
+useNavigationModules(() => authStore.canAccessAdmin)
+const announcementStore = useAnnouncementStore()
 const { siteName, siteSubtitle } = useSiteInfo()
 const { success, error: showError } = useToast()
 const { t, locale } = useI18n()
@@ -525,15 +558,26 @@ const isAdmin = computed(() => authStore.user?.role === 'admin')
 const showAuthError = ref(false)
 const mobileMenuOpen = ref(false)
 const sidebarCollapsed = useLocalStorage('aether-sidebar-collapsed', false)
-const requiredAnnouncements = ref<Announcement[]>([])
+const {
+  sidebarWidth, sidebarMinWidth, sidebarMaxWidth, sidebarResizing,
+  startSidebarResize, handleSidebarResizeKey,
+} = useSidebarResize()
+const announcementText = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
+const announcementPanel = ref<'desktop' | 'mobile' | null>(null)
+const manualAnnouncement = ref<Announcement | null>(null)
+const announcementReadError = ref('')
 const acknowledgingRequiredAnnouncement = ref(false)
+let announcementReadRequestId = 0
+const currentRequiredAnnouncement = computed(() => manualAnnouncement.value ?? announcementStore.requiredItems[0] ?? null)
+const announcementNeedsConfirmation = computed(() => !!currentRequiredAnnouncement.value?.requires_ack && !currentRequiredAnnouncement.value.is_read)
 const requiredAnnouncementOpen = computed({
-  get: () => requiredAnnouncements.value.length > 0,
+  get: () => !!currentRequiredAnnouncement.value,
   set: (value) => {
-    if (value) void loadRequiredAnnouncements()
+    if (!value && !announcementNeedsConfirmation.value) manualAnnouncement.value = null
   }
 })
-const currentRequiredAnnouncement = computed(() => requiredAnnouncements.value[0] ?? null)
+let announcementPollTimer: number | null = null
+provide(openAnnouncementKey, openAnnouncement)
 
 // 更新检查相关
 const showUpdateDialog = ref(false)
@@ -563,7 +607,6 @@ const VERSION_STATUS_ERROR_CACHE_TTL_MS = 5 * 60 * 1000
 let versionStatusLoadPromise: Promise<CheckUpdateResponse | null> | null = null
 let updateStatusPollTimer: number | null = null
 let updateCheckTimer: number | null = null
-let requiredAnnouncementsPromise: Promise<void> | null = null
 const updateProgressPercent = computed(() => updateTaskStatus.value?.progress_percent ?? null)
 const updateProgressText = computed(() => formatUpdateProgressText(updateTaskStatus.value))
 const updateDialogTitle = computed(() => {
@@ -831,8 +874,9 @@ function handleVersionRefresh() {
 }
 
 function openVersionReleasePage() {
-  if (versionStatus.value?.release_url) {
-    window.open(versionStatus.value.release_url, '_blank', 'noopener,noreferrer')
+  const releaseUrl = safeExternalHttpsUrl(versionStatus.value?.release_url)
+  if (releaseUrl) {
+    window.open(releaseUrl, '_blank', 'noopener,noreferrer')
   }
 }
 
@@ -1075,82 +1119,97 @@ function syncAuthNotice() {
   showAuthError.value = !!authStore.user && !authStore.token
 }
 
-function handleStorageChange(event: StorageEvent) {
-  if (event.key === null || event.key === 'access_token') {
-    syncAuthNotice()
-  }
-}
-
 function handleVisibilityChange() {
   if (!document.hidden) {
     syncAuthNotice()
+    void announcementStore.refreshStatus()
   }
 }
 
 watch(
-  () => [authStore.user, authStore.token] as const,
-  () => {
+  () => [authStore.user?.id, !!authStore.token] as const,
+  ([userId, authenticated]) => {
     showAuthError.value = !!authStore.user && !authStore.token
-    if (authStore.user && authStore.token) {
-      void loadRequiredAnnouncements()
-    } else {
-      requiredAnnouncements.value = []
-    }
+    announcementPanel.value = null
+    manualAnnouncement.value = null
+    announcementReadError.value = ''
+    announcementReadRequestId += 1
+    acknowledgingRequiredAnnouncement.value = false
+    announcementStore.resetSession(userId && authenticated ? userId : null)
+    if (userId && authenticated) void announcementStore.refreshStatus()
   },
   { immediate: true }
 )
 
-async function loadRequiredAnnouncements() {
-  if (!authStore.user || !authStore.token) return
-  if (requiredAnnouncementsPromise) return requiredAnnouncementsPromise
+watch(() => currentRequiredAnnouncement.value?.id, () => {
+  announcementReadError.value = ''
+  if (currentRequiredAnnouncement.value) announcementPanel.value = null
+})
 
-  requiredAnnouncementsPromise = (async () => {
-    try {
-      const response = await announcementApi.getRequiredUnreadAnnouncements()
-      requiredAnnouncements.value = response.items.filter(item => item.requires_ack && !item.is_read)
-    } catch {
-      requiredAnnouncements.value = []
-    } finally {
-      requiredAnnouncementsPromise = null
-    }
-  })()
-
-  return requiredAnnouncementsPromise
+function setAnnouncementPanel(panel: 'desktop' | 'mobile', open: boolean) {
+  announcementPanel.value = open ? panel : announcementPanel.value === panel ? null : announcementPanel.value
+  if (open) void refreshAnnouncements()
 }
 
-function renderRequiredAnnouncement(content: string): string {
-  return sanitizeMarkdown(marked(content || '') as string)
+async function refreshAnnouncements() {
+  await Promise.all([announcementStore.loadList(), announcementStore.refreshStatus()])
 }
 
-function formatRequiredAnnouncementDate(value: string): string {
-  return new Date(value).toLocaleString(locale.value)
+function closeAnnouncementPanel() {
+  announcementPanel.value = null
+}
+
+function openAnnouncement(announcement: Announcement) {
+  closeAnnouncementPanel()
+  manualAnnouncement.value = announcement
+  announcementReadError.value = ''
+  if (!announcement.is_read && !announcement.requires_ack) void acknowledgeRequiredAnnouncement()
+}
+
+function openAnnouncementComposer() {
+  if (!authStore.canOperateAdmin) return
+  closeAnnouncementPanel()
+  void router.push({ path: '/admin/announcements', query: { create: '1' } })
+}
+
+async function markAllAnnouncementsRead() {
+  try {
+    await announcementStore.markAllRead()
+  } catch (err) {
+    showError(parseApiError(err, announcementText('标记已读失败', 'Could not mark announcements as read')))
+  }
 }
 
 async function acknowledgeRequiredAnnouncement() {
   const announcement = currentRequiredAnnouncement.value
   if (!announcement) return
+  const requestId = ++announcementReadRequestId
   acknowledgingRequiredAnnouncement.value = true
   try {
-    await announcementApi.markAsRead(announcement.id)
-    requiredAnnouncements.value = requiredAnnouncements.value.slice(1)
+    await announcementStore.markRead(announcement.id)
+    if (requestId !== announcementReadRequestId) return
+    if (manualAnnouncement.value?.id === announcement.id) {
+      if (announcement.requires_ack) manualAnnouncement.value = null
+      else manualAnnouncement.value = { ...announcement, is_read: true }
+    }
+  } catch (err) {
+    if (requestId === announcementReadRequestId) {
+      announcementReadError.value = parseApiError(err, announcementText('标记已读失败，请重试', 'Could not mark as read. Please retry.'))
+    }
   } finally {
-    acknowledgingRequiredAnnouncement.value = false
+    if (requestId === announcementReadRequestId) acknowledgingRequiredAnnouncement.value = false
   }
 }
 
 onMounted(() => {
-  window.addEventListener('storage', handleStorageChange)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('resize', closeAnnouncementPanel)
   syncAuthNotice()
   applyCachedVersionStatus()
 
-  // 管理员预加载模块状态（路由守卫会按需加载，这里提前加载以避免菜单闪烁）
-  if (authStore.canAccessAdmin && !moduleStore.loaded && !moduleStore.loading) {
-    void moduleStore.fetchModules().catch(() => {
-      // 路由守卫会在需要模块状态时按需处理失败场景。
-    })
-  }
-  void loadRequiredAnnouncements()
+  announcementPollTimer = window.setInterval(() => {
+    if (!document.hidden) void announcementStore.refreshStatus()
+  }, 60_000)
 
   // 延迟检查更新，避免 GitHub Releases 检查和首屏业务数据争抢资源。
   updateCheckTimer = window.setTimeout(() => {
@@ -1165,8 +1224,11 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  window.removeEventListener('storage', handleStorageChange)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('resize', closeAnnouncementPanel)
+  if (announcementPollTimer !== null) window.clearInterval(announcementPollTimer)
+  announcementReadRequestId += 1
+  announcementStore.resetSession(null)
   if (updateCheckTimer !== null) {
     window.clearTimeout(updateCheckTimer)
     updateCheckTimer = null
@@ -1206,7 +1268,7 @@ const navigation = computed(() => {
   return buildNavigation({
     canAccessAdmin: authStore.canAccessAdmin,
     modules: moduleStore.modules,
-    isModuleActive: moduleStore.isActive,
+    isModuleActive: authStore.canAccessAdmin ? moduleStore.isActive : moduleStore.isUserActive,
     t,
   })
 })
@@ -1227,8 +1289,8 @@ const breadcrumbs = computed(() => buildBreadcrumbs({
 
 // Styling Classes (Editorial)
 const sidebarClasses = computed(() => {
-    const widthClass = sidebarCollapsed.value ? 'w-16' : 'w-[260px]'
-    return `${widthClass} flex-col hidden lg:flex border-r border-[#3d3929]/5 dark:border-white/5 bg-[#faf9f5] dark:bg-[#1e1c19] h-screen sticky top-0 transition-[width] [transition-duration:240ms] [transition-timing-function:cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none`
+    const transitionClass = sidebarResizing.value ? '' : 'transition-[width] [transition-duration:240ms] [transition-timing-function:cubic-bezier(0.4,0,0.2,1)] motion-reduce:transition-none'
+    return `${transitionClass} flex-col hidden lg:flex border-r border-[#3d3929]/5 dark:border-white/5 bg-[#faf9f5] dark:bg-[#1e1c19] h-screen sticky top-0`
 })
 
 const contentClasses = computed(() => {

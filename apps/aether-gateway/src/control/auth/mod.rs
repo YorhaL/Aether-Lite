@@ -15,5 +15,10 @@ pub(crate) use resolution::{
     refresh_execution_runtime_auth_context, resolve_execution_runtime_auth_context,
     GatewayAdminPrincipalContext, GatewayControlAuthContext,
 };
-pub(super) use resolution::{resolve_control_decision_auth, ControlDecisionAuthResolution};
 pub(crate) use types::GatewayCredentialCarrier;
+
+pub(super) use resolution::{
+    resolve_control_decision_auth_with_trusted_auth, ControlDecisionAuthResolution,
+};
+
+pub(crate) use resolution::resolve_local_admin_session_principal;

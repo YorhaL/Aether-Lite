@@ -1,3 +1,7 @@
+use crate::execution_runtime::stream_read_timeout::await_stream_idle_read;
+use crate::execution_runtime::stream_read_timeout::resolve_stream_idle_timeout;
+use crate::execution_runtime::stream_read_timeout::stream_idle_timeout_message;
+use crate::execution_runtime::transport::decode_base64_body_with_limit;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io::Error as IoError;
@@ -12,7 +16,7 @@ use std::time::{Duration, Instant};
 use aether_ai_serving::{AiAttemptExecutionOutcome, AiAttemptRetryScope};
 use aether_contracts::{
     ExecutionPlan, ExecutionResponseObservation, ExecutionStreamTerminalSummary,
-    ExecutionTelemetry, StandardizedUsage, StreamFrame, StreamFramePayload,
+    ExecutionTelemetry, StandardizedUsage, StreamFrame, StreamFramePayload, UsageTokenSource,
 };
 use aether_data_contracts::repository::candidates::{
     RequestCandidateStatus, UpsertRequestCandidateRecord,
@@ -21,11 +25,12 @@ use aether_data_contracts::repository::usage::UsageBodyCaptureState;
 use aether_scheduler_core::{
     parse_request_candidate_report_context, SchedulerRequestCandidateStatusUpdate,
 };
+#[cfg(test)]
+use aether_usage_runtime::DEFAULT_USAGE_RESPONSE_BODY_CAPTURE_LIMIT_BYTES;
 use aether_usage_runtime::{
     build_lifecycle_usage_seed, build_stream_terminal_usage_payload_seed,
     build_sync_terminal_usage_payload_seed, build_terminal_usage_context_seed, LifecycleUsageSeed,
     SyncTerminalUsagePayloadSeed, TerminalUsageContextSeed, UsageRequestRecordLevel,
-    DEFAULT_USAGE_RESPONSE_BODY_CAPTURE_LIMIT_BYTES,
 };
 use axum::body::{Body, Bytes};
 use axum::http::Response;
@@ -38,6 +43,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::{debug, info, warn};
 
+use super::capture_budget::StreamBodyCapture;
 use super::commit_policy::{
     anthropic_error_status_code, find_sse_record_boundary, StreamCommitGate, StreamCommitPolicy,
     StreamPrecommitObservation,
@@ -49,6 +55,7 @@ use super::error::{
     stream_client_error_status_code_for_upstream_status, synthetic_error_response_headers,
     StreamPrefetchInspection,
 };
+use super::usage_fallback::StreamUsageFallback;
 #[path = "execution_failures.rs"]
 mod execution_failures;
 use self::execution_failures::{
@@ -59,12 +66,15 @@ use self::execution_failures::{
 };
 use crate::ai_serving::api::StreamingStandardTerminalObserver;
 use crate::ai_serving::is_openai_responses_family_format;
+use crate::ai_serving::record_local_runtime_candidate_skip_reason;
 use crate::api::response::{
     attach_control_metadata_headers, build_client_response, build_client_response_from_parts,
+    build_client_response_from_parts_with_mutator,
 };
 use crate::clock::current_unix_ms as current_request_candidate_unix_ms;
 use crate::constants::{CONTROL_CANDIDATE_ID_HEADER, CONTROL_REQUEST_ID_HEADER};
 use crate::control::GatewayControlDecision;
+use crate::execution_runtime::attempt_cancellation::AttemptCancellationGuard;
 use crate::execution_runtime::build_direct_execution_frame_stream;
 #[cfg(test)]
 use crate::execution_runtime::remote_test_support::post_stream_plan_to_remote_execution_runtime;
@@ -90,7 +100,7 @@ use crate::execution_runtime::{
 };
 use crate::orchestration::{
     apply_local_execution_effect, build_local_error_flow_metadata, classify_failure_disposition,
-    cyber_continue_failover_enabled, trace_upstream_response_body, with_error_flow_report_context,
+    trace_upstream_response_body, with_error_flow_report_context,
     with_upstream_response_report_context, LocalAdaptiveRateLimitEffect,
     LocalAdaptiveSuccessEffect, LocalAttemptFailureEffect, LocalExecutionEffect,
     LocalExecutionEffectContext, LocalFailoverAnalysis, LocalHealthFailureEffect,
@@ -121,6 +131,7 @@ const SSE_CONTROL_FILTER_MAX_BUFFER_BYTES: usize = 1024 * 1024;
 const SSE_TERMINAL_DETECTOR_MAX_LINE_BYTES: usize = 1024 * 1024;
 const SSE_TERMINAL_DETECTOR_MAX_RECORD_BYTES: usize = SSE_TERMINAL_DETECTOR_MAX_LINE_BYTES;
 const BASIC_STREAM_BODY_ANALYSIS_LIMIT_BYTES: usize = 5 * 1024 * 1024;
+const MAX_EXECUTION_STREAM_DATA_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 const STREAM_IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const STREAM_IDLE_LOG_INTERVAL_MS: u64 = 60_000;
 const REWRITTEN_STREAM_PREFETCH_TIMEOUT: Duration = Duration::from_millis(750);
@@ -197,7 +208,7 @@ fn observe_request_accepted_stage_trace_ms(
 fn stream_body_buffer_limit_for_record_level(record_level: UsageRequestRecordLevel) -> usize {
     match record_level {
         UsageRequestRecordLevel::Basic => BASIC_STREAM_BODY_ANALYSIS_LIMIT_BYTES,
-        UsageRequestRecordLevel::Full => DEFAULT_USAGE_RESPONSE_BODY_CAPTURE_LIMIT_BYTES,
+        UsageRequestRecordLevel::Full => crate::execution_runtime::MAX_STREAM_BODY_CAPTURE_BYTES,
     }
 }
 
@@ -212,15 +223,15 @@ async fn resolve_stream_body_buffer_limit(state: &AppState) -> usize {
         .await
     {
         Ok(policy) => stream_body_buffer_limit_for_record_level(policy.record_level),
-        Err(error) => {
+        Err(_error) => {
             warn!(
                 event_name = "stream_body_capture_policy_read_failed",
                 log_type = "ops",
-                error = %error,
-                fallback = "full",
+                error_category = "capture_policy_read_failed",
+                fallback = "basic",
                 "gateway could not resolve stream body capture policy"
             );
-            DEFAULT_USAGE_RESPONSE_BODY_CAPTURE_LIMIT_BYTES
+            BASIC_STREAM_BODY_ANALYSIS_LIMIT_BYTES
         }
     }
 }
@@ -230,11 +241,15 @@ fn build_sync_terminal_usage_seeds(
     report_context: Option<&serde_json::Value>,
     payload: &GatewaySyncReportRequest,
 ) -> (TerminalUsageContextSeed, SyncTerminalUsagePayloadSeed) {
+    let analytics_context =
+        crate::usage::reporting::failure::sync_analytics_context(report_context, payload);
     let report_context_with_diagnostics =
-        attach_current_request_diagnostics_to_report_context(report_context);
+        attach_current_request_diagnostics_to_report_context(analytics_context.as_ref());
     let context_seed = build_terminal_usage_context_seed(
         plan,
-        report_context_with_diagnostics.as_ref().or(report_context),
+        report_context_with_diagnostics
+            .as_ref()
+            .or(analytics_context.as_ref()),
     );
     let payload_seed = build_sync_terminal_usage_payload_seed(payload);
     (context_seed, payload_seed)
@@ -271,7 +286,9 @@ async fn record_sync_terminal_usage_with_handoff_after_spawn<F>(
     let (context_seed, payload_seed) =
         build_sync_terminal_usage_seeds(plan, report_context, payload);
     let state = state.clone();
+    let usage_producer = state.usage_runtime.track_producer();
     let task = tokio::spawn(async move {
+        let _usage_producer = usage_producer;
         before_dispatch.await;
         state
             .usage_runtime
@@ -282,11 +299,11 @@ async fn record_sync_terminal_usage_with_handoff_after_spawn<F>(
             )
             .await;
     });
-    if let Err(err) = task.await {
+    if let Err(_err) = task.await {
         warn!(
             event_name = "sync_terminal_usage_handoff_failed",
             log_type = "ops",
-            error = %err,
+            error_category = "terminal_usage_handoff_failed",
             "gateway sync terminal usage handoff task failed"
         );
     }
@@ -369,7 +386,12 @@ async fn record_stream_terminal_usage(
     cancelled: bool,
 ) {
     crate::execution_runtime::mark_stream_candidate_watchdog_terminal_started();
-    let context_seed = build_terminal_usage_context_seed(plan, report_context);
+    let analytics_context = crate::usage::reporting::failure::stream_analytics_context(
+        report_context,
+        payload,
+        cancelled,
+    );
+    let context_seed = build_terminal_usage_context_seed(plan, analytics_context.as_ref());
     let payload_seed = build_stream_terminal_usage_payload_seed(payload);
     state
         .usage_runtime
@@ -422,11 +444,24 @@ fn build_stream_body_capture(
     body: &[u8],
     truncated: bool,
 ) -> (Option<String>, Option<UsageBodyCaptureState>) {
+    build_stream_body_capture_with_limit(
+        body,
+        truncated,
+        crate::execution_runtime::MAX_STREAM_BODY_CAPTURE_BYTES,
+    )
+}
+
+fn build_stream_body_capture_with_limit(
+    body: &[u8],
+    truncated: bool,
+    max_bytes: usize,
+) -> (Option<String>, Option<UsageBodyCaptureState>) {
+    let captured = &body[..body.len().min(max_bytes)];
     let body_base64 =
-        (!body.is_empty()).then(|| base64::engine::general_purpose::STANDARD.encode(body));
-    let body_state = Some(if truncated {
+        (!captured.is_empty()).then(|| base64::engine::general_purpose::STANDARD.encode(captured));
+    let body_state = Some(if truncated || captured.len() < body.len() {
         UsageBodyCaptureState::Truncated
-    } else if body.is_empty() {
+    } else if captured.is_empty() {
         UsageBodyCaptureState::None
     } else {
         UsageBodyCaptureState::Inline
@@ -512,12 +547,39 @@ fn append_stream_capture_bytes(
     }
 }
 
+fn append_budgeted_stream_capture_bytes(
+    buffer: &mut StreamBodyCapture,
+    chunk: &[u8],
+    max_bytes: usize,
+    truncated: &mut bool,
+) {
+    buffer.append(chunk, max_bytes, truncated);
+}
+
+struct StreamUsageObservationBuffer {
+    line: Vec<u8>,
+    fallback: StreamUsageFallback,
+    recovered_usage_after_parser_error: bool,
+}
+
+impl StreamUsageObservationBuffer {
+    fn new(record_limit: usize) -> Self {
+        Self {
+            line: Vec::new(),
+            fallback: StreamUsageFallback::new(record_limit),
+            recovered_usage_after_parser_error: false,
+        }
+    }
+}
+
 fn observe_stream_usage_bytes(
     observer: &mut StreamingStandardTerminalObserver,
     report_context: &Value,
-    buffered: &mut Vec<u8>,
+    buffer: &mut StreamUsageObservationBuffer,
     chunk: &[u8],
 ) {
+    buffer.fallback.observe(report_context, chunk);
+    let buffered = &mut buffer.line;
     if chunk.is_empty()
         || observer
             .latest_summary()
@@ -537,7 +599,7 @@ fn observe_stream_usage_bytes(
             observer.disable_with_error(format!(
                 "stream usage event exceeded {SSE_TERMINAL_DETECTOR_MAX_LINE_BYTES} bytes"
             ));
-            buffered.clear();
+            *buffered = Vec::new();
             return;
         }
         buffered.extend_from_slice(&remaining[..line_part_len]);
@@ -552,12 +614,13 @@ fn observe_stream_usage_bytes(
 fn finalize_stream_usage_observer(
     observer: &mut Option<StreamingStandardTerminalObserver>,
     report_context: Option<&Value>,
-    buffered: &mut Vec<u8>,
+    buffer: &mut StreamUsageObservationBuffer,
 ) -> Option<ExecutionStreamTerminalSummary> {
     let (Some(observer), Some(report_context)) = (observer.as_mut(), report_context) else {
         return None;
     };
 
+    let buffered = &mut buffer.line;
     if !buffered.is_empty() {
         let line = std::mem::take(buffered);
         observer.push_line(report_context, line);
@@ -722,7 +785,16 @@ async fn execute_in_process_stream_with_report_context(
     trace_id: &str,
     report_context: Option<&Value>,
 ) -> Result<DirectUpstreamStreamExecution, InProcessStreamExecutionError> {
+    let activity = state.execution_activity.begin(
+        &plan.request_id,
+        &plan.provider_id,
+        plan.provider_name.as_deref(),
+        report_context
+            .and_then(|context| context.get("model"))
+            .and_then(Value::as_str),
+    );
     let mut execution = execute_in_process_stream(state, plan, trace_id).await?;
+    execution.activity = Some(activity);
     apply_stream_summary_report_context(&mut execution, report_context);
     Ok(execution)
 }
@@ -853,6 +925,7 @@ struct DirectPassthroughFinalizer {
 }
 
 struct DirectPassthroughFinalizerCore {
+    activity: Option<crate::execution_activity::ExecutionActivityGuard>,
     state: AppState,
     plan: ExecutionPlan,
     trace_id: String,
@@ -872,10 +945,10 @@ struct DirectPassthroughFinalizerCore {
     headers: BTreeMap<String, String>,
     stream_usage_report_context: Option<Value>,
     stream_usage_observer: Option<StreamingStandardTerminalObserver>,
-    stream_usage_observer_buffered: Vec<u8>,
+    stream_usage_observer_buffered: StreamUsageObservationBuffer,
     max_stream_body_buffer_bytes: usize,
-    provider_buffered_body: Vec<u8>,
-    buffered_body: Vec<u8>,
+    provider_buffered_body: StreamBodyCapture,
+    buffered_body: StreamBodyCapture,
     provider_body_truncated: bool,
     client_body_truncated: bool,
     client_stream_completion_tracker: ClientVisibleStreamCompletionTracker,
@@ -966,7 +1039,7 @@ impl DirectPassthroughFinalizer {
             && core.terminal_failure.is_none()
     }
 
-    fn log_terminal_error_event_encode_failed(&self, err: impl std::fmt::Debug) {
+    fn log_terminal_error_event_encode_failed(&self, _err: impl std::fmt::Debug) {
         let core = self.core();
         warn!(
             event_name = "direct_passthrough_terminal_error_event_encode_failed",
@@ -974,7 +1047,7 @@ impl DirectPassthroughFinalizer {
             trace_id = %core.trace_id,
             request_id = %core.request_id_for_log,
             candidate_id = ?core.candidate_id.as_deref(),
-            error = ?err,
+            error_category = "terminal_error_event_encode_failed",
             "gateway direct passthrough failed to encode terminal SSE error event"
         );
     }
@@ -1020,7 +1093,7 @@ impl DirectPassthroughFinalizer {
         core.provider_stream_bytes = core
             .provider_stream_bytes
             .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-        append_stream_capture_bytes(
+        append_budgeted_stream_capture_bytes(
             &mut core.provider_buffered_body,
             chunk.as_ref(),
             core.max_stream_body_buffer_bytes,
@@ -1044,7 +1117,7 @@ impl DirectPassthroughFinalizer {
             return;
         }
         let core = self.core_mut();
-        append_stream_capture_bytes(
+        append_budgeted_stream_capture_bytes(
             &mut core.buffered_body,
             chunk.as_ref(),
             core.max_stream_body_buffer_bytes,
@@ -1112,14 +1185,16 @@ impl DirectPassthroughFinalizer {
         // client disconnect or an execution timeout may cancel this body
         // future while terminal admission is backpressured; the handoff must
         // continue independently so the usage row cannot remain streaming.
+        let usage_producer = core.state.usage_runtime.track_producer();
         let task = tokio::spawn(async move {
+            let _usage_producer = usage_producer;
             core.finalize(downstream_dropped).await;
         });
-        if let Err(err) = task.await {
+        if let Err(_err) = task.await {
             warn!(
                 event_name = "direct_passthrough_terminal_handoff_failed",
                 log_type = "ops",
-                error = %err,
+                error_category = "terminal_handoff_failed",
                 "gateway direct passthrough terminal handoff task failed"
             );
         }
@@ -1133,7 +1208,9 @@ impl Drop for DirectPassthroughFinalizer {
         };
         observe_gateway_stage_ms("stream_finalizer_enqueue", 0);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let usage_producer = core.state.usage_runtime.track_producer();
             handle.spawn(async move {
+                let _usage_producer = usage_producer;
                 core.finalize(true).await;
             });
         }
@@ -1213,6 +1290,7 @@ impl DirectPassthroughFinalizerCore {
         );
 
         let DirectPassthroughFinalizerCore {
+            activity,
             state,
             plan,
             trace_id,
@@ -1255,6 +1333,7 @@ impl DirectPassthroughFinalizerCore {
         // Queue backpressure must not keep scarce upstream/provider permits
         // occupied after the client-visible stream has already ended.
         drop(_upstream_target_permit);
+        drop(activity);
         if let Some(record) = deferred_request_candidate_status_record {
             persist_local_request_candidate_status_record(&state, record).await;
         }
@@ -1498,7 +1577,7 @@ impl DirectPassthroughFinalizerCore {
         .await;
 
         if should_submit_report {
-            if let Err(err) = submit_stream_report(&state, usage_payload).await {
+            if let Err(_err) = submit_stream_report(&state, usage_payload).await {
                 warn!(
                     event_name = "execution_report_submit_failed",
                     log_type = "ops",
@@ -1506,7 +1585,7 @@ impl DirectPassthroughFinalizerCore {
                     request_id = %request_id_for_log,
                     candidate_id = ?candidate_id.as_deref(),
                     report_scope = "direct_passthrough_stream",
-                    error = ?err,
+                    error_category = "stream_report_submit_failed",
                     "gateway failed to submit direct passthrough stream execution report"
                 );
             }
@@ -1537,6 +1616,7 @@ struct DirectPassthroughInlineBodyState {
     upstream_control_filter: Option<SseControlBlockFilter>,
     upstream_started_at: Instant,
     stream_first_byte_timeout: Option<Duration>,
+    stream_idle_timeout: Option<Duration>,
     observed_first_body_poll: bool,
     observed_first_client_yield: bool,
     upstream_done: bool,
@@ -1553,6 +1633,7 @@ impl DirectPassthroughInlineBodyState {
         upstream_started_at: Instant,
         stream_first_byte_timeout: Option<Duration>,
     ) -> Self {
+        let stream_idle_timeout = resolve_stream_idle_timeout(&finalizer.core().plan);
         Self {
             finalizer: Some(finalizer),
             upstream: Some(direct_upstream_response_byte_stream(
@@ -1562,6 +1643,7 @@ impl DirectPassthroughInlineBodyState {
             upstream_control_filter: Some(SseControlBlockFilter::default()),
             upstream_started_at,
             stream_first_byte_timeout,
+            stream_idle_timeout,
             observed_first_body_poll: false,
             observed_first_client_yield: false,
             upstream_done: false,
@@ -1717,7 +1799,27 @@ impl DirectPassthroughInlineBodyState {
                 }
             }
         } else {
-            upstream.next().await
+            match await_stream_idle_read(upstream.next(), self.stream_idle_timeout).await {
+                Ok(item) => item,
+                Err(timeout) => {
+                    self.upstream.take();
+                    if let Some(finalizer) = self.finalizer.as_mut() {
+                        if finalizer.terminal_failure().is_none()
+                            && !finalizer
+                                .core()
+                                .client_stream_completion_tracker
+                                .successful_completion()
+                        {
+                            finalizer.set_terminal_failure(build_stream_transport_failure_report(
+                                "read_timeout",
+                                stream_idle_timeout_message(timeout),
+                                504,
+                            ));
+                        }
+                    }
+                    None
+                }
+            }
         }
     }
 
@@ -1746,7 +1848,7 @@ impl DirectPassthroughInlineBodyState {
                 trace_id = %core.trace_id,
                 request_id = %core.request_id_for_log,
                 candidate_id = ?core.candidate_id.as_deref(),
-                error = %message,
+                error_category = "upstream_body_read_failed",
                 "gateway ignored direct passthrough teardown error after Anthropic message_stop"
             );
             return;
@@ -1759,7 +1861,7 @@ impl DirectPassthroughInlineBodyState {
             request_id = %core.request_id_for_log,
             candidate_id = ?core.candidate_id.as_deref(),
             upstream_bytes = core.provider_stream_bytes,
-            error = %message,
+            error_category = "upstream_body_read_failed",
             "gateway direct passthrough upstream body read failed"
         );
         finalizer.set_terminal_failure(build_stream_transport_failure_report(
@@ -1794,7 +1896,12 @@ impl Drop for DirectPassthroughInlineBodyState {
         if let Some(finalizer) = self.finalizer.take() {
             observe_gateway_stage_ms("stream_finalizer_enqueue", 0);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let usage_producer = finalizer
+                    .core
+                    .as_ref()
+                    .map(|core| core.state.usage_runtime.track_producer());
                 handle.spawn(async move {
+                    let _usage_producer = usage_producer;
                     let mut finalizer = finalizer;
                     finalizer.finalize(true).await;
                 });
@@ -1865,10 +1972,12 @@ async fn execute_stream_from_direct_passthrough(
     retry_fallback_out: Option<&mut Option<Response<Body>>>,
 ) -> Result<Option<Response<Body>>, GatewayError> {
     let DirectUpstreamStreamExecution {
+        activity,
         request_id: _,
         candidate_id: _,
         status_code,
         mut headers,
+        upstream_content_length: _,
         provider_api_format: _,
         stream_summary_report_context: _,
         prefetched_body,
@@ -1877,6 +1986,7 @@ async fn execute_stream_from_direct_passthrough(
         started_at: upstream_started_at,
         response_observation,
         stream_first_byte_timeout,
+        stream_idle_timeout,
         upstream_target_permit,
     } = execution;
 
@@ -2038,6 +2148,7 @@ async fn execute_stream_from_direct_passthrough(
         "frontdoor_to_stream_response_ready",
     );
     let finalizer = DirectPassthroughFinalizer::new(DirectPassthroughFinalizerCore {
+        activity,
         state: state.clone(),
         plan,
         trace_id: trace_id.to_string(),
@@ -2057,10 +2168,12 @@ async fn execute_stream_from_direct_passthrough(
         headers: headers_for_report,
         stream_usage_report_context,
         stream_usage_observer,
-        stream_usage_observer_buffered: Vec::new(),
+        stream_usage_observer_buffered: StreamUsageObservationBuffer::new(
+            crate::execution_runtime::MAX_EXECUTION_STREAM_FRAME_LINE_BYTES,
+        ),
         max_stream_body_buffer_bytes,
-        provider_buffered_body: Vec::new(),
-        buffered_body: Vec::new(),
+        provider_buffered_body: StreamBodyCapture::default(),
+        buffered_body: StreamBodyCapture::default(),
         provider_body_truncated: false,
         client_body_truncated: false,
         client_stream_completion_tracker: ClientVisibleStreamCompletionTracker::default(),
@@ -2102,17 +2215,30 @@ pub(crate) fn execute_execution_runtime_stream<'a>(
     report_kind: Option<String>,
     report_context: Option<serde_json::Value>,
 ) -> Pin<Box<dyn Future<Output = Result<Option<Response<Body>>, GatewayError>> + Send + 'a>> {
-    Box::pin(execute_execution_runtime_stream_inner(
-        state,
-        plan,
-        trace_id,
-        decision,
-        plan_kind,
-        report_kind,
-        report_context,
-        None,
-        None,
-    ))
+    Box::pin(async move {
+        let mut cancellation_guard = AttemptCancellationGuard::disarmed(
+            state,
+            STREAM_ATTEMPT_CANCELLED_ERROR_TYPE,
+            STREAM_ATTEMPT_CANCELLED_ERROR_MESSAGE,
+        );
+        let result = execute_execution_runtime_stream_inner(
+            state,
+            plan,
+            trace_id,
+            decision,
+            plan_kind,
+            report_kind,
+            report_context,
+            None,
+            None,
+            &mut cancellation_guard,
+        )
+        .await;
+        // The attempt reached its own terminal path, or handed settlement to the
+        // stream finalizer that now lives in the response body.
+        cancellation_guard.disarm();
+        result
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2134,7 +2260,12 @@ pub(crate) fn execute_execution_runtime_stream_with_retry_scope<'a>(
     Box::pin(async move {
         let mut retry_scope = AiAttemptRetryScope::Candidate;
         let mut fallback_response = None;
-        let response = execute_execution_runtime_stream_inner(
+        let mut cancellation_guard = AttemptCancellationGuard::disarmed(
+            state,
+            STREAM_ATTEMPT_CANCELLED_ERROR_TYPE,
+            STREAM_ATTEMPT_CANCELLED_ERROR_MESSAGE,
+        );
+        let result = execute_execution_runtime_stream_inner(
             state,
             plan,
             trace_id,
@@ -2144,8 +2275,13 @@ pub(crate) fn execute_execution_runtime_stream_with_retry_scope<'a>(
             report_context,
             Some(&mut retry_scope),
             Some(&mut fallback_response),
+            &mut cancellation_guard,
         )
-        .await?;
+        .await;
+        // The attempt reached its own terminal path, or handed settlement to the
+        // stream finalizer that now lives in the response body.
+        cancellation_guard.disarm();
+        let response = result?;
         Ok(match response {
             Some(response) => AiAttemptExecutionOutcome::Responded(response),
             None => AiAttemptExecutionOutcome::Retry {
@@ -2191,6 +2327,7 @@ async fn maybe_build_stream_transport_error_stop_response(
     .map(Some)
 }
 
+#[allow(clippy::too_many_arguments)] // internal function, grouping would add unnecessary indirection
 async fn execute_execution_runtime_stream_inner(
     state: &AppState,
     mut plan: ExecutionPlan,
@@ -2201,6 +2338,7 @@ async fn execute_execution_runtime_stream_inner(
     mut report_context: Option<serde_json::Value>,
     mut retry_scope_out: Option<&mut AiAttemptRetryScope>,
     mut retry_fallback_out: Option<&mut Option<Response<Body>>>,
+    cancellation_guard: &mut AttemptCancellationGuard,
 ) -> Result<Option<Response<Body>>, GatewayError> {
     let stream_started_at = Instant::now();
     let mut stage_trace = RequestStageTrace::from_env();
@@ -2219,6 +2357,14 @@ async fn execute_execution_runtime_stream_inner(
         plan_kind,
         report_context.as_ref(),
     );
+    let candidate_started_unix_secs = current_request_candidate_unix_ms();
+    let provider_in_flight_started_at = Instant::now();
+
+    observe_gateway_stage_trace_ms(
+        &mut stage_trace,
+        "stream_provider_in_flight",
+        provider_in_flight_started_at.elapsed().as_millis() as u64,
+    );
     // Inline passthrough records its lifecycle seed after upstream headers are
     // available. Avoid constructing a throwaway seed on the common path.
     let mut lifecycle_seed = (!defer_stream_pending_for_direct_inline)
@@ -2228,7 +2374,6 @@ async fn execute_execution_runtime_stream_inner(
         record_stream_pending_lifecycle(state, seed, &mut stage_trace).await;
         lifecycle_pending_recorded = true;
     }
-    let candidate_started_unix_secs = current_request_candidate_unix_ms();
     if let Some(snapshot) = request_candidate_status_snapshot.clone() {
         record_local_request_candidate_status_snapshot(
             state,
@@ -2245,6 +2390,16 @@ async fn execute_execution_runtime_stream_inner(
         )
         .await;
     }
+    // From here the attempt owns non-terminal rows, and everything that could
+    // settle them runs inside the downstream request future. Arm the guard so a
+    // client disconnect before the stream finalizer exists still settles them.
+    cancellation_guard.arm(
+        &plan,
+        report_context.as_ref(),
+        request_candidate_status_snapshot.as_ref(),
+        candidate_started_unix_secs,
+        stream_started_at,
+    );
     let plan_request_id_for_log = short_request_id(plan.request_id.as_str());
     let provider_name = plan
         .provider_name
@@ -2357,12 +2512,25 @@ fn decode_stream_data_chunk(
     chunk_b64: Option<&str>,
     text: Option<&str>,
 ) -> Result<Vec<u8>, GatewayError> {
+    decode_stream_data_chunk_with_limit(chunk_b64, text, MAX_EXECUTION_STREAM_DATA_CHUNK_BYTES)
+}
+
+fn decode_stream_data_chunk_with_limit(
+    chunk_b64: Option<&str>,
+    text: Option<&str>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, GatewayError> {
     if let Some(chunk_b64) = chunk_b64 {
-        return base64::engine::general_purpose::STANDARD
-            .decode(chunk_b64)
+        return decode_base64_body_with_limit(chunk_b64, max_bytes)
             .map_err(|err| GatewayError::Internal(err.to_string()));
     }
-    Ok(text.unwrap_or_default().as_bytes().to_vec())
+    let text = text.unwrap_or_default().as_bytes();
+    if text.len() > max_bytes {
+        return Err(GatewayError::Internal(format!(
+            "execution runtime stream data chunk exceeds {max_bytes} bytes"
+        )));
+    }
+    Ok(text.to_vec())
 }
 
 fn response_headers_indicate_sse(headers: &BTreeMap<String, String>) -> bool {
@@ -2640,7 +2808,7 @@ enum SseTerminalPolicy {
 }
 
 #[derive(Default)]
-struct ClientVisibleStreamCompletionTracker {
+pub(crate) struct ClientVisibleStreamCompletionTracker {
     line_buffer: Vec<u8>,
     event_type: Option<String>,
     data_payload: String,
@@ -2650,11 +2818,20 @@ struct ClientVisibleStreamCompletionTracker {
     discarded_line_nonempty: bool,
     skip_next_lf: bool,
     completed: bool,
+    successfully_completed: bool,
 }
 
 impl ClientVisibleStreamCompletionTracker {
-    fn observe_chunk(&mut self, chunk: &[u8]) -> bool {
+    pub(crate) fn observe_chunk(&mut self, chunk: &[u8]) -> bool {
         self.observe_chunk_terminal_end(chunk);
+        self.completed
+    }
+
+    pub(crate) fn successful_completion(&self) -> bool {
+        self.successfully_completed
+    }
+
+    pub(crate) fn observed_terminal(&self) -> bool {
         self.completed
     }
 
@@ -2745,6 +2922,9 @@ impl ClientVisibleStreamCompletionTracker {
 
         if line.is_empty() {
             self.completed = self.current_event_is_terminal(policy);
+            if self.completed {
+                self.successfully_completed = self.current_event_is_successful();
+            }
             self.reset_current_event();
             self.record_bytes = 0;
             return;
@@ -2808,6 +2988,37 @@ impl ClientVisibleStreamCompletionTracker {
         self.event_type = None;
         self.data_payload.clear();
         self.has_data_payload = false;
+    }
+
+    fn current_event_is_successful(&self) -> bool {
+        let payload = self
+            .has_data_payload
+            .then(|| serde_json::from_str::<Value>(&self.data_payload).ok())
+            .flatten();
+        let payload_type = payload
+            .as_ref()
+            .and_then(|value| value.get("type"))
+            .and_then(Value::as_str);
+        if [self.event_type.as_deref(), payload_type]
+            .into_iter()
+            .flatten()
+            .any(|kind| matches!(kind, "response.failed" | "response.incomplete" | "error"))
+        {
+            return false;
+        }
+        if payload
+            .as_ref()
+            .and_then(|value| value.pointer("/response/status"))
+            .and_then(Value::as_str)
+            .is_some_and(|status| status != "completed")
+        {
+            return false;
+        }
+        self.data_payload == "[DONE]"
+            || matches!(
+                payload_type.or(self.event_type.as_deref()),
+                Some("message_stop" | "response.completed")
+            )
     }
 }
 
@@ -3013,6 +3224,10 @@ fn serialized_stream_frame_len(frame: &StreamFrame) -> usize {
     serde_json::to_vec(frame).map_or(usize::MAX, |encoded| encoded.len())
 }
 
+fn execution_stream_frame_codec() -> LinesCodec {
+    LinesCodec::new_with_max_length(crate::execution_runtime::MAX_EXECUTION_STREAM_FRAME_LINE_BYTES)
+}
+
 fn should_refresh_stream_usage_telemetry(
     previous: Option<&ExecutionTelemetry>,
     next: &ExecutionTelemetry,
@@ -3196,6 +3411,30 @@ fn should_probe_success_failover_before_stream(headers: &BTreeMap<String, String
     content_type.contains("json") || content_type.ends_with("+json")
 }
 
+async fn record_prefetch_success_failover(
+    state: &AppState,
+    plan: &ExecutionPlan,
+    report_context: Option<&Value>,
+    elapsed_ms: u64,
+) {
+    let finished_at = current_request_candidate_unix_ms();
+    record_local_request_candidate_status(
+        state,
+        plan,
+        report_context,
+        SchedulerRequestCandidateStatusUpdate {
+            status: RequestCandidateStatus::Failed,
+            status_code: Some(200),
+            error_type: Some("success_failover_pattern".to_string()),
+            error_message: Some("HTTP 200 response matched a precommit failover rule".to_string()),
+            latency_ms: Some(elapsed_ms),
+            started_at_unix_ms: None,
+            finished_at_unix_ms: Some(finished_at),
+        },
+    )
+    .await;
+}
+
 async fn probe_local_stream_success_failover_text<R>(
     buffered_frames: &mut VecDeque<ObservedStreamFrame>,
     lines: &mut FramedRead<R, LinesCodec>,
@@ -3234,6 +3473,10 @@ fn apply_stream_summary_report_context(
         execution.stream_summary_report_context = report_context;
     }
 }
+
+const STREAM_ATTEMPT_CANCELLED_ERROR_TYPE: &str = "local_stream_attempt_cancelled";
+
+const STREAM_ATTEMPT_CANCELLED_ERROR_MESSAGE: &str = "Local stream attempt was dropped before terminal finalization, usually because the client disconnected or the request task was cancelled.";
 
 #[cfg(test)]
 mod tests {

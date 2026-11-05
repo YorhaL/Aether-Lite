@@ -1,23 +1,21 @@
-use aether_ai_formats::api::{
-    sanitize_request_path, sanitize_request_path_and_query, sanitize_request_query_string,
-};
-use aether_ai_formats::UPSTREAM_IS_STREAM_KEY;
 use aether_contracts::ExecutionPlan;
 use aether_data_contracts::repository::usage::{
     extract_provider_actual_service_tier_from_response,
-    extract_provider_reasoning_effort_from_body, extract_provider_service_tier_from_body,
-    normalize_provider_service_tier, resolve_provider_cache_ttl_minutes, UsageBodyCaptureState,
+    extract_provider_reasoning_effort_from_body, extract_provider_response_model_from_bodies,
+    extract_provider_service_tier_from_body, normalize_provider_service_tier,
+    resolve_provider_cache_ttl_minutes,
+    sanitize_usage_request_metadata as project_usage_request_metadata,
+    sanitize_usage_request_metadata_object as project_usage_request_metadata_object,
+    sanitize_usage_request_metadata_ref as project_usage_request_metadata_ref,
+    usage_body_capture_is_authoritative, UsageBodyCaptureState,
+    BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, CHAT_PII_REDACTION_METADATA_KEY,
     PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY,
-    PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_SERVICE_TIER_METADATA_KEY,
-    REQUESTED_REASONING_EFFORT_METADATA_KEY, ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY,
-    ROUTING_FAILURE_DIAGNOSTIC_METADATA_KEY,
+    PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_RESPONSE_MODEL_METADATA_KEY,
+    PROVIDER_SERVICE_TIER_METADATA_KEY, REQUESTED_REASONING_EFFORT_METADATA_KEY,
+    ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
+    ROUTING_GROUP_NAME_METADATA_KEY,
 };
-use serde_json::{json, Map, Value};
-
-const MAX_USAGE_REQUEST_METADATA_DEPTH: usize = 32;
-const MAX_USAGE_REQUEST_METADATA_NODES: usize = 4_000;
-const MAX_USAGE_REQUEST_METADATA_BYTES: usize = 16 * 1024;
-const MAX_USAGE_REQUEST_METADATA_STRING_BYTES: usize = 1_024;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestBodyDerivedFactsAction {
@@ -70,24 +68,15 @@ pub(crate) fn build_usage_request_metadata_seed(
     _plan: &ExecutionPlan,
     context: Option<&Map<String, Value>>,
 ) -> Option<Value> {
-    let mut metadata = Map::new();
-    if let Some(context) = context {
-        copy_allowed_metadata_fields(context, &mut metadata);
-    }
-    (!metadata.is_empty()).then_some(Value::Object(metadata))
+    context.and_then(project_usage_request_metadata_object)
 }
 
 pub(crate) fn merge_usage_request_metadata(
     base: Option<Value>,
     override_value: Option<Value>,
 ) -> Option<Value> {
-    let mut metadata = Map::new();
-    if let Some(Value::Object(base)) = base.as_ref() {
-        copy_allowed_metadata_fields(base, &mut metadata);
-    }
-    if let Some(Value::Object(override_object)) = override_value.as_ref() {
-        copy_allowed_metadata_fields(override_object, &mut metadata);
-    }
+    let mut metadata = projected_metadata_object(base.as_ref());
+    metadata.extend(projected_metadata_object(override_value.as_ref()));
     (!metadata.is_empty()).then_some(Value::Object(metadata))
 }
 
@@ -95,25 +84,11 @@ pub(crate) fn merge_usage_request_metadata_owned(
     base: Option<Value>,
     override_value: Option<Value>,
 ) -> Option<Value> {
-    let mut metadata = match base {
-        Some(Value::Object(base)) => base,
-        _ => Map::new(),
-    };
-    if let Some(Value::Object(override_object)) = override_value {
-        move_allowed_metadata_fields(override_object, &mut metadata);
-    }
-    (!metadata.is_empty()).then_some(Value::Object(metadata))
+    merge_usage_request_metadata(base, override_value)
 }
 
 pub(crate) fn sanitize_usage_request_metadata(value: Option<Value>) -> Option<Value> {
-    let Value::Object(object) = value? else {
-        return None;
-    };
-
-    let mut filtered = Map::new();
-    move_allowed_metadata_fields(object, &mut filtered);
-
-    (!filtered.is_empty()).then_some(Value::Object(filtered))
+    project_usage_request_metadata(value)
 }
 
 pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option<Value> {
@@ -125,12 +100,12 @@ pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option
             key.as_str(),
             "trace_id"
                 | "client_ip"
-                | "user_agent"
                 | "client_family"
                 | "client_requested_stream"
                 | "upstream_is_stream"
-                | "client_session_affinity"
                 | "api_key_is_standalone"
+                | "plan_wallet_fallback"
+                | "plan_usage_reservation_token"
                 | "request_path"
                 | "request_query_string"
                 | "request_path_and_query"
@@ -141,18 +116,25 @@ pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option
                 | "model_id"
                 | "global_model_id"
                 | "global_model_name"
+                | ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY
+                | BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY
+                | ROUTING_GROUP_ID_METADATA_KEY
+                | ROUTING_GROUP_NAME_METADATA_KEY
+                | CHAT_PII_REDACTION_METADATA_KEY
         )
     });
     (!metadata.is_empty()).then_some(Value::Object(metadata))
 }
 
 pub(crate) fn sanitize_usage_request_metadata_ref(value: Option<&Value>) -> Option<Value> {
-    let object = value.and_then(Value::as_object)?;
+    project_usage_request_metadata_ref(value)
+}
 
-    let mut filtered = Map::new();
-    copy_allowed_metadata_fields(object, &mut filtered);
-
-    (!filtered.is_empty()).then_some(Value::Object(filtered))
+fn projected_metadata_object(value: Option<&Value>) -> Map<String, Value> {
+    match project_usage_request_metadata_ref(value) {
+        Some(Value::Object(object)) => object,
+        _ => Map::new(),
+    }
 }
 
 pub(crate) fn attach_client_request_body_metadata(
@@ -278,6 +260,83 @@ pub(crate) fn attach_provider_response_body_metadata(
     attach_provider_actual_service_tier_metadata(metadata, actual_service_tier.as_deref())
 }
 
+pub(crate) fn attach_provider_response_model_metadata(
+    metadata: Option<Value>,
+    request_body: Option<&Value>,
+    request_body_state: Option<UsageBodyCaptureState>,
+    request_api_format: Option<&str>,
+    response_body: Option<&Value>,
+    response_body_state: Option<UsageBodyCaptureState>,
+    provider_api_format: Option<&str>,
+) -> Option<Value> {
+    let both_bodies_are_authoritative =
+        usage_body_capture_is_authoritative(request_body, request_body_state)
+            && usage_body_capture_is_authoritative(response_body, response_body_state);
+    let response_model = extract_provider_response_model_from_bodies(
+        request_body,
+        request_body_state,
+        request_api_format,
+        response_body,
+        response_body_state,
+        provider_api_format,
+    );
+    if !both_bodies_are_authoritative && response_model.is_none() {
+        return metadata;
+    }
+
+    let mut object = match metadata {
+        Some(Value::Object(object)) => object,
+        _ => Map::new(),
+    };
+    // 完整终态 body 是最终候选的权威事实；相同、无效或缺失模型都要清除旧候选值。
+    if both_bodies_are_authoritative {
+        object.remove(PROVIDER_RESPONSE_MODEL_METADATA_KEY);
+    }
+    if let Some(response_model) = response_model {
+        object.insert(
+            PROVIDER_RESPONSE_MODEL_METADATA_KEY.to_string(),
+            Value::String(response_model),
+        );
+    }
+    (!object.is_empty()).then_some(Value::Object(object))
+}
+
+/// 终态候选无法完成比较时，显式清除旧响应模型，避免重试/故障转移残留。
+pub(crate) fn refresh_provider_response_model_metadata(
+    metadata: Option<Value>,
+    request_body: Option<&Value>,
+    request_body_state: Option<UsageBodyCaptureState>,
+    request_api_format: Option<&str>,
+    response_body: Option<&Value>,
+    response_body_state: Option<UsageBodyCaptureState>,
+    provider_api_format: Option<&str>,
+) -> Option<Value> {
+    let mut object = match metadata {
+        Some(Value::Object(object)) => object,
+        _ => Map::new(),
+    };
+    object.remove(PROVIDER_RESPONSE_MODEL_METADATA_KEY);
+
+    if usage_body_capture_is_authoritative(request_body, request_body_state)
+        && usage_body_capture_is_authoritative(response_body, response_body_state)
+    {
+        if let Some(response_model) = extract_provider_response_model_from_bodies(
+            request_body,
+            request_body_state,
+            request_api_format,
+            response_body,
+            response_body_state,
+            provider_api_format,
+        ) {
+            object.insert(
+                PROVIDER_RESPONSE_MODEL_METADATA_KEY.to_string(),
+                Value::String(response_model),
+            );
+        }
+    }
+    (!object.is_empty()).then_some(Value::Object(object))
+}
+
 /// Refreshes the response-derived tier for a terminal snapshot. Complete response objects are
 /// authoritative even when they contain no tier (which clears a stale candidate value). Capture
 /// placeholders/absent bodies are not authoritative, so a terminal summary already present in
@@ -338,367 +397,10 @@ pub(crate) fn attach_provider_actual_service_tier_metadata(
     (!object.is_empty()).then_some(Value::Object(object))
 }
 
-fn copy_allowed_metadata_fields(source: &Map<String, Value>, target: &mut Map<String, Value>) {
-    copy_non_empty_string(source, target, "trace_id");
-    copy_non_empty_string(source, target, "client_ip");
-    copy_non_empty_string(source, target, "user_agent");
-    copy_non_empty_string(source, target, "client_family");
-    copy_bool(source, target, "client_requested_stream");
-    copy_bool(source, target, UPSTREAM_IS_STREAM_KEY);
-    copy_non_null_value(source, target, "client_session_affinity");
-    copy_bool(source, target, "api_key_is_standalone");
-    copy_non_empty_string(source, target, "request_path");
-    copy_non_empty_string(source, target, "request_query_string");
-    copy_non_empty_string(source, target, "request_path_and_query");
-    copy_non_empty_string(source, target, REQUESTED_REASONING_EFFORT_METADATA_KEY);
-    copy_non_empty_string(source, target, PROVIDER_REASONING_EFFORT_METADATA_KEY);
-    copy_non_empty_string(source, target, PROVIDER_SERVICE_TIER_METADATA_KEY);
-    copy_non_empty_string(source, target, PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY);
-    copy_number(source, target, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY);
-    copy_number(source, target, "provider_request_body_base64_bytes");
-    copy_number(source, target, "provider_response_body_base64_bytes");
-    copy_number(source, target, "client_response_body_base64_bytes");
-    copy_non_null_value(source, target, "body_size");
-    copy_number(source, target, "client_response_status_code");
-    copy_number(source, target, "end_to_end_time_ms");
-    copy_number(source, target, "end_to_end_first_byte_time_ms");
-    copy_bool(source, target, "transport_error");
-    copy_non_empty_string(source, target, "transport_error_type");
-    copy_non_null_value(source, target, "billing_snapshot");
-    copy_non_empty_string(source, target, "billing_snapshot_schema_version");
-    copy_non_empty_string(source, target, "billing_snapshot_status");
-    copy_non_null_value(source, target, "settlement_snapshot");
-    copy_non_empty_string(source, target, "settlement_snapshot_schema_version");
-    copy_non_null_value(source, target, "billing_dimensions");
-    copy_non_empty_string(source, target, "model_id");
-    copy_non_empty_string(source, target, "global_model_id");
-    copy_non_empty_string(source, target, "global_model_name");
-    copy_non_null_value(source, target, "dimensions");
-    copy_non_null_value(source, target, "billing_rule_snapshot");
-    copy_non_null_value(source, target, "scheduling_audit");
-    copy_non_empty_string(source, target, ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY);
-    copy_non_null_value(source, target, ROUTING_FAILURE_DIAGNOSTIC_METADATA_KEY);
-    copy_non_null_value(source, target, "tls_fingerprint");
-    copy_number(source, target, "rate_multiplier");
-    copy_number(source, target, "input_price_per_1m");
-    copy_number(source, target, "output_price_per_1m");
-    copy_number(source, target, "cache_creation_price_per_1m");
-    copy_number(source, target, "cache_read_price_per_1m");
-    copy_number(source, target, "price_per_request");
-    copy_non_null_value(source, target, "stage_timings_ms");
-    copy_non_null_value(source, target, "db_timings_ms");
-    sanitize_request_path_metadata_fields(target);
-}
-
-fn move_allowed_metadata_fields(mut source: Map<String, Value>, target: &mut Map<String, Value>) {
-    remove_non_empty_string(&mut source, target, "trace_id");
-    remove_non_empty_string(&mut source, target, "client_ip");
-    remove_non_empty_string(&mut source, target, "user_agent");
-    remove_non_empty_string(&mut source, target, "client_family");
-    remove_bool(&mut source, target, "client_requested_stream");
-    remove_bool(&mut source, target, UPSTREAM_IS_STREAM_KEY);
-    remove_non_null_value(&mut source, target, "client_session_affinity");
-    remove_bool(&mut source, target, "api_key_is_standalone");
-    remove_non_empty_string(&mut source, target, "request_path");
-    remove_non_empty_string(&mut source, target, "request_query_string");
-    remove_non_empty_string(&mut source, target, "request_path_and_query");
-    remove_non_empty_string(&mut source, target, REQUESTED_REASONING_EFFORT_METADATA_KEY);
-    remove_non_empty_string(&mut source, target, PROVIDER_REASONING_EFFORT_METADATA_KEY);
-    remove_non_empty_string(&mut source, target, PROVIDER_SERVICE_TIER_METADATA_KEY);
-    remove_non_empty_string(
-        &mut source,
-        target,
-        PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY,
-    );
-    remove_number(&mut source, target, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY);
-    remove_number(&mut source, target, "provider_request_body_base64_bytes");
-    remove_number(&mut source, target, "provider_response_body_base64_bytes");
-    remove_number(&mut source, target, "client_response_body_base64_bytes");
-    remove_non_null_value(&mut source, target, "body_size");
-    remove_number(&mut source, target, "client_response_status_code");
-    remove_number(&mut source, target, "end_to_end_time_ms");
-    remove_number(&mut source, target, "end_to_end_first_byte_time_ms");
-    remove_bool(&mut source, target, "transport_error");
-    remove_non_empty_string(&mut source, target, "transport_error_type");
-    remove_non_null_value(&mut source, target, "billing_snapshot");
-    remove_non_empty_string(&mut source, target, "billing_snapshot_schema_version");
-    remove_non_empty_string(&mut source, target, "billing_snapshot_status");
-    remove_non_null_value(&mut source, target, "settlement_snapshot");
-    remove_non_empty_string(&mut source, target, "settlement_snapshot_schema_version");
-    remove_non_null_value(&mut source, target, "billing_dimensions");
-    remove_non_empty_string(&mut source, target, "model_id");
-    remove_non_empty_string(&mut source, target, "global_model_id");
-    remove_non_empty_string(&mut source, target, "global_model_name");
-    remove_non_null_value(&mut source, target, "dimensions");
-    remove_non_null_value(&mut source, target, "billing_rule_snapshot");
-    remove_non_null_value(&mut source, target, "scheduling_audit");
-    remove_non_empty_string(
-        &mut source,
-        target,
-        ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY,
-    );
-    remove_non_null_value(&mut source, target, ROUTING_FAILURE_DIAGNOSTIC_METADATA_KEY);
-    remove_non_null_value(&mut source, target, "tls_fingerprint");
-    remove_number(&mut source, target, "rate_multiplier");
-    remove_number(&mut source, target, "input_price_per_1m");
-    remove_number(&mut source, target, "output_price_per_1m");
-    remove_number(&mut source, target, "cache_creation_price_per_1m");
-    remove_number(&mut source, target, "cache_read_price_per_1m");
-    remove_number(&mut source, target, "price_per_request");
-    remove_non_null_value(&mut source, target, "stage_timings_ms");
-    remove_non_null_value(&mut source, target, "db_timings_ms");
-    sanitize_request_path_metadata_fields(target);
-}
-
-fn sanitize_request_path_metadata_fields(target: &mut Map<String, Value>) {
-    let path = target
-        .get("request_path")
-        .and_then(Value::as_str)
-        .and_then(sanitize_request_path);
-    let query = target
-        .get("request_query_string")
-        .and_then(Value::as_str)
-        .and_then(sanitize_request_query_string);
-    let path_and_query = target
-        .get("request_path_and_query")
-        .and_then(Value::as_str)
-        .and_then(|value| sanitize_request_path_and_query(value, None))
-        .or_else(|| {
-            path.as_deref()
-                .and_then(|path| sanitize_request_path_and_query(path, query.as_deref()))
-        });
-
-    apply_optional_string_field(target, "request_path", path.as_deref());
-    apply_optional_string_field(target, "request_query_string", query.as_deref());
-    apply_optional_string_field(target, "request_path_and_query", path_and_query.as_deref());
-}
-
-fn apply_optional_string_field(target: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if let Some(value) = value {
-        target.insert(key.to_string(), Value::String(value.to_string()));
-    } else {
-        target.remove(key);
-    }
-}
-
-fn copy_non_empty_string(source: &Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return;
-    };
-    target.insert(
-        key.to_string(),
-        Value::String(truncate_usage_request_metadata_string(value)),
-    );
-}
-
-fn remove_non_empty_string(
-    source: &mut Map<String, Value>,
-    target: &mut Map<String, Value>,
-    key: &str,
-) {
-    let Some(Value::String(value)) = source.remove(key) else {
-        return;
-    };
-    let Some(value) = trim_and_truncate_usage_request_metadata_string_owned(value) else {
-        return;
-    };
-    target.insert(key.to_string(), Value::String(value));
-}
-
-fn copy_number(source: &Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source.get(key).filter(|value| value.is_number()) else {
-        return;
-    };
-    target.insert(key.to_string(), value.clone());
-}
-
-fn remove_number(source: &mut Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source.remove(key).filter(|value| value.is_number()) else {
-        return;
-    };
-    target.insert(key.to_string(), value);
-}
-
-fn copy_bool(source: &Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source.get(key).filter(|value| value.is_boolean()) else {
-        return;
-    };
-    target.insert(key.to_string(), value.clone());
-}
-
-fn remove_bool(source: &mut Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source.remove(key).filter(|value| value.is_boolean()) else {
-        return;
-    };
-    target.insert(key.to_string(), value);
-}
-
-fn copy_non_null_value(source: &Map<String, Value>, target: &mut Map<String, Value>, key: &str) {
-    let Some(value) = source.get(key).filter(|value| !value.is_null()) else {
-        return;
-    };
-    target.insert(
-        key.to_string(),
-        sanitize_usage_request_metadata_value(value),
-    );
-}
-
-fn remove_non_null_value(
-    source: &mut Map<String, Value>,
-    target: &mut Map<String, Value>,
-    key: &str,
-) {
-    let Some(value) = source.remove(key).filter(|value| !value.is_null()) else {
-        return;
-    };
-    target.insert(
-        key.to_string(),
-        sanitize_usage_request_metadata_value_owned(value),
-    );
-}
-
-fn sanitize_usage_request_metadata_value(value: &Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(truncate_usage_request_metadata_string(text)),
-        _ if usage_request_metadata_within_limits(value) => value.clone(),
-        _ => truncated_usage_request_metadata_value(value),
-    }
-}
-
-fn sanitize_usage_request_metadata_value_owned(value: Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(truncate_usage_request_metadata_string_owned(text)),
-        _ if usage_request_metadata_within_limits(&value) => value,
-        _ => truncated_usage_request_metadata_value(&value),
-    }
-}
-
-fn truncate_usage_request_metadata_string(value: &str) -> String {
-    const TRUNCATED_SUFFIX: &str = "...[truncated]";
-
-    if value.len() <= MAX_USAGE_REQUEST_METADATA_STRING_BYTES {
-        return value.to_string();
-    }
-
-    let target_bytes =
-        MAX_USAGE_REQUEST_METADATA_STRING_BYTES.saturating_sub(TRUNCATED_SUFFIX.len());
-    let mut end = 0usize;
-    for (idx, ch) in value.char_indices() {
-        let next = idx + ch.len_utf8();
-        if next > target_bytes {
-            break;
-        }
-        end = next;
-    }
-
-    if end == 0 {
-        return TRUNCATED_SUFFIX.to_string();
-    }
-
-    format!("{}{TRUNCATED_SUFFIX}", &value[..end])
-}
-
-fn trim_and_truncate_usage_request_metadata_string_owned(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.len() == value.len() {
-        return Some(truncate_usage_request_metadata_string_owned(value));
-    }
-    Some(truncate_usage_request_metadata_string(trimmed))
-}
-
-fn truncate_usage_request_metadata_string_owned(value: String) -> String {
-    if value.len() <= MAX_USAGE_REQUEST_METADATA_STRING_BYTES {
-        return value;
-    }
-    truncate_usage_request_metadata_string(value.as_str())
-}
-
-fn truncated_usage_request_metadata_value(value: &Value) -> Value {
-    json!({
-        "truncated": true,
-        "reason": "usage_request_metadata_limits_exceeded",
-        "max_depth": MAX_USAGE_REQUEST_METADATA_DEPTH,
-        "max_nodes": MAX_USAGE_REQUEST_METADATA_NODES,
-        "max_bytes": MAX_USAGE_REQUEST_METADATA_BYTES,
-        "value_kind": usage_request_metadata_value_kind(value),
-    })
-}
-
-fn usage_request_metadata_within_limits(value: &Value) -> bool {
-    let mut nodes = 0usize;
-    let mut estimated_bytes = 0usize;
-    let mut stack = vec![(value, 1usize)];
-
-    while let Some((current, depth)) = stack.pop() {
-        nodes = nodes.saturating_add(1);
-        estimated_bytes =
-            estimated_bytes.saturating_add(usage_request_metadata_value_size_hint(current));
-        if depth > MAX_USAGE_REQUEST_METADATA_DEPTH
-            || nodes > MAX_USAGE_REQUEST_METADATA_NODES
-            || estimated_bytes > MAX_USAGE_REQUEST_METADATA_BYTES
-        {
-            return false;
-        }
-        match current {
-            Value::Array(items) => {
-                estimated_bytes = estimated_bytes.saturating_add(items.len().saturating_mul(2));
-                for item in items.iter().rev() {
-                    stack.push((item, depth + 1));
-                }
-            }
-            Value::Object(object) => {
-                estimated_bytes = estimated_bytes
-                    .saturating_add(object.len().saturating_mul(3))
-                    .saturating_add(
-                        object
-                            .keys()
-                            .map(|key| key.len().saturating_add(2))
-                            .sum::<usize>(),
-                    );
-                for item in object.values() {
-                    stack.push((item, depth + 1));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    true
-}
-
-fn usage_request_metadata_value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
-fn usage_request_metadata_value_size_hint(value: &Value) -> usize {
-    match value {
-        Value::Null => 4,
-        Value::Bool(false) => 5,
-        Value::Bool(true) => 4,
-        Value::Number(number) => number.to_string().len(),
-        Value::String(text) => text.len().saturating_add(2),
-        Value::Array(_) | Value::Object(_) => 2,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use aether_contracts::{ExecutionPlan, RequestBody};
+    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
@@ -710,11 +412,11 @@ mod tests {
     use super::{
         attach_client_request_body_metadata, attach_provider_actual_service_tier_metadata,
         attach_provider_request_body_metadata, attach_provider_response_body_metadata,
-        build_usage_request_metadata_seed, merge_usage_request_metadata,
-        merge_usage_request_metadata_owned, refresh_provider_response_body_metadata,
+        attach_provider_response_model_metadata, build_usage_request_metadata_seed,
+        merge_usage_request_metadata, merge_usage_request_metadata_owned,
+        refresh_provider_response_body_metadata, refresh_provider_response_model_metadata,
         retain_first_byte_request_metadata, sanitize_usage_request_metadata,
-        sanitize_usage_request_metadata_ref, MAX_USAGE_REQUEST_METADATA_BYTES,
-        MAX_USAGE_REQUEST_METADATA_DEPTH, MAX_USAGE_REQUEST_METADATA_NODES,
+        sanitize_usage_request_metadata_ref,
     };
 
     fn sample_plan() -> ExecutionPlan {
@@ -740,38 +442,8 @@ mod tests {
         }
     }
 
-    fn sample_stage_timings_metadata() -> Value {
-        json!({
-            "stream_candidate_slot": 1,
-            "stream_provider_in_flight": 2,
-            "stream_upstream_headers": 180,
-            "stream_first_data": 8210
-        })
-    }
-
-    fn sample_db_timings_metadata() -> Value {
-        json!({
-            "query_count": 2,
-            "query_total": 950,
-            "query_max": 650,
-            "operations": {
-                "request_candidate_upsert": {"count": 1, "sum": 650, "max": 650},
-                "usage_upsert": {"count": 1, "sum": 300, "max": 300}
-            },
-            "pool": {
-                "max_checked_out": 20,
-                "max_pool_size": 20,
-                "min_idle": 0,
-                "max_connections": 20,
-                "max_usage_rate": 100.0
-            }
-        })
-    }
-
     #[test]
     fn sanitizes_request_metadata_to_allowlist() {
-        let stage_timings_ms = sample_stage_timings_metadata();
-        let db_timings_ms = sample_db_timings_metadata();
         let metadata = sanitize_usage_request_metadata(Some(json!({
             "request_id": "req-1",
             "provider_id": "provider-1",
@@ -811,13 +483,14 @@ mod tests {
                 "safe_to_show": true
             },
             "rate_multiplier": 1.25,
+            "is_free_tier": false,
             "input_price_per_1m": 3.0,
             "output_price_per_1m": 15.0,
             "cache_creation_price_per_1m": 3.75,
             "cache_read_price_per_1m": 0.3,
             "price_per_request": 0.02,
-            "stage_timings_ms": stage_timings_ms.clone(),
-            "db_timings_ms": db_timings_ms.clone(),
+            "stage_timings_ms": {"planning": 12},
+            "db_timings_ms": {"query": "SELECT credential"},
             "original_headers": {"authorization": "Bearer secret"},
             "original_request_body": {"messages": []},
             "provider_request_headers": {"authorization": "Bearer secret"},
@@ -830,7 +503,7 @@ mod tests {
             json!({
                 "trace_id": "trace-1",
                 "client_ip": "203.0.113.8",
-                "user_agent": "Claude-Code/1.0",
+                "client_family": "claude_code",
                 "client_requested_stream": false,
                 "upstream_is_stream": true,
                 "api_key_is_standalone": true,
@@ -856,18 +529,15 @@ mod tests {
                 "routing_candidate_skip_reason": "provider_request_body_build_failed",
                 "routing_failure_diagnostic": {
                     "kind": "request_body_build",
-                    "path": "$.reasoning.summary",
-                    "message": "invalid reasoning summary",
-                    "safe_to_show": true
+                    "path": "$.reasoning.summary"
                 },
                 "rate_multiplier": 1.25,
+                "is_free_tier": false,
                 "input_price_per_1m": 3.0,
                 "output_price_per_1m": 15.0,
                 "cache_creation_price_per_1m": 3.75,
                 "cache_read_price_per_1m": 0.3,
-                "price_per_request": 0.02,
-                "stage_timings_ms": stage_timings_ms,
-                "db_timings_ms": db_timings_ms
+                "price_per_request": 0.02
             })
         );
     }
@@ -879,6 +549,12 @@ mod tests {
             "client_ip": "203.0.113.8",
             "request_path": "/v1/chat/completions",
             "upstream_is_stream": true,
+            "chat_pii_redaction": true,
+            "proxy": {"mode": "manual", "node_id": "proxy-1"},
+            "routing_group_billing_multiplier": 0.25,
+            "billing_multiplier_snapshot": {"version": 1, "factors": {"routing_group": 0.25, "user_group": 2.0}, "multiplier": 0.5},
+            "routing_group_id": "group-1",
+            "routing_group_name": "默认调度策略",
             "billing_snapshot": {"dimensions": [1, 2, 3]},
             "settlement_snapshot": {"status": "pending"},
             "stage_timings_ms": {"planning": 12}
@@ -892,9 +568,46 @@ mod tests {
                 "client_ip": "203.0.113.8",
                 "request_path": "/v1/chat/completions",
                 "request_path_and_query": "/v1/chat/completions",
-                "upstream_is_stream": true
+                "upstream_is_stream": true,
+                "chat_pii_redaction": true,
+                "routing_group_billing_multiplier": 0.25,
+                "billing_multiplier_snapshot": {"version": 1, "factors": {"routing_group": 0.25, "user_group": 2.0}, "multiplier": 0.5},
+                "routing_group_id": "group-1",
+                "routing_group_name": "默认调度策略"
             })
         );
+    }
+
+    #[test]
+    fn sanitizes_websocket_transport_metadata() {
+        let metadata = sanitize_usage_request_metadata(Some(json!({
+            "websocket_mode": true,
+            "websocket_transport": "responses",
+            "untrusted_field": "drop-me",
+        })))
+        .expect("WebSocket metadata should remain");
+
+        assert_eq!(
+            metadata,
+            json!({
+                "websocket_mode": true,
+                "websocket_transport": "responses",
+            })
+        );
+    }
+
+    #[test]
+    fn sanitizes_plan_usage_reservation_deferred_as_a_boolean() {
+        let metadata = sanitize_usage_request_metadata(Some(json!({
+            "plan_usage_reservation_deferred": true,
+        })))
+        .expect("deferred marker should remain");
+        assert_eq!(metadata, json!({"plan_usage_reservation_deferred": true}));
+
+        assert!(sanitize_usage_request_metadata(Some(json!({
+            "plan_usage_reservation_deferred": "true",
+        })))
+        .is_none());
     }
 
     #[test]
@@ -917,35 +630,19 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_large_allowed_metadata_values_to_bounded_representations() {
-        let metadata = sanitize_usage_request_metadata(Some(json!({
+    fn rejects_oversized_tokens_and_unknown_nested_objects() {
+        assert!(sanitize_usage_request_metadata(Some(json!({
             "trace_id": "t".repeat(2_048),
             "billing_snapshot": {
                 "payload": "x".repeat(32 * 1024)
             }
         })))
-        .expect("metadata should remain");
-
-        assert!(metadata
-            .get("trace_id")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.ends_with("...[truncated]")));
-        assert_eq!(
-            metadata.get("billing_snapshot"),
-            Some(&json!({
-                "truncated": true,
-                "reason": "usage_request_metadata_limits_exceeded",
-                "max_depth": MAX_USAGE_REQUEST_METADATA_DEPTH,
-                "max_nodes": MAX_USAGE_REQUEST_METADATA_NODES,
-                "max_bytes": MAX_USAGE_REQUEST_METADATA_BYTES,
-                "value_kind": "object",
-            }))
-        );
+        .is_none());
     }
 
     #[test]
-    fn sanitizes_request_metadata_preserves_tls_fingerprint() {
-        let metadata = sanitize_usage_request_metadata(Some(json!({
+    fn sanitizes_request_metadata_drops_tls_fingerprint() {
+        assert!(sanitize_usage_request_metadata(Some(json!({
             "tls_fingerprint": {
                 "incoming": {
                     "source": "forwarded_header",
@@ -962,25 +659,53 @@ mod tests {
                 "ja3": "spoofed"
             }
         })))
-        .expect("metadata should remain");
+        .is_none());
+    }
 
-        assert_eq!(
-            metadata,
-            json!({
-                "tls_fingerprint": {
-                    "incoming": {
-                        "source": "forwarded_header",
-                        "ja3": "incoming-ja3",
-                        "ja4": "incoming-ja4"
-                    },
-                    "outgoing": {
-                        "source": "aether_transport_config",
-                        "backend": "reqwest_rustls",
-                        "observed": false
-                    }
-                }
-            })
-        );
+    #[test]
+    fn routing_group_snapshot_survives_seed_and_sanitization() {
+        for multiplier in [0.0, 0.25, 1.0, 2.5] {
+            let context = json!({
+                "routing_group_billing_multiplier": multiplier,
+                "billing_multiplier_snapshot": {"version": 1, "factors": {"routing_group": multiplier, "user_group": 2.0}, "multiplier": multiplier * 2.0},
+                "routing_group_id": "group-1",
+                "routing_group_name": "请求时的分组",
+                "rate_multiplier": 0.75,
+                "routing_trace": {"untrusted": true}
+            });
+            let metadata = build_usage_request_metadata_seed(&sample_plan(), context.as_object())
+                .expect("group snapshot should survive projection");
+            assert_eq!(metadata["routing_group_billing_multiplier"], multiplier);
+            assert_eq!(
+                metadata["billing_multiplier_snapshot"],
+                context["billing_multiplier_snapshot"]
+            );
+            assert_eq!(metadata["routing_group_id"], "group-1");
+            assert_eq!(metadata["routing_group_name"], "请求时的分组");
+            assert_eq!(metadata["rate_multiplier"], 0.75);
+            assert!(metadata.get("routing_trace").is_none());
+            assert_eq!(
+                sanitize_usage_request_metadata(Some(metadata.clone())),
+                Some(metadata)
+            );
+        }
+        for multiplier in [json!(-1), json!("Infinity"), json!(f64::NAN)] {
+            let context = json!({"routing_group_billing_multiplier": multiplier});
+            let metadata = build_usage_request_metadata_seed(&sample_plan(), context.as_object())
+                .expect(
+                "invalid pricing must retain a marker instead of falling back to legacy billing",
+            );
+            assert_eq!(
+                metadata.get("billing_multiplier_snapshot"),
+                Some(&Value::Null)
+            );
+            assert!(
+                aether_data_contracts::repository::usage::billing_multiplier_snapshot(Some(
+                    &metadata
+                ))
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -1003,6 +728,7 @@ mod tests {
                     "global_model_id": "global-model-1",
                     "global_model_name": "gpt-5",
                     "client_ip": "203.0.113.8",
+                    "client_family": "claude_code",
                     "user_agent": "Claude-Code/1.0",
                     "billing_snapshot": {"status": "complete"},
                     "stage_timings_ms": {
@@ -1039,21 +765,9 @@ mod tests {
                 "global_model_id": "global-model-1",
                 "global_model_name": "gpt-5",
                 "client_ip": "203.0.113.8",
-                "user_agent": "Claude-Code/1.0",
+                "client_family": "claude_code",
                 "billing_snapshot": {"status": "complete"},
-                "stage_timings_ms": {
-                    "stream_candidate_slot": 0,
-                    "stream_upstream_headers": 180,
-                    "stream_first_data": 8210
-                },
-                "db_timings_ms": {
-                    "query_count": 1,
-                    "query_total": 42,
-                    "query_max": 42,
-                    "operations": {
-                        "auth_api_key_snapshot": {"count": 1, "sum": 42, "max": 42}
-                    }
-                }
+                "billing_snapshot_status": "complete"
             })
         );
     }
@@ -1092,6 +806,39 @@ mod tests {
             attach_client_request_body_metadata(Some(updated), Some(&json!({ "model": "gpt-5" })))
                 .expect("trace metadata should remain");
         assert!(cleared.get("requested_reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn gemini_thinking_config_is_derived_into_client_and_provider_reasoning_metadata() {
+        let client_body = json!({
+            "generationConfig": {
+                "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "HIGH" }
+            }
+        });
+        let provider_body = json!({
+            "generation_config": {
+                "thinking_config": { "thinking_budget": 8192 }
+            }
+        });
+
+        let metadata = attach_client_request_body_metadata(
+            Some(json!({ "trace_id": "trace-1" })),
+            Some(&client_body),
+        )
+        .expect("metadata should remain");
+        assert_eq!(metadata["requested_reasoning_effort"], "high");
+
+        let metadata = attach_provider_request_body_metadata(
+            Some(metadata),
+            Some("gemini:generate_content"),
+            Some("gemini-3.8-flash"),
+            Some("gemini-3.8-flash"),
+            Some(&provider_body),
+        )
+        .expect("metadata should remain");
+
+        assert_eq!(metadata["requested_reasoning_effort"], "high");
+        assert_eq!(metadata["provider_reasoning_effort"], "xhigh");
     }
 
     #[test]
@@ -1179,6 +926,7 @@ mod tests {
         apply_usage_body_capture_policy_to_event(
             UsageBodyCapturePolicy {
                 record_level: UsageRequestRecordLevel::Basic,
+                ..UsageBodyCapturePolicy::default()
             },
             &mut event,
         );
@@ -1231,6 +979,44 @@ mod tests {
                 "provider_actual_service_tier": "default"
             })
         );
+    }
+
+    #[test]
+    fn response_model_metadata_is_independent_from_mapping_and_clears_stale_values() {
+        let metadata = attach_provider_response_model_metadata(
+            Some(json!({"provider_response_model": "old-model", "trace_id": "trace-1"})),
+            Some(&json!({"model": "gpt-5"})),
+            Some(UsageBodyCaptureState::Inline),
+            Some("openai:chat"),
+            Some(&json!({"model": "gpt-5.1"})),
+            Some(UsageBodyCaptureState::Inline),
+            Some("openai:chat"),
+        )
+        .expect("response model should be attached");
+        assert_eq!(metadata["provider_response_model"], "gpt-5.1");
+        assert_eq!(metadata["trace_id"], "trace-1");
+
+        let metadata = refresh_provider_response_model_metadata(
+            Some(json!({"provider_response_model": "gpt-5.1"})),
+            Some(&json!({"model": "gpt-5"})),
+            Some(UsageBodyCaptureState::Inline),
+            Some("openai:chat"),
+            Some(&json!({"model": "gpt-5"})),
+            Some(UsageBodyCaptureState::Inline),
+            Some("openai:chat"),
+        );
+        assert!(metadata.is_none());
+
+        let metadata = refresh_provider_response_model_metadata(
+            Some(json!({"provider_response_model": "gpt-5.1"})),
+            None,
+            Some(UsageBodyCaptureState::Disabled),
+            Some("openai:chat"),
+            Some(&json!({"model": "gpt-5.2"})),
+            Some(UsageBodyCaptureState::Inline),
+            Some("openai:chat"),
+        );
+        assert!(metadata.is_none());
     }
 
     #[test]

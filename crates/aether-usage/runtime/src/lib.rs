@@ -1,15 +1,19 @@
 mod body_capture;
 pub mod config;
+mod dead_letter_encoding;
 pub mod event;
+mod event_capture_budget;
 mod executor;
 mod keyed_lock;
 pub mod queue;
+mod queue_read_budget;
 pub mod record;
 pub mod report;
 pub mod report_context;
 mod request_metadata;
 pub mod runtime;
 pub mod settlement;
+mod shutdown;
 pub mod standardized_usage;
 pub mod usage_mapper;
 pub mod worker;
@@ -21,6 +25,7 @@ pub use body_capture::{
 };
 pub use config::UsageRuntimeConfig;
 pub use event::{now_ms, UsageEvent, UsageEventData, UsageEventType, USAGE_EVENT_VERSION};
+pub use executor::shutdown_usage_background_runtime;
 pub use queue::UsageQueue;
 pub use record::build_upsert_usage_record_from_event;
 pub use report::{
@@ -45,6 +50,7 @@ pub use runtime::{
     DEFAULT_USAGE_RESPONSE_BODY_CAPTURE_LIMIT_BYTES,
 };
 pub use settlement::{settle_usage_if_needed, UsageSettlementWriter};
+pub use shutdown::UsageProducerGuard;
 pub use standardized_usage::StandardizedUsage;
 pub use usage_mapper::{map_usage, map_usage_from_response, UsageMapper};
 pub use worker::{
@@ -59,7 +65,12 @@ pub use write::{
     build_sync_terminal_usage_event, build_sync_terminal_usage_outcome,
     build_sync_terminal_usage_payload_seed, build_sync_terminal_usage_seed,
     build_terminal_usage_context_seed, build_terminal_usage_event_from_outcome,
-    build_terminal_usage_event_from_seed, build_usage_event_data_seed, LifecycleUsageSeed,
+    build_terminal_usage_event_from_seed, build_usage_event_data_seed,
+    build_usage_event_data_seed_describing_request_bodies, LifecycleUsageSeed,
     StreamTerminalUsagePayloadSeed, SyncTerminalUsagePayloadSeed, TerminalUsageContextSeed,
     TerminalUsageOutcome, TerminalUsageSeed, UsageTerminalState,
 };
+
+pub use report::decode_internal_report_body_base64;
+
+pub use report::MAX_INTERNAL_REPORT_BODY_BYTES;

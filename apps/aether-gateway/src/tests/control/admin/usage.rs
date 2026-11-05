@@ -20,8 +20,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::json;
 
 use super::super::{
-    build_router_with_state, issue_test_admin_access_token, sample_endpoint, sample_key,
-    sample_provider, start_server, AppState,
+    build_router_with_state, issue_test_admin_access_token, sample_bound_key, sample_endpoint,
+    sample_key, sample_provider, start_server, AppState,
 };
 use crate::admin_api::{
     maybe_build_local_admin_usage_response, AdminAppState, AdminRequestContext,
@@ -161,43 +161,42 @@ fn sample_usage_row(
     created_at_unix_ms: i64,
 ) -> StoredRequestUsageAudit {
     let mut usage = StoredRequestUsageAudit::new(
-        id.to_string(),
-        request_id.to_string(),
-        user_id.map(str::to_string),
-        api_key_id.map(str::to_string),
-        user_id.map(|value| format!("user-{value}")),
-        api_key_name.map(str::to_string),
-        provider_name.to_string(),
-        model.to_string(),
-        Some(format!("{model}-target")),
-        Some("provider-1".to_string()),
-        Some("endpoint-1".to_string()),
-        Some("provider-key-1".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        false,
-        status == "streaming",
-        input_tokens,
-        output_tokens,
-        input_tokens + output_tokens,
-        total_cost_usd,
-        actual_total_cost_usd,
-        Some(if status == "failed" { 500 } else { 200 }),
-        (status == "failed").then(|| "request failed".to_string()),
-        None,
-        Some(420),
-        Some(120),
-        status.to_string(),
-        "settled".to_string(),
-        created_at_unix_ms,
-        created_at_unix_ms + 1,
-        Some(created_at_unix_ms + 2),
-    )
+id.to_string(),
+request_id.to_string(),
+user_id.map(str::to_string),
+api_key_id.map(str::to_string),
+user_id.map(|value| format!("user-{value}")),
+api_key_name.map(str::to_string),
+provider_name.to_string(),
+model.to_string(),
+Some(format!("{model}-target")),
+Some("provider-1".to_string()),
+Some("endpoint-1".to_string()),
+Some("provider-key-1".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+false,
+input_tokens,
+output_tokens,
+input_tokens + output_tokens,
+total_cost_usd,
+actual_total_cost_usd,
+Some(if status == "failed" { 500 } else { 200 }),
+(status == "failed").then(|| "request failed".to_string()),
+None,
+Some(420),
+Some(120),
+status.to_string(),
+"settled".to_string(),
+created_at_unix_ms,
+created_at_unix_ms + 1,
+Some(created_at_unix_ms + 2),
+)
     .expect("usage row should build")
     .with_cache_input_tokens(15, 5);
     usage.cache_creation_ephemeral_5m_input_tokens = 6;
@@ -280,28 +279,26 @@ fn sample_auth_api_key_snapshot(
     api_key_name: &str,
 ) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        format!("snapshot-{user_id}"),
-        Some(format!("snapshot-{user_id}@example.com")),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        None,
-        None,
-        None,
-        api_key_id.to_string(),
-        Some(api_key_name.to_string()),
-        true,
-        false,
-        false,
-        Some(60),
-        Some(5),
-        None,
-        None,
-        None,
-        None,
-    )
+user_id.to_string(),
+format!("snapshot-{user_id}"),
+Some(format!("snapshot-{user_id}@example.com")),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+None,
+None,
+None,
+api_key_id.to_string(),
+Some(api_key_name.to_string()),
+true,
+false,
+false,
+None,
+None,
+None,
+None,
+)
     .expect("auth snapshot should build")
 }
 
@@ -986,7 +983,8 @@ async fn gateway_handles_admin_usage_active_locally_with_trusted_admin_principal
             DAY_1_UNIX_SECS,
         ),
     ]));
-    let mut provider_key = sample_key("provider-key-1", "provider-1", "openai:chat", "sk-upstream");
+    let mut provider_key =
+        sample_bound_key("provider-key-1", "provider-1", "openai:chat", "sk-upstream");
     provider_key.name = "upstream-primary".to_string();
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-1", "OpenAI", 10)],
@@ -1283,7 +1281,8 @@ async fn gateway_handles_admin_usage_records_locally_with_trusted_admin_principa
             DAY_2_UNIX_SECS,
         ),
     ]));
-    let mut provider_key = sample_key("provider-key-1", "provider-1", "openai:chat", "sk-upstream");
+    let mut provider_key =
+        sample_bound_key("provider-key-1", "provider-1", "openai:chat", "sk-upstream");
     provider_key.name = "upstream-primary".to_string();
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-1", "OpenAI", 10)],
@@ -2285,6 +2284,265 @@ async fn gateway_handles_admin_usage_detail_with_ref_backed_bodies() {
     upstream_handle.abort();
 }
 
+fn sample_selective_body_usage() -> StoredRequestUsageAudit {
+    let mut usage = sample_usage_row(
+        "usage-selected-body",
+        "req-selected-body",
+        Some("user-1"),
+        Some("key-1"),
+        Some("primary"),
+        "OpenAI",
+        "gpt-5",
+        "completed",
+        120,
+        30,
+        0.3,
+        0.36,
+        DAY_1_UNIX_SECS,
+    );
+    usage.request_body = Some(json!({ "marker": "request_body" }));
+    usage.provider_request_body = Some(json!({ "marker": "provider_request_body" }));
+    usage.response_body = Some(json!({ "marker": "response_body" }));
+    usage.client_response_body = Some(json!({ "marker": "client_response_body" }));
+    usage
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_returns_only_the_selected_body() {
+    let fields = [
+        "request_body",
+        "provider_request_body",
+        "response_body",
+        "client_response_body",
+    ];
+    for detached in [false, true] {
+        let usage = sample_selective_body_usage();
+        let repository = if detached {
+            InMemoryUsageReadRepository::seed_with_detached_bodies(vec![usage])
+        } else {
+            InMemoryUsageReadRepository::seed(vec![usage])
+        };
+        let state = AppState::new()
+            .expect("gateway should build")
+            .with_data_state_for_tests(GatewayDataState::with_usage_reader_for_tests(Arc::new(
+                repository,
+            )));
+        for selected in fields {
+            let response = local_admin_usage_response(
+                &state, http::Method::GET,
+                &format!("/api/admin/usage/usage-selected-body?include_bodies=true&body_field={selected}"),
+                None,
+            ).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body should collect");
+            let payload: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("json should parse");
+            for field in fields {
+                assert_eq!(payload[format!("has_{field}")], true);
+                if field == selected {
+                    assert_eq!(payload[field]["marker"], selected);
+                } else {
+                    assert!(
+                        payload[field].is_null(),
+                        "unselected {field} must not be returned"
+                    );
+                }
+            }
+            assert!(payload["body_load_errors"].is_null());
+            assert!(payload["body_load_error_codes"].is_null());
+        }
+    }
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_validates_body_field_selection() {
+    let state = AppState::new()
+        .expect("gateway should build")
+        .with_data_state_for_tests(GatewayDataState::with_usage_reader_for_tests(Arc::new(
+            InMemoryUsageReadRepository::seed(vec![sample_selective_body_usage()]),
+        )));
+    for query in [
+        "body_field=unknown",
+        "body_field=",
+        "include_bodies=false&body_field=request_body",
+        "body_format=raw",
+        "body_format=unknown&body_field=request_body",
+        "body_format=&body_field=request_body",
+    ] {
+        let response = local_admin_usage_response(
+            &state,
+            http::Method::GET,
+            &format!("/api/admin/usage/usage-selected-body?{query}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "invalid query: {query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_raw_reads_only_selected_body_and_is_not_cacheable() {
+    for detached in [false, true] {
+        let repository = if detached {
+            InMemoryUsageReadRepository::seed_with_detached_bodies(vec![
+                sample_selective_body_usage(),
+            ])
+        } else {
+            InMemoryUsageReadRepository::seed(vec![sample_selective_body_usage()])
+        };
+        let state = AppState::new().unwrap().with_data_state_for_tests(
+            GatewayDataState::with_usage_reader_for_tests(Arc::new(repository)),
+        );
+        for field in [
+            "request_body",
+            "provider_request_body",
+            "response_body",
+            "client_response_body",
+        ] {
+            let response = local_admin_usage_response(
+                &state,
+                http::Method::GET,
+                &format!("/api/admin/usage/usage-selected-body?body_field={field}&body_format=raw"),
+                None,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()["cache-control"],
+                "no-store, no-transform"
+            );
+            assert_eq!(
+                response.headers()["x-aether-usage-id"],
+                "usage-selected-body"
+            );
+            assert_eq!(response.headers()["x-aether-body-field"], field);
+            assert_eq!(response.headers()["x-aether-body-encoding"], "json");
+            assert!(response.extensions().get::<AdminAuditEvent>().is_some());
+            let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                json!({ "marker": field })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_raw_rejects_foreign_refs_and_disabled_capture() {
+    for body_state in [
+        UsageBodyCaptureState::Reference,
+        UsageBodyCaptureState::Disabled,
+    ] {
+        let mut usage = sample_selective_body_usage();
+        usage.response_body = None;
+        usage.response_body_ref = Some("usage://request/foreign-request/response_body".to_string());
+        usage.response_body_state = Some(body_state);
+        let mut foreign = sample_selective_body_usage();
+        foreign.id = "foreign-usage".to_string();
+        foreign.request_id = "foreign-request".to_string();
+        foreign.response_body = Some(json!({ "secret": "must not leak" }));
+        let state = AppState::new().unwrap().with_data_state_for_tests(
+            GatewayDataState::with_usage_reader_for_tests(Arc::new(
+                InMemoryUsageReadRepository::seed_with_detached_bodies(vec![usage, foreign]),
+            )),
+        );
+        let response = local_admin_usage_response(
+            &state,
+            http::Method::GET,
+            "/api/admin/usage/usage-selected-body?body_field=response_body&body_format=raw",
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()["x-aether-body-error"], "missing");
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_raw_preserves_authorization_and_binary_headers() {
+    let state = AppState::new().unwrap().with_data_state_for_tests(
+        GatewayDataState::with_usage_reader_for_tests(Arc::new(
+            InMemoryUsageReadRepository::seed_with_detached_bodies(vec![
+                sample_selective_body_usage(),
+            ]),
+        )),
+    );
+    let gateway =
+        build_router_with_state(state).layer(tower_http::compression::CompressionLayer::new());
+    let (url, server) = start_server(gateway).await;
+    let client = reqwest::Client::new();
+    let endpoint = format!(
+        "{url}/api/admin/usage/usage-selected-body?body_field=response_body&body_format=raw"
+    );
+    let unauthorized = client.get(&endpoint).send().await.unwrap();
+    assert!(matches!(
+        unauthorized.status(),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+    let response = admin_request(client.get(&endpoint))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "identity");
+    assert_eq!(response.headers()["x-aether-body-encoding"], "json");
+    assert_eq!(
+        response.headers()["cache-control"],
+        "no-store, no-transform"
+    );
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        json!({ "marker": "response_body" })
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn gateway_admin_usage_detail_isolates_missing_body_errors() {
+    let mut usage = sample_selective_body_usage();
+    usage.request_body = None;
+    usage.request_body_ref = Some("usage://request/req-selected-body/request_body".to_string());
+    usage.request_body_state = Some(UsageBodyCaptureState::Reference);
+    let state = AppState::new()
+        .expect("gateway should build")
+        .with_data_state_for_tests(GatewayDataState::with_usage_reader_for_tests(Arc::new(
+            InMemoryUsageReadRepository::seed_with_detached_bodies(vec![usage]),
+        )));
+    for selected in ["response_body", "request_body"] {
+        let response = local_admin_usage_response(
+            &state,
+            http::Method::GET,
+            &format!("/api/admin/usage/usage-selected-body?body_field={selected}"),
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should collect");
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).expect("json should parse");
+        if selected == "request_body" {
+            assert_eq!(payload["body_load_errors"]["request_body"], true);
+            assert_eq!(payload["body_load_error_codes"]["request_body"], "missing");
+            assert!(payload["request_body"].is_null());
+        } else {
+            assert_eq!(payload["response_body"]["marker"], "response_body");
+            assert!(payload["body_load_errors"].is_null());
+            assert!(payload["body_load_error_codes"].is_null());
+        }
+    }
+}
+
 #[tokio::test]
 async fn gateway_resolves_admin_usage_detail_when_inline_state_has_body_ref() {
     let (_upstream_url, upstream_hits, upstream_handle) =
@@ -3178,6 +3436,115 @@ async fn gateway_handles_admin_usage_cache_affinity_interval_timeline_locally_wi
 }
 
 #[tokio::test]
+async fn gateway_samples_admin_usage_cache_affinity_interval_timeline_across_full_window() {
+    let (_upstream_url, upstream_hits, upstream_handle) =
+        start_usage_upstream("/api/admin/usage/cache-affinity/interval-timeline").await;
+    let now = chrono::Utc::now().timestamp();
+    let first_request_at = now - 4 * 3600;
+    let latest_request_at = now - 60;
+    let mut seeded = Vec::new();
+    for index in 0..121_i64 {
+        // A dense early burst followed by one isolated recent request exposes tail loss.
+        let created_at = if index == 120 {
+            latest_request_at
+        } else {
+            first_request_at + index
+        };
+        for user_index in 1..=2_i64 {
+            seeded.push(sample_usage_row(
+                &format!("usage-{user_index}-{index}"),
+                &format!("req-{user_index}-{index}"),
+                Some(&format!("user-{user_index}")),
+                Some(&format!("key-{user_index}")),
+                Some("primary"),
+                "OpenAI",
+                "gpt-5",
+                "completed",
+                10,
+                2,
+                0.01,
+                0.012,
+                created_at,
+            ));
+        }
+    }
+    let usage_repository = Arc::new(InMemoryUsageReadRepository::seed(seeded));
+    let user_repository = Arc::new(InMemoryUserReadRepository::seed(vec![
+        sample_user_summary("user-1", "alice"),
+        sample_user_summary("user-2", "bob"),
+    ]));
+    let gateway = build_router_with_state(
+        AppState::new()
+            .expect("gateway should build")
+            .with_data_state_for_tests(
+                GatewayDataState::with_usage_reader_for_tests(usage_repository)
+                    .with_user_reader(user_repository),
+            ),
+    );
+    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let parse_x = |point: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(point["x"].as_str().expect("x should be a string"))
+            .expect("x should be rfc3339")
+            .timestamp()
+    };
+
+    // Exercise per-user sampling and both paths that sample one combined sequence.
+    for (query, expected_total, grouped) in [
+        ("include_user_info=true", 240, true),
+        ("include_user_info=false", 240, false),
+        ("include_user_info=true&user_id=user-1", 120, false),
+    ] {
+        let response = admin_request(reqwest::Client::new().get(format!(
+            "{gateway_url}/api/admin/usage/cache-affinity/interval-timeline?hours=24&limit=100&{query}"
+        )))
+        .send()
+        .await
+        .expect("request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: serde_json::Value = response.json().await.expect("json body should parse");
+        assert_eq!(payload["truncated"], json!(true), "{query}");
+        assert_eq!(payload["total_points"], expected_total, "{query}");
+        let points = payload["points"].as_array().expect("points array");
+        assert_eq!(parse_x(&points[0]), first_request_at + 1, "{query}");
+        assert_eq!(
+            parse_x(points.last().expect("points should not be empty")),
+            latest_request_at,
+            "sampling should preserve the latest request for {query}"
+        );
+        assert_eq!(
+            points.len(),
+            100,
+            "sampling should fill the budget for {query}"
+        );
+        assert!(points
+            .windows(2)
+            .all(|pair| parse_x(&pair[0]) <= parse_x(&pair[1])));
+        if grouped {
+            for user_id in ["user-1", "user-2"] {
+                let user_points: Vec<_> = points
+                    .iter()
+                    .filter(|point| point["user_id"] == user_id)
+                    .collect();
+                assert_eq!(parse_x(user_points[0]), first_request_at + 1, "{user_id}");
+                assert_eq!(
+                    parse_x(user_points.last().expect("user should have points")),
+                    latest_request_at,
+                    "sampling should preserve the latest request for {user_id}"
+                );
+                assert_eq!(user_points.len(), 50, "{user_id}");
+            }
+            assert_eq!(payload["users"]["user-1"], "alice");
+            assert_eq!(payload["users"]["user-2"], "bob");
+        }
+    }
+    assert_eq!(*upstream_hits.lock().expect("mutex should lock"), 0);
+
+    gateway_handle.abort();
+    upstream_handle.abort();
+}
+
+#[tokio::test]
 async fn gateway_handles_admin_usage_cache_affinity_interval_timeline_with_auth_user_fallback() {
     let (_upstream_url, upstream_hits, upstream_handle) =
         start_usage_upstream("/api/admin/usage/cache-affinity/interval-timeline").await;
@@ -3381,6 +3748,7 @@ async fn gateway_handles_admin_usage_cache_affinity_interval_timeline_with_legac
                 allowed_models_mode: "unrestricted".to_string(),
                 is_active: true,
                 is_deleted: false,
+                security_version: 0,
                 created_at: None,
                 last_login_at: None,
             }]),

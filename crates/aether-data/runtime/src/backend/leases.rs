@@ -15,9 +15,7 @@ pub struct DataLeaseBackends {
 
 impl fmt::Debug for DataLeaseBackends {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DataLeaseBackends")
-            .field("has_postgres", &self.has_any())
-            .finish()
+        f.debug_struct("DataLeaseBackends").finish()
     }
 }
 

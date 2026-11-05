@@ -1,3 +1,10 @@
+use aether_ai_serving::STICKY_KEY_ATTEMPTS_REPORT_FIELD;
+use aether_data_contracts::repository::usage::BillingMultiplierSnapshot;
+use aether_data_contracts::repository::usage::BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY;
+use aether_data_contracts::repository::usage::CHAT_PII_REDACTION_METADATA_KEY;
+use aether_data_contracts::repository::usage::ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY;
+use aether_data_contracts::repository::usage::ROUTING_GROUP_ID_METADATA_KEY;
+use aether_data_contracts::repository::usage::ROUTING_GROUP_NAME_METADATA_KEY;
 use std::collections::BTreeMap;
 
 use aether_ai_serving::{
@@ -50,10 +57,38 @@ pub(crate) struct LocalExecutionReportContextParts<'a> {
     pub(crate) client_session_affinity: Option<&'a ClientSessionAffinity>,
     pub(crate) routing_policy: Option<&'a ResolvedRoutingPolicy>,
     pub(crate) scheduler_affinity_epoch: Option<u64>,
+    /// Routing policy sticky-key attempt budget; read back by the attempt
+    /// loop to derive same-key retries lazily.
+    pub(crate) sticky_key_attempts: Option<u32>,
     pub(crate) client_requested_stream: bool,
     pub(crate) upstream_is_stream: bool,
     pub(crate) has_envelope: bool,
     pub(crate) extra_fields: Map<String, Value>,
+}
+
+/// 把“本请求确实命中过敏感信息脱敏”写进 report context，最终投影为使用记录的
+/// `chat_pii_redaction` 元数据。
+///
+/// HTTP 路径由 planner 的脱敏结果直接给出命中事实（`request_redacted`）；
+/// Responses WebSocket 路径在规划前就完成了脱敏，planner 看到的事件已是占位符态，
+/// 命中事实由 [`crate::privacy::ChatPiiRedactionTurnMarker`] 扩展带进来。
+/// 只在真正发生替换时写入，避免把“功能开着”误标成“这次脱敏了”。
+pub(crate) fn mark_chat_pii_redaction(
+    extra_fields: &mut Map<String, Value>,
+    parts: &http::request::Parts,
+    request_redacted: bool,
+) {
+    if request_redacted
+        || parts
+            .extensions
+            .get::<crate::privacy::ChatPiiRedactionTurnMarker>()
+            .is_some()
+    {
+        extra_fields.insert(
+            CHAT_PII_REDACTION_METADATA_KEY.to_string(),
+            Value::Bool(true),
+        );
+    }
 }
 
 pub(crate) fn build_local_execution_report_context(
@@ -62,15 +97,38 @@ pub(crate) fn build_local_execution_report_context(
     let RequestOrigin {
         client_ip,
         user_agent,
+        forwarded_headers_trusted,
     } = parts
         .request_origin
         .unwrap_or_else(|| request_origin_from_headers(parts.original_headers));
-    let original_headers = crate::ai_serving::collect_control_headers(parts.original_headers);
+    let original_headers =
+        collect_report_context_original_headers(parts.original_headers, forwarded_headers_trusted);
     let original_request_body = crate::ai_serving::build_report_context_original_request_echo(
         parts.original_request_body_json,
         parts.original_request_body_base64,
     );
     let mut extra_fields = parts.extra_fields;
+    // Always overwrite caller-supplied extras with the planner's immutable policy snapshot.
+
+    for (field, value) in [
+        (
+            ROUTING_GROUP_ID_METADATA_KEY,
+            parts
+                .routing_policy
+                .and_then(|policy| policy.group_id.as_deref()),
+        ),
+        (
+            ROUTING_GROUP_NAME_METADATA_KEY,
+            parts
+                .routing_policy
+                .and_then(|policy| policy.group_name.as_deref()),
+        ),
+    ] {
+        extra_fields.remove(field);
+        if let Some(value) = value {
+            extra_fields.insert(field.to_string(), Value::String(value.to_string()));
+        }
+    }
     if let Some(value) = parts
         .client_session_affinity
         .and_then(client_session_affinity_report_context_value)
@@ -92,16 +150,24 @@ pub(crate) fn build_local_execution_report_context(
             value,
         );
     }
-    if let Some(incoming_tls) =
-        crate::ai_serving::tls_fingerprint_from_headers(parts.original_headers)
-    {
-        merge_incoming_tls_fingerprint(&mut extra_fields, incoming_tls);
+    if forwarded_headers_trusted {
+        if let Some(incoming_tls) =
+            crate::ai_serving::tls_fingerprint_from_headers(parts.original_headers)
+        {
+            merge_incoming_tls_fingerprint(&mut extra_fields, incoming_tls);
+        }
     }
     insert_scheduler_affinity_policy_report_context_field(&mut extra_fields, parts.routing_policy);
     if let Some(epoch) = parts.scheduler_affinity_epoch {
         extra_fields.insert(
             SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD.to_string(),
             Value::Number(epoch.into()),
+        );
+    }
+    if let Some(sticky_key_attempts) = parts.sticky_key_attempts {
+        extra_fields.insert(
+            STICKY_KEY_ATTEMPTS_REPORT_FIELD.to_string(),
+            Value::Number(sticky_key_attempts.into()),
         );
     }
     insert_request_path_fields(
@@ -149,6 +215,17 @@ pub(crate) fn build_local_execution_report_context(
         has_envelope: parts.has_envelope,
         extra_fields,
     })
+}
+
+fn collect_report_context_original_headers(
+    headers: &http::HeaderMap,
+    forwarded_headers_trusted: bool,
+) -> BTreeMap<String, String> {
+    let mut collected = crate::ai_serving::collect_control_headers(headers);
+    if !forwarded_headers_trusted {
+        collected.retain(|name, _| !name.starts_with("x-aether-tls-"));
+    }
+    collected
 }
 
 fn insert_request_path_fields(
@@ -213,6 +290,26 @@ mod tests {
             Some("codex".to_string()),
             Some("account=account-1;session=session-1".to_string()),
         );
+        let mut routing_policy = aether_routing_core::resolve_routing_policy(
+            &aether_routing_core::RoutingGroupConfig {
+                ..Default::default()
+            },
+            aether_routing_core::RoutingPolicyInput {
+                group_id: Some("group-1"),
+                group_version: Some(7),
+                selection_source: "system_default",
+                requested_model: "gpt-5",
+                resolved_model: "gpt-5",
+                api_format: "openai:chat",
+                user_id: None,
+                api_key_id: None,
+                headers: &json!({}),
+                body: &json!({}),
+                phase: aether_routing_core::RoutingRulePhase::ClientRequest,
+            },
+        )
+        .expect("routing policy should resolve");
+        routing_policy.group_name = Some("请求时的分组".to_string());
 
         let report_context =
             build_local_execution_report_context(LocalExecutionReportContextParts {
@@ -244,18 +341,26 @@ mod tests {
                 request_origin: Some(RequestOrigin {
                     client_ip: Some("203.0.113.8".to_string()),
                     user_agent: Some("Claude-Code/1.0".to_string()),
+                    forwarded_headers_trusted: false,
                 }),
                 original_request_body_json: Some(&json!({"model": "gpt-5"})),
                 original_request_body_base64: None,
                 client_session_affinity: Some(&client_session_affinity),
-                routing_policy: None,
+                routing_policy: Some(&routing_policy),
                 scheduler_affinity_epoch: None,
+                sticky_key_attempts: None,
                 client_requested_stream: false,
                 upstream_is_stream: false,
                 has_envelope: false,
                 extra_fields: Map::new(),
             });
 
+        assert!(report_context
+            .get("routing_group_billing_multiplier")
+            .is_none());
+        assert!(report_context.get("billing_multiplier_snapshot").is_none());
+        assert_eq!(report_context["routing_group_id"], "group-1");
+        assert_eq!(report_context["routing_group_name"], "请求时的分组");
         assert_eq!(
             report_context["client_ip"],
             Value::String("203.0.113.8".to_string())
@@ -330,6 +435,7 @@ mod tests {
                 client_session_affinity: None,
                 routing_policy: None,
                 scheduler_affinity_epoch: None,
+                sticky_key_attempts: None,
                 client_requested_stream: false,
                 upstream_is_stream: true,
                 has_envelope: false,
@@ -388,12 +494,17 @@ mod tests {
                 original_headers: &original_headers,
                 request_path: None,
                 request_query_string: None,
-                request_origin: None,
+                request_origin: Some(RequestOrigin {
+                    client_ip: None,
+                    user_agent: None,
+                    forwarded_headers_trusted: true,
+                }),
                 original_request_body_json: Some(&json!({"model": "gpt-5"})),
                 original_request_body_base64: None,
                 client_session_affinity: None,
                 routing_policy: None,
                 scheduler_affinity_epoch: None,
+                sticky_key_attempts: None,
                 client_requested_stream: false,
                 upstream_is_stream: false,
                 has_envelope: false,
@@ -408,6 +519,33 @@ mod tests {
                 "ja4": "ja4-value",
                 "protocol": "TLSv1.3"
             })
+        );
+    }
+
+    #[test]
+    fn marks_chat_pii_redaction_only_when_content_was_replaced() {
+        let (parts, _) = http::Request::new(()).into_parts();
+        let mut extra_fields = Map::new();
+        super::mark_chat_pii_redaction(&mut extra_fields, &parts, false);
+        assert!(extra_fields.is_empty(), "未命中不得写入脱敏标记");
+
+        let mut extra_fields = Map::new();
+        super::mark_chat_pii_redaction(&mut extra_fields, &parts, true);
+        assert_eq!(
+            extra_fields.get(super::CHAT_PII_REDACTION_METADATA_KEY),
+            Some(&Value::Bool(true))
+        );
+
+        // Responses WebSocket 在规划前完成脱敏，事实只能靠扩展带进 planner。
+        let (mut ws_parts, _) = http::Request::new(()).into_parts();
+        ws_parts
+            .extensions
+            .insert(crate::privacy::ChatPiiRedactionTurnMarker);
+        let mut extra_fields = Map::new();
+        super::mark_chat_pii_redaction(&mut extra_fields, &ws_parts, false);
+        assert_eq!(
+            extra_fields.get(super::CHAT_PII_REDACTION_METADATA_KEY),
+            Some(&Value::Bool(true))
         );
     }
 }

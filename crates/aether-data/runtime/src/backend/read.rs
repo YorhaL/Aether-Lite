@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "postgres")]
 use super::PostgresBackend;
-#[cfg(feature = "sqlite")]
-use super::SqliteBackend;
+
 use crate::repository::admission::AdmissionPolicyReadRepository;
 use crate::repository::announcements::AnnouncementReadRepository;
 use crate::repository::auth::AuthApiKeyReadRepository;
@@ -71,17 +70,13 @@ impl fmt::Debug for DataReadRepositories {
 impl DataReadRepositories {
     pub(crate) fn from_backends(
         #[cfg(feature = "postgres")] postgres: Option<&PostgresBackend>,
-        #[cfg(feature = "sqlite")] sqlite: Option<&SqliteBackend>,
     ) -> Self {
         let mut repositories = Self::default();
         #[cfg(feature = "postgres")]
         if let Some(postgres) = postgres {
             repositories.install_postgres(postgres);
         }
-        #[cfg(feature = "sqlite")]
-        if let Some(sqlite) = sqlite {
-            repositories.install_sqlite(sqlite);
-        }
+
         repositories
     }
 
@@ -142,61 +137,6 @@ impl DataReadRepositories {
         }
     }
 
-    #[cfg(feature = "sqlite")]
-    fn install_sqlite(&mut self, backend: &SqliteBackend) {
-        if self.admission_policies.is_none() {
-            self.admission_policies =
-                Some(SqliteBackend::admission_policy_read_repository(backend));
-        }
-        if self.announcements.is_none() {
-            self.announcements = Some(SqliteBackend::announcement_read_repository(backend));
-        }
-        if self.auth_api_keys.is_none() {
-            self.auth_api_keys = Some(SqliteBackend::auth_api_key_read_repository(backend));
-        }
-        if self.auth_modules.is_none() {
-            self.auth_modules = Some(SqliteBackend::auth_module_read_repository(backend));
-        }
-        if self.background_tasks.is_none() {
-            self.background_tasks = Some(SqliteBackend::background_task_read_repository(backend));
-        }
-        if self.billing.is_none() {
-            self.billing = Some(SqliteBackend::billing_read_repository(backend));
-        }
-        if self.global_models.is_none() {
-            self.global_models = Some(SqliteBackend::global_model_read_repository(backend));
-        }
-        if self.management_tokens.is_none() {
-            self.management_tokens = Some(SqliteBackend::management_token_read_repository(backend));
-        }
-        if self.oauth_providers.is_none() {
-            self.oauth_providers = Some(SqliteBackend::oauth_provider_read_repository(backend));
-        }
-        if self.minimal_candidate_selection.is_none() {
-            self.minimal_candidate_selection = Some(
-                SqliteBackend::minimal_candidate_selection_read_repository(backend),
-            );
-        }
-        if self.request_candidates.is_none() {
-            self.request_candidates =
-                Some(SqliteBackend::request_candidate_read_repository(backend));
-        }
-        if self.provider_catalog.is_none() {
-            self.provider_catalog = Some(SqliteBackend::provider_catalog_read_repository(backend));
-        }
-        if self.routing_groups.is_none() {
-            self.routing_groups = Some(SqliteBackend::routing_group_read_repository(backend));
-        }
-        if self.usage.is_none() {
-            self.usage = Some(SqliteBackend::usage_read_repository(backend));
-        }
-        if self.users.is_none() {
-            self.users = Some(SqliteBackend::user_read_repository(backend));
-        }
-        if self.wallets.is_none() {
-            self.wallets = Some(SqliteBackend::wallet_read_repository(backend));
-        }
-    }
     pub fn admission_policies(&self) -> Option<Arc<dyn AdmissionPolicyReadRepository>> {
         self.admission_policies.clone()
     }

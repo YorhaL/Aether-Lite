@@ -16,7 +16,7 @@
     <TableCell class="py-4">
       <div class="space-y-1 text-xs">
         <div class="flex items-center text-muted-foreground">
-          <span class="w-14">{{ legacyT('请求:') }}</span>
+          <span class="w-14">{{ t('ui.requests82c54b3') }}</span>
           <span class="font-medium text-foreground">{{ row.requestCountLabel }}</span>
         </div>
         <div class="flex items-center text-muted-foreground">
@@ -29,7 +29,7 @@
       <div class="space-y-1 text-xs">
         <div
           class="flex items-center text-muted-foreground"
-          :title="legacyT(row.rateLimitSource)"
+          :title="row.rateLimitSource"
         >
           <span class="w-14 shrink-0">RPM:</span>
           <div class="min-w-0">
@@ -38,55 +38,55 @@
               variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
-              {{ legacyT(row.rateLimitLabel) }}
+              {{ row.rateLimitLabel }}
             </Badge>
             <span
               v-else
               class="font-medium text-foreground"
             >
-              {{ legacyT(row.rateLimitLabel) }}
+              {{ row.rateLimitLabel }}
             </span>
           </div>
         </div>
         <div
           class="flex items-center text-muted-foreground"
-          :title="legacyT(row.dailyUsageLimitSource)"
+          :title="row.dailyUsageLimitSource"
         >
-          <span class="w-14 shrink-0">{{ legacyT('日限额:') }}</span>
+          <span class="w-14 shrink-0">{{ t('lite.text4f876cc5') }}</span>
           <div class="min-w-0">
             <Badge
               v-if="row.dailyUsageLimitAsBadge"
               variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
-              {{ legacyT(row.dailyUsageLimitLabel) }}
+              {{ row.dailyUsageLimitLabel }}
             </Badge>
             <span
               v-else
               class="font-medium text-foreground"
             >
-              {{ legacyT(row.dailyUsageLimitLabel) }}
+              {{ row.dailyUsageLimitLabel }}
             </span>
           </div>
         </div>
         <div
           class="flex items-center text-muted-foreground"
-          :title="legacyT(row.concurrentLimitSource)"
+          :title="row.concurrentLimitSource"
         >
-          <span class="w-14 shrink-0">{{ legacyT('并发') }}:</span>
+          <span class="w-14 shrink-0">{{ t('lite.text09d869d1') }}:</span>
           <div class="min-w-0">
             <Badge
               v-if="row.concurrentLimitAsBadge"
               variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
-              {{ legacyT(row.concurrentLimitLabel) }}
+              {{ row.concurrentLimitLabel }}
             </Badge>
             <span
               v-else
               class="font-medium text-foreground"
             >
-              {{ legacyT(row.concurrentLimitLabel) }}
+              {{ row.concurrentLimitLabel }}
             </span>
           </div>
         </div>
@@ -142,5 +142,5 @@ defineEmits<{
   delete: []
 }>()
 
-const { legacyT } = useI18n()
+const { t } = useI18n()
 </script>

@@ -1,9 +1,11 @@
 use super::{
-    auth_password_policy_level, base_url_from_request, build_auth_error_response,
-    build_auth_wallet_summary_payload, decrypt_catalog_secret_with_fallbacks,
-    encrypt_catalog_secret_with_fallbacks, handle_auth_me,
+    auth_email_is_verified, auth_password_policy_level, base_url_from_request,
+    build_auth_error_response, build_auth_json_response, build_auth_refresh_cookie_clear_header,
+    build_auth_wallet_summary_payload, consume_auth_email_registration_proof,
+    decrypt_catalog_secret_with_fallbacks, encrypt_catalog_secret_with_fallbacks, handle_auth_me,
     handle_users_me_api_key_install_session_create, query_param_optional_bool, query_param_value,
-    resolve_authenticated_local_user, sanitize_public_model_config_for_user, unix_secs_to_rfc3339,
+    resolve_authenticated_local_user, sanitize_public_model_capabilities,
+    sanitize_public_model_config_for_user, sanitize_public_tiered_pricing, unix_secs_to_rfc3339,
     users_me_api_key_install_sessions_path_matches, validate_auth_register_password, AppState,
     AuthenticatedLocalUserContext, GatewayPublicRequestContext, PUBLIC_CAPABILITY_DEFINITIONS,
 };
@@ -29,6 +31,9 @@ use user_me_usage::*;
 #[path = "user_me_catalog.rs"]
 mod user_me_catalog;
 use user_me_catalog::*;
+#[path = "user_me_routing_groups.rs"]
+mod user_me_routing_groups;
+use user_me_routing_groups::*;
 #[path = "user_me_preferences.rs"]
 mod user_me_preferences;
 use user_me_preferences::*;

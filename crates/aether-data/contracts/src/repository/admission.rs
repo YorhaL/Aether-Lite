@@ -354,6 +354,14 @@ pub trait AdmissionPolicyReadRepository: Send + Sync {
 
 #[async_trait]
 pub trait AdmissionPolicyWriteRepository: Send + Sync {
+    /// Restore only the exact policy written by this operation; never overwrite a concurrent edit.
+    async fn compare_exchange_policy(
+        &self,
+        scope: &AdmissionPolicyScope,
+        expected: Option<&AdmissionPolicyDocument>,
+        replacement: Option<&AdmissionPolicyDocument>,
+    ) -> Result<bool, crate::DataLayerError>;
+
     async fn put_policy(
         &self,
         scope: &AdmissionPolicyScope,

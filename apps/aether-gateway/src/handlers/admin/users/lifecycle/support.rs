@@ -430,6 +430,7 @@ mod tests {
 
     fn sample_user() -> StoredUserAuthRecord {
         StoredUserAuthRecord {
+            security_version: 0,
             id: "user-1".to_string(),
             email: None,
             email_verified: false,

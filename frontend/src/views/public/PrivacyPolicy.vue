@@ -54,6 +54,7 @@
       <article
         v-else
         class="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border bg-background/70 p-6"
+        translate="no"
         v-html="renderedPolicy"
       />
       <!-- eslint-enable vue/no-v-html -->
@@ -65,7 +66,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { marked } from 'marked'
 import { authApi, type RegistrationPrivacyPolicySettings } from '@/api/auth'
-import HeaderLogo from '@/components/HeaderLogo.vue'
+import HeaderLogo from '@/components/brand/HeaderLogo.vue'
 import { useSiteInfo } from '@/composables/useSiteInfo'
 import { useI18n } from '@/i18n'
 import { sanitizeHtml, sanitizeMarkdown } from '@/utils/sanitize'

@@ -12,11 +12,9 @@ mod maintenance;
 mod postgres;
 mod privacy;
 mod read;
-#[cfg(feature = "sqlite")]
-mod sqlite;
+
 mod stats;
-#[cfg(feature = "sqlite")]
-mod stats_common;
+
 mod system;
 mod transactions;
 mod write;
@@ -27,8 +25,7 @@ pub use leases::DataLeaseBackends;
 pub use postgres::PostgresBackend;
 pub use privacy::PrivacyDataState;
 pub use read::DataReadRepositories;
-#[cfg(feature = "sqlite")]
-pub use sqlite::SqliteBackend;
+
 pub use transactions::DataTransactionBackends;
 pub use write::DataWriteRepositories;
 
@@ -39,8 +36,6 @@ use crate::{DataLayerConfig, DataLayerError};
 enum SqlBackendRef<'a> {
     #[cfg(feature = "postgres")]
     Postgres(&'a PostgresBackend),
-    #[cfg(feature = "sqlite")]
-    Sqlite(&'a SqliteBackend),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -48,8 +43,7 @@ pub struct DataBackends {
     config: DataLayerConfig,
     #[cfg(feature = "postgres")]
     postgres: Option<PostgresBackend>,
-    #[cfg(feature = "sqlite")]
-    sqlite: Option<SqliteBackend>,
+
     leases: DataLeaseBackends,
     read: DataReadRepositories,
     transactions: DataTransactionBackends,
@@ -84,12 +78,6 @@ fn ensure_driver_enabled(driver: DatabaseDriver) -> Result<(), DataLayerError> {
         DatabaseDriver::Postgres => Err(DataLayerError::InvalidInput(
             "PostgreSQL driver is not enabled for this aether-data build".to_string(),
         )),
-        #[cfg(feature = "sqlite")]
-        DatabaseDriver::Sqlite => Ok(()),
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseDriver::Sqlite => Err(DataLayerError::InvalidInput(
-            "SQLite driver is not enabled for this aether-data build".to_string(),
-        )),
     }
 }
 
@@ -99,10 +87,7 @@ impl DataBackends {
         if let Some(postgres) = self.postgres.as_ref() {
             return Some(SqlBackendRef::Postgres(postgres));
         }
-        #[cfg(feature = "sqlite")]
-        if let Some(sqlite) = self.sqlite.as_ref() {
-            return Some(SqlBackendRef::Sqlite(sqlite));
-        }
+
         None
     }
 
@@ -120,13 +105,7 @@ impl DataBackends {
             ),
             _ => None,
         };
-        #[cfg(feature = "sqlite")]
-        let sqlite = match database.clone() {
-            Some(database) if database.driver == DatabaseDriver::Sqlite => {
-                Some(SqliteBackend::from_config(database)?)
-            }
-            _ => None,
-        };
+
         #[cfg(feature = "postgres")]
         let leases = DataLeaseBackends::from_postgres(postgres.as_ref())?;
         #[cfg(not(feature = "postgres"))]
@@ -134,8 +113,6 @@ impl DataBackends {
         let read = DataReadRepositories::from_backends(
             #[cfg(feature = "postgres")]
             postgres.as_ref(),
-            #[cfg(feature = "sqlite")]
-            sqlite.as_ref(),
         );
         #[cfg(feature = "postgres")]
         let transactions = DataTransactionBackends::from_postgres(postgres.as_ref());
@@ -144,16 +121,13 @@ impl DataBackends {
         let write = DataWriteRepositories::from_backends(
             #[cfg(feature = "postgres")]
             postgres.as_ref(),
-            #[cfg(feature = "sqlite")]
-            sqlite.as_ref(),
         );
 
         Ok(Self {
             config,
             #[cfg(feature = "postgres")]
             postgres,
-            #[cfg(feature = "sqlite")]
-            sqlite,
+
             leases,
             read,
             transactions,
@@ -174,11 +148,6 @@ impl DataBackends {
         self.config
             .effective_database()
             .map(|database| database.driver)
-    }
-
-    #[cfg(feature = "sqlite")]
-    pub fn sqlite(&self) -> Option<&SqliteBackend> {
-        self.sqlite.as_ref()
     }
 
     pub fn read(&self) -> &DataReadRepositories {

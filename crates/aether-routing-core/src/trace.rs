@@ -29,6 +29,18 @@ pub struct RoutingCandidateTrace {
     pub selected_order: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingPoolExpansionTrace {
+    pub pool_group_id: String,
+    pub key_id: String,
+    #[serde(default)]
+    pub pool_ranking_vector: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_order: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingRuntimeFacts {
     #[serde(default)]
@@ -43,10 +55,12 @@ pub struct RoutingRuntimeFacts {
     pub priority_mode: Option<RoutingSetPriorityMode>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RoutingDecisionTrace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_version: Option<i64>,
     pub selection_source: String,
@@ -61,6 +75,8 @@ pub struct RoutingDecisionTrace {
     pub provider_request_patch_summary: RoutingPatchSummary,
     #[serde(default)]
     pub global_candidates: Vec<RoutingCandidateTrace>,
+    #[serde(default)]
+    pub pool_expansion: Vec<RoutingPoolExpansionTrace>,
     #[serde(default)]
     pub runtime_facts: RoutingRuntimeFacts,
 }

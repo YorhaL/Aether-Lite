@@ -23,13 +23,14 @@ use aether_data::repository::auth::{
     StoredAuthApiKeyExportRecord, StoredAuthApiKeySnapshot,
 };
 use aether_data::repository::auth_modules::{
-    AuthModuleReadRepository, AuthModuleWriteRepository, StoredLdapModuleConfig,
-    StoredOAuthProviderModuleConfig,
+    AuthModuleReadRepository, AuthModuleWriteRepository, CompareAndSwapLdapConfigResult,
+    LdapBindPasswordUpdate, StoredLdapModuleConfig, StoredOAuthProviderModuleConfig,
 };
 use aether_data::repository::management_tokens::{
-    CreateManagementTokenRecord, ManagementTokenListQuery, ManagementTokenReadRepository,
-    ManagementTokenWriteRepository, RegenerateManagementTokenSecret, StoredManagementToken,
-    StoredManagementTokenListPage, StoredManagementTokenWithUser, UpdateManagementTokenRecord,
+    ActivateManagementTokenIfMatches, CreateManagementTokenRecord, ManagementTokenListQuery,
+    ManagementTokenReadRepository, ManagementTokenWriteRepository, RegenerateManagementTokenSecret,
+    StoredManagementToken, StoredManagementTokenListPage, StoredManagementTokenWithUser,
+    UpdateManagementTokenRecord,
 };
 use aether_data::repository::oauth_providers::{
     OAuthProviderReadRepository, OAuthProviderWriteRepository, StoredOAuthProviderConfig,
@@ -97,6 +98,15 @@ use aether_runtime_state::{RuntimeQueueStore, RuntimeState};
 pub(crate) struct GatewayDataState {
     config: GatewayDataConfig,
     backends: Option<DataBackends>,
+    #[cfg(test)]
+    admission_test_policies: Arc<
+        RwLock<
+            std::collections::HashMap<
+                aether_data::repository::admission::AdmissionPolicyScope,
+                aether_data::repository::admission::StoredAdmissionPolicy,
+            >,
+        >,
+    >,
     auth_api_key_reader: Option<Arc<dyn AuthApiKeyReadRepository>>,
     auth_api_key_writer: Option<Arc<dyn AuthApiKeyWriteRepository>>,
     auth_module_reader: Option<Arc<dyn AuthModuleReadRepository>>,
@@ -297,7 +307,9 @@ mod request_candidate_cache;
 mod routing_group_cache;
 mod routing_profiles;
 mod runtime;
-#[cfg(test)]
-mod testing;
+
 #[cfg(feature = "testkit")]
 pub(crate) mod testkit;
+
+#[cfg(test)]
+mod testing;

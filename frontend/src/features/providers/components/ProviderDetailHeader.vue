@@ -9,11 +9,11 @@
           :variant="provider.is_active ? 'default' : 'secondary'"
           class="text-xs shrink-0"
         >
-          {{ legacyT(provider.is_active ? '活跃' : '停用') }}
+          {{ provider.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
         </Badge>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <span :title="legacyT(hasFailoverRules ? '已配置故障转移规则（点击编辑）' : '配置故障转移规则')">
+        <span :title="hasFailoverRules ? t('lite.text28b9ccf0') : t('lite.text226a1915')">
           <Button
             variant="ghost"
             size="icon"
@@ -26,7 +26,7 @@
         <Button
           variant="ghost"
           size="icon"
-          :title="legacyT('编辑提供商')"
+          :title="t('ui.editProvider')"
           @click="$emit('edit', provider)"
         >
           <Edit class="w-4 h-4" />
@@ -34,8 +34,8 @@
         <Button
           variant="ghost"
           size="icon"
-          :title="legacyT(provider.is_active ? '点击停用' : '点击启用')"
-          :aria-label="legacyT(provider.is_active ? '点击停用' : '点击启用')"
+          :title="provider.is_active ? t('ui.clickToDisable') : t('ui.clickToEnable')"
+          :aria-label="provider.is_active ? t('ui.clickToDisable') : t('ui.clickToEnable')"
           data-testid="provider-toggle-active"
           @click="$emit('toggleStatus', provider)"
         >
@@ -44,7 +44,7 @@
         <Button
           variant="ghost"
           size="icon"
-          :title="legacyT('关闭')"
+          :title="t('ui.close')"
           @click="$emit('close')"
         >
           <X class="w-4 h-4" />
@@ -53,23 +53,23 @@
     </div>
 
     <div
-      v-if="provider.website"
+      v-if="safeProviderWebsite"
       class="-mt-0.5"
     >
       <a
-        :href="provider.website"
+        :href="safeProviderWebsite"
         target="_blank"
         rel="noopener noreferrer"
         class="text-xs text-muted-foreground hover:text-primary hover:underline transition-colors truncate block"
-        :title="provider.website"
-      >{{ provider.website }}</a>
+        :title="safeProviderWebsite"
+      >{{ safeProviderWebsite }}</a>
     </div>
 
     <div class="flex items-center gap-1.5 flex-wrap mt-3">
       <template v-if="loadingProviderEndpoints && endpoints.length === 0">
         <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 class="w-3.5 h-3.5 animate-spin" />
-          {{ legacyT('加载端点中') }}
+          {{ t('ui.loadingEndpoints') }}
         </span>
       </template>
       <template v-else>
@@ -80,16 +80,16 @@
           <span
             class="text-xs px-2 py-0.5 rounded-md border border-border bg-background hover:bg-accent hover:border-accent-foreground/20 cursor-pointer transition-colors font-medium"
             :class="{ 'opacity-40': !endpoint.is_active }"
-            :title="legacyT('编辑端点')"
+            :title="t('ui.editEndpoint')"
             @click="$emit('editEndpoint', endpoint)"
           >{{ formatApiFormat(endpoint.api_format) }}</span>
         </template>
         <span
           v-if="endpoints.length > 0"
           class="text-xs px-2 py-0.5 rounded-md border border-dashed border-border hover:bg-accent hover:border-accent-foreground/20 cursor-pointer transition-colors text-muted-foreground"
-          :title="legacyT('编辑端点')"
+          :title="t('ui.editEndpoint')"
           @click="$emit('addEndpoint')"
-        >{{ legacyT('编辑') }}</span>
+        >{{ t('ui.edit0518365') }}</span>
         <Button
           v-else
           variant="outline"
@@ -98,7 +98,7 @@
           @click="$emit('addEndpoint')"
         >
           <Plus class="w-3 h-3 mr-1" />
-          {{ legacyT('添加 API 端点') }}
+          {{ t('ui.addApiEndpoint') }}
         </Button>
       </template>
     </div>
@@ -106,6 +106,8 @@
 </template>
 
 <script setup lang="ts">
+import { safeExternalWebUrl } from '@/utils/navigationSecurity'
+import { computed } from 'vue'
 import { Edit, GitBranch, Loader2, Plus, Power, X } from 'lucide-vue-next'
 import Button from '@/components/ui/button.vue'
 import Badge from '@/components/ui/badge.vue'
@@ -113,7 +115,7 @@ import { useI18n } from '@/i18n'
 import { formatApiFormat } from '@/api/endpoints/types/api-format'
 import type { ProviderEndpoint, ProviderWithEndpointsSummary } from '@/api/endpoints'
 
-defineProps<{
+const props = defineProps<{
   provider: ProviderWithEndpointsSummary
   endpoints: ProviderEndpoint[]
   loadingProviderEndpoints: boolean
@@ -129,5 +131,7 @@ defineEmits<{
   (e: 'addEndpoint'): void
 }>()
 
-const { legacyT } = useI18n()
+const { t } = useI18n()
+
+const safeProviderWebsite = computed(() => safeExternalWebUrl(props.provider.website))
 </script>

@@ -1,5 +1,5 @@
 import client from '../client'
-import { buildCacheKey, cachedRequest, dedupedRequest } from '@/utils/cache'
+import { buildCacheKey, cache, cachedRequest, dedupedRequest } from '@/utils/cache'
 import type {
   FailoverRulesConfig,
   ProviderConfig,
@@ -7,6 +7,7 @@ import type {
 } from './types'
 import { normalizeChatPiiRedactionProviderConfig as normalizeChatPiiRedactionProvider } from './types'
 
+export type { ProviderWithEndpointsSummary } from './types'
 interface ProviderRequestOptions {
   timeout?: number
 }
@@ -114,7 +115,9 @@ export async function updateProvider(
   }>,
   requestOptions?: ProviderRequestOptions,
 ): Promise<ProviderWithEndpointsSummary> {
-  const response = await client.patch(`/api/admin/providers/${providerId}`, data, requestOptions)
+  const response = await client.patch<ProviderWithEndpointsSummary>(`/api/admin/providers/${providerId}`, data, requestOptions)
+  cache.delete(`providers:detail:${providerId}`)
+
   return normalizeProviderSummary(response.data)
 }
 
@@ -123,6 +126,7 @@ export async function updateProvider(
  */
 export async function createProvider(
   data: {
+    routing_group_id?: string
     name: string
     description?: string
     website?: string
@@ -136,7 +140,7 @@ export async function createProvider(
     responses_websocket_enabled?: boolean
   }
 ): Promise<{ id: string; name: string; message?: string }> {
-  const response = await client.post('/api/admin/providers/', data)
+  const response = await client.post<{ id: string; name: string; message?: string }>('/api/admin/providers/', data)
   return response.data
 }
 

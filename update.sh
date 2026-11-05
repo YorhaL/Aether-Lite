@@ -117,7 +117,7 @@ if [[ "${PREPARE_ONLY}" == "true" ]]; then
     exit 0
 fi
 
-UP_ARGS=(up -d --wait --wait-timeout "${WAIT_TIMEOUT_SECS}")
+UP_ARGS=(up -d --no-deps --wait --wait-timeout "${WAIT_TIMEOUT_SECS}")
 if [[ "${FORCE_RECREATE}" == "true" ]]; then
     UP_ARGS+=(--force-recreate)
 fi

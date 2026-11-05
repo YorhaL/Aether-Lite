@@ -1,3 +1,4 @@
+use super::perform_automatic_usage_cleanup_once;
 use aether_data_contracts::DataLayerError;
 use serde_json::json;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use tracing::{info, warn};
 use crate::data::GatewayDataState;
 use crate::{AppState, GatewayError};
 
+use super::cleanup_runs::cleanup_data_layer_error_category;
 use super::{
     cleanup_request_candidates_once, cleanup_stale_pending_requests_once, now_unix_secs,
     perform_db_maintenance_once, perform_manual_usage_cleanup_once, perform_stats_aggregation_once,
@@ -57,7 +59,7 @@ pub(super) async fn run_stats_aggregation_once(
 pub(super) async fn run_usage_cleanup_once(data: &GatewayDataState) -> Result<(), DataLayerError> {
     let started_at_unix_secs = now_unix_secs();
     let started_at = Instant::now();
-    let summary = match perform_usage_cleanup_once(data).await {
+    let summary = match perform_automatic_usage_cleanup_once(data).await {
         Ok(summary) => summary,
         Err(err) => {
             record_failed_cleanup_run(
@@ -85,6 +87,8 @@ pub(super) async fn run_usage_cleanup_once(data: &GatewayDataState) -> Result<()
             "header_cleaned": summary.header_cleaned,
             "keys_cleaned": summary.keys_cleaned,
             "records_deleted": summary.records_deleted,
+            "cost_reservations_deleted": summary.cost_reservations_deleted,
+            "request_admissions_deleted": summary.request_admissions_deleted,
         }),
         format!(
             "请求记录自动清理完成，影响 {} 项",
@@ -95,6 +99,8 @@ pub(super) async fn run_usage_cleanup_once(data: &GatewayDataState) -> Result<()
                 .saturating_add(summary.header_cleaned)
                 .saturating_add(summary.keys_cleaned)
                 .saturating_add(summary.records_deleted)
+                .saturating_add(summary.cost_reservations_deleted)
+                .saturating_add(summary.request_admissions_deleted)
         ),
     )
     .await;
@@ -104,6 +110,8 @@ pub(super) async fn run_usage_cleanup_once(data: &GatewayDataState) -> Result<()
         || summary.header_cleaned > 0
         || summary.keys_cleaned > 0
         || summary.records_deleted > 0
+        || summary.cost_reservations_deleted > 0
+        || summary.request_admissions_deleted > 0
     {
         info!(
             event_name = "usage_cleanup_completed",
@@ -115,6 +123,8 @@ pub(super) async fn run_usage_cleanup_once(data: &GatewayDataState) -> Result<()
             header_cleaned = summary.header_cleaned,
             keys_cleaned = summary.keys_cleaned,
             records_deleted = summary.records_deleted,
+            cost_reservations_deleted = summary.cost_reservations_deleted,
+            request_admissions_deleted = summary.request_admissions_deleted,
             "gateway finished usage cleanup"
         );
     }
@@ -204,6 +214,8 @@ pub(crate) async fn run_manual_usage_cleanup_once(
             "header_cleaned": summary.header_cleaned,
             "keys_cleaned": summary.keys_cleaned,
             "records_deleted": summary.records_deleted,
+            "cost_reservations_deleted": summary.cost_reservations_deleted,
+            "request_admissions_deleted": summary.request_admissions_deleted,
             "mode": options.mode.as_str(),
             "requested_older_than_days": options.requested_older_than_days,
             "targets": options.targets,
@@ -221,6 +233,8 @@ pub(crate) async fn run_manual_usage_cleanup_once(
         requested_older_than_days = options.requested_older_than_days,
         actor_user_id = actor_user_id.as_deref(),
         total_affected = total,
+        cost_reservations_deleted = summary.cost_reservations_deleted,
+        request_admissions_deleted = summary.request_admissions_deleted,
         "gateway finished manual usage cleanup"
     );
     Ok(summary)
@@ -296,7 +310,7 @@ async fn run_manual_usage_cleanup_task(
                     None,
                     actor_user_id.as_deref(),
                 ),
-                error: Some(err.to_string()),
+                error: Some(cleanup_data_layer_error_category(&err).to_string()),
             };
             if let Err(record_err) = record_admin_cleanup_run(&data, record).await {
                 warn!(error = %record_err, "failed to record manual usage cleanup failure");
@@ -316,6 +330,8 @@ fn usage_cleanup_total(
         .saturating_add(summary.header_cleaned)
         .saturating_add(summary.keys_cleaned)
         .saturating_add(summary.records_deleted)
+        .saturating_add(summary.cost_reservations_deleted)
+        .saturating_add(summary.request_admissions_deleted)
 }
 
 fn manual_usage_cleanup_start_message(options: ManualUsageCleanupOptions) -> String {
@@ -369,6 +385,8 @@ fn manual_usage_cleanup_progress_summary(
         "header_cleaned": summary.header_cleaned,
         "keys_cleaned": summary.keys_cleaned,
         "records_deleted": summary.records_deleted,
+        "cost_reservations_deleted": summary.cost_reservations_deleted,
+        "request_admissions_deleted": summary.request_admissions_deleted,
         "total": usage_cleanup_total(summary),
         "actor_user_id": actor_user_id,
     })
@@ -384,7 +402,7 @@ impl std::fmt::Display for ManualUsageCleanupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AlreadyRunning => f.write_str("a usage cleanup run is already in progress"),
-            Self::DataLayer(err) => write!(f, "{err}"),
+            Self::DataLayer(_) => f.write_str("usage cleanup data operation failed"),
         }
     }
 }
@@ -437,8 +455,24 @@ pub(super) async fn run_pending_cleanup_once(
 pub(super) async fn run_stats_hourly_aggregation_once(
     data: &GatewayDataState,
 ) -> Result<bool, DataLayerError> {
-    let Some(summary) = perform_stats_hourly_aggregation_once(data).await? else {
-        return Ok(false);
+    let legacy = perform_stats_hourly_aggregation_once(data).await;
+    let overview_progress = match super::stats_hourly::perform_overview_rebuild_once(data).await {
+        Ok(progress) => progress,
+        Err(error) => {
+            warn!(event_name = "overview_rebuild_failed", error = ?error,
+                "overview rebuild deferred; legacy statistics remain available");
+            0
+        }
+    };
+    if overview_progress > 0 {
+        info!(
+            event_name = "overview_rebuild_progress",
+            progress = overview_progress,
+            "overview dirty projections rebuilt"
+        );
+    }
+    let Some(summary) = legacy? else {
+        return Ok(overview_progress > 0);
     };
 
     info!(

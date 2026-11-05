@@ -40,7 +40,7 @@
               <Card class="overflow-hidden">
                 <div class="flex items-center justify-between border-b border-border/60 p-4">
                   <h3 class="text-sm font-semibold">
-                    {{ legacyT('密钥管理') }}
+                    {{ t('lite.text25c51c2f') }}
                   </h3>
                   <div class="flex items-center gap-2">
                     <Button
@@ -51,7 +51,7 @@
                       @click="handleAddKey"
                     >
                       <Plus class="mr-1.5 h-3.5 w-3.5" />
-                      {{ legacyT('添加密钥') }}
+                      {{ t('lite.text0f17b63b') }}
                     </Button>
                   </div>
                 </div>
@@ -61,7 +61,7 @@
                   class="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground"
                 >
                   <Loader2 class="h-4 w-4 animate-spin" />
-                  {{ legacyT('正在加载密钥') }}
+                  {{ t('lite.text010ef7c7') }}
                 </div>
 
                 <div
@@ -83,8 +83,8 @@
                     <ProviderKeyActionCluster
                       :api-key="key"
                       :recoverable="isKeyRecoverable(key)"
-                      :recover-title="legacyT('恢复密钥健康状态')"
-                      :circuit-breaker-title="legacyT('密钥当前处于熔断状态')"
+                      :recover-title="t('lite.text13812e70')"
+                      :circuit-breaker-title="t('lite.text767fcf61')"
                       :health-score-bar-class="getHealthScoreBarColor(key.health_score || 0)"
                       :health-score-text-class="getHealthScoreColor(key.health_score || 0)"
                       :toggling="togglingKeyId === key.id"
@@ -101,7 +101,7 @@
                     class="flex items-center justify-between px-4 py-3"
                   >
                     <span class="text-xs text-muted-foreground">
-                      {{ currentKeyPage }} / {{ totalKeyPages }}
+                      {{ t('ui.total76e547a') }} {{ providerKeysTotal }} · {{ currentKeyPage }} / {{ totalKeyPages }}
                     </span>
                     <div class="flex gap-1">
                       <Button
@@ -130,7 +130,7 @@
                   v-else
                   class="py-12 text-center text-sm text-muted-foreground"
                 >
-                  {{ endpoints.length > 0 ? legacyT('暂无密钥') : legacyT('请先添加 API 端点') }}
+                  {{ endpoints.length > 0 ? t('lite.text0e15befa') : t('lite.text8485b7f5') }}
                 </div>
               </Card>
 
@@ -196,10 +196,10 @@
   <AlertDialog
     v-if="open && deleteKeyConfirmOpen"
     :model-value="deleteKeyConfirmOpen"
-    :title="legacyT('删除密钥')"
+    :title="t('lite.text8017614a')"
     :description="deleteKeyConfirmDescription"
-    :confirm-text="legacyT('删除')"
-    :cancel-text="legacyT('取消')"
+    :confirm-text="t('lite.text3755f56f')"
+    :cancel-text="t('lite.text4d0b4688')"
     type="danger"
     @update:model-value="deleteKeyConfirmOpen = $event"
     @confirm="confirmDeleteKey"
@@ -289,7 +289,7 @@ const emit = defineEmits<{
   (e: 'refresh'): void
 }>()
 
-const { legacyT, locale } = useI18n()
+const { t, locale } = useI18n()
 const { error: showError, success: showSuccess } = useToast()
 const { copyToClipboard } = useClipboard()
 
@@ -353,7 +353,7 @@ const deleteKeyConfirmDescription = computed(() => {
 })
 
 function localizedApiError(error: unknown, fallback: string): string {
-  return legacyT(parseApiError(error, fallback))
+  return parseApiError(error, fallback)
 }
 
 function handleBackdropClick() {
@@ -423,18 +423,18 @@ async function copyFullKey(key: EndpointAPIKey) {
     revealedKeys.set(key.id, secret)
     copyToClipboard(secret)
   } catch (error: unknown) {
-    showError(localizedApiError(error, '获取密钥失败'), legacyT('错误'))
+    showError(localizedApiError(error, '获取密钥失败'), t('lite.textb859c7be'))
   }
 }
 
 async function handleRecoverKey(key: EndpointAPIKey) {
   try {
     await recoverKeyHealth(key.id)
-    showSuccess(legacyT('密钥健康状态已恢复'))
+    showSuccess(t('lite.text1d833d6c'))
     await loadAllProviderData()
     emit('refresh')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '恢复密钥失败'), legacyT('错误'))
+    showError(localizedApiError(error, '恢复密钥失败'), t('lite.textb859c7be'))
   }
 }
 
@@ -446,7 +446,7 @@ async function toggleKeyActive(key: EndpointAPIKey) {
     Object.assign(key, updated)
     emit('refresh')
   } catch (error: unknown) {
-    showError(localizedApiError(error, '操作失败'), legacyT('错误'))
+    showError(localizedApiError(error, '操作失败'), t('lite.textb859c7be'))
   } finally {
     togglingKeyId.value = null
   }
@@ -459,10 +459,10 @@ async function confirmDeleteKey() {
   if (!key) return
   try {
     await deleteEndpointKey(key.id)
-    showSuccess(legacyT('密钥已删除'))
+    showSuccess(t('lite.text2789b049'))
     await handleDataChanged()
   } catch (error: unknown) {
-    showError(localizedApiError(error, '删除密钥失败'), legacyT('错误'))
+    showError(localizedApiError(error, '删除密钥失败'), t('lite.textb859c7be'))
   }
 }
 
@@ -471,7 +471,7 @@ async function loadProvider() {
   try {
     provider.value = await getProvider(props.providerId)
   } catch (error: unknown) {
-    showError(localizedApiError(error, '加载提供商失败'), legacyT('错误'))
+    showError(localizedApiError(error, '加载提供商失败'), t('lite.textb859c7be'))
   }
 }
 
@@ -486,7 +486,7 @@ async function loadProviderKeysPage(page = currentKeyPage.value) {
   } catch (error: unknown) {
     providerKeys.value = []
     providerKeysTotal.value = 0
-    showError(localizedApiError(error, '加载密钥失败'), legacyT('错误'))
+    showError(localizedApiError(error, '加载密钥失败'), t('lite.textb859c7be'))
   } finally {
     loadingProviderKeys.value = false
   }
@@ -504,7 +504,7 @@ async function loadEndpoints() {
     })
   } catch (error: unknown) {
     endpoints.value = []
-    showError(localizedApiError(error, '加载端点失败'), legacyT('错误'))
+    showError(localizedApiError(error, '加载端点失败'), t('lite.textb859c7be'))
   } finally {
     loadingProviderEndpoints.value = false
   }

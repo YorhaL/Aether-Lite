@@ -61,6 +61,14 @@ class MemoryCache {
     this.keyVersions.set(key, (this.keyVersions.get(key) ?? 0) + 1)
   }
 
+  /** 删除匹配前缀的缓存及进行中请求，旧响应不再回填缓存。 */
+  deleteByPrefix(prefix: string): void {
+    const keys = new Set([...this.cache.keys(), ...this.inFlight.keys()])
+    for (const key of keys) {
+      if (key.startsWith(prefix)) this.delete(key)
+    }
+  }
+
   /**
    * 清空所有缓存
    */
@@ -160,21 +168,16 @@ export async function cachedRequest<T>(
 
   // 缓存未命中，执行请求并登记为 in-flight
   const version = cache.version(key)
-  // Keep this mutable declaration: a synchronously throwing fetcher can reach `finally`
-  // before the Promise assignment completes, so a self-referencing `const` would hit TDZ.
-  let request: Promise<T>
-  // eslint-disable-next-line prefer-const
-  request = (async () => {
-    try {
-      const data = await fetcher()
+  const request = new Promise<T>((resolve) => resolve(fetcher()))
+    .then((data) => {
       if (ttl !== 0 && cache.isCurrentVersion(key, version)) {
         cache.set(key, data, ttl)
       }
       return data
-    } finally {
+    })
+    .finally(() => {
       cache.deleteInFlight(key, request)
-    }
-  })()
+    })
 
   cache.setInFlight(key, request)
   return request

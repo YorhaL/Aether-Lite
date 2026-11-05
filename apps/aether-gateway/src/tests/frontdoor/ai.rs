@@ -3,6 +3,7 @@ use super::{
     InMemoryAuthApiKeySnapshotRepository, InMemoryMinimalCandidateSelectionReadRepository,
     StoredAuthApiKeySnapshot, DEVELOPMENT_ENCRYPTION_KEY,
 };
+use crate::data::GatewayDataState;
 use crate::image_capabilities::openai_image_gateway_max_generation_count;
 use crate::tests::{
     any, build_router_with_state, json, start_server, AppState, Arc, Body, Json, Mutex, Request,
@@ -26,28 +27,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn codex_models_snapshot(api_key_id: &str, user_id: &str) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        "alice".to_string(),
-        Some("alice@example.com".to_string()),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        Some(json!(["codex"])),
-        Some(json!(["openai:responses"])),
-        Some(json!(["frontier-sol", "broken-luna"])),
-        api_key_id.to_string(),
-        Some("codex-models".to_string()),
-        true,
-        false,
-        false,
-        Some(10),
-        Some(5),
-        Some(4_102_444_800),
-        Some(json!(["codex"])),
-        Some(json!(["openai:responses"])),
-        Some(json!(["frontier-sol", "broken-luna"])),
-    )
+user_id.to_string(),
+"alice".to_string(),
+Some("alice@example.com".to_string()),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+Some(json!(["codex"])),
+Some(json!(["openai:responses"])),
+Some(json!(["frontier-sol", "broken-luna"])),
+api_key_id.to_string(),
+Some("codex-models".to_string()),
+true,
+false,
+false,
+Some(4_102_444_800),
+Some(json!(["codex"])),
+Some(json!(["openai:responses"])),
+Some(json!(["frontier-sol", "broken-luna"])),
+)
     .expect("Codex models auth snapshot should build")
 }
 
@@ -881,7 +880,10 @@ async fn gateway_does_not_locally_reject_image_model_name_on_chat_completions() 
     let gateway = build_router_with_state(
         AppState::new()
             .expect("gateway should build")
-            .with_auth_api_key_data_reader_for_tests(auth_repository),
+            .with_data_state_for_tests(
+                GatewayDataState::with_auth_api_key_reader_for_tests(auth_repository)
+                    .with_system_default_routing_group_for_tests(),
+            ),
     );
     let (gateway_url, gateway_handle) = start_server(gateway).await;
 

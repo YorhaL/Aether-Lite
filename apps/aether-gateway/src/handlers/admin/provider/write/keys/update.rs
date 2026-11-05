@@ -9,6 +9,7 @@ use crate::handlers::admin::shared::{
     normalize_json_object, normalize_string_list,
 };
 use crate::handlers::shared::normalize_optional_api_key_concurrent_limit;
+use aether_admin::provider::redaction::admin_restore_secret_safe_json;
 use aether_data_contracts::repository::provider_catalog::{
     StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
@@ -44,6 +45,19 @@ pub(crate) fn build_admin_update_provider_key_record_with_existing_keys(
 ) -> Result<StoredProviderCatalogKey, String> {
     let state = state.as_ref();
     let mut updated = existing.clone();
+    if provider.id != existing.provider_id {
+        updated.encrypted_api_key = state
+            .decrypt_provider_catalog_key_api_key(existing)
+            .map_err(|_| "无法验证现有 provider API Key".to_string())?
+            .map(|plaintext| {
+                state
+                    .seal_provider_catalog_key_api_key(&provider.id, &existing.id, &plaintext)
+                    .map_err(|_| "gateway 未配置 provider key 加密密钥".to_string())
+            })
+            .transpose()?;
+
+        updated.provider_id = provider.id.clone();
+    }
     let (fields, payload) = patch.into_parts();
     let auto_fetch_disabled =
         existing.auto_fetch_models && matches!(payload.auto_fetch_models, Some(false));
@@ -174,7 +188,8 @@ pub(crate) fn build_admin_update_provider_key_record_with_existing_keys(
             normalize_string_list(payload.model_exclude_patterns).map(|value| json!(value));
     }
     if fields.contains("fingerprint") {
-        updated.fingerprint = normalize_json_object(payload.fingerprint, "fingerprint")?;
+        updated.fingerprint = normalize_json_object(payload.fingerprint, "fingerprint")?
+            .map(|value| admin_restore_secret_safe_json(existing.fingerprint.as_ref(), &value));
     }
     updated.updated_at_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

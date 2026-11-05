@@ -1,11 +1,12 @@
 mod admission;
+mod attempt_cancellation;
 mod fallback;
-#[cfg(test)]
-pub(crate) mod remote_test_support;
+
 mod response_header_rules;
 mod server;
 pub(crate) mod stream;
 mod stream_pump;
+mod stream_read_timeout;
 pub(crate) mod submission;
 pub(crate) mod sync;
 pub(crate) mod transport;
@@ -28,7 +29,8 @@ pub(crate) use crate::orchestration::{
     append_local_failover_policy_to_value, LocalFailoverAnalysis, LocalFailoverDecision,
 };
 pub(crate) use aether_gateway_execution::{
-    MAX_ERROR_BODY_BYTES, MAX_STREAM_PREFETCH_BYTES, MAX_STREAM_PREFETCH_FRAMES,
+    MAX_ERROR_BODY_BYTES, MAX_EXECUTION_STREAM_FRAME_LINE_BYTES, MAX_STREAM_BODY_CAPTURE_BYTES,
+    MAX_STREAM_PREFETCH_BYTES, MAX_STREAM_PREFETCH_FRAMES,
 };
 
 pub(crate) fn ai_attempt_retry_scope_from_failure_disposition(
@@ -51,6 +53,39 @@ pub(crate) fn ai_attempt_retry_scope_from_failure_disposition(
     }
 }
 
+pub use server::{
+    build_execution_runtime_router, build_execution_runtime_router_with_request_concurrency_limit,
+    build_execution_runtime_router_with_request_gates, serve_execution_runtime_tcp,
+    serve_execution_runtime_unix,
+};
+pub use transport::DirectH2cSenderPrewarmReport;
+
+pub async fn prewarm_direct_h2c_sender_cache_from_env_for_startup(
+) -> Result<Option<DirectH2cSenderPrewarmReport>, String> {
+    transport::prewarm_direct_h2c_sender_cache_from_env()
+        .await
+        .map_err(|err| err.to_string())
+}
+
+pub(crate) use stream::{
+    execute_execution_runtime_stream, execute_execution_runtime_stream_with_retry_scope,
+};
+pub(crate) use stream_pump::build_direct_execution_frame_stream;
+pub(crate) use sync::{
+    execute_execution_runtime_sync, execute_execution_runtime_sync_with_retry_scope,
+};
+pub(crate) use transport::execute_sync_plan_with_report_context as execute_execution_runtime_sync_plan_with_report_context;
+pub(crate) use transport::{
+    execute_sync_plan as execute_execution_runtime_sync_plan, DirectSyncExecutionRuntime,
+    DirectUpstreamStreamExecution, ExecutionRuntimeTransportError,
+};
+pub(crate) use transport_failure::{
+    build_transport_error_stop_response, mark_stream_candidate_watchdog_terminal_started,
+    StreamCandidateWatchdogProgress,
+};
+
+#[cfg(test)]
+pub(crate) mod remote_test_support;
 #[cfg(test)]
 mod retry_scope_tests {
     use aether_ai_serving::AiAttemptRetryScope;
@@ -89,33 +124,3 @@ mod retry_scope_tests {
         assert!(!disposition.preserve_upstream_error);
     }
 }
-pub use server::{
-    build_execution_runtime_router, build_execution_runtime_router_with_request_concurrency_limit,
-    build_execution_runtime_router_with_request_gates, serve_execution_runtime_tcp,
-    serve_execution_runtime_unix,
-};
-pub use transport::DirectH2cSenderPrewarmReport;
-
-pub async fn prewarm_direct_h2c_sender_cache_from_env_for_startup(
-) -> Result<Option<DirectH2cSenderPrewarmReport>, String> {
-    transport::prewarm_direct_h2c_sender_cache_from_env()
-        .await
-        .map_err(|err| err.to_string())
-}
-
-pub(crate) use stream::{
-    execute_execution_runtime_stream, execute_execution_runtime_stream_with_retry_scope,
-};
-pub(crate) use stream_pump::build_direct_execution_frame_stream;
-pub(crate) use sync::{
-    execute_execution_runtime_sync, execute_execution_runtime_sync_with_retry_scope,
-};
-pub(crate) use transport::execute_sync_plan_with_report_context as execute_execution_runtime_sync_plan_with_report_context;
-pub(crate) use transport::{
-    execute_sync_plan as execute_execution_runtime_sync_plan, DirectSyncExecutionRuntime,
-    DirectUpstreamStreamExecution, ExecutionRuntimeTransportError,
-};
-pub(crate) use transport_failure::{
-    build_transport_error_stop_response, mark_stream_candidate_watchdog_terminal_started,
-    StreamCandidateWatchdogProgress,
-};

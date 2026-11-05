@@ -192,6 +192,11 @@ pub(crate) fn build_internal_gateway_request_parts(
     };
     let (mut parts, _) = request.into_parts();
     parts.headers = mapped_headers;
+    parts
+        .extensions
+        .insert(crate::headers::request_origin_from_trusted_headers(
+            &parts.headers,
+        ));
     Ok(parts)
 }
 

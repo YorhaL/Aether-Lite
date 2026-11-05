@@ -70,6 +70,7 @@ pub(crate) struct GatewayUserSessionView {
     pub(crate) user_agent: Option<String>,
     pub(crate) created_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) security_version: i64,
 }
 
 impl GatewayUserSessionView {
@@ -123,7 +124,16 @@ impl GatewayUserSessionView {
             user_agent,
             created_at,
             updated_at,
+            security_version: 0,
         })
+    }
+
+    pub(crate) fn with_security_version(mut self, security_version: i64) -> Result<Self, String> {
+        if security_version < 0 {
+            return Err("user_sessions.security_version is negative".to_string());
+        }
+        self.security_version = security_version;
+        Ok(self)
     }
 
     pub(crate) fn hash_refresh_token(token: &str) -> String {
@@ -149,8 +159,10 @@ impl GatewayUserSessionView {
         let Some(rotated_at) = self.rotated_at else {
             return (false, false);
         };
+        let age = now.signed_duration_since(rotated_at);
         if prev_hash == &token_hash
-            && now.signed_duration_since(rotated_at).num_seconds() <= Self::REFRESH_GRACE_SECONDS
+            && age >= chrono::Duration::zero()
+            && age <= chrono::Duration::seconds(Self::REFRESH_GRACE_SECONDS)
         {
             return (true, true);
         }
@@ -193,6 +205,7 @@ impl From<crate::data::state::StoredUserSessionRecord> for GatewayUserSessionVie
             user_agent: value.user_agent,
             created_at: value.created_at,
             updated_at: value.updated_at,
+            security_version: value.security_version,
         }
     }
 }
@@ -221,6 +234,7 @@ impl From<GatewayUserSessionView> for crate::data::state::StoredUserSessionRecor
             user_agent: value.user_agent,
             created_at: value.created_at,
             updated_at: value.updated_at,
+            security_version: value.security_version,
         }
     }
 }
@@ -238,6 +252,8 @@ pub(crate) struct GatewayUserPreferenceView {
     pub(crate) email_notifications: bool,
     pub(crate) usage_alerts: bool,
     pub(crate) announcement_notifications: bool,
+    #[serde(default)]
+    pub(crate) allow_wallet_overage: bool,
 }
 
 impl GatewayUserPreferenceView {
@@ -254,6 +270,7 @@ impl GatewayUserPreferenceView {
             email_notifications: true,
             usage_alerts: true,
             announcement_notifications: true,
+            allow_wallet_overage: false,
         }
     }
 }
@@ -272,6 +289,7 @@ impl From<crate::data::state::StoredUserPreferenceRecord> for GatewayUserPrefere
             email_notifications: value.email_notifications,
             usage_alerts: value.usage_alerts,
             announcement_notifications: value.announcement_notifications,
+            allow_wallet_overage: value.allow_wallet_overage,
         }
     }
 }
@@ -296,6 +314,49 @@ impl From<GatewayUserPreferenceView> for crate::data::state::StoredUserPreferenc
             email_notifications: value.email_notifications,
             usage_alerts: value.usage_alerts,
             announcement_notifications: value.announcement_notifications,
+            allow_wallet_overage: value.allow_wallet_overage,
         }
+    }
+}
+
+#[cfg(test)]
+mod gateway_user_session_view_tests {
+    use super::GatewayUserSessionView;
+    use chrono::{Duration, Utc};
+
+    fn session_with_rotation(rotated_at: chrono::DateTime<Utc>) -> GatewayUserSessionView {
+        GatewayUserSessionView::new(
+            "session-1".to_string(),
+            "user-1".to_string(),
+            "device-1".to_string(),
+            None,
+            GatewayUserSessionView::hash_refresh_token("current-token"),
+            Some(GatewayUserSessionView::hash_refresh_token("previous-token")),
+            Some(rotated_at),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("session should build")
+    }
+
+    #[test]
+    fn refresh_grace_rejects_future_rotation_timestamps() {
+        let now = Utc::now();
+        assert_eq!(
+            session_with_rotation(now - Duration::seconds(1))
+                .verify_refresh_token("previous-token", now),
+            (true, true)
+        );
+        assert_eq!(
+            session_with_rotation(now + Duration::milliseconds(1))
+                .verify_refresh_token("previous-token", now),
+            (false, false)
+        );
     }
 }

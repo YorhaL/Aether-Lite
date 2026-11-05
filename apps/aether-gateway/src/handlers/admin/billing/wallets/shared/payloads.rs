@@ -1,7 +1,8 @@
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::unix_secs_to_rfc3339;
 use crate::GatewayError;
-use serde_json::json;
+use aether_data::repository::wallet::stored_timestamp_unix_secs;
+use serde_json::{json, Map, Value};
 
 #[derive(Clone)]
 pub(in super::super) struct AdminWalletOwnerSummary {
@@ -26,7 +27,7 @@ pub(in super::super) fn wallet_owner_summary_from_fields(
             owner_type: "api_key",
             owner_name: api_key_name
                 .filter(|value| !value.trim().is_empty())
-                .or_else(|| Some(format!("Key-{}", &api_key_id[..api_key_id.len().min(8)]))),
+                .or_else(|| Some(format!("Key-{}", api_key_display_prefix(api_key_id)))),
         };
     }
     AdminWalletOwnerSummary {
@@ -86,4 +87,8 @@ pub(in super::super) fn build_admin_wallet_summary_payload(
         "created_at": serde_json::Value::Null,
         "updated_at": unix_secs_to_rfc3339(wallet.updated_at_unix_secs),
     })
+}
+
+fn api_key_display_prefix(api_key_id: &str) -> String {
+    api_key_id.chars().take(8).collect()
 }

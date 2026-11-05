@@ -22,8 +22,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    any, build_router_with_state, json, start_server, AppState, Json, Request, Router, StatusCode,
-    UsageRuntimeConfig, CONTROL_CANDIDATE_ID_HEADER, CONTROL_REQUEST_ID_HEADER, TRACE_ID_HEADER,
+    any, authenticated_operational_client, json, start_authenticated_operational_server,
+    start_server, AppState, Json, Request, Router, StatusCode, UsageRuntimeConfig,
+    CONTROL_CANDIDATE_ID_HEADER, CONTROL_REQUEST_ID_HEADER, TRACE_ID_HEADER,
 };
 
 fn hash_api_key(value: &str) -> String {
@@ -55,28 +56,26 @@ where
 
 fn sample_local_openai_auth_snapshot(api_key_id: &str, user_id: &str) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        "alice".to_string(),
-        Some("alice@example.com".to_string()),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-5"])),
-        api_key_id.to_string(),
-        Some("default".to_string()),
-        true,
-        false,
-        false,
-        Some(60),
-        Some(5),
-        Some(4_102_444_800),
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-5"])),
-    )
+user_id.to_string(),
+"alice".to_string(),
+Some("alice@example.com".to_string()),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-5"])),
+api_key_id.to_string(),
+Some("default".to_string()),
+true,
+false,
+false,
+Some(4_102_444_800),
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-5"])),
+)
     .expect("auth snapshot should build")
 }
 
@@ -122,11 +121,10 @@ fn sample_local_openai_candidate_row() -> StoredMinimalCandidateSelectionRow {
 
 fn sample_local_openai_provider() -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        "provider-openai-audit-local-1".to_string(),
-        "OpenAI".to_string(),
-        Some("https://example.com".to_string()),
-        "custom".to_string(),
-    )
+"provider-openai-audit-local-1".to_string(),
+"OpenAI".to_string(),
+Some("https://example.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(
         true,
@@ -239,8 +237,9 @@ async fn gateway_exposes_request_id_header_for_local_execution_response_impl() {
             enabled: true,
             ..UsageRuntimeConfig::default()
         });
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
     let response = reqwest::Client::new()
         .post(format!("{gateway_url}/v1/chat/completions"))
@@ -276,7 +275,7 @@ async fn gateway_exposes_request_id_header_for_local_execution_response_impl() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    let audit_response = reqwest::Client::new()
+    let audit_response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/request-audit/{request_id}?attempted_only=true"
         ))
@@ -335,38 +334,35 @@ fn sample_request_candidate(
 
 fn sample_auth_snapshot(api_key_id: &str, user_id: &str) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        "alice".to_string(),
-        Some("alice@example.com".to_string()),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-4.1"])),
-        api_key_id.to_string(),
-        Some("default".to_string()),
-        true,
-        false,
-        false,
-        Some(60),
-        Some(5),
-        Some(4_102_444_800),
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-4.1"])),
-    )
+user_id.to_string(),
+"alice".to_string(),
+Some("alice@example.com".to_string()),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-4.1"])),
+api_key_id.to_string(),
+Some("default".to_string()),
+true,
+false,
+false,
+Some(4_102_444_800),
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-4.1"])),
+)
     .expect("auth snapshot should build")
 }
 
 fn sample_provider_catalog_provider() -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        "provider-1".to_string(),
-        "OpenAI".to_string(),
-        Some("https://openai.com".to_string()),
-        "custom".to_string(),
-    )
+"provider-1".to_string(),
+"OpenAI".to_string(),
+Some("https://openai.com".to_string()),
+)
     .expect("provider should build")
 }
 
@@ -396,43 +392,42 @@ fn sample_provider_catalog_key() -> StoredProviderCatalogKey {
 
 fn sample_request_usage(request_id: &str) -> StoredRequestUsageAudit {
     StoredRequestUsageAudit::new(
-        "usage-1".to_string(),
-        request_id.to_string(),
-        Some("user-1".to_string()),
-        Some("api-key-1".to_string()),
-        Some("alice".to_string()),
-        Some("default".to_string()),
-        "OpenAI".to_string(),
-        "gpt-4.1".to_string(),
-        Some("gpt-4.1-mini".to_string()),
-        Some("provider-1".to_string()),
-        Some("endpoint-1".to_string()),
-        Some("provider-key-1".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        Some("openai:chat".to_string()),
-        Some("openai".to_string()),
-        Some("chat".to_string()),
-        true,
-        false,
-        120,
-        40,
-        160,
-        0.24,
-        0.36,
-        Some(200),
-        None,
-        None,
-        Some(450),
-        Some(120),
-        "completed".to_string(),
-        "settled".to_string(),
-        100,
-        101,
-        Some(102),
-    )
+"usage-1".to_string(),
+request_id.to_string(),
+Some("user-1".to_string()),
+Some("api-key-1".to_string()),
+Some("alice".to_string()),
+Some("default".to_string()),
+"OpenAI".to_string(),
+"gpt-4.1".to_string(),
+Some("gpt-4.1-mini".to_string()),
+Some("provider-1".to_string()),
+Some("endpoint-1".to_string()),
+Some("provider-key-1".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+Some("openai:chat".to_string()),
+Some("openai".to_string()),
+Some("chat".to_string()),
+true,
+120,
+40,
+160,
+0.24,
+0.36,
+Some(200),
+None,
+None,
+Some(450),
+Some(120),
+"completed".to_string(),
+"settled".to_string(),
+100,
+101,
+Some(102),
+)
     .expect("usage should build")
 }
 
@@ -444,10 +439,11 @@ async fn gateway_exposes_request_usage_via_internal_audit_endpoint() {
     let gateway_state = AppState::new()
         .expect("gateway state should build")
         .with_usage_data_reader_for_tests(repository);
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
-    let response = reqwest::Client::new()
+    let response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/request-usage/req-usage-2"
         ))
@@ -501,10 +497,11 @@ async fn gateway_exposes_request_audit_bundle_via_internal_audit_endpoint() {
             provider_catalog,
             usage_repository,
         );
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
-    let response = reqwest::Client::new()
+    let response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/request-audit/req-audit-1?attempted_only=true"
         ))
@@ -530,6 +527,24 @@ async fn gateway_exposes_request_audit_bundle_via_internal_audit_endpoint() {
 
 #[tokio::test]
 async fn gateway_exposes_request_candidate_trace_via_internal_audit_endpoint() {
+    let mut failed_candidate = sample_request_candidate(
+        "cand-2",
+        "req-trace-1",
+        1,
+        RequestCandidateStatus::Failed,
+        Some(101),
+        Some(37),
+        Some(502),
+    );
+    failed_candidate.error_message = Some("private upstream diagnostic".to_string());
+    failed_candidate.extra_data = Some(json!({
+        "upstream_response": {
+            "status_code": 502,
+            "headers": {"x-request-id": "private-upstream-id"},
+            "body": {"error": {"message": "private upstream diagnostic"}}
+        },
+        "error_flow": {"status_code": 502, "message": "private upstream diagnostic"}
+    }));
     let repository = Arc::new(InMemoryRequestCandidateRepository::seed(vec![
         sample_request_candidate(
             "cand-1",
@@ -540,24 +555,17 @@ async fn gateway_exposes_request_candidate_trace_via_internal_audit_endpoint() {
             None,
             None,
         ),
-        sample_request_candidate(
-            "cand-2",
-            "req-trace-1",
-            1,
-            RequestCandidateStatus::Failed,
-            Some(101),
-            Some(37),
-            Some(502),
-        ),
+        failed_candidate,
     ]));
 
     let gateway_state = AppState::new()
         .expect("gateway state should build")
         .with_request_candidate_data_reader_for_tests(repository);
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
-    let response = reqwest::Client::new()
+    let response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/request-candidates/req-trace-1?attempted_only=true"
         ))
@@ -577,6 +585,14 @@ async fn gateway_exposes_request_candidate_trace_via_internal_audit_endpoint() {
     );
     assert_eq!(payload["candidates"][0]["id"], "cand-2");
     assert_eq!(payload["candidates"][0]["status"], "failed");
+    assert!(payload["candidates"][0]["error_message"].is_null());
+    assert_eq!(
+        payload["candidates"][0]["extra_data"]["upstream_response"]["status_code"],
+        502
+    );
+    let serialized = payload.to_string();
+    assert!(!serialized.contains("private upstream diagnostic"));
+    assert!(!serialized.contains("private-upstream-id"));
 
     gateway_handle.abort();
 }
@@ -603,10 +619,11 @@ async fn gateway_exposes_decision_trace_via_internal_audit_endpoint() {
     let gateway_state = AppState::new()
         .expect("gateway state should build")
         .with_decision_trace_data_readers_for_tests(request_candidates, provider_catalog);
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
-    let response = reqwest::Client::new()
+    let response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/decision-trace/req-trace-2?attempted_only=true"
         ))
@@ -621,7 +638,7 @@ async fn gateway_exposes_decision_trace_via_internal_audit_endpoint() {
     assert_eq!(payload["candidates"][0]["provider_name"], "OpenAI");
     assert_eq!(
         payload["candidates"][0]["provider_website"],
-        "https://openai.com"
+        "https://openai.com/"
     );
     assert_eq!(
         payload["candidates"][0]["endpoint_api_format"],
@@ -650,10 +667,11 @@ async fn gateway_exposes_auth_api_key_snapshot_via_internal_audit_endpoint() {
     let gateway_state = AppState::new()
         .expect("gateway state should build")
         .with_auth_api_key_data_reader_for_tests(repository);
-    let gateway = build_router_with_state(gateway_state);
-    let (gateway_url, gateway_handle) = start_server(gateway).await;
+    let (gateway_url, gateway_handle, access_token) =
+        start_authenticated_operational_server(gateway_state).await;
+    let operational_client = authenticated_operational_client(&access_token);
 
-    let response = reqwest::Client::new()
+    let response = operational_client
         .get(format!(
             "{gateway_url}/_gateway/audit/auth/users/user-1/api-keys/key-1"
         ))

@@ -24,7 +24,12 @@ pub async fn settle_usage_if_needed(
     if !writer.has_usage_settlement_writer() || usage.billing_status != "pending" {
         return Ok(());
     }
-    if !matches!(usage.status.as_str(), "completed" | "failed") {
+    if !(matches!(usage.status.as_str(), "completed" | "failed")
+        || (usage.status == "cancelled"
+            && aether_data_contracts::repository::usage::cancelled_request_fee_is_billable(
+                usage.request_metadata.as_ref(),
+            )))
+    {
         return Ok(());
     }
 

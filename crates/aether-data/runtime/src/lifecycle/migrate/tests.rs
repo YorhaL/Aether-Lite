@@ -1,13 +1,12 @@
+use aether_data_postgres::{all_up_migrations, pending_migrations_from_applied, POSTGRES_MIGRATOR};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
 use sqlx::{
     migrate::{AppliedMigration, Migrate},
-    query, query_scalar, Connection, PgConnection, PgPool, SqlitePool,
+    query, query_scalar, Connection, PgConnection, PgPool,
 };
 
 use aether_data_contracts::repository::{
@@ -18,229 +17,50 @@ use aether_data_contracts::repository::{
     },
 };
 
-use super::{
-    postgres::{all_up_migrations, pending_migrations_from_applied, POSTGRES_MIGRATOR},
-    prepare_database_for_startup,
-};
+use crate::lifecycle::postgres_test_support::ManagedPostgresServer;
+
+use super::prepare_database_for_startup;
 use crate::lifecycle::bootstrap::postgres::{
-    snapshot_migrations as empty_database_snapshot_migrations, EMPTY_DATABASE_SNAPSHOT_SQL,
+    snapshot_migrations as empty_database_snapshot_migrations,
+    EMPTY_DATABASE_SNAPSHOT_CUTOFF_VERSION, EMPTY_DATABASE_SNAPSHOT_SQL,
 };
 
-#[derive(Debug)]
-struct ManagedPostgresServer {
-    child: Option<Child>,
-    workdir: PathBuf,
-    database_url: String,
-}
+mod customer_billing_upgrade;
+mod dashboard_chart_billing;
+mod dashboard_chart_history;
+mod dashboard_user_anonymization;
+mod legacy_overview_upgrade;
+mod lite_merge;
+mod migration_deadlines;
+mod overview_dirty_events;
+mod overview_fact_metadata;
+mod overview_migration_safety;
+mod policy_nulls;
+mod scoped_provider_creation;
+mod user_preferences;
 
-impl ManagedPostgresServer {
-    async fn try_start() -> Result<Option<Self>, Box<dyn std::error::Error>> {
-        let required = local_postgres_tests_required();
-        let initdb_bin = std::env::var("AETHER_INITDB_BIN")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "initdb".to_string());
-        let postgres_bin = std::env::var("AETHER_POSTGRES_BIN")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "postgres".to_string());
-
-        if !command_exists(&initdb_bin) || !command_exists(&postgres_bin) {
-            let message = format!(
-                "required postgres integration test binaries are unavailable: initdb={initdb_bin}, postgres={postgres_bin}"
-            );
-            if required {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, message).into());
-            }
-            eprintln!("skipping postgres integration test because {message}");
-            return Ok(None);
-        }
-
-        match Self::start(initdb_bin, postgres_bin).await {
-            Ok(server) => Ok(Some(server)),
-            Err(err)
-                if !required && postgres_local_startup_unavailable(err.to_string().as_str()) =>
-            {
-                eprintln!(
-                        "skipping postgres integration test because local postgres could not start in this environment: {err}"
-                    );
-                Ok(None)
-            }
-            Err(err) => Err(err),
-        }
+/// A clean PostgreSQL database is bootstrapped from the schema snapshot first;
+/// migrations after the privacy/security frontier are intentionally left
+/// pending so their data-preserving changes still execute. Exercise the same
+/// prepare-then-run sequence used by gateway startup before asserting that the
+/// database is current.
+async fn prepare_and_apply_clean_postgres_database(pool: &PgPool) {
+    let pending = prepare_database_for_startup(pool)
+        .await
+        .expect("clean database bootstrap should succeed");
+    if !pending.is_empty() {
+        super::run_migrations(pool)
+            .await
+            .expect("pending PostgreSQL migrations should apply");
     }
 
-    async fn start(
-        initdb_bin: String,
-        postgres_bin: String,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        let port = reserve_local_port()?;
-        let workdir = std::env::temp_dir().join(format!(
-            "aether-migrate-tests-{}-{}",
-            std::process::id(),
-            port
-        ));
-        let data_dir = workdir.join("data");
-        std::fs::create_dir_all(&workdir)?;
-
-        let init_output = Command::new(&initdb_bin)
-            .arg("-D")
-            .arg(&data_dir)
-            .arg("-U")
-            .arg("aether")
-            .arg("--auth=trust")
-            .arg("--encoding=UTF8")
-            .arg("--no-instructions")
-            .output()?;
-        if !init_output.status.success() {
-            return Err(std::io::Error::other(format!(
-                "initdb failed: {}",
-                String::from_utf8_lossy(&init_output.stderr)
-            ))
-            .into());
-        }
-
-        let database_url = format!("postgres://aether@127.0.0.1:{port}/postgres");
-        let log_path = workdir.join("postgres.log");
-        let stdout = std::fs::File::create(&log_path)?;
-        let stderr = stdout.try_clone()?;
-        let mut child = Command::new(&postgres_bin)
-            .arg("-D")
-            .arg(&data_dir)
-            .arg("-h")
-            .arg("127.0.0.1")
-            .arg("-p")
-            .arg(port.to_string())
-            .arg("-k")
-            .arg(&workdir)
-            .arg("-F")
-            .arg("-c")
-            .arg("fsync=off")
-            .arg("-c")
-            .arg("synchronous_commit=off")
-            .arg("-c")
-            .arg("full_page_writes=off")
-            .arg("-c")
-            .arg("shared_buffers=8MB")
-            .arg("-c")
-            .arg("max_connections=8")
-            .arg("-c")
-            .arg("dynamic_shared_memory_type=mmap")
-            .arg("-c")
-            .arg("autovacuum=off")
-            .stdout(Stdio::from(stdout))
-            .stderr(Stdio::from(stderr))
-            .spawn()?;
-
-        if let Err(err) = wait_for_postgres(&database_url).await {
-            let _ = child.kill();
-            let exit_status = child
-                .wait()
-                .map(|status| status.to_string())
-                .unwrap_or_else(|wait_err| format!("unavailable ({wait_err})"));
-            let logs = fs::read_to_string(&log_path)
-                .unwrap_or_else(|read_err| format!("<failed to read postgres log: {read_err}>"));
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("{err}; postgres exit status: {exit_status}; logs:\n{logs}"),
-            )
-            .into());
-        }
-
-        Ok(Self {
-            child: Some(child),
-            workdir,
-            database_url,
-        })
-    }
-
-    fn database_url(&self) -> &str {
-        &self.database_url
-    }
-
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-fn local_postgres_tests_required() -> bool {
-    // CI can opt into failing when the isolated local PostgreSQL fixture is unavailable.
-    std::env::var("AETHER_REQUIRE_LOCAL_POSTGRES_TESTS")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-}
-
-impl Drop for ManagedPostgresServer {
-    fn drop(&mut self) {
-        self.stop();
-        let _ = std::fs::remove_dir_all(&self.workdir);
-    }
-}
-
-fn command_exists(bin: &str) -> bool {
-    if bin.contains(std::path::MAIN_SEPARATOR) {
-        return Path::new(bin).exists();
-    }
-
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-
-    std::env::split_paths(&paths).any(|path| path.join(bin).exists())
-}
-
-fn reserve_local_port() -> Result<u16, std::io::Error> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    Ok(port)
-}
-
-fn postgres_shared_memory_unavailable(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("shared memory")
-        && (message.contains("could not create shared memory segment")
-            || message.contains("shmget")
-            || message.contains("no space left on device"))
-}
-
-fn postgres_local_startup_unavailable(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    postgres_shared_memory_unavailable(&message)
-        || (message.contains("timed out waiting for local postgres")
-            && (message.contains("connection refused")
-                || message.contains("os error 61")
-                || message.contains("os error 111")))
-}
-
-async fn wait_for_postgres(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match PgConnection::connect(database_url).await {
-            Ok(connection) => {
-                connection.close().await?;
-                return Ok(());
-            }
-            Err(_) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(50)).await
-            }
-            Err(err) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    format!("timed out waiting for local postgres: {err}"),
-                )
-                .into())
-            }
-        }
-    }
+    let pending = prepare_database_for_startup(pool)
+        .await
+        .expect("PostgreSQL startup preparation should re-check migrations");
+    assert!(
+        pending.is_empty(),
+        "clean PostgreSQL database should be current after migrations: {pending:?}"
+    );
 }
 
 async fn table_exists(pool: &PgPool, table_name: &str) -> Result<bool, sqlx::Error> {
@@ -411,7 +231,12 @@ fn empty_database_snapshot_covers_current_cutoff_versions() {
             20260720000000,
             20260727000000,
             20260731000000,
+            20260814000000,
+            20260815000000,
+            20260816000000,
             20260821000000,
+            20260821120000,
+            20260821130000,
         ]
     );
 }
@@ -469,152 +294,6 @@ fn create_table_names(sql: &str) -> BTreeSet<String> {
             )
         })
         .collect()
-}
-
-#[test]
-fn sqlite_migrations_create_the_postgres_table_set() {
-    let mut postgres_tables = POSTGRES_MIGRATOR
-        .iter()
-        .filter(|migration| migration.migration_type.is_up_migration())
-        .flat_map(|migration| create_table_names(migration.sql.as_ref()))
-        .collect::<BTreeSet<_>>();
-    postgres_tables.remove("schema_backfills");
-
-    let sqlite_tables = aether_data_sqlite::MIGRATOR
-        .iter()
-        .filter(|migration| migration.migration_type.is_up_migration())
-        .flat_map(|migration| create_table_names(migration.sql.as_ref()))
-        .collect::<BTreeSet<_>>();
-
-    assert_eq!(sqlite_tables, postgres_tables, "SQLite table set drifted");
-}
-
-#[tokio::test]
-async fn migrated_sqlite_columns_match_the_generated_logical_schema() {
-    const GENERATED_SQLITE_SCHEMA: &[&str] = &[
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/001_identity.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/002_provider_catalog.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/003_auth_config.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/004_proxy_nodes.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/005_wallet_billing.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/006_usage.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/007_stats.sql"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/schema/generated/sqlite/baseline/008_background_tasks.sql"
-        )),
-    ];
-
-    let migrated = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("migrated sqlite pool should connect");
-    super::run_sqlite_migrations(&migrated)
-        .await
-        .expect("sqlite migrations should run");
-
-    let generated = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("generated sqlite pool should connect");
-    for source in GENERATED_SQLITE_SCHEMA {
-        sqlx::raw_sql(source)
-            .execute(&generated)
-            .await
-            .expect("generated sqlite schema fragment should run");
-    }
-
-    let migrated_tables = sqlite_portable_table_names(&migrated).await;
-    let generated_tables = sqlite_portable_table_names(&generated).await;
-    assert_eq!(migrated_tables, generated_tables);
-
-    for table in generated_tables {
-        let migrated_columns = sqlite_table_column_names(&migrated, &table).await;
-        let generated_columns = sqlite_table_column_names(&generated, &table).await;
-        assert_eq!(
-            migrated_columns, generated_columns,
-            "SQLite migration columns drifted for table {table}"
-        );
-    }
-
-    let migrated_indexes = sqlite_named_index_names(&migrated).await;
-    let generated_indexes = sqlite_named_index_names(&generated).await;
-    let missing_indexes = generated_indexes
-        .difference(&migrated_indexes)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    assert!(
-        missing_indexes.is_empty(),
-        "SQLite migrations are missing generated logical indexes: {missing_indexes:?}"
-    );
-}
-
-async fn sqlite_portable_table_names(pool: &SqlitePool) -> BTreeSet<String> {
-    query_scalar::<_, String>(
-        r#"
-SELECT name
-FROM sqlite_master
-WHERE type = 'table'
-  AND name NOT LIKE 'sqlite_%'
-  AND name NOT IN ('_sqlx_migrations', 'schema_backfills')
-ORDER BY name
-"#,
-    )
-    .fetch_all(pool)
-    .await
-    .expect("sqlite table names should load")
-    .into_iter()
-    .collect()
-}
-
-async fn sqlite_table_column_names(pool: &SqlitePool, table: &str) -> BTreeSet<String> {
-    query_scalar::<_, String>("SELECT name FROM pragma_table_info(?) ORDER BY cid")
-        .bind(table)
-        .fetch_all(pool)
-        .await
-        .expect("sqlite table columns should load")
-        .into_iter()
-        .collect()
-}
-
-async fn sqlite_named_index_names(pool: &SqlitePool) -> BTreeSet<String> {
-    query_scalar::<_, String>(
-        r#"
-SELECT name
-FROM sqlite_master
-WHERE type = 'index'
-  AND sql IS NOT NULL
-ORDER BY name
-"#,
-    )
-    .fetch_all(pool)
-    .await
-    .expect("sqlite named indexes should load")
-    .into_iter()
-    .collect()
 }
 
 #[test]
@@ -950,402 +629,147 @@ fn split_baseline_sources_match_executable_migrations() {
         EMPTY_DATABASE_SNAPSHOT_SQL,
         compose_manifest("bootstrap/postgres/manifest.txt")
     );
-    assert_eq!(
-        include_str!("../../../../adapters/sqlite/migrations/20260403000000_baseline.sql"),
-        compose_manifest("drivers/sqlite/baseline/manifest.txt")
-    );
 }
 
 #[test]
-fn sqlite_migrations_do_not_use_postgres_jsonb() {
-    let sqlite_sources = aether_data_sqlite::MIGRATOR
-        .iter()
-        .filter(|migration| migration.migration_type.is_up_migration())
-        .map(|migration| migration.sql.as_ref());
-
-    for source in sqlite_sources {
-        assert!(
-            !source.to_ascii_lowercase().contains("jsonb"),
-            "Postgres jsonb must stay out of SQLite migrations"
-        );
-    }
-}
-
-#[test]
-fn worker_boot_cleanup_migration_is_enabled_for_every_driver() {
+fn worker_boot_cleanup_migration_is_enabled_for_postgres() {
     const VERSION: i64 = 20260731000000;
 
-    for (driver, migrator) in [
-        ("postgres", &POSTGRES_MIGRATOR),
-        ("sqlite", &aether_data_sqlite::MIGRATOR),
+    let (driver, migrator) = ("postgres", &POSTGRES_MIGRATOR);
+    let migration = migrator
+        .iter()
+        .find(|migration| migration.version == VERSION)
+        .unwrap_or_else(|| panic!("{driver} worker boot cleanup migration should be embedded"));
+    let sql = migration.sql.as_ref();
+
+    for required in [
+        "DELETE FROM background_task_events",
+        "DELETE FROM background_task_runs",
+        "id LIKE 'boot:%'",
+        "owner_instance IS NOT NULL",
+        "created_by = 'system'",
+        "progress_message = 'worker booted'",
     ] {
-        let migration = migrator
-            .iter()
-            .find(|migration| migration.version == VERSION)
-            .unwrap_or_else(|| panic!("{driver} worker boot cleanup migration should be embedded"));
-        let sql = migration.sql.as_ref();
-
-        for required in [
-            "DELETE FROM background_task_events",
-            "DELETE FROM background_task_runs",
-            "id LIKE 'boot:%'",
-            "owner_instance IS NOT NULL",
-            "created_by = 'system'",
-            "progress_message = 'worker booted'",
-        ] {
-            assert!(
-                sql.contains(required),
-                "{driver} worker boot cleanup migration is missing {required}"
-            );
-        }
-
         assert!(
-            sql.find("DELETE FROM background_task_events")
-                < sql.find("DELETE FROM background_task_runs"),
-            "{driver} must delete child events before worker boot runs"
+            sql.contains(required),
+            "{driver} worker boot cleanup migration is missing {required}"
+        );
+    }
+
+    assert!(
+        sql.find("DELETE FROM background_task_events")
+            < sql.find("DELETE FROM background_task_runs"),
+        "{driver} must delete child events before worker boot runs"
+    );
+}
+
+const UNPUBLISHED_LEGACY_DATA_REWRITE_MIGRATION_VERSIONS: &[i64] = &[
+    20260822000000,
+    20260822010000,
+    20260822020000,
+    20260827000000,
+    20260827010000,
+    20260827020000,
+    20260827030000,
+    20260829000000,
+    20260903010000,
+];
+
+#[test]
+fn unpublished_legacy_data_rewrite_migrations_are_absent_for_postgres() {
+    let (driver, migrator) = ("postgres", &POSTGRES_MIGRATOR);
+    for version in UNPUBLISHED_LEGACY_DATA_REWRITE_MIGRATION_VERSIONS {
+        assert!(
+            migrator
+                .iter()
+                .all(|migration| migration.version != *version),
+            "{driver} must not embed unpublished legacy rewrite migration {version}"
         );
     }
 }
 
 #[test]
-fn sqlite_migrations_include_enabled_incrementals() {
-    let sqlite_versions = aether_data_sqlite::MIGRATOR
+fn deleted_user_history_schema_decoupling_does_not_rewrite_history() {
+    const VERSION: i64 = 20260827050000;
+
+    let (driver, migrator) = ("postgres", &POSTGRES_MIGRATOR);
+    let migration = migrator
         .iter()
-        .filter(|migration| migration.migration_type.is_up_migration())
-        .map(|migration| migration.version)
-        .collect::<Vec<_>>();
+        .find(|migration| migration.version == VERSION)
+        .unwrap_or_else(|| panic!("{driver} user-history schema migration should be embedded"));
+    let sql = migration
+        .sql
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_uppercase();
+    for history_rewrite in ["UPDATE ", "DELETE ", "TRUNCATE ", "REPLACE ", "MERGE "] {
+        assert!(
+            !sql.split(';')
+                .any(|statement| statement.trim_start().starts_with(history_rewrite)),
+            "{driver} user-history schema migration rewrites legacy rows with {history_rewrite}"
+        );
+    }
 
-    assert_eq!(
-        sqlite_versions,
-        vec![
-            20260403000000,
-            20260507120000,
-            20260508000000,
-            20260509000000,
-            20260509120000,
-            20260510120000,
-            20260511120000,
-            20260511130000,
-            20260512000000,
-            20260512090000,
-            20260512110000,
-            20260516000000,
-            20260518000000,
-            20260519000000,
-            20260519120000,
-            20260519130000,
-            20260520000000,
-            20260520010000,
-            20260524000000,
-            20260527000000,
-            20260528000000,
-            20260528020000,
-            20260725000000,
-            20260725010000,
-            20260725020000,
-            20260725030000,
-            20260725040000,
-            20260727000000,
-            20260731000000,
-            20260821000000,
-        ]
-    );
-}
-
-#[tokio::test]
-async fn sqlite_imported_timestamp_migration_normalizes_text_storage() {
-    let pool = SqlitePool::connect("sqlite::memory:")
-        .await
-        .expect("sqlite pool should connect");
-    super::run_sqlite_migrations(&pool)
-        .await
-        .expect("sqlite migrations should run");
-
-    query(
-        r#"
-INSERT INTO global_models (id, name, created_at, updated_at)
-VALUES
-  ('timestamp-rfc3339', 'timestamp-rfc3339', '1970-01-01T00:00:01Z', '1970-01-01T08:00:02+08:00'),
-  ('timestamp-sqlalchemy', 'timestamp-sqlalchemy', '1970-01-01 00:00:03.123456', '1970-01-01 00:00:04.987654'),
-  ('timestamp-integer', 'timestamp-integer', 5, 6);
-"#,
-    )
-    .execute(&pool)
-    .await
-    .expect("timestamp fixtures should insert");
-    query(
-        r#"
-INSERT INTO "usage" (request_id, created_at_unix_ms, updated_at_unix_secs)
-VALUES ('timestamp-usage', '1970-01-01T00:00:01.234900Z', '1970-01-01T00:00:02Z');
-"#,
-    )
-    .execute(&pool)
-    .await
-    .expect("usage timestamp fixture should insert");
-
-    let migration = aether_data_sqlite::MIGRATOR
+    let postgres_migration = POSTGRES_MIGRATOR
         .iter()
-        .find(|migration| migration.version == 20260725000000)
-        .expect("timestamp normalization migration should be embedded");
-    sqlx::raw_sql(migration.sql.as_ref())
-        .execute(&pool)
-        .await
-        .expect("timestamp normalization migration should apply");
-
-    let rows = sqlx::query_as::<_, (String, i64, i64, String, String)>(
-        r#"
-SELECT id, created_at, updated_at, typeof(created_at), typeof(updated_at)
-FROM global_models
-WHERE id LIKE 'timestamp-%'
-ORDER BY id
-"#,
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("normalized timestamps should decode as integers");
-
-    assert_eq!(
-        rows,
-        vec![
-            (
-                "timestamp-integer".to_string(),
-                5,
-                6,
-                "integer".to_string(),
-                "integer".to_string(),
-            ),
-            (
-                "timestamp-rfc3339".to_string(),
-                1,
-                2,
-                "integer".to_string(),
-                "integer".to_string(),
-            ),
-            (
-                "timestamp-sqlalchemy".to_string(),
-                3,
-                4,
-                "integer".to_string(),
-                "integer".to_string(),
-            ),
-        ]
-    );
-
-    let usage_timestamps = sqlx::query_as::<_, (i64, i64, String, String)>(
-        r#"
-SELECT created_at_unix_ms, updated_at_unix_secs,
-       typeof(created_at_unix_ms), typeof(updated_at_unix_secs)
-FROM "usage"
-WHERE request_id = 'timestamp-usage'
-"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("normalized usage timestamps should decode as integers");
-    assert_eq!(
-        usage_timestamps,
-        (1, 2, "integer".to_string(), "integer".to_string())
-    );
-}
-
-#[tokio::test]
-async fn sqlite_imported_timestamp_migration_rejects_non_integer_storage() {
-    let pool = SqlitePool::connect("sqlite::memory:")
-        .await
-        .expect("sqlite pool should connect");
-    super::run_sqlite_migrations(&pool)
-        .await
-        .expect("sqlite migrations should run");
-    query(
-        r#"
-INSERT INTO global_models (id, name, created_at, updated_at)
-VALUES ('timestamp-invalid', 'timestamp-invalid', 1.5, 1);
-"#,
-    )
-    .execute(&pool)
-    .await
-    .expect("non-integer timestamp fixture should insert");
-
-    let migration = aether_data_sqlite::MIGRATOR
-        .iter()
-        .find(|migration| migration.version == 20260725000000)
-        .expect("timestamp normalization migration should be embedded");
-    let err = sqlx::raw_sql(migration.sql.as_ref())
-        .execute(&pool)
-        .await
-        .expect_err("non-integer timestamp should fail the migration");
-    assert!(err
-        .to_string()
-        .contains("imported_timestamp_storage_must_be_integer"));
-}
-
-#[tokio::test]
-async fn sqlite_remaining_timestamp_migration_repairs_other_repository_domains() {
-    let pool = SqlitePool::connect("sqlite::memory:")
-        .await
-        .expect("sqlite pool should connect");
-    super::run_sqlite_migrations(&pool)
-        .await
-        .expect("sqlite migrations should run");
-
-    query(
-        r#"
-INSERT INTO users (id, email, username, auth_source, created_at, updated_at)
-VALUES ('timestamp-user', 'timestamp@example.com', 'timestamp-user', 'local', 1, 1);
-
-INSERT INTO audit_logs (id, event_type, description, created_at)
-VALUES ('timestamp-audit', 'test', 'test', '1970-01-01T00:00:01Z');
-
-INSERT INTO request_candidates (
-  id, request_id, candidate_index, status, created_at, started_at, finished_at
-) VALUES (
-  'timestamp-candidate', 'timestamp-request', 0, 'success',
-  '1970-01-01T00:00:02Z', '1970-01-01T00:00:03Z', '1970-01-01T00:00:04Z'
-);
-
-INSERT INTO stats_daily (id, date, created_at, updated_at)
-VALUES (
-  'timestamp-stats', '1970-01-02',
-  '1970-01-01T00:00:05Z', '1970-01-01T00:00:06Z'
-);
-
-INSERT INTO user_sessions (
-  id, user_id, client_device_id, refresh_token_hash,
-  last_seen_at, expires_at, created_at, updated_at
-) VALUES (
-  'timestamp-session', 'timestamp-user', 'device', 'hash',
-  '1970-01-01T00:00:07Z', '1970-01-01T00:00:08Z',
-  '1970-01-01T00:00:09Z', '1970-01-01T00:00:10Z'
-);
-"#,
-    )
-    .execute(&pool)
-    .await
-    .expect("remaining timestamp fixtures should insert");
-
-    let migration = aether_data_sqlite::MIGRATOR
-        .iter()
-        .find(|migration| migration.version == 20260725040000)
-        .expect("remaining timestamp migration should be embedded");
-    sqlx::raw_sql(migration.sql.as_ref())
-        .execute(&pool)
-        .await
-        .expect("remaining timestamp migration should apply");
-
-    let audit = sqlx::query_as::<_, (i64, String)>(
-        "SELECT created_at, typeof(created_at) FROM audit_logs WHERE id = 'timestamp-audit'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("normalized audit timestamp should load");
-    assert_eq!(audit, (1, "integer".to_string()));
-
-    let candidate = sqlx::query_as::<_, (i64, i64, i64, String, String, String)>(
-        r#"
-SELECT created_at, started_at, finished_at,
-       typeof(created_at), typeof(started_at), typeof(finished_at)
-FROM request_candidates
-WHERE id = 'timestamp-candidate'
-"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("normalized candidate timestamps should load");
-    assert_eq!(
-        candidate,
-        (
-            2,
-            3,
-            4,
-            "integer".to_string(),
-            "integer".to_string(),
-            "integer".to_string(),
-        )
-    );
-
-    let stats = sqlx::query_as::<_, (i64, i64, i64, String, String, String)>(
-        r#"
-SELECT date, created_at, updated_at,
-       typeof(date), typeof(created_at), typeof(updated_at)
-FROM stats_daily
-WHERE id = 'timestamp-stats'
-"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("normalized stats timestamps should load");
-    assert_eq!(
-        stats,
-        (
-            86_400,
-            5,
-            6,
-            "integer".to_string(),
-            "integer".to_string(),
-            "integer".to_string(),
-        )
-    );
-
-    let session = sqlx::query_as::<_, (i64, i64, i64, i64, String, String, String, String)>(
-        r#"
-SELECT last_seen_at, expires_at, created_at, updated_at,
-       typeof(last_seen_at), typeof(expires_at), typeof(created_at), typeof(updated_at)
-FROM user_sessions
-WHERE id = 'timestamp-session'
-"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("normalized session timestamps should load");
-    assert_eq!(
-        session,
-        (
-            7,
-            8,
-            9,
-            10,
-            "integer".to_string(),
-            "integer".to_string(),
-            "integer".to_string(),
-            "integer".to_string(),
-        )
-    );
-}
-
-#[tokio::test]
-async fn sqlite_remaining_timestamp_migration_rejects_invalid_storage() {
-    let pool = SqlitePool::connect("sqlite::memory:")
-        .await
-        .expect("sqlite pool should connect");
-    super::run_sqlite_migrations(&pool)
-        .await
-        .expect("sqlite migrations should run");
-    query(
-        r#"
-INSERT INTO audit_logs (id, event_type, description, created_at)
-VALUES ('timestamp-invalid-audit', 'test', 'test', 1.5);
-"#,
-    )
-    .execute(&pool)
-    .await
-    .expect("invalid timestamp fixture should insert");
-
-    let migration = aether_data_sqlite::MIGRATOR
-        .iter()
-        .find(|migration| migration.version == 20260725040000)
-        .expect("remaining timestamp migration should be embedded");
-    let err = sqlx::raw_sql(migration.sql.as_ref())
-        .execute(&pool)
-        .await
-        .expect_err("invalid remaining timestamp should fail the migration");
-    assert!(err.to_string().contains("invalid_count = 0"));
+        .find(|migration| migration.version == VERSION)
+        .expect("postgres user-history schema migration should be embedded");
+    for constraint in [
+        "request_candidates_user_id_fkey",
+        "video_tasks_user_id_fkey",
+        "usage_user_id_fkey",
+        "stats_user_daily_user_id_fkey",
+        "stats_user_summary_user_id_fkey",
+        "stats_user_daily_model_user_id_fkey",
+        "stats_user_daily_provider_user_id_fkey",
+        "stats_user_daily_api_format_user_id_fkey",
+        "stats_user_daily_model_provider_user_id_fkey",
+        "stats_user_daily_cost_savings_user_id_fkey",
+        "stats_user_daily_cost_savings_provider_user_id_fkey",
+        "stats_user_daily_cost_savings_model_user_id_fkey",
+        "stats_user_daily_cost_savings_model_provider_user_id_fkey",
+        "stats_hourly_user_model_user_id_fkey",
+        "user_model_usage_counts_user_id_fkey",
+        "request_candidates_api_key_id_fkey",
+        "video_tasks_api_key_id_fkey",
+        "usage_api_key_id_fkey",
+        "stats_daily_api_key_api_key_id_fkey",
+        "audit_logs_user_id_fkey",
+        "payment_orders_user_id_fkey",
+        "refund_requests_user_id_fkey",
+        "wallet_transactions_operator_id_fkey",
+        "wallets_user_id_fkey",
+        "wallets_api_key_id_fkey",
+        "user_plan_entitlements_user_id_fkey",
+        "entitlement_usage_ledgers_user_id_fkey",
+        "user_referrals_inviter_user_id_fkey",
+        "user_referrals_invitee_user_id_fkey",
+        "referral_rewards_inviter_user_id_fkey",
+        "referral_rewards_invitee_user_id_fkey",
+    ] {
+        assert!(
+            postgres_migration
+                .sql
+                .contains(&format!("DROP CONSTRAINT IF EXISTS {constraint}")),
+            "postgres migration must decouple {constraint}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn endpoint_api_root_migration_moves_v1_from_stored_default_paths() {
-    let pool = SqlitePool::connect("sqlite::memory:")
+    let Some(server) = ManagedPostgresServer::try_start()
         .await
-        .expect("sqlite pool should connect");
+        .expect("postgres fixture should start")
+    else {
+        return;
+    };
+    let pool = PgPool::connect(server.database_url())
+        .await
+        .expect("postgres pool should connect");
     query(
         r#"
 CREATE TABLE providers (
@@ -1374,7 +798,9 @@ CREATE TABLE provider_endpoints (
     query(
         r#"
 INSERT INTO providers (id, provider_type) VALUES
-  ('provider-custom', 'custom');
+  ('provider-custom', 'custom'),
+  ('provider-fixed-vertex', 'vertex_ai'),
+  ('provider-fixed-grok', 'grok');
 "#,
     )
     .execute(&pool)
@@ -1393,10 +819,15 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
   ('openai-v4-old-default-path', 'provider-custom', 'openai:chat', 'https://open.bigmodel.cn/api/coding/paas/v4', '/v1/chat/completions'),
   ('embedding-root', 'provider-custom', 'openai:embedding', 'https://embedding.example.com', NULL),
   ('embedding-v4-old-default-path', 'provider-custom', 'openai:embedding', 'https://embedding.example.com/api/v4', '/v1/embeddings'),
+  ('jina-embedding-root', 'provider-custom', 'jina:embedding', 'https://api.jina.example', NULL),
   ('rerank-old-default-path', 'provider-custom', 'openai:rerank', 'https://rerank.example.com/api', '/v1/rerank'),
+  ('jina-rerank-old-default-path', 'provider-custom', 'jina:rerank', 'https://api.jina.example?tenant=demo', '/v1/rerank'),
   ('image-root', 'provider-custom', 'openai:image', 'https://image.example.com', NULL),
   ('image-edit-custom-path', 'provider-custom', 'openai:image', 'https://image.example.com/api', '/v1/images/edits'),
   ('image-v4-edit-custom-path', 'provider-custom', 'openai:image', 'https://image.example.com/api/v4', '/v1/images/edits'),
+  ('video-root', 'provider-custom', 'openai:video', 'https://video.example.com', NULL),
+  ('video-v1beta-old-default-path', 'provider-custom', 'openai:video', 'https://video.example.com/api/v1beta', '/v1/videos'),
+  ('video-versioned-root', 'provider-custom', 'openai:video', 'https://ark.example.com/api/v3', NULL),
   ('google-versioned-segment-root', 'provider-custom', 'openai:embedding', 'https://generativelanguage.googleapis.com/v1beta/openai', NULL),
   ('gemini-root', 'provider-custom', 'gemini:generate_content', 'https://generativelanguage.googleapis.com', NULL),
   ('gemini-old-default-path', 'provider-custom', 'gemini:generate_content', 'https://generativelanguage.googleapis.com?tenant=demo', '/v1beta/models/{model}:{action}'),
@@ -1404,15 +835,19 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
   ('gemini-versioned-old-default', 'provider-custom', 'gemini:generate_content', 'https://generativelanguage.googleapis.com/v1beta', '/v1beta/models/{model}:{action}'),
   ('gemini-embedding-root', 'provider-custom', 'gemini:embedding', 'https://generativelanguage.googleapis.com', NULL),
   ('gemini-embedding-old-default', 'provider-custom', 'gemini:embedding', 'https://generativelanguage.googleapis.com', '/v1beta/models/{model}:embedContent'),
+  ('gemini-video-root', 'provider-custom', 'gemini:video', 'https://generativelanguage.googleapis.com', NULL),
+  ('gemini-video-versioned-old-default', 'provider-custom', 'gemini:video', 'https://generativelanguage.googleapis.com/v1beta', '/v1beta/models/{model}:predictLongRunning'),
+  ('fixed-vertex-gemini-root', 'provider-fixed-vertex', 'gemini:embedding', 'https://aiplatform.googleapis.com', NULL),
   ('claude-path-root', 'provider-custom', 'claude:messages', 'https://proxy.example.com/anthropic', NULL),
-  ('claude-old-default-path', 'provider-custom', 'claude:messages', 'https://proxy.example.com/anthropic', '/v1/messages');
+  ('claude-old-default-path', 'provider-custom', 'claude:messages', 'https://proxy.example.com/anthropic', '/v1/messages'),
+  ('fixed-grok-root', 'provider-fixed-grok', 'openai:chat', 'https://grok.com', NULL);
 "#,
     )
     .execute(&pool)
     .await
     .expect("endpoint fixture should insert");
 
-    let migration = aether_data_sqlite::MIGRATOR
+    let migration = POSTGRES_MIGRATOR
         .iter()
         .find(|migration| migration.version == 20260528000000)
         .expect("endpoint API root migration should be embedded");
@@ -1484,8 +919,16 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
         Some(&("https://embedding.example.com/api/v4".to_string(), None))
     );
     assert_eq!(
+        rows.get("jina-embedding-root"),
+        Some(&("https://api.jina.example/v1".to_string(), None))
+    );
+    assert_eq!(
         rows.get("rerank-old-default-path"),
         Some(&("https://rerank.example.com/api/v1".to_string(), None))
+    );
+    assert_eq!(
+        rows.get("jina-rerank-old-default-path"),
+        Some(&("https://api.jina.example/v1?tenant=demo".to_string(), None))
     );
     assert_eq!(
         rows.get("image-root"),
@@ -1504,6 +947,18 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
             "https://image.example.com/api/v4".to_string(),
             Some("/images/edits".to_string())
         ))
+    );
+    assert_eq!(
+        rows.get("video-root"),
+        Some(&("https://video.example.com/v1".to_string(), None))
+    );
+    assert_eq!(
+        rows.get("video-v1beta-old-default-path"),
+        Some(&("https://video.example.com/api/v1beta".to_string(), None))
+    );
+    assert_eq!(
+        rows.get("video-versioned-root"),
+        Some(&("https://ark.example.com/api/v3".to_string(), None))
     );
     assert_eq!(
         rows.get("google-versioned-segment-root"),
@@ -1555,6 +1010,24 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
         ))
     );
     assert_eq!(
+        rows.get("gemini-video-root"),
+        Some(&(
+            "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            None
+        ))
+    );
+    assert_eq!(
+        rows.get("gemini-video-versioned-old-default"),
+        Some(&(
+            "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            None
+        ))
+    );
+    assert_eq!(
+        rows.get("fixed-vertex-gemini-root"),
+        Some(&("https://aiplatform.googleapis.com".to_string(), None))
+    );
+    assert_eq!(
         rows.get("claude-path-root"),
         Some(&("https://proxy.example.com/anthropic/v1".to_string(), None))
     );
@@ -1562,15 +1035,15 @@ INSERT INTO provider_endpoints (id, provider_id, api_format, base_url, custom_pa
         rows.get("claude-old-default-path"),
         Some(&("https://proxy.example.com/anthropic/v1".to_string(), None))
     );
+    assert_eq!(
+        rows.get("fixed-grok-root"),
+        Some(&("https://grok.com".to_string(), None))
+    );
 }
 
 #[test]
 fn fresh_usage_schema_projects_upstream_stream_mode_for_all_drivers() {
-    let sqlite_baseline =
-        include_str!("../../../../adapters/sqlite/migrations/20260403000000_baseline.sql");
-
     assert!(EMPTY_DATABASE_SNAPSHOT_SQL.contains("upstream_is_stream boolean"));
-    assert!(sqlite_baseline.contains("upstream_is_stream INTEGER"));
 }
 
 #[tokio::test]
@@ -2098,13 +1571,43 @@ fn pending_migrations_from_applied_skips_versions_already_applied() {
             20260720000000,
             20260727000000,
             20260731000000,
+            20260814000000,
+            20260815000000,
+            20260816000000,
             20260821000000,
+            20260821120000,
+            20260821130000,
+            20260827040000,
+            20260827050000,
+            20260831000000,
+            20260831010000,
+            20260831030000,
+            20260901000000,
+            20260903000000,
+            20260908000000,
+            20260911000000,
+            20260917000000,
+            20260917000100,
+            20260918000000,
+            20260918000100,
+            20260919000000,
+            20260920000000,
+            20260920120000,
+            20260921010000,
+            20260921020000,
+            20260921020100,
+            20260923000000,
+            20261001000000,
+            20261004000000,
+            20261007000000,
+            20261008000000,
+            20261009000000,
         ]
     );
 }
 
 #[test]
-fn pending_migrations_from_applied_is_empty_after_empty_database_snapshot_stamp() {
+fn pending_migrations_from_applied_only_returns_post_snapshot_migrations() {
     let applied = empty_database_snapshot_migrations(&POSTGRES_MIGRATOR)
         .expect("empty database snapshot migrations should resolve")
         .into_iter()
@@ -2115,98 +1618,15 @@ fn pending_migrations_from_applied_is_empty_after_empty_database_snapshot_stamp(
         .collect::<Vec<_>>();
 
     let pending = pending_migrations_from_applied(&applied);
+    let expected = all_up_migrations()
+        .into_iter()
+        .filter(|migration| migration.version > EMPTY_DATABASE_SNAPSHOT_CUTOFF_VERSION)
+        .collect::<Vec<_>>();
 
-    assert!(
-            pending.is_empty(),
-            "empty database snapshot-stamped databases should not require a manual migration before first startup"
-        );
-}
-
-#[tokio::test]
-async fn sqlite_migrations_create_core_config_tables() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("sqlite in-memory pool should connect");
-
-    let pending = super::prepare_sqlite_database_for_startup(&pool)
-        .await
-        .expect("sqlite startup preparation should inspect pending migrations");
-    assert!(
-        !pending.is_empty(),
-        "fresh sqlite databases should report pending migrations before migration"
-    );
-
-    super::run_sqlite_migrations(&pool)
-        .await
-        .expect("sqlite migrations should run");
-
-    let pending = super::prepare_sqlite_database_for_startup(&pool)
-        .await
-        .expect("sqlite startup preparation should inspect applied migrations");
-    assert!(
-        pending.is_empty(),
-        "sqlite startup preparation should report no pending migrations after migration"
-    );
-
-    for table_name in [
-        "users",
-        "user_preferences",
-        "user_sessions",
-        "api_keys",
-        "management_tokens",
-        "billing_rules",
-        "dimension_collectors",
-        "providers",
-        "provider_api_keys",
-        "provider_endpoints",
-        "models",
-        "global_models",
-        "system_configs",
-        "auth_modules",
-        "oauth_providers",
-        "proxy_nodes",
-        "wallets",
-        "wallet_transactions",
-        "wallet_daily_usage_ledgers",
-        "payment_orders",
-        "payment_callbacks",
-        "refund_requests",
-        "redeem_code_batches",
-        "redeem_codes",
-    ] {
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
-        )
-        .bind(table_name)
-        .fetch_one(&pool)
-        .await
-        .expect("sqlite_master query should succeed");
-        assert_eq!(exists, 1, "missing sqlite table {table_name}");
-    }
-
-    let total_adjusted_exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('wallets') WHERE name = ?")
-            .bind("total_adjusted")
-            .fetch_one(&pool)
-            .await
-            .expect("sqlite wallet column query should succeed");
-    assert_eq!(
-        total_adjusted_exists, 1,
-        "missing sqlite wallets.total_adjusted"
-    );
-
-    let upstream_is_stream_exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('usage') WHERE name = ?")
-            .bind("upstream_is_stream")
-            .fetch_one(&pool)
-            .await
-            .expect("sqlite usage column query should succeed");
-    assert_eq!(
-        upstream_is_stream_exists, 1,
-        "missing sqlite usage.upstream_is_stream"
-    );
+    assert_eq!(pending, expected);
+    assert!(pending
+        .iter()
+        .all(|migration| migration.version > EMPTY_DATABASE_SNAPSHOT_CUTOFF_VERSION));
 }
 
 #[tokio::test]
@@ -2483,6 +1903,169 @@ WHERE id = 'metadata-migration-key'
 }
 
 #[tokio::test]
+async fn overview_migrations_support_fresh_and_legacy_install() {
+    for legacy in [false, true] {
+        let Some(server) = ManagedPostgresServer::try_start()
+            .await
+            .expect("overview PostgreSQL should start or skip")
+        else {
+            return;
+        };
+        if legacy {
+            let mut connection = PgConnection::connect(server.database_url()).await.unwrap();
+            connection.ensure_migrations_table().await.unwrap();
+            for migration in POSTGRES_MIGRATOR
+                .iter()
+                .filter(|migration| migration.version < 20260911000000)
+            {
+                connection.apply(migration).await.unwrap();
+            }
+            sqlx::raw_sql(
+                r#"
+INSERT INTO users(id, username, email_verified)
+VALUES ('overview-legacy-owner', 'overview-legacy-owner', false);
+INSERT INTO api_keys(id, user_id, key_hash)
+VALUES ('overview-legacy-key', 'overview-legacy-owner', repeat('e', 64));
+INSERT INTO usage(id, request_id, user_id, api_key_id, provider_name, model,
+                  status, billing_status, created_at)
+VALUES ('overview-legacy-request', 'overview-legacy-request',
+        'overview-legacy-owner', 'overview-legacy-key', 'test', 'test',
+        'completed', 'settled', '2020-01-01 12:34:00+00');
+"#,
+            )
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        }
+        let pool = PgPool::connect(server.database_url()).await.unwrap();
+        prepare_and_apply_clean_postgres_database(&pool).await;
+        for table in [
+            "usage_attribution_snapshots",
+            "stats_bucket_state",
+            "stats_overview_hourly",
+            "stats_overview_daily",
+        ] {
+            assert!(table_exists(&pool, table).await.unwrap());
+        }
+        assert!(!column_exists(&pool, "api_keys", "credential_kind")
+            .await
+            .unwrap());
+        assert!(
+            !column_exists(&pool, "usage_attribution_snapshots", "credential_kind")
+                .await
+                .unwrap()
+        );
+        assert!(column_exists(&pool, "stats_bucket_state", "last_failed_at")
+            .await
+            .unwrap());
+        let precision:(i32,i32)=sqlx::query_as("SELECT numeric_precision::integer,numeric_scale::integer FROM information_schema.columns WHERE table_schema='public' AND table_name='usage_settlement_snapshots' AND column_name='wallet_debit_amount_usd'").fetch_one(&pool).await.unwrap();
+        assert_eq!(precision, (20, 8));
+        if legacy {
+            let facts:(Option<String>,Option<String>,String,Option<String>)=sqlx::query_as("SELECT actor_user_id,credential_owner_id,attribution_source,wallet_debit_amount::text FROM usage_analytics_facts_v1 WHERE request_id='overview-legacy-request'").fetch_one(&pool).await.unwrap();
+            assert_eq!(
+                facts,
+                (
+                    Some("overview-legacy-owner".into()),
+                    Some("overview-legacy-owner".into()),
+                    "user_account".into(),
+                    None
+                )
+            );
+        }
+        let repo = aether_data_postgres::SqlxUsageReadRepository::new(pool.clone());
+        let target = chrono::DateTime::parse_from_rfc3339("2026-09-17T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        for _ in 0..2 {
+            let counts: (i64, i64, i64, i64) = sqlx::query_as(
+                r#"
+SELECT (SELECT COUNT(*) FROM usage_attribution_snapshots),
+       (SELECT COUNT(*) FROM stats_bucket_state),
+       (SELECT COUNT(*) FROM stats_overview_hourly),
+       (SELECT COUNT(*) FROM stats_overview_daily)
+"#,
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (0, 0, 0, 0));
+            assert_eq!(repo.rebuild_overview_buckets(target, 8).await.unwrap(), 0);
+            super::run_migrations(&pool).await.unwrap();
+        }
+
+        sqlx::raw_sql(
+            r#"
+INSERT INTO users(id, username, email_verified)
+VALUES ('overview-new-owner', 'overview-new-owner', false);
+INSERT INTO api_keys(id, user_id, key_hash)
+VALUES ('overview-new-key', 'overview-new-owner', repeat('f', 64));
+INSERT INTO usage(id, request_id, user_id, api_key_id, provider_name, model,
+                  status, billing_status, created_at, request_metadata)
+VALUES ('overview-new-request', 'overview-new-request',
+        'overview-new-owner', 'overview-new-key', 'test', 'test',
+        'completed', 'settled', '2026-09-15 12:34:00+00',
+        '{"analytics_attribution":{"is_standalone":false}}'::json);
+"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let identity: (String, String, String, String) = sqlx::query_as(
+            r#"
+SELECT actor_user_id, credential_owner_id, attribution_kind,
+       attribution_source
+FROM usage_attribution_snapshots WHERE request_id = 'overview-new-request'
+"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            identity,
+            (
+                "overview-new-owner".into(),
+                "overview-new-owner".into(),
+                "employee".into(),
+                "user_account".into(),
+            )
+        );
+        assert_eq!(repo.rebuild_overview_buckets(target, 8).await.unwrap(), 2);
+        assert_eq!(repo.rebuild_overview_buckets(target, 8).await.unwrap(), 0);
+        let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            r#"
+SELECT (SELECT COUNT(*) FROM usage_attribution_snapshots),
+       (SELECT COUNT(*) FROM usage_attribution_snapshots
+        WHERE request_id = 'overview-legacy-request'),
+       (SELECT COUNT(*) FROM stats_bucket_state),
+       (SELECT COUNT(*) FROM stats_overview_hourly),
+       (SELECT COUNT(*) FROM stats_overview_daily)
+"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 0, 2, 1, 1));
+        let unexpected_bucket_count: i64 = query_scalar(
+            r#"
+SELECT COUNT(*) FROM stats_bucket_state
+WHERE projection_version <> 'overview-v2'
+   OR (granularity, bucket_start) NOT IN (
+       ('day', '2026-09-15 00:00:00+00'::timestamptz),
+       ('hour', '2026-09-15 12:00:00+00'::timestamptz)
+   )
+   OR coverage_status <> 'complete'
+   OR source_revision <> built_revision
+"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(unexpected_bucket_count, 0);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 async fn prepare_database_for_startup_bootstraps_clean_database() {
     let Some(server) = ManagedPostgresServer::try_start()
         .await
@@ -2494,14 +2077,7 @@ async fn prepare_database_for_startup_bootstraps_clean_database() {
     let pool = PgPool::connect(server.database_url())
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-
-    assert!(
-        pending.is_empty(),
-        "fresh databases should not report pending migrations after startup preparation"
-    );
+    prepare_and_apply_clean_postgres_database(&pool).await;
     assert!(table_exists(&pool, "users")
         .await
         .expect("users lookup should succeed"));
@@ -2529,9 +2105,8 @@ async fn prepare_database_for_startup_bootstraps_clean_database() {
         .expect("migration count query should succeed");
     assert_eq!(
         applied_count,
-        empty_database_snapshot_migrations(&POSTGRES_MIGRATOR)
-            .expect("baseline migrations should resolve")
-            .len() as i64
+        all_up_migrations().len() as i64,
+        "fresh database should record the snapshot and every post-snapshot migration"
     );
 }
 
@@ -2547,13 +2122,7 @@ async fn postgres_request_candidates_preserve_deleted_api_key_identity() {
     let pool = PgPool::connect(server.database_url())
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-    assert!(
-        pending.is_empty(),
-        "clean database bootstrap should not leave pending migrations: {pending:?}"
-    );
+    prepare_and_apply_clean_postgres_database(&pool).await;
 
     query(
         r#"
@@ -2668,8 +2237,8 @@ INSERT INTO public.usage (
     .await
     .expect("daily stats API key name snapshot should be readable");
     assert_eq!(
-        stats_api_key_name.as_deref(),
-        Some("Deleted API Key Snapshot")
+        stats_api_key_name, None,
+        "deleting an API key must anonymize its historical name while preserving its ID"
     );
 
     query(
@@ -2766,13 +2335,7 @@ async fn postgres_expired_api_key_cleanup_preserves_historical_identity() {
     let pool = PgPool::connect(database_url)
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-    assert!(
-        pending.is_empty(),
-        "clean database bootstrap should not leave pending migrations: {pending:?}"
-    );
+    prepare_and_apply_clean_postgres_database(&pool).await;
 
     query(
         r#"
@@ -2930,13 +2493,7 @@ async fn postgres_api_key_leaderboard_user_filter_preserves_aggregate_history() 
     let pool = PgPool::connect(database_url)
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-    assert!(
-        pending.is_empty(),
-        "clean database bootstrap should not leave pending migrations: {pending:?}"
-    );
+    prepare_and_apply_clean_postgres_database(&pool).await;
 
     query(
         r#"
@@ -3015,12 +2572,14 @@ INSERT INTO public.stats_daily_api_key (
     .expect("API key daily aggregate fixtures should be inserted");
 
     let leaderboard_query = UsageLeaderboardQuery {
+        provider_names: None,
         created_from_unix_secs: u64::try_from(stats_day.timestamp())
             .expect("historical stats day should be nonnegative"),
         created_until_unix_secs: u64::try_from((stats_day + chrono::Duration::days(1)).timestamp())
             .expect("historical stats end should be nonnegative"),
         group_by: UsageLeaderboardGroupBy::ApiKey,
         user_id: Some("leaderboard-owner".to_string()),
+        user_ids: None,
         provider_name: None,
         model: None,
     };
@@ -3256,10 +2815,7 @@ async fn postgres_usage_billing_facts_total_tokens_counts_cached_input_once() {
     let pool = PgPool::connect(server.database_url())
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-    assert!(pending.is_empty());
+    prepare_and_apply_clean_postgres_database(&pool).await;
 
     let legacy_view_migration = POSTGRES_MIGRATOR
         .iter()
@@ -3446,9 +3002,7 @@ WHERE request_id = 'billing-facts-cache-create'
 }
 
 #[tokio::test]
-async fn postgres_migrations_repair_invalid_concurrent_cleanup_index() {
-    const MIGRATION_VERSION: i64 = 20260715000000;
-
+async fn postgres_migrations_repair_invalid_concurrent_indexes() {
     let Some(server) = ManagedPostgresServer::try_start()
         .await
         .expect("postgres migration retry test should start or skip")
@@ -3459,15 +3013,7 @@ async fn postgres_migrations_repair_invalid_concurrent_cleanup_index() {
     let pool = PgPool::connect(server.database_url())
         .await
         .expect("pool should connect");
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("clean database bootstrap should succeed");
-    assert!(pending.is_empty());
-
-    query("DROP INDEX CONCURRENTLY public.idx_usage_legacy_body_ref_cleanup_created_at")
-        .execute(&pool)
-        .await
-        .expect("snapshot cleanup index should exist");
+    prepare_and_apply_clean_postgres_database(&pool).await;
     query("CREATE TABLE public.concurrent_index_failure_fixture (value integer NOT NULL)")
         .execute(&pool)
         .await
@@ -3477,62 +3023,89 @@ async fn postgres_migrations_repair_invalid_concurrent_cleanup_index() {
         .await
         .expect("duplicate failure fixtures should be inserted");
 
-    query(
-        "CREATE UNIQUE INDEX CONCURRENTLY idx_usage_legacy_body_ref_cleanup_created_at ON public.concurrent_index_failure_fixture (value)",
-    )
-    .execute(&pool)
-    .await
-    .expect_err("duplicate values should leave a failed concurrent index build");
-
-    let invalid_index_exists: bool = query_scalar(
-        r#"
+    for (migration_version, index_name, table_name) in [
+        (
+            20260715000000_i64,
+            "idx_usage_legacy_body_ref_cleanup_created_at",
+            "public.usage",
+        ),
+        (
+            20260918000000,
+            "idx_usage_settlement_dashboard_cover_v2",
+            "public.usage_settlement_snapshots",
+        ),
+        (
+            20260920000000,
+            "idx_payment_orders_status_credited_user",
+            "public.payment_orders",
+        ),
+        (
+            20260921020100,
+            "ix_usage_analytics_actor_metadata",
+            "public.usage",
+        ),
+    ] {
+        query(&format!("DROP INDEX CONCURRENTLY public.{index_name}"))
+            .execute(&pool)
+            .await
+            .expect("migrated index should exist");
+        query(&format!("CREATE UNIQUE INDEX CONCURRENTLY {index_name} ON public.concurrent_index_failure_fixture (value)"))
+            .execute(&pool)
+            .await
+            .expect_err("duplicate values should leave a failed concurrent index build");
+        let invalid_index_exists: bool = query_scalar(
+            r#"
 SELECT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_class AS index_relation
-    JOIN pg_catalog.pg_namespace AS index_namespace
-      ON index_namespace.oid = index_relation.relnamespace
-    JOIN pg_catalog.pg_index AS index_state
-      ON index_state.indexrelid = index_relation.oid
-    WHERE index_namespace.nspname = 'public'
-      AND index_relation.relname = 'idx_usage_legacy_body_ref_cleanup_created_at'
-      AND NOT index_state.indisvalid
-)
-"#,
+    SELECT 1 FROM pg_catalog.pg_index
+    WHERE indexrelid = to_regclass($1) AND NOT indisvalid
+)"#,
+        )
+        .bind(format!("public.{index_name}"))
+        .fetch_one(&pool)
+        .await
+        .expect("failed concurrent index state should be readable");
+        assert!(invalid_index_exists);
+
+        query("DELETE FROM public._sqlx_migrations WHERE version = $1")
+            .bind(migration_version)
+            .execute(&pool)
+            .await
+            .expect("index migration stamp should be reset");
+        super::run_migrations(&pool)
+            .await
+            .expect("migration retry should replace the invalid index");
+        let valid_index_exists: bool = query_scalar(
+            r#"
+SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_index
+    WHERE indexrelid = to_regclass($1) AND indrelid = $2::regclass AND indisvalid
+)"#,
+        )
+        .bind(format!("public.{index_name}"))
+        .bind(table_name)
+        .fetch_one(&pool)
+        .await
+        .expect("rebuilt index state should be readable");
+        assert!(valid_index_exists);
+    }
+    let index_definition: String = query_scalar(
+        "SELECT pg_get_indexdef('public.idx_usage_settlement_dashboard_cover_v2'::regclass)",
     )
     .fetch_one(&pool)
     .await
-    .expect("failed concurrent index state should be readable");
-    assert!(invalid_index_exists);
-
-    query("DELETE FROM public._sqlx_migrations WHERE version = $1")
-        .bind(MIGRATION_VERSION)
-        .execute(&pool)
-        .await
-        .expect("cleanup index migration stamp should be reset");
-    super::run_migrations(&pool)
-        .await
-        .expect("migration retry should replace the invalid index");
-
-    let valid_usage_index_exists: bool = query_scalar(
-        r#"
-SELECT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_class AS index_relation
-    JOIN pg_catalog.pg_namespace AS index_namespace
-      ON index_namespace.oid = index_relation.relnamespace
-    JOIN pg_catalog.pg_index AS index_state
-      ON index_state.indexrelid = index_relation.oid
-    WHERE index_namespace.nspname = 'public'
-      AND index_relation.relname = 'idx_usage_legacy_body_ref_cleanup_created_at'
-      AND index_state.indrelid = 'public.usage'::regclass
-      AND index_state.indisvalid
-)
-"#,
+    .expect("replacement index should be installed");
+    assert!(index_definition.contains("billing_status"));
+    assert!(index_definition.contains("allocation_status"));
+    let old_cover_exists: bool = query_scalar(
+        "SELECT to_regclass('public.idx_usage_settlement_dashboard_cover') IS NOT NULL",
     )
     .fetch_one(&pool)
     .await
-    .expect("rebuilt cleanup index state should be readable");
-    assert!(valid_usage_index_exists);
+    .expect("old covering index state should be readable");
+    assert!(
+        !old_cover_exists,
+        "successful migration must retire the redundant old cover"
+    );
 }
 
 #[tokio::test]
@@ -3552,14 +3125,7 @@ async fn prepare_database_for_startup_bootstraps_when_only_unrelated_public_tabl
         .await
         .expect("fixture table should be created");
 
-    let pending = prepare_database_for_startup(&pool)
-        .await
-        .expect("startup preparation should tolerate unrelated public tables");
-
-    assert!(
-        pending.is_empty(),
-        "unrelated public tables should not block baseline bootstrap on first startup"
-    );
+    prepare_and_apply_clean_postgres_database(&pool).await;
     assert!(table_exists(&pool, "vendor_bootstrap_marker")
         .await
         .expect("fixture table lookup should succeed"));

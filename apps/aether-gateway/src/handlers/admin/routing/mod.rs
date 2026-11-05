@@ -44,6 +44,8 @@ struct AdminRoutingGroupCreateRequest {
     #[serde(default)]
     is_system_default: bool,
     #[serde(default)]
+    sort_order: i64,
+    #[serde(default)]
     config_json: Option<Value>,
 }
 
@@ -137,6 +139,7 @@ async fn maybe_build_routing_groups_response(
                 description: payload.description,
                 enabled: payload.enabled,
                 is_system_default: payload.is_system_default,
+                sort_order: payload.sort_order,
                 config_json,
                 version: 1,
                 created_at: now,
@@ -347,6 +350,7 @@ async fn publish_routing_group(
         .update_routing_group(
             group_id,
             UpdateRoutingGroupRecord {
+                expected_version: Some(group.version),
                 version: Some(next_version),
                 updated_at: now,
                 published_at: Some(Some(now)),
@@ -407,7 +411,7 @@ async fn dry_run_routing_group(
     let headers_json = payload.headers.unwrap_or_else(|| json!({}));
     let mut header_map = header_map_from_value(&headers_json)?;
     let mut body = payload.body.unwrap_or_else(|| json!({}));
-    let policy = resolve_gateway_routing_policy(GatewayRoutingPolicyInput {
+    let mut policy = resolve_gateway_routing_policy(GatewayRoutingPolicyInput {
         group_id: Some(group.id.as_str()),
         group_version: Some(group.version),
         group_config_json: &group.config_json,
@@ -421,6 +425,7 @@ async fn dry_run_routing_group(
         body: &body,
         phase: payload.phase.unwrap_or(RoutingRulePhase::ClientRequest),
     })?;
+    policy.group_name = Some(group.name.clone());
     let patch_summary = patch_summary(&policy.mutation_plan);
     apply_routing_mutation_plan(&mut body, &mut header_map, &policy.mutation_plan)?;
     let mut trace = build_routing_trace_seed(&policy, api_format);
@@ -452,6 +457,9 @@ fn build_routing_group_update_patch(
         updated_at: current_unix_secs() as i64,
         ..UpdateRoutingGroupRecord::default()
     };
+    if let Some(value) = object.get("expected_version") {
+        patch.expected_version = Some(required_i64(value, "expected_version")?);
+    }
     if let Some(value) = object.get("name") {
         patch.name = Some(required_string(value, "name")?);
     }
@@ -463,6 +471,9 @@ fn build_routing_group_update_patch(
     }
     if let Some(value) = object.get("is_system_default") {
         patch.is_system_default = Some(required_bool(value, "is_system_default")?);
+    }
+    if let Some(value) = object.get("sort_order") {
+        patch.sort_order = Some(required_i64(value, "sort_order")?.max(0));
     }
     if let Some(value) = object.get("config_json") {
         validate_config_json(value)?;
@@ -604,6 +615,7 @@ fn routing_group_payload(group: &StoredRoutingGroup) -> Value {
         "description": group.description,
         "enabled": group.enabled,
         "is_system_default": group.is_system_default,
+        "sort_order": group.sort_order,
         "config_json": group.config_json,
         "version": group.version,
         "created_at": group.created_at,

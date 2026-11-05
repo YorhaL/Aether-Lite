@@ -1,14 +1,14 @@
 <template>
   <PageContainer>
     <PageHeader
-      title="通知服务"
-      description="统一管理通知项、通知模板和邮件投递"
+      :title="t('lite.text82616771')"
+      :description="t('lite.text08b4fe6e')"
     />
 
     <div class="mt-6 space-y-6">
       <CardSection
-        title="通知服务配置"
-        description="配置通知邮件的投递策略"
+        :title="t('lite.text12486423')"
+        :description="t('lite.text519280e8')"
       >
         <template #actions>
           <Button
@@ -23,9 +23,7 @@
         <div class="space-y-6">
           <div class="flex items-center justify-between gap-4">
             <div>
-              <Label class="text-sm font-medium">
-                启用通知服务
-              </Label>
+              <Label class="text-sm font-medium"> {{ t('lite.textca088b4b') }} </Label>
               <p class="mt-1 text-xs text-muted-foreground">
                 {{ canEnableService ? '邮件投递已就绪' : '请先完成邮件配置' }}
               </p>
@@ -41,22 +39,18 @@
               <div class="flex items-center justify-between gap-3">
                 <div>
                   <div class="flex items-center gap-2">
-                    <Label class="text-sm font-medium">
-                      邮件配置
-                    </Label>
+                    <Label class="text-sm font-medium"> {{ t('lite.text19d12783') }} </Label>
                     <Badge :variant="emailReady ? 'success' : 'outline'">
                       {{ emailReady ? '可用' : '未就绪' }}
                     </Badge>
                   </div>
                   <p class="mt-1 text-xs text-muted-foreground">
-                    SMTP 配置在
-                    <RouterLink
+                    {{ t('lite.textaf0428f6') }} <RouterLink
                       to="/admin/email"
                       class="text-primary hover:underline"
                     >
-                      邮件配置
-                    </RouterLink>
-                    中维护
+                      {{ t('lite.text19d12783') }}
+                    </RouterLink> {{ t('lite.text1d40bfbe') }}
                   </p>
                 </div>
                 <Switch
@@ -69,9 +63,7 @@
                 <Label
                   for="notification-service-recipients"
                   class="block text-sm font-medium"
-                >
-                  管理员收件人
-                </Label>
+                > {{ t('lite.text3e05bf03') }} </Label>
                 <Textarea
                   id="notification-service-recipients"
                   v-model="config.email_recipients"
@@ -86,8 +78,8 @@
       </CardSection>
 
       <CardSection
-        title="通知项"
-        description="每个通知项可以继承全局邮件策略，也可以单独关闭投递"
+        :title="t('lite.textbef91dd8')"
+        :description="t('lite.text0faeeee2')"
       >
         <template #actions>
           <Button
@@ -95,8 +87,7 @@
             variant="outline"
             @click="addItem"
           >
-            <Plus class="mr-1.5 h-4 w-4" />
-            添加通知项
+            <Plus class="mr-1.5 h-4 w-4" /> {{ t('lite.textddeae004') }}
           </Button>
         </template>
 
@@ -116,7 +107,7 @@
                     v-if="item.system"
                     variant="outline"
                   >
-                    内置
+                    {{ t('lite.text09ceea76') }}
                   </Badge>
                   <Badge :variant="isItemReady(item) ? 'success' : 'outline'">
                     {{ isItemReady(item) ? '可投递' : '未就绪' }}
@@ -141,9 +132,7 @@
 
             <div class="mt-4 grid gap-4 lg:grid-cols-2">
               <div>
-                <Label class="block text-xs font-medium">
-                  通知键
-                </Label>
+                <Label class="block text-xs font-medium"> {{ t('lite.textf0ef3eb8') }} </Label>
                 <Input
                   v-model="item.key"
                   class="mt-1"
@@ -152,40 +141,34 @@
                 />
               </div>
               <div>
-                <Label class="block text-xs font-medium">
-                  名称
-                </Label>
+                <Label class="block text-xs font-medium"> {{ t('lite.text1be7ae4f') }} </Label>
                 <Input
                   v-model="item.name"
                   class="mt-1"
-                  placeholder="自定义通知"
+                  :placeholder="t('lite.text1bdb954b')"
                 />
               </div>
               <div>
-                <Label class="block text-xs font-medium">
-                  推送服务
-                </Label>
+                <Label class="block text-xs font-medium"> {{ t('lite.textaf56f98e') }} </Label>
                 <Select v-model="item.channel">
                   <SelectTrigger class="mt-1">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="global">
-                      使用全局
+                      {{ t('lite.textdcaf3e57') }}
                     </SelectItem>
                     <SelectItem value="email">
-                      邮件
+                      {{ t('lite.text1c8e4641') }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               <div class="flex items-center justify-between rounded-lg border border-border/70 px-4 py-3">
                 <div>
-                  <Label class="text-xs font-medium">
-                    用户邮件
-                  </Label>
+                  <Label class="text-xs font-medium"> {{ t('lite.text10632791') }} </Label>
                   <p class="mt-1 text-xs text-muted-foreground">
-                    允许发送到用户自己的邮箱
+                    {{ t('lite.text0673e9fa') }}
                   </p>
                 </div>
                 <Switch
@@ -197,9 +180,7 @@
 
             <div class="mt-4 grid gap-4">
               <div>
-                <Label class="block text-xs font-medium">
-                  标题模板
-                </Label>
+                <Label class="block text-xs font-medium"> {{ t('lite.text016b05de') }} </Label>
                 <Input
                   v-model="item.title_template"
                   class="mt-1"
@@ -208,9 +189,7 @@
               </div>
               <div class="grid gap-4 lg:grid-cols-2">
                 <div>
-                  <Label class="block text-xs font-medium">
-                    Markdown 模板
-                  </Label>
+                  <Label class="block text-xs font-medium"> {{ t('lite.text58222ba3') }} </Label>
                   <Textarea
                     v-model="item.markdown_template"
                     rows="5"
@@ -219,9 +198,7 @@
                   />
                 </div>
                 <div>
-                  <Label class="block text-xs font-medium">
-                    文本模板
-                  </Label>
+                  <Label class="block text-xs font-medium"> {{ t('lite.textf3e5cbd4') }} </Label>
                   <Textarea
                     v-model="item.text_template"
                     rows="5"
@@ -236,13 +213,13 @@
       </CardSection>
 
       <CardSection
-        title="测试通知"
-        description="按已保存配置发送测试通知"
+        :title="t('lite.text76ef8625')"
+        :description="t('lite.text23d33711')"
       >
         <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px_auto]">
           <Select v-model="testItemKey">
             <SelectTrigger>
-              <SelectValue placeholder="选择通知项" />
+              <SelectValue :placeholder="t('lite.textf4e5a73c')" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem
@@ -260,10 +237,10 @@
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="global">
-                按通知项
+                {{ t('lite.textaaa7ac7f') }}
               </SelectItem>
               <SelectItem value="email">
-                邮件
+                {{ t('lite.text1c8e4641') }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -298,6 +275,9 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from "@/i18n"
+const { t } = useI18n()
+
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Plus, Send, Trash2 } from 'lucide-vue-next'

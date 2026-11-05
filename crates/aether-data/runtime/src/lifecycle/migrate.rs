@@ -6,15 +6,10 @@
 #[cfg(feature = "postgres")]
 mod postgres;
 
-#[cfg(all(test, feature = "postgres", feature = "sqlite"))]
-mod tests;
-
 pub use aether_data_contracts::PendingMigrationInfo;
-#[cfg(feature = "sqlite")]
-pub use aether_data_sqlite::{
-    pending_migrations as pending_sqlite_migrations,
-    prepare_database_for_startup as prepare_sqlite_database_for_startup,
-    run_migrations as run_sqlite_migrations,
-};
+
 #[cfg(feature = "postgres")]
 pub use postgres::{pending_migrations, prepare_database_for_startup, run_migrations};
+
+#[cfg(all(test, feature = "postgres"))]
+mod tests;

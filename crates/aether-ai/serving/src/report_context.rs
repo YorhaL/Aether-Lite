@@ -61,6 +61,13 @@ pub fn build_ai_execution_report_context(parts: AiExecutionReportContextParts<'_
         Value::Bool(parts.auth_context.api_key_is_standalone),
     );
     object.insert(
+        "analytics_attribution".into(),
+        serde_json::json!({
+            "is_standalone": parts.auth_context.api_key_is_standalone,
+            "record_kind": "request"
+        }),
+    );
+    object.insert(
         "username".to_string(),
         parts
             .auth_context
@@ -195,7 +202,15 @@ pub fn build_ai_execution_report_context(parts: AiExecutionReportContextParts<'_
                 .expect("provider request headers should serialize"),
         );
     }
-    object.extend(parts.extra_fields);
+    object.extend(parts.extra_fields.into_iter().filter(|(key, _)| {
+        !matches!(
+            key.as_str(),
+            "analytics_attribution"
+                | "analytics_failure"
+                | "analytics_measurement"
+                | "usage_token_source"
+        )
+    }));
     Value::Object(object)
 }
 
@@ -239,6 +254,13 @@ mod tests {
             BTreeMap::from([("authorization".to_string(), "Bearer token".to_string())]);
         let mut extra_fields = Map::new();
         extra_fields.insert("extra".to_string(), json!("value"));
+        extra_fields.insert(
+            "analytics_attribution".into(),
+            json!({"is_standalone":true,"actor_user_id":"forged"}),
+        );
+        extra_fields.insert("analytics_failure".into(), json!({"origin":"client"}));
+        extra_fields.insert("analytics_measurement".into(), json!({"source":"reported"}));
+        extra_fields.insert("usage_token_source".into(), json!("estimated"));
         let ranking = SchedulerRankingOutcome {
             original_index: 2,
             ranking_index: 1,
@@ -295,6 +317,16 @@ mod tests {
             "Bearer token"
         );
         assert_eq!(report["extra"], "value");
+        assert_eq!(
+            report["analytics_attribution"],
+            json!({"is_standalone":false,"record_kind":"request"})
+        );
+        assert!(report["analytics_attribution"]
+            .get("actor_user_id")
+            .is_none());
+        assert!(report.get("analytics_failure").is_none());
+        assert!(report.get("analytics_measurement").is_none());
+        assert!(report.get("usage_token_source").is_none());
     }
 
     #[test]

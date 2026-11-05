@@ -1,3 +1,4 @@
+import type { MessageKey } from '@/i18n/messages'
 import type { RateLimitPolicyMode, UpsertUserGroupRequest, UserGroup } from '@/api/users'
 import type { UserGroupFormState } from './user-management-types'
 
@@ -14,8 +15,8 @@ export type UserGroupAdmissionModeKey =
 export interface UserGroupAdmissionPolicyField {
   valueKey: UserGroupAdmissionValueKey
   modeKey: UserGroupAdmissionModeKey
-  label: string
-  unit: string
+  label: MessageKey
+  unit: MessageKey
   step: number
   integer: boolean
   max?: number
@@ -25,8 +26,8 @@ export const USER_GROUP_ADMISSION_POLICY_FIELDS: readonly UserGroupAdmissionPoli
   {
     valueKey: 'rate_limit',
     modeKey: 'rate_limit_mode',
-    label: 'RPM 限制',
-    unit: '请求/分钟',
+    label: 'lite.text949f827d',
+    unit: 'lite.textc3c880d8',
     step: 1,
     integer: true,
     max: 2_147_483_647,
@@ -34,16 +35,16 @@ export const USER_GROUP_ADMISSION_POLICY_FIELDS: readonly UserGroupAdmissionPoli
   {
     valueKey: 'daily_usage_limit_usd',
     modeKey: 'daily_usage_limit_mode',
-    label: '每日额度限制',
-    unit: '美元/日',
+    label: 'lite.textaa437290',
+    unit: 'lite.textdbe3ef4f',
     step: 0.01,
     integer: false,
   },
   {
     valueKey: 'concurrent_limit',
     modeKey: 'concurrent_limit_mode',
-    label: '并发限制',
-    unit: '请求',
+    label: 'lite.textf339ab98',
+    unit: 'lite.text926f6b6b',
     step: 1,
     integer: true,
     max: 4_294_967_295,

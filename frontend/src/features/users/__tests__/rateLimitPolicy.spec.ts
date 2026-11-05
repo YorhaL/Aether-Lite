@@ -39,7 +39,7 @@ describe('user effective RPM policy', () => {
 
   it('describes combined policies as inheritance from multiple groups', () => {
     const translations: Record<string, string> = {
-      '继承自多个分组：': 'Inherited from groups: ',
+      'lite.textfcc68a1c': 'Inherited from groups: ',
       '继承自多个分组': 'Inherited from groups',
     }
     const label = formatUserEffectiveRateLimitSource({

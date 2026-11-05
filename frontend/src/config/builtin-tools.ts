@@ -1,3 +1,4 @@
+import { translate } from '@/i18n'
 import { Mail, Shield, BellRing } from 'lucide-vue-next'
 import type { LucideIcon } from 'lucide-vue-next'
 
@@ -10,26 +11,26 @@ export interface BuiltinTool {
 
 export const BUILTIN_TOOLS: BuiltinTool[] = [
   {
-    name: '邮件配置',
-    description: '配置 SMTP 邮件服务，管理邮件模板和发送设置',
+    get name() { return translate('guide.nav.modules.emailConfig') },
+    get description() { return translate('ui.configureSmtpEmailTemplatesAndDeliverySettings') },
     href: '/admin/email',
     icon: Mail,
   },
   {
-    name: '通知服务',
-    description: '管理通知项、模板和推送服务策略',
+    get name() { return translate('ui.notificationService') },
+    get description() { return translate('ui.manageNotificationsTemplatesAndPushServicePolicies') },
     href: '/admin/notification-service',
     icon: BellRing,
   },
   {
-    name: 'IP 安全',
-    description: '管理 IP 黑白名单，控制系统访问权限',
+    get name() { return translate('ui.ipSecurity') },
+    get description() { return translate('ui.manageIpAllowlistsAndBlocklistsToControlSystemAccess') },
     href: '/admin/ip-security',
     icon: Shield,
   },
 ]
 
 /** href → display name mapping for breadcrumbs */
-export const BUILTIN_TOOL_BREADCRUMBS: Record<string, string> = Object.fromEntries(
-  BUILTIN_TOOLS.map(t => [t.href, t.name])
-)
+export const BUILTIN_TOOL_BREADCRUMBS: Record<string, string> = Object.defineProperties({}, Object.fromEntries(
+  BUILTIN_TOOLS.map(tool => [tool.href, { enumerable: true, get: () => tool.name }])
+))

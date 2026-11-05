@@ -1,8 +1,8 @@
 <template>
   <Dialog
     :model-value="internalOpen"
-    :title="legacyT(isEditMode ? '编辑提供商' : '添加提供商')"
-    :description="legacyT(isEditMode ? '更新提供商配置。API 端点和密钥需在详情页面单独管理。' : '创建新的提供商配置。创建后可以为其添加 API 端点和密钥。')"
+    :title="isEditMode ? t('ui.editProvider') : t('guide.nav.concepts.addProvider')"
+    :description="isEditMode ? t('ui.updateProviderConfigurationApiEndpointsAndKeysAreManagedSeparately') : t('ui.createANewProviderConfigurationYouCanAddApiEndpoints')"
     :icon="isEditMode ? SquarePen : Server"
     size="xl"
     @update:model-value="handleDialogUpdate"
@@ -11,27 +11,33 @@
       class="space-y-5"
       @submit.prevent="handleSubmit"
     >
+      <p
+        v-if="!isEditMode && routingGroupId"
+        class="rounded-lg bg-muted/40 px-3 py-2 text-sm text-muted-foreground"
+      >
+        {{ t('ui.theNewProviderIsEnabledOnlyIn') }}{{ routingGroupName || t('ui.theCurrentPolicyGroup') }}{{ t('ui.andIsDisabledByDefaultInOtherPolicyGroups') }}
+      </p>
       <!-- 基本信息 -->
       <div class="space-y-3">
         <h3 class="text-sm font-medium border-b pb-2">
-          {{ legacyT('基本信息') }}
+          {{ t('ui.basicInformation') }}
         </h3>
 
         <div class="space-y-1.5">
-          <Label for="name">{{ legacyT('名称 *') }}</Label>
+          <Label for="name">{{ t('ui.name') }}</Label>
           <Input
             id="name"
             v-model="form.name"
-            :placeholder="legacyT('例如: OpenAI 主账号')"
+            :placeholder="t('ui.exampleOpenaiPrimaryAccount')"
           />
         </div>
 
         <div class="space-y-1.5">
-          <Label for="website">{{ legacyT('主站链接') }}</Label>
+          <Label for="website">{{ t('lite.textf507c96f') }}</Label>
           <Input
             id="website"
             v-model="form.website"
-            :placeholder="legacyT('https://example.com（可选）')"
+            :placeholder="t('lite.text20121f56')"
           />
         </div>
       </div>
@@ -39,28 +45,28 @@
       <!-- 请求配置 -->
       <div class="space-y-3">
         <h3 class="text-sm font-medium border-b pb-2">
-          {{ legacyT('请求配置') }}
+          {{ t('lite.text1d96f08f') }}
         </h3>
         <div class="grid grid-cols-2 gap-4">
           <div class="space-y-1.5">
-            <Label>{{ legacyT('最大重试次数') }}</Label>
+            <Label>{{ t('lite.text11b03b3f') }}</Label>
             <Input
               :model-value="form.max_retries ?? ''"
               type="number"
               min="0"
               max="999"
-              :placeholder="legacyT('默认 2')"
+              :placeholder="t('lite.text375b7441')"
               @update:model-value="(v) => form.max_retries = parseNumberInput(v)"
             />
           </div>
         </div>
 
         <!-- 超时配置 -->
-        <div class="grid grid-cols-2 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div class="space-y-1.5">
             <Label>
-              {{ legacyT('流式首字节超时') }}
-              <span class="text-xs text-muted-foreground">{{ legacyT('(秒)') }}</span>
+              {{ t('ui.streamingFirstByteTimeouta94bd47') }}
+              <span class="text-xs text-muted-foreground">{{ t('ui.seconds') }}</span>
             </Label>
             <Input
               :model-value="form.stream_first_byte_timeout ?? ''"
@@ -74,8 +80,8 @@
           </div>
           <div class="space-y-1.5">
             <Label>
-              {{ legacyT('非流式请求超时') }}
-              <span class="text-xs text-muted-foreground">{{ legacyT('(秒)') }}</span>
+              {{ t('ui.nonStreamingRequestTimeoutc0f0f63') }}
+              <span class="text-xs text-muted-foreground">{{ t('ui.seconds') }}</span>
             </Label>
             <Input
               :model-value="form.request_timeout ?? ''"
@@ -92,10 +98,10 @@
         <div class="flex items-center justify-between gap-4 rounded-lg border p-3">
           <div class="space-y-1">
             <Label for="responses-websocket-enabled">
-              {{ legacyT('Responses WebSocket') }}
+              {{ t('lite.textf0fdc634') }}
             </Label>
             <p class="text-xs text-muted-foreground">
-              {{ legacyT('仅当该提供商的 OpenAI Responses 端点支持标准 WebSocket Upgrade 时开启。') }}
+              {{ t('lite.text255c8422') }}
             </p>
           </div>
           <Switch
@@ -113,7 +119,7 @@
         :disabled="loading"
         @click="handleCancel"
       >
-        {{ legacyT('取消') }}
+        {{ t('common.cancel') }}
       </Button>
       <Button
         :disabled="loading || !form.name"
@@ -135,6 +141,7 @@ import {
   Switch,
 } from '@/components/ui'
 import { Server, SquarePen } from 'lucide-vue-next'
+
 import { useToast } from '@/composables/useToast'
 import { useFormDialog } from '@/composables/useFormDialog'
 import { useI18n } from '@/i18n'
@@ -149,6 +156,8 @@ import { parseNumberInput } from '@/utils/form'
 const props = defineProps<{
   modelValue: boolean
   provider?: ProviderWithEndpointsSummary | null  // 编辑模式时传入
+  routingGroupId?: string
+  routingGroupName?: string
   maxPriority?: number  // 当前已有的最大优先级值
 }>()
 
@@ -158,8 +167,10 @@ const emit = defineEmits<{
   'providerUpdated': [provider: ProviderWithEndpointsSummary]
 }>()
 
+const { t } = useI18n()
+
 const { success, error: showError } = useToast()
-const { legacyT } = useI18n()
+
 const loading = ref(false)
 
 // 内部状态
@@ -175,9 +186,9 @@ const defaultPriority = computed(() => {
 
 const submitLabel = computed(() => {
   if (loading.value) {
-    return legacyT(isEditMode.value ? '保存中...' : '创建中...')
+    return isEditMode.value ? t('ui.saving') : t('ui.creating')
   }
-  return legacyT(isEditMode.value ? '保存' : '创建')
+  return isEditMode.value ? t('ui.save') : t('ui.create')
 })
 
 // 表单数据
@@ -270,19 +281,19 @@ const handleSubmit = async () => {
         ...basePayload,
         provider_priority: form.value.provider_priority,
       })
-      success(legacyT('提供商更新成功'))
+      success(t('ui.providerUpdated'))
       emit('providerUpdated', updated)
     } else {
       // 创建提供商（优先级由后端自动置顶）
-      await createProvider(basePayload)
-      success(legacyT('提供商已创建，请继续添加端点和密钥，或在优先级管理中调整顺序'), legacyT('创建成功'))
+      await createProvider({ ...basePayload, routing_group_id: props.routingGroupId })
+      success(t('ui.providerCreatedYouCanAddEndpointsAndKeysAndAdjust'), t('ui.createdSuccessfully'))
       emit('providerCreated')
     }
 
     emit('update:modelValue', false)
   } catch (error: unknown) {
-    const action = isEditMode.value ? '更新' : '创建'
-    showError(parseApiError(error, legacyT(`${action}提供商失败`)), legacyT(`${action}失败`))
+    const action = isEditMode.value ? t('ui.update') : t('ui.create')
+    showError(parseApiError(error, t('ui.failedToValueProvider', { value: action })), t('ui.failedToValue', { value: action }))
   } finally {
     loading.value = false
   }

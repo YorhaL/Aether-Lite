@@ -3,8 +3,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "postgres")]
 use super::PostgresBackend;
-#[cfg(feature = "sqlite")]
-use super::SqliteBackend;
+
 use crate::repository::admission::AdmissionPolicyWriteRepository;
 use crate::repository::announcements::AnnouncementWriteRepository;
 use crate::repository::auth::AuthApiKeyWriteRepository;
@@ -62,17 +61,13 @@ impl fmt::Debug for DataWriteRepositories {
 impl DataWriteRepositories {
     pub(crate) fn from_backends(
         #[cfg(feature = "postgres")] postgres: Option<&PostgresBackend>,
-        #[cfg(feature = "sqlite")] sqlite: Option<&SqliteBackend>,
     ) -> Self {
         let mut repositories = Self::default();
         #[cfg(feature = "postgres")]
         if let Some(postgres) = postgres {
             repositories.install_postgres(postgres);
         }
-        #[cfg(feature = "sqlite")]
-        if let Some(sqlite) = sqlite {
-            repositories.install_sqlite(sqlite);
-        }
+
         repositories
     }
 
@@ -127,54 +122,6 @@ impl DataWriteRepositories {
         }
     }
 
-    #[cfg(feature = "sqlite")]
-    fn install_sqlite(&mut self, backend: &SqliteBackend) {
-        if self.admission_policies.is_none() {
-            self.admission_policies =
-                Some(SqliteBackend::admission_policy_write_repository(backend));
-        }
-        if self.announcements.is_none() {
-            self.announcements = Some(SqliteBackend::announcement_write_repository(backend));
-        }
-        if self.auth_api_keys.is_none() {
-            self.auth_api_keys = Some(SqliteBackend::auth_api_key_write_repository(backend));
-        }
-        if self.auth_modules.is_none() {
-            self.auth_modules = Some(SqliteBackend::auth_module_write_repository(backend));
-        }
-        if self.background_tasks.is_none() {
-            self.background_tasks = Some(SqliteBackend::background_task_write_repository(backend));
-        }
-        if self.request_candidates.is_none() {
-            self.request_candidates =
-                Some(SqliteBackend::request_candidate_write_repository(backend));
-        }
-        if self.global_models.is_none() {
-            self.global_models = Some(SqliteBackend::global_model_write_repository(backend));
-        }
-        if self.management_tokens.is_none() {
-            self.management_tokens =
-                Some(SqliteBackend::management_token_write_repository(backend));
-        }
-        if self.oauth_providers.is_none() {
-            self.oauth_providers = Some(SqliteBackend::oauth_provider_write_repository(backend));
-        }
-        if self.provider_catalog.is_none() {
-            self.provider_catalog = Some(SqliteBackend::provider_catalog_write_repository(backend));
-        }
-        if self.routing_groups.is_none() {
-            self.routing_groups = Some(SqliteBackend::routing_group_write_repository(backend));
-        }
-        if self.settlement.is_none() {
-            self.settlement = Some(SqliteBackend::settlement_write_repository(backend));
-        }
-        if self.usage.is_none() {
-            self.usage = Some(SqliteBackend::usage_write_repository(backend));
-        }
-        if self.wallets.is_none() {
-            self.wallets = Some(SqliteBackend::wallet_write_repository(backend));
-        }
-    }
     pub fn admission_policies(&self) -> Option<Arc<dyn AdmissionPolicyWriteRepository>> {
         self.admission_policies.clone()
     }

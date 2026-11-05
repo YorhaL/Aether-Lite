@@ -9,3 +9,5 @@ pub(crate) mod bootstrap;
 pub mod export;
 pub mod lite_migrate;
 pub mod migrate;
+#[cfg(all(test, feature = "postgres"))]
+mod postgres_test_support;

@@ -5,6 +5,13 @@ use chrono::{TimeZone, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+use super::redaction::{
+    admin_restore_secret_safe_body_rules, admin_restore_secret_safe_header_rules,
+    admin_restore_secret_safe_json, admin_restore_secret_safe_url, admin_secret_safe_body_rules,
+    admin_secret_safe_header_rules, admin_secret_safe_url,
+    admin_validate_retained_body_rule_secrets, admin_validate_retained_header_rule_secrets,
+};
+
 pub fn normalize_endpoint_api_format(api_format: &str) -> String {
     aether_ai_formats::normalize_api_format_alias(api_format)
 }
@@ -194,10 +201,10 @@ pub fn build_admin_provider_endpoint_response(
         "provider_id": endpoint.provider_id,
         "provider_name": provider_name,
         "api_format": endpoint.api_format,
-        "base_url": endpoint.base_url,
+        "base_url": admin_secret_safe_url(Some(&endpoint.base_url)),
         "custom_path": endpoint.custom_path,
-        "header_rules": endpoint.header_rules,
-        "body_rules": endpoint.body_rules,
+        "header_rules": admin_secret_safe_header_rules(endpoint.header_rules.as_ref()),
+        "body_rules": admin_secret_safe_body_rules(endpoint.body_rules.as_ref()),
         "max_retries": endpoint.max_retries.unwrap_or(2),
         "is_active": endpoint.is_active,
         "config": endpoint.config,
@@ -282,7 +289,8 @@ where
                 "base_url 必须是字符串".to_string()
             });
         };
-        updated.base_url = base_url.to_string();
+        updated.base_url =
+            admin_restore_secret_safe_url(Some(&existing_endpoint.base_url), base_url);
     }
 
     if contains_field("custom_path") {
@@ -299,7 +307,14 @@ where
             if !header_rules.is_array() {
                 return Err("header_rules 必须是数组或 null".to_string());
             }
-            Some(header_rules.clone())
+            admin_validate_retained_header_rule_secrets(
+                existing_endpoint.header_rules.as_ref(),
+                header_rules,
+            )?;
+            Some(admin_restore_secret_safe_header_rules(
+                existing_endpoint.header_rules.as_ref(),
+                header_rules,
+            ))
         };
     }
 
@@ -313,7 +328,14 @@ where
             if !body_rules.is_array() {
                 return Err("body_rules 必须是数组或 null".to_string());
             }
-            Some(body_rules.clone())
+            admin_validate_retained_body_rule_secrets(
+                existing_endpoint.body_rules.as_ref(),
+                body_rules,
+            )?;
+            Some(admin_restore_secret_safe_body_rules(
+                existing_endpoint.body_rules.as_ref(),
+                body_rules,
+            ))
         };
     }
 
@@ -348,7 +370,19 @@ where
             if !config.is_object() {
                 return Err("config 必须是对象或 null".to_string());
             }
-            Some(config.clone())
+            if let Some(rules) = config.get("response_header_rules") {
+                admin_validate_retained_header_rule_secrets(
+                    existing_endpoint
+                        .config
+                        .as_ref()
+                        .and_then(|config| config.get("response_header_rules")),
+                    rules,
+                )?;
+            }
+            Some(admin_restore_secret_safe_json(
+                existing_endpoint.config.as_ref(),
+                config,
+            ))
         };
     }
 

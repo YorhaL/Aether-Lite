@@ -1,11 +1,17 @@
+use aether_data_contracts::repository::usage::{
+    StoredUsageHealthTimelineRow, UsageHealthTimelineGroupBy, UsageHealthTimelineQuery,
+    BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+    ROUTING_GROUP_ID_METADATA_KEY, ROUTING_GROUP_NAME_METADATA_KEY,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::RwLock;
 
 use aether_ai_formats::UPSTREAM_IS_STREAM_KEY;
 use aether_data_contracts::repository::usage::{
-    parse_usage_body_ref, usage_body_ref, StoredUsageAuditAggregation, StoredUsageAuditSummary,
-    StoredUsageBreakdownSummaryRow, StoredUsageCacheAffinityHitSummary,
+    canonical_usage_body_ref_for, parse_usage_body_ref, preserve_usage_routing_group_snapshot,
+    sanitize_usage_request_metadata, usage_body_ref, StoredUsageAuditAggregation,
+    StoredUsageAuditSummary, StoredUsageBreakdownSummaryRow, StoredUsageCacheAffinityHitSummary,
     StoredUsageCacheAffinityIntervalRow, StoredUsageCacheHitSummary, StoredUsageCostSavingsSummary,
     StoredUsageDailyActualCostRollup, StoredUsageDashboardDailyBreakdownRow,
     StoredUsageDashboardProviderCount, StoredUsageDashboardSummary,
@@ -32,7 +38,8 @@ use serde_json::Value;
 
 use super::{
     api_key_usage_contribution, provider_api_key_usage_contribution,
-    strip_deprecated_usage_display_fields, usage_can_recover_terminal_failure,
+    sanitize_usage_capture_controls_for_persistence, sanitize_usage_for_persistence,
+    usage_can_recover_terminal_failure, usage_lifecycle_update_allowed,
     usage_request_metadata_client_family, ApiKeyUsageContribution, ApiKeyUsageDelta,
     ProviderApiKeyUsageContribution, ProviderApiKeyUsageDelta, ProviderApiKeyWindowUsageRequest,
     StoredProviderApiKeyUsageSummary, StoredProviderApiKeyWindowUsageSummary,
@@ -43,18 +50,34 @@ use super::{
 use crate::repository::auth::InMemoryAuthApiKeySnapshotRepository;
 use crate::repository::provider_catalog::InMemoryProviderCatalogReadRepository;
 use crate::DataLayerError;
+mod analytics;
+mod dashboard_summary;
 
 #[derive(Debug, Default)]
 pub struct InMemoryUsageReadRepository {
+    dashboard_projection: RwLock<dashboard_summary::DashboardProjection>,
     by_request_id: RwLock<BTreeMap<String, StoredRequestUsageAudit>>,
     detached_bodies: RwLock<BTreeMap<String, Value>>,
     provider_usage_windows: RwLock<Vec<StoredProviderUsageWindow>>,
     user_summary_totals: RwLock<BTreeMap<String, StoredUsageUserTotals>>,
     auth_api_keys: Option<Arc<InMemoryAuthApiKeySnapshotRepository>>,
     provider_catalog: Option<Arc<InMemoryProviderCatalogReadRepository>>,
+    analytics_users: RwLock<Vec<aether_data_contracts::repository::users::StoredUserSummary>>,
+    analytics_candidates:
+        RwLock<Vec<aether_data_contracts::repository::candidates::StoredRequestCandidate>>,
+    analytics_allocations: RwLock<
+        BTreeMap<String, aether_data_contracts::repository::usage::UsageAnalyticsAllocation>,
+    >,
 }
 
 impl InMemoryUsageReadRepository {
+    fn analytics_key_flags(&self) -> BTreeMap<String, bool> {
+        self.auth_api_keys
+            .as_ref()
+            .map(|repository| repository.standalone_flags())
+            .unwrap_or_default()
+    }
+
     pub fn seed<I>(items: I) -> Self
     where
         I: IntoIterator<Item = StoredRequestUsageAudit>,
@@ -66,12 +89,16 @@ impl InMemoryUsageReadRepository {
             by_request_id.insert(item.request_id.clone(), item);
         }
         Self {
+            dashboard_projection: Default::default(),
             by_request_id: RwLock::new(by_request_id),
             detached_bodies: RwLock::new(BTreeMap::new()),
             provider_usage_windows: RwLock::new(Vec::new()),
             user_summary_totals: RwLock::new(BTreeMap::new()),
             auth_api_keys: None,
             provider_catalog: None,
+            analytics_users: Default::default(),
+            analytics_candidates: Default::default(),
+            analytics_allocations: Default::default(),
         }
     }
 
@@ -120,12 +147,16 @@ impl InMemoryUsageReadRepository {
             by_request_id.insert(request_id, item);
         }
         Self {
+            dashboard_projection: Default::default(),
             by_request_id: RwLock::new(by_request_id),
             detached_bodies: RwLock::new(detached_bodies),
             provider_usage_windows: RwLock::new(Vec::new()),
             user_summary_totals: RwLock::new(BTreeMap::new()),
             auth_api_keys: None,
             provider_catalog: None,
+            analytics_users: Default::default(),
+            analytics_candidates: Default::default(),
+            analytics_allocations: Default::default(),
         }
     }
 
@@ -134,12 +165,16 @@ impl InMemoryUsageReadRepository {
         I: IntoIterator<Item = StoredProviderUsageWindow>,
     {
         Self {
+            dashboard_projection: self.dashboard_projection,
             by_request_id: self.by_request_id,
             detached_bodies: self.detached_bodies,
             provider_usage_windows: RwLock::new(items.into_iter().collect()),
             user_summary_totals: self.user_summary_totals,
             auth_api_keys: self.auth_api_keys,
             provider_catalog: self.provider_catalog,
+            analytics_users: self.analytics_users,
+            analytics_candidates: self.analytics_candidates,
+            analytics_allocations: self.analytics_allocations,
         }
     }
 
@@ -152,12 +187,16 @@ impl InMemoryUsageReadRepository {
             .map(|item| (item.user_id.clone(), item))
             .collect();
         Self {
+            dashboard_projection: self.dashboard_projection,
             by_request_id: self.by_request_id,
             detached_bodies: self.detached_bodies,
             provider_usage_windows: self.provider_usage_windows,
             user_summary_totals: RwLock::new(items),
             auth_api_keys: self.auth_api_keys,
             provider_catalog: self.provider_catalog,
+            analytics_users: self.analytics_users,
+            analytics_candidates: self.analytics_candidates,
+            analytics_allocations: self.analytics_allocations,
         }
     }
 
@@ -180,10 +219,6 @@ impl InMemoryUsageReadRepository {
 
 fn usage_status_is_finalized(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
-}
-
-fn usage_status_is_lifecycle(status: &str) -> bool {
-    matches!(status, "pending" | "streaming")
 }
 
 fn merge_usage_timing(existing: Option<u64>, incoming: Option<u64>) -> Option<u64> {
@@ -269,7 +304,45 @@ fn usage_has_admin_unknown_model_or_provider(item: &StoredRequestUsageAudit) -> 
     usage_admin_unknown_label(&item.model) || usage_admin_unknown_label(&item.provider_name)
 }
 
-fn usage_matches_list_query(item: &StoredRequestUsageAudit, query: &UsageAuditListQuery) -> bool {
+fn usage_matches_list_query(
+    item: &StoredRequestUsageAudit,
+    query: &UsageAuditListQuery,
+    keys: &BTreeMap<String, bool>,
+) -> bool {
+    if query
+        .provider_id
+        .as_ref()
+        .is_some_and(|id| item.provider_id.as_ref() != Some(id))
+        || query
+            .endpoint_kind
+            .as_ref()
+            .is_some_and(|value| item.endpoint_kind.as_ref() != Some(value))
+        || query
+            .request_type
+            .as_ref()
+            .is_some_and(|value| item.request_type.as_ref() != Some(value))
+        || query
+            .slow_threshold_ms
+            .is_some_and(|value| item.response_time_ms.is_none_or(|latency| latency < value))
+        || query
+            .api_key_id
+            .as_ref()
+            .is_some_and(|id| item.api_key_id.as_ref() != Some(id))
+        || query
+            .request_id
+            .as_ref()
+            .is_some_and(|id| item.request_id != *id)
+        || query
+            .attribution_kind
+            .as_deref()
+            .is_some_and(|kind| analytics::attribution(item, keys) != kind)
+        || query
+            .actor_user_id
+            .as_deref()
+            .is_some_and(|id| analytics::actor(item, keys) != Some(id))
+    {
+        return false;
+    }
     // The field is historically named `created_at_unix_ms`, but usage audit rows
     // across gateway handlers, SQL repositories and tests are stored as epoch seconds.
     if let Some(created_from_unix_secs) = query.created_from_unix_secs {
@@ -352,7 +425,42 @@ fn usage_matches_list_query(item: &StoredRequestUsageAudit, query: &UsageAuditLi
 fn usage_matches_keyword_search_query(
     item: &StoredRequestUsageAudit,
     query: &UsageAuditKeywordSearchQuery,
+    keys: &BTreeMap<String, bool>,
 ) -> bool {
+    if query
+        .provider_id
+        .as_ref()
+        .is_some_and(|id| item.provider_id.as_ref() != Some(id))
+        || query
+            .endpoint_kind
+            .as_ref()
+            .is_some_and(|value| item.endpoint_kind.as_ref() != Some(value))
+        || query
+            .request_type
+            .as_ref()
+            .is_some_and(|value| item.request_type.as_ref() != Some(value))
+        || query
+            .slow_threshold_ms
+            .is_some_and(|value| item.response_time_ms.is_none_or(|latency| latency < value))
+        || query
+            .api_key_id
+            .as_ref()
+            .is_some_and(|id| item.api_key_id.as_ref() != Some(id))
+        || query
+            .request_id
+            .as_ref()
+            .is_some_and(|id| item.request_id != *id)
+        || query
+            .attribution_kind
+            .as_deref()
+            .is_some_and(|kind| analytics::attribution(item, keys) != kind)
+        || query
+            .actor_user_id
+            .as_deref()
+            .is_some_and(|id| analytics::actor(item, keys) != Some(id))
+    {
+        return false;
+    }
     if let Some(created_from_unix_secs) = query.created_from_unix_secs {
         if item.created_at_unix_ms < created_from_unix_secs {
             return false;
@@ -508,6 +616,22 @@ fn usage_matches_summary_query(
             return false;
         }
     }
+    if let Some(user_ids) = query.user_ids.as_deref() {
+        if !item
+            .user_id
+            .as_ref()
+            .is_some_and(|user_id| user_ids.contains(user_id))
+        {
+            return false;
+        }
+    }
+    if query
+        .provider_names
+        .as_ref()
+        .is_some_and(|names| !names.contains(&item.provider_name))
+    {
+        return false;
+    }
     if let Some(provider_name) = query.provider_name.as_deref() {
         if item.provider_name != provider_name {
             return false;
@@ -534,6 +658,22 @@ fn usage_matches_time_series_query(
         if item.user_id.as_deref() != Some(user_id) {
             return false;
         }
+    }
+    if let Some(user_ids) = query.user_ids.as_deref() {
+        if !item
+            .user_id
+            .as_ref()
+            .is_some_and(|user_id| user_ids.contains(user_id))
+        {
+            return false;
+        }
+    }
+    if query
+        .provider_names
+        .as_ref()
+        .is_some_and(|names| !names.contains(&item.provider_name))
+    {
+        return false;
     }
     if let Some(provider_name) = query.provider_name.as_deref() {
         if item.provider_name != provider_name {
@@ -901,6 +1041,22 @@ fn usage_matches_leaderboard_query(
             return false;
         }
     }
+    if let Some(user_ids) = query.user_ids.as_deref() {
+        if !item
+            .user_id
+            .as_ref()
+            .is_some_and(|user_id| user_ids.contains(user_id))
+        {
+            return false;
+        }
+    }
+    if query
+        .provider_names
+        .as_ref()
+        .is_some_and(|names| !names.contains(&item.provider_name))
+    {
+        return false;
+    }
     if let Some(provider_name) = query.provider_name.as_deref() {
         if item.provider_name != provider_name {
             return false;
@@ -1137,6 +1293,39 @@ fn usage_provider_aggregation_identity(
 
 #[async_trait]
 impl UsageReadRepository for InMemoryUsageReadRepository {
+    async fn query_dashboard_summary(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
+    ) -> Result<aether_data_contracts::repository::usage::StoredDashboardSummary, DataLayerError>
+    {
+        self.dashboard_summary_query(query)
+    }
+
+    async fn query_dashboard_analytics(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
+    ) -> Result<
+        aether_data_contracts::repository::usage::StoredUsageDashboardAnalytics,
+        DataLayerError,
+    > {
+        self.dashboard_analytics_query(query)
+    }
+
+    async fn query_usage_analytics(
+        &self,
+        query: &aether_data_contracts::repository::usage::UsageAnalyticsQuery,
+    ) -> Result<aether_data_contracts::repository::usage::StoredUsageAnalytics, DataLayerError>
+    {
+        self.analytics_query(query)
+    }
+
+    async fn summarize_health_observations(
+        &self,
+        query: &aether_data_contracts::repository::usage::HealthObservationQuery,
+    ) -> Result<aether_data_contracts::repository::usage::HealthObservationSummary, DataLayerError>
+    {
+        self.health_observations(query)
+    }
     async fn find_by_id(
         &self,
         id: &str,
@@ -1184,18 +1373,19 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
     }
 
     async fn resolve_body_ref(&self, body_ref: &str) -> Result<Option<Value>, DataLayerError> {
+        let Some((request_id, field)) = parse_usage_body_ref(body_ref) else {
+            return Ok(None);
+        };
+        let canonical_ref = usage_body_ref(&request_id, field);
         if let Some(value) = self
             .detached_bodies
             .read()
             .expect("usage repository lock")
-            .get(body_ref)
+            .get(&canonical_ref)
             .cloned()
         {
             return Ok(Some(value));
         }
-        let Some((request_id, field)) = parse_usage_body_ref(body_ref) else {
-            return Ok(None);
-        };
         let usage = self
             .by_request_id
             .read()
@@ -1214,12 +1404,13 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
         &self,
         query: &UsageAuditListQuery,
     ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
+        let keys = self.analytics_key_flags();
         let mut items: Vec<_> = self
             .by_request_id
             .read()
             .expect("usage repository lock")
             .values()
-            .filter(|item| usage_matches_list_query(item, query))
+            .filter(|item| usage_matches_list_query(item, query, &keys))
             .cloned()
             .collect();
         sort_usage_items(&mut items, query.newest_first);
@@ -1240,12 +1431,13 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
         &self,
         query: &UsageAuditKeywordSearchQuery,
     ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
+        let keys = self.analytics_key_flags();
         let mut items: Vec<_> = self
             .by_request_id
             .read()
             .expect("usage repository lock")
             .values()
-            .filter(|item| usage_matches_keyword_search_query(item, query))
+            .filter(|item| usage_matches_keyword_search_query(item, query, &keys))
             .cloned()
             .collect();
         sort_usage_items(&mut items, query.newest_first);
@@ -1263,12 +1455,13 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
     }
 
     async fn count_usage_audits(&self, query: &UsageAuditListQuery) -> Result<u64, DataLayerError> {
+        let keys = self.analytics_key_flags();
         Ok(self
             .by_request_id
             .read()
             .expect("usage repository lock")
             .values()
-            .filter(|item| usage_matches_list_query(item, query))
+            .filter(|item| usage_matches_list_query(item, query, &keys))
             .count() as u64)
     }
 
@@ -1276,12 +1469,13 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
         &self,
         query: &UsageAuditKeywordSearchQuery,
     ) -> Result<u64, DataLayerError> {
+        let keys = self.analytics_key_flags();
         Ok(self
             .by_request_id
             .read()
             .expect("usage repository lock")
             .values()
-            .filter(|item| usage_matches_keyword_search_query(item, query))
+            .filter(|item| usage_matches_keyword_search_query(item, query, &keys))
             .count() as u64)
     }
 
@@ -1884,6 +2078,114 @@ impl UsageReadRepository for InMemoryUsageReadRepository {
                 .then_with(|| left.group_key.cmp(&right.group_key))
         });
         Ok(items)
+    }
+
+    async fn aggregate_usage_health_timeline(
+        &self,
+        query: &UsageHealthTimelineQuery,
+    ) -> Result<Vec<StoredUsageHealthTimelineRow>, DataLayerError> {
+        if query.segments == 0 || query.created_from_unix_secs >= query.created_until_unix_secs {
+            return Ok(Vec::new());
+        }
+        if query.group_values.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 与 PostgreSQL 实现保持同一分桶口径：等宽分段 + 夹取边界。
+        let segments = u64::from(query.segments);
+        let width_secs =
+            (query.created_until_unix_secs - query.created_from_unix_secs) as f64 / segments as f64;
+        let mut grouped = BTreeMap::<(String, u32), StoredUsageHealthTimelineRow>::new();
+        for item in self
+            .by_request_id
+            .read()
+            .expect("usage repository lock")
+            .values()
+        {
+            if item.created_at_unix_ms < query.created_from_unix_secs
+                || item.created_at_unix_ms >= query.created_until_unix_secs
+                || matches!(item.status.as_str(), "pending" | "streaming")
+                || matches!(item.provider_name.as_str(), "unknown" | "pending")
+            {
+                continue;
+            }
+            if item
+                .status_code
+                .is_some_and(|status_code| query.exclude_status_codes.contains(&status_code))
+            {
+                continue;
+            }
+            if let Some(provider_name) = query.provider_name.as_deref() {
+                if item.provider_name != provider_name {
+                    continue;
+                }
+            }
+            if let Some(model) = query.model.as_deref() {
+                if item.model != model {
+                    continue;
+                }
+            }
+            if let Some(api_format) = query.api_format.as_deref() {
+                if item.api_format.as_deref() != Some(api_format) {
+                    continue;
+                }
+            }
+            let group_key = match query.group_by {
+                UsageHealthTimelineGroupBy::Model => item.model.clone(),
+                UsageHealthTimelineGroupBy::Provider => item.provider_name.clone(),
+                UsageHealthTimelineGroupBy::ApiFormat => {
+                    item.api_format.clone().unwrap_or_default()
+                }
+            };
+            if group_key.is_empty() {
+                continue;
+            }
+            if !query.group_values.iter().any(|value| value == &group_key) {
+                continue;
+            }
+            let offset_secs = item
+                .created_at_unix_ms
+                .saturating_sub(query.created_from_unix_secs);
+            let mut segment_idx = if width_secs <= 0.0 {
+                0
+            } else {
+                (offset_secs as f64 / width_secs).floor() as u64
+            };
+            if segment_idx >= segments {
+                segment_idx = segments - 1;
+            }
+
+            let is_success = item.status != "failed"
+                && item.status_code.is_none_or(|status| status < 400)
+                && item.error_message.is_none();
+            let bucket = grouped
+                .entry((group_key, segment_idx as u32))
+                .or_insert_with(|| StoredUsageHealthTimelineRow {
+                    segment_idx: segment_idx as u32,
+                    ..StoredUsageHealthTimelineRow::default()
+                });
+            bucket.request_count = bucket.request_count.saturating_add(1);
+            if is_success {
+                bucket.success_count = bucket.success_count.saturating_add(1);
+            }
+            if let Some(response_time_ms) = item.response_time_ms {
+                bucket.response_time_sum_ms += response_time_ms as f64;
+                bucket.response_time_samples = bucket.response_time_samples.saturating_add(1);
+            }
+            if let Some(first_byte_time_ms) = item.first_byte_time_ms {
+                bucket.first_byte_sum_ms += first_byte_time_ms as f64;
+                bucket.first_byte_samples = bucket.first_byte_samples.saturating_add(1);
+            }
+            bucket.output_tokens = bucket.output_tokens.saturating_add(item.output_tokens);
+        }
+
+        Ok(grouped
+            .into_iter()
+            .map(|((group_key, _), mut row)| {
+                row.group_key = group_key;
+                row
+            })
+            .collect())
     }
 
     async fn count_monitoring_usage_errors(
@@ -2745,44 +3047,74 @@ fn usage_body_ref_from_metadata(
         .and_then(Value::as_object)
         .and_then(|object| object.get(field.as_ref_key()))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(parse_usage_body_ref)
-        .filter(|(parsed_request_id, parsed_field)| {
-            parsed_request_id == request_id && *parsed_field == field
-        })
-        .map(|(parsed_request_id, parsed_field)| usage_body_ref(&parsed_request_id, parsed_field))
+        .and_then(|body_ref| canonical_usage_body_ref_for(body_ref, request_id, field))
+}
+
+fn sanitize_memory_request_metadata(metadata: Option<Value>) -> Option<Value> {
+    sanitize_usage_request_metadata(metadata)
 }
 
 fn hydrate_legacy_body_refs(item: &mut StoredRequestUsageAudit) {
-    if item.request_body_ref.is_none() {
-        item.request_body_ref = usage_body_ref_from_metadata(
-            item.request_metadata.as_ref(),
-            &item.request_id,
-            UsageBodyField::RequestBody,
-        );
-    }
-    if item.provider_request_body_ref.is_none() {
-        item.provider_request_body_ref = usage_body_ref_from_metadata(
-            item.request_metadata.as_ref(),
-            &item.request_id,
-            UsageBodyField::ProviderRequestBody,
-        );
-    }
-    if item.response_body_ref.is_none() {
-        item.response_body_ref = usage_body_ref_from_metadata(
-            item.request_metadata.as_ref(),
-            &item.request_id,
-            UsageBodyField::ResponseBody,
-        );
-    }
-    if item.client_response_body_ref.is_none() {
-        item.client_response_body_ref = usage_body_ref_from_metadata(
-            item.request_metadata.as_ref(),
-            &item.request_id,
-            UsageBodyField::ClientResponseBody,
-        );
-    }
+    item.request_body_ref = item
+        .request_body_ref
+        .as_deref()
+        .and_then(|body_ref| {
+            canonical_usage_body_ref_for(body_ref, &item.request_id, UsageBodyField::RequestBody)
+        })
+        .or_else(|| {
+            usage_body_ref_from_metadata(
+                item.request_metadata.as_ref(),
+                &item.request_id,
+                UsageBodyField::RequestBody,
+            )
+        });
+    item.provider_request_body_ref = item
+        .provider_request_body_ref
+        .as_deref()
+        .and_then(|body_ref| {
+            canonical_usage_body_ref_for(
+                body_ref,
+                &item.request_id,
+                UsageBodyField::ProviderRequestBody,
+            )
+        })
+        .or_else(|| {
+            usage_body_ref_from_metadata(
+                item.request_metadata.as_ref(),
+                &item.request_id,
+                UsageBodyField::ProviderRequestBody,
+            )
+        });
+    item.response_body_ref = item
+        .response_body_ref
+        .as_deref()
+        .and_then(|body_ref| {
+            canonical_usage_body_ref_for(body_ref, &item.request_id, UsageBodyField::ResponseBody)
+        })
+        .or_else(|| {
+            usage_body_ref_from_metadata(
+                item.request_metadata.as_ref(),
+                &item.request_id,
+                UsageBodyField::ResponseBody,
+            )
+        });
+    item.client_response_body_ref = item
+        .client_response_body_ref
+        .as_deref()
+        .and_then(|body_ref| {
+            canonical_usage_body_ref_for(
+                body_ref,
+                &item.request_id,
+                UsageBodyField::ClientResponseBody,
+            )
+        })
+        .or_else(|| {
+            usage_body_ref_from_metadata(
+                item.request_metadata.as_ref(),
+                &item.request_id,
+                UsageBodyField::ClientResponseBody,
+            )
+        });
 }
 
 fn hydrate_client_family(item: &mut StoredRequestUsageAudit) {
@@ -2792,32 +3124,38 @@ fn hydrate_client_family(item: &mut StoredRequestUsageAudit) {
     }
 }
 
-fn persisted_usage_body_ref(
-    incoming_ref: Option<&str>,
-    incoming_body: Option<&Value>,
+fn merge_usage_body_capture(
+    incoming_body: Option<Value>,
+    incoming_ref: Option<String>,
     incoming_state: Option<UsageBodyCaptureState>,
-    _metadata: Option<&Value>,
     existing: Option<&StoredRequestUsageAudit>,
     field: UsageBodyField,
-) -> Option<String> {
-    if incoming_state == Some(UsageBodyCaptureState::None) {
-        return None;
+) -> (Option<Value>, Option<String>, Option<UsageBodyCaptureState>) {
+    if matches!(
+        incoming_state,
+        Some(
+            UsageBodyCaptureState::None
+                | UsageBodyCaptureState::Disabled
+                | UsageBodyCaptureState::Unavailable
+        )
+    ) {
+        return (None, None, incoming_state);
     }
     if incoming_body.is_some() {
-        return None;
+        return (
+            incoming_body,
+            None,
+            incoming_state.or(Some(UsageBodyCaptureState::Inline)),
+        );
     }
-    incoming_ref
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            existing.and_then(|existing| match field {
-                UsageBodyField::RequestBody => existing.request_body_ref.clone(),
-                UsageBodyField::ProviderRequestBody => existing.provider_request_body_ref.clone(),
-                UsageBodyField::ResponseBody => existing.response_body_ref.clone(),
-                UsageBodyField::ClientResponseBody => existing.client_response_body_ref.clone(),
-            })
-        })
+    if incoming_ref.is_some() {
+        return (None, incoming_ref, Some(UsageBodyCaptureState::Reference));
+    }
+    (
+        existing.and_then(|item| item.body_value(field).cloned()),
+        existing.and_then(|item| item.body_ref(field).map(ToOwned::to_owned)),
+        incoming_state.or_else(|| existing.and_then(|item| item.body_state(field))),
+    )
 }
 
 fn request_body_capture_replaces_derived_facts(
@@ -2877,6 +3215,10 @@ fn retain_previous_request_audit_metadata(
         "request_path",
         "request_query_string",
         "request_path_and_query",
+        ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
+        BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY,
+        ROUTING_GROUP_ID_METADATA_KEY,
+        ROUTING_GROUP_NAME_METADATA_KEY,
     ] {
         if let Some(value) = metadata.get(key) {
             retained.insert(key.to_string(), value.clone());
@@ -2921,9 +3263,79 @@ impl UsageWriteRepository for InMemoryUsageReadRepository {
         usage: UpsertUsageRecord,
     ) -> Result<StoredRequestUsageAudit, DataLayerError> {
         usage.validate()?;
-        let usage = strip_deprecated_usage_display_fields(usage);
+        let capture_usage = usage.clone();
+        let usage = sanitize_usage_for_persistence(usage);
         let mut by_request_id = self.by_request_id.write().expect("usage repository lock");
         let existing = by_request_id.get(&usage.request_id).cloned();
+        if let Some(existing) = existing.as_ref() {
+            if !usage_lifecycle_update_allowed(
+                &existing.status,
+                &existing.billing_status,
+                existing.updated_at_unix_secs,
+                existing.finalized_at_unix_secs,
+                &usage.status,
+                &usage.billing_status,
+                usage.updated_at_unix_secs,
+                usage.finalized_at_unix_secs,
+            ) {
+                return Ok(existing.clone());
+            }
+            let can_recover = usage_can_recover_terminal_failure(
+                existing.status.as_str(),
+                existing.billing_status.as_str(),
+                usage.status.as_str(),
+                usage.billing_status.as_str(),
+            );
+            let completed_terminal_failure_recovery = existing.billing_status == "void"
+                && matches!(existing.status.as_str(), "failed" | "cancelled")
+                && usage.status == "completed";
+            if completed_terminal_failure_recovery && !can_recover {
+                return Ok(existing.clone());
+            }
+        }
+        let mut capture_usage = sanitize_usage_capture_controls_for_persistence(capture_usage);
+        if let Some(existing) = by_request_id.get_mut(&usage.request_id) {
+            existing.request_metadata =
+                sanitize_usage_request_metadata(existing.request_metadata.take());
+        }
+        {
+            let mut detached_bodies = self.detached_bodies.write().expect("usage repository lock");
+            for (field, state, body) in [
+                (
+                    UsageBodyField::RequestBody,
+                    capture_usage.request_body_state,
+                    &capture_usage.request_body,
+                ),
+                (
+                    UsageBodyField::ProviderRequestBody,
+                    capture_usage.provider_request_body_state,
+                    &capture_usage.provider_request_body,
+                ),
+                (
+                    UsageBodyField::ResponseBody,
+                    capture_usage.response_body_state,
+                    &capture_usage.response_body,
+                ),
+                (
+                    UsageBodyField::ClientResponseBody,
+                    capture_usage.client_response_body_state,
+                    &capture_usage.client_response_body,
+                ),
+            ] {
+                if body.is_some()
+                    || matches!(
+                        state,
+                        Some(
+                            UsageBodyCaptureState::None
+                                | UsageBodyCaptureState::Disabled
+                                | UsageBodyCaptureState::Unavailable
+                        )
+                    )
+                {
+                    detached_bodies.remove(&usage_body_ref(&usage.request_id, field));
+                }
+            }
+        }
 
         let created_at_unix_ms = by_request_id
             .get(&usage.request_id)
@@ -2940,46 +3352,20 @@ impl UsageWriteRepository for InMemoryUsageReadRepository {
                 )
             })
             .unwrap_or_default();
-        if existing.as_ref().is_some_and(|existing| {
-            let can_recover = usage_can_recover_terminal_failure(
-                existing.status.as_str(),
-                existing.billing_status.as_str(),
-                usage.status.as_str(),
-                usage.billing_status.as_str(),
-            );
-            let finalized_lifecycle_regression = usage_status_is_finalized(&existing.status)
-                && usage_status_is_lifecycle(&usage.status);
-            let completed_terminal_failure_recovery = existing.billing_status == "void"
-                && matches!(existing.status.as_str(), "failed" | "cancelled")
-                && usage.status == "completed";
-            (finalized_lifecycle_regression || completed_terminal_failure_recovery) && !can_recover
-        }) {
-            return Ok(existing.expect("existing usage should be present").clone());
-        }
-        if existing.as_ref().is_some_and(|existing| {
-            existing.billing_status == "pending"
-                && existing.status == "streaming"
-                && usage.status == "pending"
-        }) {
-            return Ok(existing.expect("existing usage should be present").clone());
-        }
-
         let replace_client_request_body_facts = request_body_capture_replaces_derived_facts(
-            usage.request_body.as_ref(),
-            usage.request_body_state,
+            capture_usage.request_body.as_ref(),
+            capture_usage.request_body_state,
         );
         let replace_provider_request_body_facts = request_body_capture_replaces_derived_facts(
-            usage.provider_request_body.as_ref(),
-            usage.provider_request_body_state,
+            capture_usage.provider_request_body.as_ref(),
+            capture_usage.provider_request_body_state,
         );
-        let clear_request_body = usage.request_body_state == Some(UsageBodyCaptureState::None);
+        let clear_request_body =
+            capture_usage.request_body_state == Some(UsageBodyCaptureState::None);
         let clear_provider_request_body =
-            usage.provider_request_body_state == Some(UsageBodyCaptureState::None);
-        let clear_response_body = usage.response_body_state == Some(UsageBodyCaptureState::None);
-        let clear_client_response_body =
-            usage.client_response_body_state == Some(UsageBodyCaptureState::None);
+            capture_usage.provider_request_body_state == Some(UsageBodyCaptureState::None);
         let replace_routing_snapshot = usage_status_is_finalized(&usage.status);
-        let mut incoming_request_metadata = usage.request_metadata.clone();
+        let mut incoming_request_metadata = capture_usage.request_metadata.clone();
         if incoming_request_metadata.is_some()
             && (clear_request_body || clear_provider_request_body)
         {
@@ -3011,61 +3397,43 @@ impl UsageWriteRepository for InMemoryUsageReadRepository {
                     .and_then(|existing| existing.request_metadata.clone())
             }
         });
-        let request_body_ref = persisted_usage_body_ref(
-            usage.request_body_ref.as_deref(),
-            usage.request_body.as_ref(),
-            usage.request_body_state,
-            request_metadata.as_ref(),
+        let request_metadata =
+            sanitize_memory_request_metadata(preserve_usage_routing_group_snapshot(
+                request_metadata,
+                existing
+                    .as_ref()
+                    .and_then(|stored| stored.request_metadata.as_ref()),
+            ));
+        let (request_body, request_body_ref, request_body_state) = merge_usage_body_capture(
+            capture_usage.request_body.take(),
+            capture_usage.request_body_ref.take(),
+            capture_usage.request_body_state,
             existing.as_ref(),
             UsageBodyField::RequestBody,
         );
-        let provider_request_body_ref = persisted_usage_body_ref(
-            usage.provider_request_body_ref.as_deref(),
-            usage.provider_request_body.as_ref(),
-            usage.provider_request_body_state,
-            request_metadata.as_ref(),
-            existing.as_ref(),
-            UsageBodyField::ProviderRequestBody,
-        );
-        let response_body_ref = persisted_usage_body_ref(
-            usage.response_body_ref.as_deref(),
-            usage.response_body.as_ref(),
-            usage.response_body_state,
-            request_metadata.as_ref(),
+        let (provider_request_body, provider_request_body_ref, provider_request_body_state) =
+            merge_usage_body_capture(
+                capture_usage.provider_request_body.take(),
+                capture_usage.provider_request_body_ref.take(),
+                capture_usage.provider_request_body_state,
+                existing.as_ref(),
+                UsageBodyField::ProviderRequestBody,
+            );
+        let (response_body, response_body_ref, response_body_state) = merge_usage_body_capture(
+            capture_usage.response_body.take(),
+            capture_usage.response_body_ref.take(),
+            capture_usage.response_body_state,
             existing.as_ref(),
             UsageBodyField::ResponseBody,
         );
-        let client_response_body_ref = persisted_usage_body_ref(
-            usage.client_response_body_ref.as_deref(),
-            usage.client_response_body.as_ref(),
-            usage.client_response_body_state,
-            request_metadata.as_ref(),
-            existing.as_ref(),
-            UsageBodyField::ClientResponseBody,
-        );
-        if clear_request_body
-            || clear_provider_request_body
-            || clear_response_body
-            || clear_client_response_body
-        {
-            let mut detached_bodies = self.detached_bodies.write().expect("usage repository lock");
-            for (clear, field) in [
-                (clear_request_body, UsageBodyField::RequestBody),
-                (
-                    clear_provider_request_body,
-                    UsageBodyField::ProviderRequestBody,
-                ),
-                (clear_response_body, UsageBodyField::ResponseBody),
-                (
-                    clear_client_response_body,
-                    UsageBodyField::ClientResponseBody,
-                ),
-            ] {
-                if clear {
-                    detached_bodies.remove(&usage_body_ref(&usage.request_id, field));
-                }
-            }
-        }
+        let (client_response_body, client_response_body_ref, client_response_body_state) =
+            merge_usage_body_capture(
+                capture_usage.client_response_body.take(),
+                capture_usage.client_response_body_ref.take(),
+                capture_usage.client_response_body_state,
+                existing.as_ref(),
+                UsageBodyField::ClientResponseBody,
+            );
         let stored = StoredRequestUsageAudit {
             id: existing
                 .as_ref()
@@ -3173,159 +3541,113 @@ impl UsageWriteRepository for InMemoryUsageReadRepository {
             ),
             status: usage.status,
             billing_status: usage.billing_status,
-            request_headers: usage.request_headers.or_else(|| {
+            request_headers: capture_usage.request_headers.or_else(|| {
                 existing
                     .as_ref()
-                    .and_then(|existing| existing.request_headers.clone())
+                    .and_then(|item| item.request_headers.clone())
             }),
-            request_body: if clear_request_body {
-                None
-            } else {
-                usage.request_body.or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|existing| existing.request_body.clone())
-                })
-            },
+            request_body,
             request_body_ref,
-            request_body_state: usage.request_body_state.or_else(|| {
+            request_body_state,
+            provider_request_headers: capture_usage.provider_request_headers.or_else(|| {
                 existing
                     .as_ref()
-                    .and_then(|existing| existing.request_body_state)
+                    .and_then(|item| item.provider_request_headers.clone())
             }),
-            provider_request_headers: usage.provider_request_headers.or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|existing| existing.provider_request_headers.clone())
-            }),
-            provider_request_body: if clear_provider_request_body {
-                None
-            } else {
-                usage.provider_request_body.or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|existing| existing.provider_request_body.clone())
-                })
-            },
+            provider_request_body,
             provider_request_body_ref,
-            provider_request_body_state: usage.provider_request_body_state.or_else(|| {
+            provider_request_body_state,
+            response_headers: capture_usage.response_headers.or_else(|| {
                 existing
                     .as_ref()
-                    .and_then(|existing| existing.provider_request_body_state)
+                    .and_then(|item| item.response_headers.clone())
             }),
-            response_headers: usage.response_headers.or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|existing| existing.response_headers.clone())
-            }),
-            response_body: if clear_response_body {
-                None
-            } else {
-                usage.response_body.or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|existing| existing.response_body.clone())
-                })
-            },
+            response_body,
             response_body_ref,
-            response_body_state: usage.response_body_state.or_else(|| {
+            response_body_state,
+            client_response_headers: capture_usage.client_response_headers.or_else(|| {
                 existing
                     .as_ref()
-                    .and_then(|existing| existing.response_body_state)
+                    .and_then(|item| item.client_response_headers.clone())
             }),
-            client_response_headers: usage.client_response_headers.or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|existing| existing.client_response_headers.clone())
-            }),
-            client_response_body: if clear_client_response_body {
-                None
-            } else {
-                usage.client_response_body.or_else(|| {
-                    existing
-                        .as_ref()
-                        .and_then(|existing| existing.client_response_body.clone())
-                })
-            },
+            client_response_body,
             client_response_body_ref,
-            client_response_body_state: usage.client_response_body_state.or_else(|| {
-                existing
-                    .as_ref()
-                    .and_then(|existing| existing.client_response_body_state)
-            }),
+            client_response_body_state,
             candidate_id: if replace_routing_snapshot {
-                usage.candidate_id
+                capture_usage.candidate_id
             } else {
-                usage.candidate_id.or_else(|| {
+                capture_usage.candidate_id.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_candidate_id().map(ToOwned::to_owned))
                 })
             },
             candidate_index: if replace_routing_snapshot {
-                usage.candidate_index
+                capture_usage.candidate_index
             } else {
-                usage.candidate_index.or_else(|| {
+                capture_usage.candidate_index.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_candidate_index())
                 })
             },
             key_name: if replace_routing_snapshot {
-                usage.key_name
+                capture_usage.key_name
             } else {
-                usage.key_name.or_else(|| {
+                capture_usage.key_name.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_key_name().map(ToOwned::to_owned))
                 })
             },
             planner_kind: if replace_routing_snapshot {
-                usage.planner_kind
+                capture_usage.planner_kind
             } else {
-                usage.planner_kind.or_else(|| {
+                capture_usage.planner_kind.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_planner_kind().map(ToOwned::to_owned))
                 })
             },
             route_family: if replace_routing_snapshot {
-                usage.route_family
+                capture_usage.route_family
             } else {
-                usage.route_family.or_else(|| {
+                capture_usage.route_family.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_route_family().map(ToOwned::to_owned))
                 })
             },
             route_kind: if replace_routing_snapshot {
-                usage.route_kind
+                capture_usage.route_kind
             } else {
-                usage.route_kind.or_else(|| {
+                capture_usage.route_kind.or_else(|| {
                     existing
                         .as_ref()
                         .and_then(|existing| existing.routing_route_kind().map(ToOwned::to_owned))
                 })
             },
             execution_path: if replace_routing_snapshot {
-                usage.execution_path
+                capture_usage.execution_path
             } else {
-                usage.execution_path.or_else(|| {
+                capture_usage.execution_path.or_else(|| {
                     existing.as_ref().and_then(|existing| {
                         existing.routing_execution_path().map(ToOwned::to_owned)
                     })
                 })
             },
             local_execution_runtime_miss_reason: if replace_routing_snapshot {
-                usage.local_execution_runtime_miss_reason
+                capture_usage.local_execution_runtime_miss_reason
             } else {
-                usage.local_execution_runtime_miss_reason.or_else(|| {
-                    existing.as_ref().and_then(|existing| {
-                        existing
-                            .routing_local_execution_runtime_miss_reason()
-                            .map(ToOwned::to_owned)
+                capture_usage
+                    .local_execution_runtime_miss_reason
+                    .or_else(|| {
+                        existing.as_ref().and_then(|existing| {
+                            existing
+                                .routing_local_execution_runtime_miss_reason()
+                                .map(ToOwned::to_owned)
+                        })
                     })
-                })
             },
             client_family: usage_request_metadata_client_family(request_metadata.as_ref())
                 .map(ToOwned::to_owned)
@@ -3340,6 +3662,10 @@ impl UsageWriteRepository for InMemoryUsageReadRepository {
             finalized_at_unix_secs: usage.finalized_at_unix_secs,
         };
 
+        self.dashboard_projection
+            .write()
+            .expect("dashboard projection lock")
+            .record(&stored, &self.analytics_key_flags());
         by_request_id.insert(stored.request_id.clone(), stored.clone());
         if let Some(auth_api_keys) = self.auth_api_keys.as_ref() {
             let before_contribution = existing.as_ref().and_then(api_key_usage_contribution);

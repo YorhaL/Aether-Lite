@@ -109,6 +109,16 @@ impl<'a> AdminAppState<'a> {
             .await
     }
 
+    pub(crate) async fn restore_user_group_if_matches(
+        &self,
+        expected: &aether_data::repository::users::StoredUserGroup,
+        restored: &aether_data::repository::users::StoredUserGroup,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_user_group_if_matches(expected, restored)
+            .await
+    }
+
     pub(crate) async fn delete_user_group(&self, group_id: &str) -> Result<bool, GatewayError> {
         self.app.delete_user_group(group_id).await
     }
@@ -118,6 +128,30 @@ impl<'a> AdminAppState<'a> {
         group_id: &str,
     ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMember>, GatewayError> {
         self.app.list_user_group_members(group_id).await
+    }
+
+    pub(crate) async fn resolve_usage_user_group_member_ids(
+        &self,
+        group_id: &str,
+        include_inactive: bool,
+        exclude_admin: bool,
+    ) -> Result<Option<Vec<String>>, GatewayError> {
+        if self.find_user_group_by_id(group_id).await?.is_none() {
+            return Ok(None);
+        }
+
+        let mut user_ids = self
+            .list_user_group_members(group_id)
+            .await?
+            .into_iter()
+            .filter(|member| !member.is_deleted)
+            .filter(|member| include_inactive || member.is_active)
+            .filter(|member| !exclude_admin || !member.role.eq_ignore_ascii_case("admin"))
+            .map(|member| member.user_id)
+            .collect::<Vec<_>>();
+        user_ids.sort();
+        user_ids.dedup();
+        Ok(Some(user_ids))
     }
 
     pub(crate) async fn replace_user_group_members(
@@ -170,6 +204,17 @@ impl<'a> AdminAppState<'a> {
     ) -> Result<Vec<crate::data::GatewayUserGroup>, GatewayError> {
         self.app
             .replace_user_groups_for_user(user_id, group_ids)
+            .await
+    }
+
+    pub(crate) async fn restore_user_groups_if_matches(
+        &self,
+        user_id: &str,
+        expected_group_ids: &[String],
+        restored_group_ids: &[String],
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_user_groups_if_matches(user_id, expected_group_ids, restored_group_ids)
             .await
     }
 
@@ -267,6 +312,18 @@ impl<'a> AdminAppState<'a> {
             .await
     }
 
+    pub(crate) async fn initialize_auth_user_wallet_with_outcome(
+        &self,
+        user_id: &str,
+        initial_gift_usd: f64,
+        unlimited: bool,
+    ) -> Result<Option<aether_data::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
+    {
+        self.app
+            .initialize_auth_user_wallet_with_outcome(user_id, initial_gift_usd, unlimited)
+            .await
+    }
+
     pub(crate) async fn initialize_auth_api_key_wallet(
         &self,
         api_key_id: &str,
@@ -278,14 +335,85 @@ impl<'a> AdminAppState<'a> {
             .await
     }
 
+    pub(crate) async fn initialize_auth_api_key_wallet_with_outcome(
+        &self,
+        api_key_id: &str,
+        initial_gift_usd: f64,
+        unlimited: bool,
+    ) -> Result<Option<aether_data::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
+    {
+        self.app
+            .initialize_auth_api_key_wallet_with_outcome(api_key_id, initial_gift_usd, unlimited)
+            .await
+    }
+
+    pub(crate) async fn delete_wallet_if_unreferenced(
+        &self,
+        wallet_id: &str,
+        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .delete_wallet_if_unreferenced(wallet_id, owner)
+            .await
+    }
+
+    pub(crate) async fn delete_wallet_if_snapshot_matches_and_unreferenced(
+        &self,
+        expected: &aether_data::repository::wallet::StoredWalletSnapshot,
+        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .delete_wallet_if_snapshot_matches_and_unreferenced(expected, owner)
+            .await
+    }
+
+    pub(crate) async fn restore_wallet_if_snapshot_matches(
+        &self,
+        before: &aether_data::repository::wallet::StoredWalletSnapshot,
+        after: &aether_data::repository::wallet::StoredWalletSnapshot,
+        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_wallet_if_snapshot_matches(before, after, owner)
+            .await
+    }
+
     pub(crate) async fn update_local_auth_user_profile(
         &self,
         user_id: &str,
+        email_present: bool,
         email: Option<String>,
+        email_verified: Option<bool>,
         username: Option<String>,
     ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
         self.app
-            .update_local_auth_user_profile(user_id, email, username)
+            .update_local_auth_user_profile(user_id, email_present, email, email_verified, username)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn restore_local_auth_user_state_if_matches(
+        &self,
+        expected_auth: &aether_data::repository::users::StoredUserAuthRecord,
+        restored_auth: &aether_data::repository::users::StoredUserAuthRecord,
+        expected_export: &aether_data::repository::users::StoredUserExportRow,
+        restored_export: &aether_data::repository::users::StoredUserExportRow,
+        expected_model_capability_settings: Option<&serde_json::Value>,
+        restored_model_capability_settings: Option<serde_json::Value>,
+        expected_feature_settings: Option<&serde_json::Value>,
+        restored_feature_settings: Option<serde_json::Value>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_local_auth_user_state_if_matches(
+                expected_auth,
+                restored_auth,
+                expected_export,
+                restored_export,
+                expected_model_capability_settings,
+                restored_model_capability_settings,
+                expected_feature_settings,
+                restored_feature_settings,
+            )
             .await
     }
 
@@ -297,6 +425,34 @@ impl<'a> AdminAppState<'a> {
     ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
         self.app
             .update_local_auth_user_password_hash(user_id, password_hash, updated_at)
+            .await
+    }
+
+    pub(crate) async fn restore_local_auth_user_password_hash_if_matches(
+        &self,
+        user_id: &str,
+        expected_password_hash: Option<&str>,
+        password_hash: Option<String>,
+        updated_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_local_auth_user_password_hash_if_matches(
+                user_id,
+                expected_password_hash,
+                password_hash,
+                updated_at,
+            )
+            .await
+    }
+
+    pub(crate) async fn reset_local_auth_user_password_and_revoke_sessions(
+        &self,
+        user_id: &str,
+        password_hash: String,
+        changed_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .reset_local_auth_user_password_and_revoke_sessions(user_id, password_hash, changed_at)
             .await
     }
 
@@ -445,6 +601,16 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn delete_local_auth_user(&self, user_id: &str) -> Result<bool, GatewayError> {
         self.app.delete_local_auth_user(user_id).await
+    }
+
+    pub(crate) async fn rollback_provisional_auth_user_with_wallet(
+        &self,
+        user_id: &str,
+        wallet_id: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        self.app
+            .rollback_provisional_auth_user_with_wallet(user_id, wallet_id)
+            .await
     }
 
     pub(crate) async fn list_user_sessions(
@@ -615,6 +781,16 @@ impl<'a> AdminAppState<'a> {
     ) -> Result<Option<crate::data::GatewayAuthApiKeyExportRecord>, GatewayError> {
         self.app
             .update_standalone_api_key_basic(record, daily_usage_limit_usd)
+            .await
+    }
+
+    pub(crate) async fn restore_api_key_if_matches(
+        &self,
+        expected: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+        restored: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    ) -> Result<bool, GatewayError> {
+        self.app
+            .restore_api_key_if_matches(expected, restored)
             .await
     }
 

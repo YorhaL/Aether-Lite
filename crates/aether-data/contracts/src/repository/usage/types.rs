@@ -1,3 +1,15 @@
+pub const ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY: &str = "routing_group_billing_multiplier";
+pub const ROUTING_GROUP_ID_METADATA_KEY: &str = "routing_group_id";
+pub const ROUTING_GROUP_NAME_METADATA_KEY: &str = "routing_group_name";
+pub const CHAT_PII_REDACTION_METADATA_KEY: &str = "chat_pii_redaction";
+pub const WEBSOCKET_MODE_METADATA_KEY: &str = "websocket_mode";
+pub const WEBSOCKET_TRANSPORT_METADATA_KEY: &str = "websocket_transport";
+pub const PLAN_USAGE_RESERVATION_DEFERRED_METADATA_KEY: &str = "plan_usage_reservation_deferred";
+pub const USAGE_AVAILABLE_METADATA_KEY: &str = "usage_available";
+pub const USAGE_PRICING_AVAILABLE_METADATA_KEY: &str = "usage_pricing_available";
+pub const LIVE_SESSION_METADATA_KEY: &str = "live_session";
+pub const REALTIME_SESSION_METADATA_KEY: &str = "realtime_session";
+use aether_ai_formats::normalize_api_format_alias;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -6,6 +18,7 @@ pub const PROVIDER_REASONING_EFFORT_METADATA_KEY: &str = "provider_reasoning_eff
 pub const REQUESTED_REASONING_EFFORT_METADATA_KEY: &str = "requested_reasoning_effort";
 pub const PROVIDER_SERVICE_TIER_METADATA_KEY: &str = "provider_service_tier";
 pub const PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY: &str = "provider_actual_service_tier";
+pub const PROVIDER_RESPONSE_MODEL_METADATA_KEY: &str = "provider_response_model";
 pub const PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY: &str = "provider_cache_ttl_minutes";
 pub const ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY: &str = "routing_candidate_skip_reason";
 pub const ROUTING_FAILURE_DIAGNOSTIC_METADATA_KEY: &str = "routing_failure_diagnostic";
@@ -30,14 +43,83 @@ pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Opt
                 .and_then(Value::as_str)
         })
         .and_then(normalize_provider_reasoning_effort)
+        .or_else(|| {
+            // Gemini also nests its payload one level down, so both the flat
+            // `generateContent` body and the `v1internal` envelope that carries it are read.
+            extract_gemini_reasoning_effort_from_body(object).or_else(|| {
+                object
+                    .get("request")
+                    .and_then(Value::as_object)
+                    .and_then(extract_gemini_reasoning_effort_from_body)
+            })
+        })
+}
+
+/// Gemini `generateContent` states its reasoning depth inside
+/// `generationConfig.thinkingConfig`, either as a symbolic `thinkingLevel` or as a token
+/// `thinkingBudget`. Both camelCase and snake_case spellings are read so that a captured client
+/// body and a converted provider body resolve to the same label.
+///
+/// `includeThoughts` alone is a visibility flag, not a depth, so it never produces a label.
+fn extract_gemini_reasoning_effort_from_body(
+    object: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let generation_config = object
+        .get("generationConfig")
+        .or_else(|| object.get("generation_config"))
+        .and_then(Value::as_object)?;
+    let thinking_config = generation_config
+        .get("thinkingConfig")
+        .or_else(|| generation_config.get("thinking_config"))
+        .and_then(Value::as_object)?;
+
+    if let Some(level) = thinking_config
+        .get("thinkingLevel")
+        .or_else(|| thinking_config.get("thinking_level"))
+        .and_then(Value::as_str)
+        .and_then(normalize_gemini_thinking_level)
+    {
+        return Some(level);
+    }
+
+    thinking_config
+        .get("thinkingBudget")
+        .or_else(|| thinking_config.get("thinking_budget"))
+        .and_then(Value::as_u64)
+        .map(|budget| {
+            // `0` disables reasoning outright. The shared budget ladder collapses it into `low`,
+            // which would report an explicitly disabled request as a shallow one.
+            if budget == 0 {
+                "none".to_string()
+            } else {
+                aether_ai_formats::formats::openai::shared::map_thinking_budget_to_openai_reasoning_effort(budget)
+                    .to_string()
+            }
+        })
+}
+
+/// Gemini also emits the protobuf enum spelling (`THINKING_LEVEL_HIGH`); the level itself is what
+/// the badge vocabulary understands, so the enum prefix is stripped before normalizing.
+///
+/// `THINKING_LEVEL_UNSPECIFIED` is the enum's "no explicit level" member, not a depth. It is
+/// rejected rather than surfaced, otherwise the badge would read `unspecified`.
+fn normalize_gemini_thinking_level(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let normalized = normalized
+        .strip_prefix("thinking_level_")
+        .unwrap_or(normalized.as_str());
+    if normalized == "unspecified" {
+        return None;
+    }
+    normalize_provider_reasoning_effort(normalized)
 }
 
 fn normalize_provider_reasoning_effort(value: &str) -> Option<String> {
-    let normalized = value.trim().to_ascii_lowercase();
-    if normalized.is_empty() || normalized.len() > 64 {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 64 {
         return None;
     }
-    Some(normalized)
+    Some(value.to_ascii_lowercase())
 }
 
 pub fn extract_provider_service_tier_from_body(value: Option<&Value>) -> Option<String> {
@@ -91,11 +173,146 @@ pub fn extract_provider_actual_service_tier_from_response(value: Option<&Value>)
 }
 
 pub fn normalize_provider_service_tier(value: &str) -> Option<String> {
-    let normalized = value.trim().to_ascii_lowercase();
-    if normalized.is_empty() || normalized.len() > 64 {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 64 {
         return None;
     }
-    Some(normalized)
+    Some(value.to_ascii_lowercase())
+}
+
+/// 清洗模型名称，保留大小写，只去除首尾空白。
+pub fn normalize_provider_response_model(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 256 {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+fn extract_model_at_paths(value: &Value, paths: &[&[&str]]) -> Option<String> {
+    paths.iter().find_map(|path| {
+        let value = path
+            .iter()
+            .try_fold(value, |current, key| current.as_object()?.get(*key))?;
+        value.as_str().and_then(normalize_provider_response_model)
+    })
+}
+
+fn response_model_paths(provider_api_format: Option<&str>) -> &'static [&'static [&'static str]] {
+    match normalize_api_format_alias(provider_api_format.unwrap_or_default()).as_str() {
+        "gemini:generate_content" => {
+            // Gemini 原生响应使用 modelVersion；部分网关会改写为 model。
+            &[&["modelVersion"], &["model_version"], &["model"]]
+        }
+        "gemini:embedding" => {
+            // Gemini Embedding 可能返回 model、modelVersion 或 Vertex 的 deployedModelId。
+            &[
+                &["model"],
+                &["modelVersion"],
+                &["model_version"],
+                &["deployedModelId"],
+                &["deployed_model_id"],
+            ]
+        }
+        "gemini:interactions" => {
+            // Interactions 请求既可能叫 model，也可能叫 agent；响应优先读取 model。
+            &[
+                &["model"],
+                &["modelVersion"],
+                &["model_version"],
+                &["agent"],
+            ]
+        }
+        _ => &[&["model"]],
+    }
+}
+
+fn extract_model_from_known_response_wrappers(
+    response_body: &Value,
+    paths: &[&[&str]],
+) -> Option<String> {
+    // 只展开协议中已知的 response/chunks 包装，避免在候选内容、工具参数等任意嵌套
+    // 对象中搜索同名字段，误把 role="model" 一类内容当成响应模型。
+    extract_model_at_paths(response_body, paths)
+        .or_else(|| {
+            response_body
+                .get("response")
+                .and_then(|response| extract_model_at_paths(response, paths))
+        })
+        .or_else(|| {
+            response_body
+                .get("chunks")
+                .and_then(Value::as_array)
+                .and_then(|chunks| {
+                    chunks.iter().rev().find_map(|chunk| {
+                        extract_model_at_paths(chunk, paths).or_else(|| {
+                            chunk
+                                .get("response")
+                                .and_then(|response| extract_model_at_paths(response, paths))
+                        })
+                    })
+                })
+        })
+        .or_else(|| {
+            response_body
+                .get("response")
+                .and_then(|response| response.get("chunks"))
+                .and_then(Value::as_array)
+                .and_then(|chunks| {
+                    chunks.iter().rev().find_map(|chunk| {
+                        extract_model_at_paths(chunk, paths).or_else(|| {
+                            chunk
+                                .get("response")
+                                .and_then(|response| extract_model_at_paths(response, paths))
+                        })
+                    })
+                })
+        })
+}
+
+fn extract_provider_model_from_response_body(
+    response_body: &Value,
+    provider_api_format: Option<&str>,
+) -> Option<String> {
+    extract_model_from_known_response_wrappers(
+        response_body,
+        response_model_paths(provider_api_format),
+    )
+}
+
+fn extract_provider_model_from_request_body(
+    request_body: &Value,
+    request_api_format: Option<&str>,
+) -> Option<String> {
+    let paths: &[&[&str]] =
+        match normalize_api_format_alias(request_api_format.unwrap_or_default()).as_str() {
+            "gemini:interactions" => &[&["model"], &["agent"]],
+            _ => &[&["model"]],
+        };
+    extract_model_at_paths(request_body, paths)
+}
+
+/// 只有请求体和响应体都可作为完整事实时，才计算响应模型，避免用截断内容猜测。
+pub fn extract_provider_response_model_from_bodies(
+    request_body: Option<&Value>,
+    request_body_state: Option<UsageBodyCaptureState>,
+    request_api_format: Option<&str>,
+    response_body: Option<&Value>,
+    response_body_state: Option<UsageBodyCaptureState>,
+    provider_api_format: Option<&str>,
+) -> Option<String> {
+    if !usage_body_capture_is_authoritative(request_body, request_body_state)
+        || !usage_body_capture_is_authoritative(response_body, response_body_state)
+    {
+        return None;
+    }
+
+    let request_model =
+        extract_provider_model_from_request_body(request_body?, request_api_format)?;
+    let response_model =
+        extract_provider_model_from_response_body(response_body?, provider_api_format)?;
+
+    (request_model != response_model).then_some(response_model)
 }
 
 /// Resolves a provider processing tier exclusively from the final upstream request.
@@ -108,7 +325,7 @@ pub fn resolve_provider_service_tier_from_request_capture(
     provider_request_body_state: Option<UsageBodyCaptureState>,
     request_metadata: Option<&Value>,
 ) -> Option<String> {
-    if request_body_capture_is_authoritative(provider_request_body, provider_request_body_state) {
+    if usage_body_capture_is_authoritative(provider_request_body, provider_request_body_state) {
         return extract_provider_service_tier_from_body(provider_request_body);
     }
 
@@ -132,7 +349,7 @@ pub fn resolve_provider_service_tier_from_request_capture(
         .and_then(normalize_provider_service_tier)
 }
 
-fn request_body_capture_is_authoritative(
+pub fn usage_body_capture_is_authoritative(
     request_body: Option<&Value>,
     request_body_state: Option<UsageBodyCaptureState>,
 ) -> bool {
@@ -163,7 +380,7 @@ fn resolve_reasoning_effort_from_request_capture(
     request_metadata: Option<&Value>,
     metadata_key: &str,
 ) -> Option<String> {
-    if request_body_capture_is_authoritative(request_body, request_body_state) {
+    if usage_body_capture_is_authoritative(request_body, request_body_state) {
         return extract_provider_reasoning_effort_from_body(request_body);
     }
 
@@ -364,7 +581,7 @@ impl StoredRequestUsageAudit {
         total_cost_usd: f64,
         actual_total_cost_usd: f64,
         status_code: Option<i32>,
-        error_message: Option<String>,
+        _error_message: Option<String>,
         error_category: Option<String>,
         response_time_ms: Option<i32>,
         first_byte_time_ms: Option<i32>,
@@ -399,14 +616,14 @@ impl StoredRequestUsageAudit {
                 "usage.billing_status is empty".to_string(),
             ));
         }
-        if !total_cost_usd.is_finite() {
+        if !total_cost_usd.is_finite() || total_cost_usd < 0.0 {
             return Err(crate::DataLayerError::UnexpectedValue(
-                "usage.total_cost_usd is not finite".to_string(),
+                "usage.total_cost_usd must be finite and non-negative".to_string(),
             ));
         }
-        if !actual_total_cost_usd.is_finite() {
+        if !actual_total_cost_usd.is_finite() || actual_total_cost_usd < 0.0 {
             return Err(crate::DataLayerError::UnexpectedValue(
-                "usage.actual_total_cost_usd is not finite".to_string(),
+                "usage.actual_total_cost_usd must be finite and non-negative".to_string(),
             ));
         }
 
@@ -445,8 +662,8 @@ impl StoredRequestUsageAudit {
             total_cost_usd,
             actual_total_cost_usd,
             status_code: parse_u16(status_code, "usage.status_code")?,
-            error_message,
-            error_category,
+            error_message: None,
+            error_category: super::policy::sanitize_usage_error_category(error_category),
             response_time_ms: parse_optional_u64(response_time_ms, "usage.response_time_ms")?,
             first_byte_time_ms: parse_optional_u64(first_byte_time_ms, "usage.first_byte_time_ms")?,
             status,
@@ -626,6 +843,11 @@ impl StoredRequestUsageAudit {
             .or_else(|| {
                 extract_provider_actual_service_tier_from_response(self.response_body.as_ref())
             })
+    }
+
+    pub fn provider_response_model(&self) -> Option<String> {
+        self.request_metadata_string(PROVIDER_RESPONSE_MODEL_METADATA_KEY)
+            .and_then(normalize_provider_response_model)
     }
 
     pub fn provider_cache_ttl_minutes(&self) -> Option<i64> {
@@ -922,6 +1144,24 @@ pub struct StoredProviderApiKeyWindowUsageSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageAuditListQuery {
+    #[serde(default)]
+    pub slow_threshold_ms: Option<u64>,
+    #[serde(default)]
+    pub endpoint_kind: Option<String>,
+    #[serde(default)]
+    pub request_type: Option<String>,
+    #[serde(default)]
+    pub has_format_conversion: Option<bool>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub attribution_kind: Option<String>,
+    #[serde(default)]
+    pub actor_user_id: Option<String>,
     pub created_from_unix_secs: Option<u64>,
     pub created_until_unix_secs: Option<u64>,
     pub user_id: Option<String>,
@@ -941,6 +1181,24 @@ pub struct UsageAuditListQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageAuditKeywordSearchQuery {
+    #[serde(default)]
+    pub slow_threshold_ms: Option<u64>,
+    #[serde(default)]
+    pub endpoint_kind: Option<String>,
+    #[serde(default)]
+    pub request_type: Option<String>,
+    #[serde(default)]
+    pub has_format_conversion: Option<bool>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub attribution_kind: Option<String>,
+    #[serde(default)]
+    pub actor_user_id: Option<String>,
     pub created_from_unix_secs: Option<u64>,
     pub created_until_unix_secs: Option<u64>,
     pub user_id: Option<String>,
@@ -985,9 +1243,15 @@ pub struct UsageAuditAggregationQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageAuditSummaryQuery {
+    /// Optional provider-name allowlist, intersected with provider_name; empty matches nothing.
+    #[serde(default)]
+    pub provider_names: Option<Vec<String>>,
     pub created_from_unix_secs: u64,
     pub created_until_unix_secs: u64,
     pub user_id: Option<String>,
+    /// Optional bulk user scope used by current user-group reporting.
+    /// An empty list intentionally matches no usage rows.
+    pub user_ids: Option<Vec<String>>,
     pub provider_name: Option<String>,
     pub model: Option<String>,
 }
@@ -1238,6 +1502,55 @@ pub struct StoredUsageBreakdownSummaryRow {
     pub overall_response_time_samples: u64,
 }
 
+/// 健康监控时间线条（History 状态条）的分组维度。
+///
+/// 与 `UsageBreakdownGroupBy` 分开，是因为时间线条只服务于健康监控卡片，
+/// 且必须与模型/提供商卡片头部的全窗口统计口径保持一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageHealthTimelineGroupBy {
+    #[default]
+    Model,
+    Provider,
+    ApiFormat,
+}
+
+/// 按时间分桶聚合用量健康数据。
+///
+/// 关键点：这里必须在数据库侧完成分桶，不能改成"取最近 N 条事件再在内存里分桶"，
+/// 否则高流量模型的时间线条会因为样本被截断而丢失历史时段（表现为大量"无请求"灰条）。
+/// 过滤条件与 `UsageBreakdownSummaryQuery` 对齐：卡片头部的请求数来自该聚合，
+/// 两者必须同源才能对账。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UsageHealthTimelineQuery {
+    pub created_from_unix_secs: u64,
+    pub created_until_unix_secs: u64,
+    pub group_by: UsageHealthTimelineGroupBy,
+    /// 需要统计的分组键（模型名、提供商名或 API 格式）。空列表表示不匹配任何记录。
+    pub group_values: Vec<String>,
+    /// 可选的范围过滤，用于"某提供商下的模型""某模型下的提供商"这类下钻视图。
+    pub provider_name: Option<String>,
+    pub model: Option<String>,
+    pub api_format: Option<String>,
+    pub segments: u32,
+    pub exclude_status_codes: Vec<u16>,
+}
+
+/// 单个 (分组键, 时间分段) 桶的聚合结果。
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct StoredUsageHealthTimelineRow {
+    pub group_key: String,
+    pub segment_idx: u32,
+    pub request_count: u64,
+    pub success_count: u64,
+    /// 全部请求（不区分成功失败）的耗时之和与样本数。
+    pub response_time_sum_ms: f64,
+    pub response_time_samples: u64,
+    pub first_byte_sum_ms: f64,
+    pub first_byte_samples: u64,
+    pub output_tokens: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageMonitoringErrorCountQuery {
     pub created_from_unix_secs: u64,
@@ -1388,11 +1701,17 @@ pub enum UsageTimeSeriesGranularity {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UsageTimeSeriesQuery {
+    /// Optional provider-name allowlist, intersected with provider_name; empty matches nothing.
+    #[serde(default)]
+    pub provider_names: Option<Vec<String>>,
     pub created_from_unix_secs: u64,
     pub created_until_unix_secs: u64,
     pub granularity: UsageTimeSeriesGranularity,
     pub tz_offset_minutes: i32,
     pub user_id: Option<String>,
+    /// Optional bulk user scope used by current user-group reporting.
+    /// An empty list intentionally matches no usage rows.
+    pub user_ids: Option<Vec<String>>,
     pub provider_name: Option<String>,
     pub model: Option<String>,
 }
@@ -1419,10 +1738,16 @@ pub enum UsageLeaderboardGroupBy {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UsageLeaderboardQuery {
+    /// Optional provider-name allowlist, intersected with provider_name; empty matches nothing.
+    #[serde(default)]
+    pub provider_names: Option<Vec<String>>,
     pub created_from_unix_secs: u64,
     pub created_until_unix_secs: u64,
     pub group_by: UsageLeaderboardGroupBy,
     pub user_id: Option<String>,
+    /// Optional bulk user scope used by current user-group reporting.
+    /// An empty list intentionally matches no usage rows.
+    pub user_ids: Option<Vec<String>>,
     pub provider_name: Option<String>,
     pub model: Option<String>,
 }
@@ -1660,8 +1985,60 @@ pub fn parse_usage_body_ref(body_ref: &str) -> Option<(String, UsageBodyField)> 
     ))
 }
 
+pub fn canonical_usage_body_ref_for(
+    body_ref: &str,
+    expected_request_id: &str,
+    expected_field: UsageBodyField,
+) -> Option<String> {
+    parse_usage_body_ref(body_ref)
+        .filter(|(request_id, field)| request_id == expected_request_id && *field == expected_field)
+        .map(|(request_id, field)| usage_body_ref(&request_id, field))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredUsageBodyPayload {
+    Gzip(Vec<u8>),
+    Json(Vec<u8>),
+}
+
 #[async_trait]
 pub trait UsageReadRepository: Send + Sync {
+    async fn query_dashboard_summary(
+        &self,
+        _query: &super::UsageDashboardAnalyticsQuery,
+    ) -> Result<super::StoredDashboardSummary, crate::DataLayerError> {
+        Err(crate::DataLayerError::UnexpectedValue(
+            "dashboard summary repository unavailable".into(),
+        ))
+    }
+
+    async fn query_dashboard_analytics(
+        &self,
+        _query: &super::UsageDashboardAnalyticsQuery,
+    ) -> Result<super::StoredUsageDashboardAnalytics, crate::DataLayerError> {
+        Err(crate::DataLayerError::UnexpectedValue(
+            "dashboard analytics repository unavailable".into(),
+        ))
+    }
+
+    async fn summarize_health_observations(
+        &self,
+        _query: &super::HealthObservationQuery,
+    ) -> Result<super::HealthObservationSummary, crate::DataLayerError> {
+        Err(crate::DataLayerError::UnexpectedValue(
+            "health observations repository unavailable".into(),
+        ))
+    }
+
+    async fn query_usage_analytics(
+        &self,
+        _query: &super::UsageAnalyticsQuery,
+    ) -> Result<super::StoredUsageAnalytics, crate::DataLayerError> {
+        Err(crate::DataLayerError::UnexpectedValue(
+            "usage analytics repository unavailable".into(),
+        ))
+    }
+
     async fn find_by_id(
         &self,
         id: &str,
@@ -1688,6 +2065,20 @@ pub trait UsageReadRepository: Send + Sync {
         &self,
         body_ref: &str,
     ) -> Result<Option<Value>, crate::DataLayerError>;
+
+    async fn read_body_payload(
+        &self,
+        body_ref: &str,
+    ) -> Result<Option<StoredUsageBodyPayload>, crate::DataLayerError> {
+        self.resolve_body_ref(body_ref)
+            .await?
+            .map(|value| {
+                serde_json::to_vec(&value)
+                    .map(StoredUsageBodyPayload::Json)
+                    .map_err(|error| crate::DataLayerError::UnexpectedValue(error.to_string()))
+            })
+            .transpose()
+    }
 
     async fn list_usage_audits(
         &self,
@@ -1795,6 +2186,18 @@ pub trait UsageReadRepository: Send + Sync {
         query: &UsageBreakdownSummaryQuery,
     ) -> Result<Vec<StoredUsageBreakdownSummaryRow>, crate::DataLayerError>;
 
+    /// 按时间分段聚合健康监控时间线条。
+    ///
+    /// 默认实现返回"仓储不可用"，调用方需容忍降级为空时间线（全部显示为无请求）。
+    async fn aggregate_usage_health_timeline(
+        &self,
+        _query: &UsageHealthTimelineQuery,
+    ) -> Result<Vec<StoredUsageHealthTimelineRow>, crate::DataLayerError> {
+        Err(crate::DataLayerError::UnexpectedValue(
+            "usage health timeline repository unavailable".into(),
+        ))
+    }
+
     async fn count_monitoring_usage_errors(
         &self,
         query: &UsageMonitoringErrorCountQuery,
@@ -1899,7 +2302,7 @@ pub trait UsageReadRepository: Send + Sync {
 /// Request/response headers and bodies here are capture inputs that the repository persists into
 /// the dedicated HTTP audit/body stores. Deprecated mirror columns on `public.usage` remain in the
 /// schema for compatibility only and are not the intended long-term destination for new writes.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UpsertUsageRecord {
     pub request_id: String,
     pub user_id: Option<String>,
@@ -1973,6 +2376,141 @@ pub struct UpsertUsageRecord {
     pub finalized_at_unix_secs: Option<u64>,
     pub created_at_unix_ms: Option<u64>,
     pub updated_at_unix_secs: u64,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub capture_retention: super::UsageCaptureRetention,
+}
+
+impl Clone for UpsertUsageRecord {
+    fn clone(&self) -> Self {
+        let (capture_retention, retain_bodies) = self.capture_retention.clone_for_bodies(|| {
+            [
+                &self.request_body,
+                &self.provider_request_body,
+                &self.response_body,
+                &self.client_response_body,
+            ]
+            .into_iter()
+            .flatten()
+            .fold(0usize, |bytes, body| {
+                bytes
+                    .saturating_add(std::mem::size_of::<Value>())
+                    .saturating_add(super::usage_json_heap_estimate(body))
+            })
+        });
+        let mut cloned = Self {
+            request_id: self.request_id.clone(),
+            user_id: self.user_id.clone(),
+            api_key_id: self.api_key_id.clone(),
+            username: self.username.clone(),
+            api_key_name: self.api_key_name.clone(),
+            provider_name: self.provider_name.clone(),
+            model: self.model.clone(),
+            target_model: self.target_model.clone(),
+            provider_id: self.provider_id.clone(),
+            provider_endpoint_id: self.provider_endpoint_id.clone(),
+            provider_api_key_id: self.provider_api_key_id.clone(),
+            request_type: self.request_type.clone(),
+            api_format: self.api_format.clone(),
+            api_family: self.api_family.clone(),
+            endpoint_kind: self.endpoint_kind.clone(),
+            endpoint_api_format: self.endpoint_api_format.clone(),
+            provider_api_family: self.provider_api_family.clone(),
+            provider_endpoint_kind: self.provider_endpoint_kind.clone(),
+            is_stream: self.is_stream,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            total_tokens: self.total_tokens,
+            cache_creation_input_tokens: self.cache_creation_input_tokens,
+            cache_creation_ephemeral_5m_input_tokens: self.cache_creation_ephemeral_5m_input_tokens,
+            cache_creation_ephemeral_1h_input_tokens: self.cache_creation_ephemeral_1h_input_tokens,
+            cache_read_input_tokens: self.cache_read_input_tokens,
+            cache_creation_cost_usd: self.cache_creation_cost_usd,
+            cache_read_cost_usd: self.cache_read_cost_usd,
+            output_price_per_1m: self.output_price_per_1m,
+            total_cost_usd: self.total_cost_usd,
+            actual_total_cost_usd: self.actual_total_cost_usd,
+            status_code: self.status_code,
+            error_message: self.error_message.clone(),
+            error_category: self.error_category.clone(),
+            response_time_ms: self.response_time_ms,
+            first_byte_time_ms: self.first_byte_time_ms,
+            status: self.status.clone(),
+            billing_status: self.billing_status.clone(),
+            request_headers: self.request_headers.clone(),
+            request_body: retain_bodies.then(|| self.request_body.clone()).flatten(),
+            request_body_ref: self.request_body_ref.clone(),
+            request_body_state: self.request_body_state,
+            provider_request_headers: self.provider_request_headers.clone(),
+            provider_request_body: retain_bodies
+                .then(|| self.provider_request_body.clone())
+                .flatten(),
+            provider_request_body_ref: self.provider_request_body_ref.clone(),
+            provider_request_body_state: self.provider_request_body_state,
+            response_headers: self.response_headers.clone(),
+            response_body: retain_bodies.then(|| self.response_body.clone()).flatten(),
+            response_body_ref: self.response_body_ref.clone(),
+            response_body_state: self.response_body_state,
+            client_response_headers: self.client_response_headers.clone(),
+            client_response_body: retain_bodies
+                .then(|| self.client_response_body.clone())
+                .flatten(),
+            client_response_body_ref: self.client_response_body_ref.clone(),
+            client_response_body_state: self.client_response_body_state,
+            candidate_id: self.candidate_id.clone(),
+            candidate_index: self.candidate_index,
+            key_name: self.key_name.clone(),
+            planner_kind: self.planner_kind.clone(),
+            route_family: self.route_family.clone(),
+            route_kind: self.route_kind.clone(),
+            execution_path: self.execution_path.clone(),
+            local_execution_runtime_miss_reason: self.local_execution_runtime_miss_reason.clone(),
+            request_metadata: self.request_metadata.clone(),
+            finalized_at_unix_secs: self.finalized_at_unix_secs,
+            created_at_unix_ms: self.created_at_unix_ms,
+            updated_at_unix_secs: self.updated_at_unix_secs,
+            capture_retention,
+        };
+        if !retain_bodies {
+            for (present, key, state) in [
+                (
+                    self.request_body.is_some(),
+                    "request",
+                    &mut cloned.request_body_state,
+                ),
+                (
+                    self.provider_request_body.is_some(),
+                    "provider_request",
+                    &mut cloned.provider_request_body_state,
+                ),
+                (
+                    self.response_body.is_some(),
+                    "response",
+                    &mut cloned.response_body_state,
+                ),
+                (
+                    self.client_response_body.is_some(),
+                    "client_response",
+                    &mut cloned.client_response_body_state,
+                ),
+            ] {
+                if present
+                    && !matches!(
+                        state,
+                        Some(
+                            UsageBodyCaptureState::None
+                                | UsageBodyCaptureState::Disabled
+                                | UsageBodyCaptureState::Unavailable
+                        )
+                    )
+                {
+                    *state = Some(UsageBodyCaptureState::Truncated);
+                    super::mark_usage_capture_memory_omitted(&mut cloned.request_metadata, key);
+                }
+            }
+        }
+        cloned
+    }
 }
 
 impl UpsertUsageRecord {
@@ -1992,48 +2530,58 @@ impl UpsertUsageRecord {
                 "usage upsert model cannot be empty".to_string(),
             ));
         }
-        if self.status.trim().is_empty() {
-            return Err(crate::DataLayerError::InvalidInput(
-                "usage upsert status cannot be empty".to_string(),
-            ));
+        if !matches!(
+            self.status.as_str(),
+            "pending" | "streaming" | "completed" | "failed" | "cancelled"
+        ) {
+            return Err(crate::DataLayerError::InvalidInput(format!(
+                "invalid usage upsert status: {}",
+                self.status
+            )));
         }
-        if self.billing_status.trim().is_empty() {
-            return Err(crate::DataLayerError::InvalidInput(
-                "usage upsert billing_status cannot be empty".to_string(),
-            ));
+        if !matches!(
+            self.billing_status.as_str(),
+            "pending" | "settled" | "void" | "insufficient_quota"
+        ) {
+            return Err(crate::DataLayerError::InvalidInput(format!(
+                "invalid usage upsert billing_status: {}",
+                self.billing_status
+            )));
         }
         if let Some(value) = self.total_cost_usd {
-            if !value.is_finite() {
+            if !value.is_finite() || value < 0.0 {
                 return Err(crate::DataLayerError::InvalidInput(
-                    "usage upsert total_cost_usd must be finite".to_string(),
+                    "usage upsert total_cost_usd must be finite and non-negative".to_string(),
                 ));
             }
         }
         if let Some(value) = self.cache_creation_cost_usd {
-            if !value.is_finite() {
+            if !value.is_finite() || value < 0.0 {
                 return Err(crate::DataLayerError::InvalidInput(
-                    "usage upsert cache_creation_cost_usd must be finite".to_string(),
+                    "usage upsert cache_creation_cost_usd must be finite and non-negative"
+                        .to_string(),
                 ));
             }
         }
         if let Some(value) = self.cache_read_cost_usd {
-            if !value.is_finite() {
+            if !value.is_finite() || value < 0.0 {
                 return Err(crate::DataLayerError::InvalidInput(
-                    "usage upsert cache_read_cost_usd must be finite".to_string(),
+                    "usage upsert cache_read_cost_usd must be finite and non-negative".to_string(),
                 ));
             }
         }
         if let Some(value) = self.output_price_per_1m {
-            if !value.is_finite() {
+            if !value.is_finite() || value < 0.0 {
                 return Err(crate::DataLayerError::InvalidInput(
-                    "usage upsert output_price_per_1m must be finite".to_string(),
+                    "usage upsert output_price_per_1m must be finite and non-negative".to_string(),
                 ));
             }
         }
         if let Some(value) = self.actual_total_cost_usd {
-            if !value.is_finite() {
+            if !value.is_finite() || value < 0.0 {
                 return Err(crate::DataLayerError::InvalidInput(
-                    "usage upsert actual_total_cost_usd must be finite".to_string(),
+                    "usage upsert actual_total_cost_usd must be finite and non-negative"
+                        .to_string(),
                 ));
             }
         }
@@ -2253,6 +2801,8 @@ pub struct UsageCleanupSummary {
     pub header_cleaned: usize,
     pub keys_cleaned: usize,
     pub records_deleted: usize,
+    pub cost_reservations_deleted: usize,
+    pub request_admissions_deleted: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2370,15 +2920,211 @@ fn parse_timestamp(value: i64, field_name: &str) -> Result<u64, crate::DataLayer
     })
 }
 
+impl StoredRequestUsageAudit {
+    pub fn billing_cost(&self) -> Option<f64> {
+        match super::billing_multiplier_snapshot(self.request_metadata.as_ref()).ok()? {
+            Some(snapshot) => snapshot.cost(self.total_cost_usd).ok(),
+            None => self
+                .actual_total_cost_usd
+                .is_finite()
+                .then_some(self.actual_total_cost_usd.max(0.0)),
+        }
+    }
+}
+
+impl StoredRequestUsageAudit {
+    pub fn billing_multiplier(&self) -> f64 {
+        super::billing_multiplier_snapshot(self.request_metadata.as_ref())
+            .ok()
+            .flatten()
+            .map(|snapshot| snapshot.multiplier())
+            .unwrap_or(1.0)
+    }
+}
+
+impl StoredRequestUsageAudit {
+    pub fn routing_group_id(&self) -> Option<&str> {
+        self.request_metadata_string(ROUTING_GROUP_ID_METADATA_KEY)
+    }
+}
+
+impl StoredRequestUsageAudit {
+    pub fn routing_group_name(&self) -> Option<&str> {
+        self.request_metadata_string(ROUTING_GROUP_NAME_METADATA_KEY)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_provider_actual_service_tier_from_response,
-        extract_provider_service_tier_from_body, resolve_provider_cache_ttl_minutes,
+        canonical_usage_body_ref_for, extract_provider_actual_service_tier_from_response,
+        extract_provider_response_model_from_bodies, extract_provider_service_tier_from_body,
+        normalize_provider_reasoning_effort, normalize_provider_response_model,
+        normalize_provider_service_tier, resolve_provider_cache_ttl_minutes, usage_body_ref,
         StoredRequestUsageAudit, UpsertUsageRecord, UsageBodyCaptureState, UsageBodyCaptureStorage,
         UsageBodyField, UsageProviderPerformanceQuery,
     };
     use serde_json::{json, Value};
+
+    #[test]
+    fn provider_fact_normalization_preserves_trimmed_byte_limit() {
+        for normalize in [
+            normalize_provider_reasoning_effort as fn(&str) -> Option<String>,
+            normalize_provider_service_tier,
+        ] {
+            assert_eq!(normalize(" \t\r\n"), None);
+            assert_eq!(normalize("  HIGH\n"), Some("high".to_string()));
+            assert_eq!(normalize(&"A".repeat(64)), Some("a".repeat(64)));
+            assert_eq!(
+                normalize(&format!(" \t{}\n", "A".repeat(64))),
+                Some("a".repeat(64))
+            );
+            assert_eq!(normalize(&"A".repeat(65)), None);
+        }
+    }
+
+    #[test]
+    fn response_model_requires_authoritative_different_top_level_models() {
+        let request = json!({"model": " gpt-5 "});
+        let response = json!({"model": " gpt-5.1 "});
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Inline),
+                Some("openai:chat"),
+                Some(&response),
+                Some(UsageBodyCaptureState::Inline),
+                Some("openai:chat"),
+            ),
+            Some("gpt-5.1".to_string())
+        );
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Inline),
+                Some("openai:responses"),
+                Some(&json!({"model": "gpt-5"})),
+                Some(UsageBodyCaptureState::Inline),
+                Some("openai:responses"),
+            ),
+            None
+        );
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Truncated),
+                Some("openai:chat"),
+                Some(&response),
+                Some(UsageBodyCaptureState::Inline),
+                Some("openai:chat"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn response_model_keeps_case_and_rejects_invalid_values() {
+        assert_eq!(
+            normalize_provider_response_model("  GPT-5.1  "),
+            Some("GPT-5.1".to_string())
+        );
+        assert_eq!(normalize_provider_response_model("  "), None);
+        assert_eq!(normalize_provider_response_model(&"x".repeat(257)), None);
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&json!({"model": "gpt-5"})),
+                None,
+                Some("openai:chat"),
+                Some(&json!({"model": 42})),
+                None,
+                Some("openai:chat"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn response_model_uses_provider_format_specific_nested_paths() {
+        let request = json!({"model": "gemini-2.5-flash"});
+        let response = json!({
+            "response": {
+                "modelVersion": "gemini-2.5-flash-001",
+                "candidates": [{"content": {"role": "model"}}]
+            }
+        });
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+                Some(&response),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+            ),
+            Some("gemini-2.5-flash-001".to_string())
+        );
+
+        let wrapped_chunks = json!({
+            "chunks": [
+                {"response": {"modelVersion": "gemini-old"}},
+                {"response": {"modelVersion": "gemini-final"}}
+            ]
+        });
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+                Some(&wrapped_chunks),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+            ),
+            Some("gemini-final".to_string())
+        );
+
+        let ambiguous = json!({
+            "metadata": {"model": "do-not-use"},
+            "candidates": [{"content": {"role": "model"}}]
+        });
+        assert_eq!(
+            extract_provider_response_model_from_bodies(
+                Some(&request),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+                Some(&ambiguous),
+                Some(UsageBodyCaptureState::Inline),
+                Some("gemini:generate_content"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn provider_fact_normalization_preserves_non_ascii_case_and_byte_count() {
+        for normalize in [
+            normalize_provider_reasoning_effort as fn(&str) -> Option<String>,
+            normalize_provider_service_tier,
+        ] {
+            let accepted = format!("{}A", "\u{00c9}".repeat(31));
+            assert_eq!(
+                normalize(&accepted),
+                Some(format!("{}a", "\u{00c9}".repeat(31)))
+            );
+            assert_eq!(
+                normalize(&"\u{00c9}".repeat(32)),
+                Some("\u{00c9}".repeat(32))
+            );
+            assert_eq!(normalize(&format!("{}A", "\u{00c9}".repeat(32))), None);
+            assert_eq!(normalize("\u{2003}FAST\u{2003}"), Some("fast".to_string()));
+        }
+    }
+
+    #[test]
+    fn provider_fact_normalization_rejects_large_input_before_copying() {
+        let oversized = "A".repeat(4 * 1024 * 1024);
+        assert_eq!(normalize_provider_reasoning_effort(&oversized), None);
+        assert_eq!(normalize_provider_service_tier(&oversized), None);
+    }
 
     fn sample_usage() -> StoredRequestUsageAudit {
         StoredRequestUsageAudit::new(
@@ -2419,6 +3165,38 @@ mod tests {
             Some(102),
         )
         .expect("usage should build")
+    }
+
+    #[test]
+    fn canonical_body_ref_requires_matching_request_and_field() {
+        assert_eq!(
+            canonical_usage_body_ref_for(
+                "  usage://request/req-1/request_body  ",
+                "req-1",
+                UsageBodyField::RequestBody,
+            ),
+            Some(usage_body_ref("req-1", UsageBodyField::RequestBody))
+        );
+        assert_eq!(
+            canonical_usage_body_ref_for(
+                "usage://request/req-2/request_body",
+                "req-1",
+                UsageBodyField::RequestBody,
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_usage_body_ref_for(
+                "usage://request/req-1/response_body",
+                "req-1",
+                UsageBodyField::RequestBody,
+            ),
+            None
+        );
+        assert_eq!(
+            canonical_usage_body_ref_for("blob://opaque", "req-1", UsageBodyField::RequestBody),
+            None
+        );
     }
 
     #[test]
@@ -2533,7 +3311,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_upsert_payload() {
-        let record = UpsertUsageRecord {
+        let mut record = UpsertUsageRecord {
+            capture_retention: Default::default(),
             request_id: "".to_string(),
             user_id: None,
             api_key_id: None,
@@ -2602,6 +3381,42 @@ mod tests {
             updated_at_unix_secs: 101,
         };
 
+        assert!(record.validate().is_err());
+
+        record.request_id = "req-1".to_string();
+        assert!(record.validate().is_ok());
+
+        for invalid_status in ["", " completed ", "success", "COMPLETED"] {
+            record.status = invalid_status.to_string();
+            assert!(
+                record.validate().is_err(),
+                "accepted status {invalid_status:?}"
+            );
+        }
+
+        record.status = "completed".to_string();
+        for invalid_billing_status in ["", " settled ", "paid", "SETTLED"] {
+            record.billing_status = invalid_billing_status.to_string();
+            assert!(
+                record.validate().is_err(),
+                "accepted billing status {invalid_billing_status:?}"
+            );
+        }
+
+        record.billing_status = "pending".to_string();
+        record.total_cost_usd = Some(-0.01);
+        assert!(record.validate().is_err());
+        record.total_cost_usd = None;
+        record.actual_total_cost_usd = Some(-0.01);
+        assert!(record.validate().is_err());
+        record.actual_total_cost_usd = None;
+        record.cache_creation_cost_usd = Some(-0.01);
+        assert!(record.validate().is_err());
+        record.cache_creation_cost_usd = None;
+        record.cache_read_cost_usd = Some(-0.01);
+        assert!(record.validate().is_err());
+        record.cache_read_cost_usd = None;
+        record.output_price_per_1m = Some(-0.01);
         assert!(record.validate().is_err());
     }
 
@@ -2825,6 +3640,157 @@ mod tests {
 
         assert_eq!(usage.provider_reasoning_effort(), None);
         assert_eq!(usage.provider_service_tier(), None);
+    }
+
+    #[test]
+    fn gemini_thinking_level_supplies_reasoning_effort_for_both_body_spellings() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "generationConfig": {
+                "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "HIGH" }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("high"));
+
+        // The converted provider body keeps snake_case keys, and the client body may carry the
+        // protobuf enum spelling. Both must land on the same badge vocabulary.
+        usage.provider_request_body = Some(json!({
+            "generation_config": {
+                "thinking_config": { "thinking_level": "thinking_level_medium" }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("medium"));
+
+        usage.provider_request_body = Some(json!({
+            "generationConfig": {
+                "thinkingConfig": { "thinkingLevel": "  low  " }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn gemini_thinking_budget_supplies_reasoning_effort_without_collapsing_zero() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "generationConfig": { "thinkingConfig": { "thinkingBudget": 8192 } }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("xhigh"));
+
+        // `0` disables reasoning. The shared budget ladder maps 0..=1664 to `low`, which would
+        // report an explicitly disabled request as shallow, so the Gemini path reports `none`.
+        usage.provider_request_body = Some(json!({
+            "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("none"));
+
+        usage.provider_request_body = Some(json!({
+            "generation_config": { "thinking_config": { "thinking_budget": 1280 } }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn gemini_thinking_config_without_level_or_budget_yields_no_reasoning_effort() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "generationConfig": { "thinkingConfig": { "includeThoughts": true } }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort(), None);
+
+        // A level-less, budget-less config must not fall back to metadata either: the captured
+        // body is authoritative and it says nothing about depth.
+        usage.request_metadata = Some(json!({ "provider_reasoning_effort": "max" }));
+        assert_eq!(usage.provider_reasoning_effort(), None);
+
+        // `THINKING_LEVEL_UNSPECIFIED` is the enum's "no explicit level" member, not a depth.
+        usage.request_metadata = None;
+        usage.provider_request_body = Some(json!({
+            "generationConfig": {
+                "thinkingConfig": { "thinkingLevel": "THINKING_LEVEL_UNSPECIFIED" }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort(), None);
+    }
+
+    /// The v1internal envelope nests the real `generateContent` payload under `request`. This is
+    /// the shape the Antigravity/Gemini CLI transports actually send upstream, so the extraction
+    /// has to descend into it or every converted `openai:chat -> gemini` request loses its badge.
+    #[test]
+    fn gemini_thinking_config_is_read_from_the_v1internal_envelope() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "model": "gemini-3.8-flash-tiered",
+            "project": "aicode-consumers",
+            "requestId": "req-1",
+            "requestType": "agent",
+            "userAgent": "vscode/1.X.X (Antigravity/4.3.0)",
+            "request": {
+                "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+                "generationConfig": {
+                    "maxOutputTokens": 65536,
+                    "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "high" }
+                }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("high"));
+
+        usage.provider_request_body = Some(json!({
+            "model": "gemini-3.8-flash-tiered",
+            "request": {
+                "generation_config": {
+                    "thinking_config": { "include_thoughts": true, "thinking_budget": 32768 }
+                }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("xhigh"));
+
+        usage.provider_request_body = Some(json!({
+            "model": "gemini-3.8-flash-tiered",
+            "request": {
+                "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("none"));
+    }
+
+    /// A converted request that carries only `maxOutputTokens` must stay badge-less rather than
+    /// picking up a depth from somewhere else in the envelope.
+    #[test]
+    fn v1internal_envelope_without_thinking_config_yields_no_reasoning_effort() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "model": "gemini-3.8-flash-tiered",
+            "project": "aicode-consumers",
+            "request": {
+                "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+                "generationConfig": { "maxOutputTokens": 65536 }
+            }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort(), None);
+    }
+
+    #[test]
+    fn gemini_thinking_config_does_not_shadow_explicit_effort_fields() {
+        let mut usage = sample_usage();
+        usage.provider_request_body = Some(json!({
+            "reasoning_effort": "max",
+            "generationConfig": { "thinkingConfig": { "thinkingLevel": "low" } }
+        }));
+
+        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("max"));
     }
 
     #[test]

@@ -216,7 +216,15 @@ async fn resolve_chat_pii_redaction_feature_settings(
 }
 
 fn redaction_mask_error_to_gateway_error(error: RedactionMaskError) -> GatewayError {
-    match error {}
+    match error {
+        RedactionMaskError::SensitiveOpaqueReasoningState => {
+            warn!("gateway rejected provider-bound reasoning state containing sensitive text");
+            GatewayError::Client {
+                status: http::StatusCode::BAD_REQUEST,
+                message: "provider-bound reasoning state contains sensitive text and cannot be safely replayed while chat PII redaction is enabled".to_string(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

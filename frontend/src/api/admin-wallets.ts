@@ -26,12 +26,13 @@ export interface WalletAdjustRequest {
 
 export const adminWalletApi = {
   async listWallets(params?: {
+    user_id?: string
     status?: string
     owner_type?: 'user' | 'api_key'
     limit?: number
     offset?: number
-  }): Promise<AdminWalletListResponse> {
-    const response = await apiClient.get<AdminWalletListResponse>('/api/admin/wallets', { params })
+  }, signal?: AbortSignal): Promise<AdminWalletListResponse> {
+    const response = await apiClient.get<AdminWalletListResponse>('/api/admin/wallets', { params, signal })
     return response.data
   },
 
@@ -56,10 +57,12 @@ export const adminWalletApi = {
     }, options.cacheTtlMs ?? 0)
   },
 
-  async getWalletDetail(walletId: string): Promise<AdminWalletDetailResponse> {
-    const response = await apiClient.get<AdminWalletDetailResponse>(`/api/admin/wallets/${walletId}`)
+  async getWalletDetail(walletId: string, signal?: AbortSignal): Promise<AdminWalletDetailResponse> {
+    const response = await apiClient.get<AdminWalletDetailResponse>(`/api/admin/wallets/${walletId}`, { signal })
     return response.data
   },
+
+
 
   async adjustWallet(walletId: string, payload: WalletAdjustRequest): Promise<{ wallet: AdminWallet }> {
     const response = await apiClient.post<{ wallet: AdminWallet }>(`/api/admin/wallets/${walletId}/adjust`, {

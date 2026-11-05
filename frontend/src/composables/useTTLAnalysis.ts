@@ -1,3 +1,5 @@
+import { translate } from '@/i18n'
+import type { TimeScatterChartData } from '@/components/charts/types'
 /**
  * TTL 分析 composable
  * 封装缓存亲和性 TTL 分析相关的状态和逻辑
@@ -10,13 +12,12 @@ import {
   type CacheHitAnalysisResponse,
   type IntervalTimelineResponse
 } from '@/api/cache'
-import type { ChartData } from 'chart.js'
 import { log } from '@/utils/logger'
 
 // 时间范围选项
 export const ANALYSIS_HOURS_OPTIONS = [
-  { value: '12', label: '12 小时' },
-  { value: '24', label: '24 小时' },
+  { value: '12', get label() { return translate('ui.12H') } },
+  { value: '24', get label() { return translate('ui.24H9248356') } },
   { value: '72', label: '3 天' },
   { value: '168', label: '7 天' },
   { value: '336', label: '14 天' },
@@ -162,7 +163,7 @@ export function useTTLAnalysis() {
   }
 
   // 用户时间线散点图数据
-  const userTimelineChartData = computed<ChartData<'scatter'>>(() => {
+  const userTimelineChartData = computed<TimeScatterChartData>(() => {
     if (!userTimelineData.value || userTimelineData.value.points.length === 0) {
       return { datasets: [] }
     }
@@ -171,7 +172,7 @@ export function useTTLAnalysis() {
 
     return {
       datasets: [{
-        label: '请求间隔',
+        get label() { return translate('ui.requestInterval') },
         data: points.map(p => ({ x: p.x, y: p.y })),
         backgroundColor: points.map(p => getIntervalColor(p.y)),
         borderColor: points.map(p => getIntervalColor(p.y).replace('0.6', '1')),

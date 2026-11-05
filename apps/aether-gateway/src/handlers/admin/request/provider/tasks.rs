@@ -1,4 +1,17 @@
 use super::*;
+use serde_json::json;
+use serde_json::Value;
+
+fn build_model_sync_failure_payload(requested: usize) -> Value {
+    json!({
+        "requested": requested,
+        "attempted": 0,
+        "succeeded": 0,
+        "failed": requested,
+        "skipped": 0,
+        "error": "Model synchronization failed",
+    })
+}
 
 impl<'a> AdminAppState<'a> {
     pub(crate) fn put_provider_delete_task(&self, task: crate::LocalProviderDeleteTaskState) {

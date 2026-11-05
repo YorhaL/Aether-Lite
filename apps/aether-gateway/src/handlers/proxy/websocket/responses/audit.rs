@@ -19,6 +19,7 @@ use super::protocol::{ProviderTerminal, ProviderTerminalKind};
 const AUDIT_WRITE_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct ResponsesTurnAudit {
+    activity: Option<crate::execution_activity::ExecutionActivityGuard>,
     plan: aether_contracts::ExecutionPlan,
     report_context: Option<Value>,
     lifecycle_seed: aether_usage_runtime::LifecycleUsageSeed,
@@ -60,7 +61,17 @@ impl ResponsesTurnAudit {
                 lifecycle_seed.clone(),
             )
             .await;
+        let activity = state.execution_activity.begin(
+            &plan.request_id,
+            &plan.provider_id,
+            plan.provider_name.as_deref(),
+            report_context
+                .as_ref()
+                .and_then(|c| c.get("model"))
+                .and_then(Value::as_str),
+        );
         Self {
+            activity: Some(activity),
             plan,
             report_context,
             lifecycle_seed,
@@ -113,11 +124,12 @@ impl ResponsesTurnAudit {
     }
 
     pub(super) async fn finish(
-        self,
+        mut self,
         state: &AppState,
         outcome: ResponsesTurnOutcome,
         terminal: Option<&ProviderTerminal>,
     ) {
+        drop(self.activity.take());
         let elapsed = elapsed_ms(self.started_at);
         let finished_at = crate::clock::current_unix_ms();
         let (event_type, candidate_status, status_code) = outcome.lifecycle();

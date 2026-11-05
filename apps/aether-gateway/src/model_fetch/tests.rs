@@ -46,11 +46,10 @@ fn build_state_with_execution_runtime_override(
 
 fn sample_provider(provider_id: &str) -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        provider_id.to_string(),
-        "openai".to_string(),
-        Some("https://example.com".to_string()),
-        "custom".to_string(),
-    )
+provider_id.to_string(),
+"openai".to_string(),
+Some("https://example.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(true, false, true, None, None, None, None, None, None)
 }
@@ -313,11 +312,10 @@ async fn gateway_model_fetch_updates_key_and_syncs_provider_model_whitelist_asso
 #[tokio::test]
 async fn codex_preset_model_fetch_associates_the_api_supported_review_model() {
     let provider = StoredProviderCatalogProvider::new(
-        "provider-codex".to_string(),
-        "codex".to_string(),
-        Some("https://chatgpt.com".to_string()),
-        "codex".to_string(),
-    )
+"provider-codex".to_string(),
+"codex".to_string(),
+Some("https://chatgpt.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(true, false, true, None, None, None, None, None, None);
     let mut key = sample_key("provider-codex", "key-codex");

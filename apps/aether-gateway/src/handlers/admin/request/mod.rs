@@ -17,3 +17,4 @@ pub(crate) type AdminGatewayProviderTransportSnapshot =
     crate::provider_transport::GatewayProviderTransportSnapshot;
 pub(crate) use self::route_request::AdminRouteRequest;
 pub(crate) use self::state::{AdminAppState, AdminRouteResponse, AdminRouteResult};
+pub(crate) use self::system::{SystemExportMode, ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED};

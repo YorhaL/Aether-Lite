@@ -22,6 +22,7 @@ use axum::{
 use chrono::Utc;
 use serde_json::{json, Value};
 
+use crate::handlers::shared::sample_interval_timeline;
 use crate::GatewayError;
 
 use super::{
@@ -31,6 +32,38 @@ use super::{
 };
 
 const USERS_ME_USAGE_DATA_UNAVAILABLE_DETAIL: &str = "用户用量数据暂不可用";
+// The active-usage endpoint accepts an explicit list of request IDs.  Keep
+// this list bounded before it reaches the repository layer: the database
+// expand every value into a bind parameter, while PostgreSQL still has to
+// materialize the complete array.  Request IDs are normally UUIDs, but a
+// generous per-item bound preserves compatibility with provider-generated
+// identifiers without allowing query amplification.
+const MAX_USERS_ME_USAGE_IDS: usize = 256;
+const MAX_USERS_ME_USAGE_ID_BYTES: usize = 256;
+const MAX_USERS_ME_USAGE_IDS_QUERY_BYTES: usize = 64 * 1024;
+
+fn users_me_usage_public_error_message(item: &StoredRequestUsageAudit) -> Option<String> {
+    if item
+        .error_message
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+        && item.status_code.is_none_or(|status| status < 400)
+    {
+        return None;
+    }
+
+    item.error_category
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            item.status_code
+                .filter(|status| *status >= 400)
+                .map(|status| format!("http_{status}"))
+        })
+        .or_else(|| Some("request_failed".to_string()))
+}
 
 fn build_users_me_usage_reader_unavailable_response() -> Response<Body> {
     build_auth_error_response(
@@ -88,15 +121,37 @@ fn parse_users_me_usage_timeline_limit(query: Option<&str>) -> Result<usize, Str
     }
 }
 
-fn parse_users_me_usage_ids(query: Option<&str>) -> Option<BTreeSet<String>> {
-    let ids = query_param_value(query, "ids")?;
-    let values = ids
+fn parse_users_me_usage_ids(query: Option<&str>) -> Result<Option<BTreeSet<String>>, String> {
+    let Some(ids) = query_param_value(query, "ids") else {
+        return Ok(None);
+    };
+    if ids.len() > MAX_USERS_ME_USAGE_IDS_QUERY_BYTES {
+        return Err(format!(
+            "ids query value must not exceed {MAX_USERS_ME_USAGE_IDS_QUERY_BYTES} bytes"
+        ));
+    }
+
+    let mut values = BTreeSet::new();
+    let mut item_count = 0usize;
+    for value in ids
         .split(',')
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .collect::<BTreeSet<_>>();
-    (!values.is_empty()).then_some(values)
+    {
+        item_count = item_count.saturating_add(1);
+        if item_count > MAX_USERS_ME_USAGE_IDS {
+            return Err(format!(
+                "ids must contain at most {MAX_USERS_ME_USAGE_IDS} identifiers"
+            ));
+        }
+        if value.len() > MAX_USERS_ME_USAGE_ID_BYTES {
+            return Err(format!(
+                "each id must not exceed {MAX_USERS_ME_USAGE_ID_BYTES} bytes"
+            ));
+        }
+        values.insert(value.to_owned());
+    }
+    Ok((!values.is_empty()).then_some(values))
 }
 
 fn users_me_usage_cache_creation_tokens(item: &StoredRequestUsageAudit) -> u64 {
@@ -420,6 +475,17 @@ fn infer_client_family_from_user_agent(user_agent: &str) -> Option<&'static str>
     Some("unknown")
 }
 
+fn users_me_usage_chat_pii_redacted(item: &StoredRequestUsageAudit) -> bool {
+    item.request_metadata
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .and_then(|metadata| {
+            metadata.get(aether_data_contracts::repository::usage::CHAT_PII_REDACTION_METADATA_KEY)
+        })
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
 fn users_me_usage_client_family(item: &StoredRequestUsageAudit) -> Option<&str> {
     item.client_family
         .as_deref()
@@ -462,12 +528,15 @@ fn build_users_me_usage_record_payload(
     let cache_read_price_per_1m = item.settlement_cache_read_price_per_1m();
     let cache_creation_input_tokens = users_me_usage_cache_creation_tokens(item);
     let rate_multiplier = item.settlement_rate_multiplier();
+    let billing_multiplier = item.billing_multiplier();
+    let billing_cost = item.billing_cost().map(|cost| round_to(cost, 6));
     let client_is_stream = users_me_usage_client_is_stream(item);
     let upstream_is_stream = users_me_usage_upstream_is_stream(item);
     let mut payload = json!({
         "id": item.id,
         "model": item.model,
         "target_model": serde_json::Value::Null,
+        "response_model": item.provider_response_model(),
         "api_format": item.api_format,
         "endpoint_api_format": item.endpoint_api_format,
         "input_tokens": item.input_tokens,
@@ -475,6 +544,8 @@ fn build_users_me_usage_record_payload(
         "output_tokens": item.output_tokens,
         "total_tokens": item.total_tokens,
         "cost": round_to(item.total_cost_usd, 6),
+        "billing_multiplier": billing_multiplier,
+        "billing_cost": billing_cost,
         "response_time_ms": item.response_time_ms,
         "first_byte_time_ms": item.first_byte_time_ms,
         "is_stream": item.is_stream,
@@ -488,13 +559,14 @@ fn build_users_me_usage_record_payload(
         "request_path_and_query": users_me_usage_metadata_string(item, "request_path_and_query"),
         "status": item.status,
         "has_fallback": item.has_fallback(),
+        "chat_pii_redaction": users_me_usage_chat_pii_redacted(item),
         "created_at": unix_secs_to_rfc3339(item.created_at_unix_ms),
         "cache_creation_input_tokens": cache_creation_input_tokens,
         "cache_creation_ephemeral_5m_input_tokens": item.cache_creation_ephemeral_5m_input_tokens,
         "cache_creation_ephemeral_1h_input_tokens": item.cache_creation_ephemeral_1h_input_tokens,
         "cache_read_input_tokens": item.cache_read_input_tokens,
         "status_code": item.status_code,
-        "error_message": item.error_message,
+        "error_message": users_me_usage_public_error_message(item),
         "request_type": item.request_type,
         "input_price_per_1m": input_price_per_1m,
         "output_price_per_1m": output_price_per_1m,
@@ -507,6 +579,8 @@ fn build_users_me_usage_record_payload(
         ),
     });
     payload["end_to_end_time_ms"] = json!(users_me_usage_metadata_u64(item, "end_to_end_time_ms"));
+    payload["routing_group_id"] = json!(item.routing_group_id());
+    payload["routing_group_name"] = json!(item.routing_group_name());
     payload["end_to_end_first_byte_time_ms"] = json!(users_me_usage_metadata_u64(
         item,
         "end_to_end_first_byte_time_ms"
@@ -536,6 +610,8 @@ fn build_users_me_usage_record_payload(
 
 fn build_users_me_usage_active_payload(item: &StoredRequestUsageAudit) -> serde_json::Value {
     let cache_creation_input_tokens = users_me_usage_cache_creation_tokens(item);
+    let billing_multiplier = item.billing_multiplier();
+    let billing_cost = item.billing_cost().map(|cost| round_to(cost, 6));
     let client_is_stream = users_me_usage_client_is_stream(item);
     let upstream_is_stream = users_me_usage_upstream_is_stream(item);
     let mut payload = json!({
@@ -552,12 +628,14 @@ fn build_users_me_usage_active_payload(item: &StoredRequestUsageAudit) -> serde_
         "cost": round_to(item.total_cost_usd, 6),
         "actual_cost": round_to(item.actual_total_cost_usd, 6),
         "rate_multiplier": item.settlement_rate_multiplier(),
+        "billing_multiplier": billing_multiplier,
+        "billing_cost": billing_cost,
         "response_time_ms": item.response_time_ms,
         "first_byte_time_ms": item.first_byte_time_ms,
         "updated_at": unix_secs_to_rfc3339(item.updated_at_unix_secs),
         "response_time_updated_at": users_me_usage_response_time_updated_at(item),
         "status_code": item.status_code,
-        "error_message": item.error_message,
+        "error_message": users_me_usage_public_error_message(item),
         "api_format": item.api_format,
         "endpoint_api_format": item.endpoint_api_format,
         "is_stream": item.is_stream,
@@ -568,8 +646,12 @@ fn build_users_me_usage_active_payload(item: &StoredRequestUsageAudit) -> serde_
         "client_ip": users_me_usage_metadata_string(item, "client_ip"),
         "user_agent": users_me_usage_metadata_string(item, "user_agent"),
         "target_model": item.target_model,
+        "response_model": item.provider_response_model(),
         "has_fallback": item.has_fallback(),
+        "chat_pii_redaction": users_me_usage_chat_pii_redacted(item),
     });
+    payload["routing_group_id"] = json!(item.routing_group_id());
+    payload["routing_group_name"] = json!(item.routing_group_name());
     payload["end_to_end_time_ms"] = json!(users_me_usage_metadata_u64(item, "end_to_end_time_ms"));
     payload["end_to_end_first_byte_time_ms"] = json!(users_me_usage_metadata_u64(
         item,
@@ -686,9 +768,6 @@ fn users_me_usage_terminal_candidate_state_override(
     }
     if let Some(status_code) = candidate.status_code {
         payload["status_code"] = json!(status_code);
-    }
-    if let Some(error_message) = candidate.error_message.as_ref() {
-        payload["error_message"] = json!(error_message);
     }
     Some(payload)
 }
@@ -1097,6 +1176,7 @@ pub(super) async fn handle_users_me_usage_get(
                 limit: None,
                 offset: None,
                 newest_first: true,
+                ..Default::default()
             };
             total_record_count = match state
                 .count_usage_audits_by_keyword_search(&keyword_query)
@@ -1146,6 +1226,7 @@ pub(super) async fn handle_users_me_usage_get(
                     limit: None,
                     offset: None,
                     newest_first: true,
+                    ..Default::default()
                 })
                 .await
             {
@@ -1175,6 +1256,7 @@ pub(super) async fn handle_users_me_usage_get(
                     limit: Some(limit),
                     offset: Some(offset),
                     newest_first: true,
+                    ..Default::default()
                 })
                 .await
             {
@@ -1275,7 +1357,12 @@ pub(super) async fn handle_users_me_usage_active_get(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let ids = parse_users_me_usage_ids(request_context.request_query_string.as_deref());
+    let ids = match parse_users_me_usage_ids(request_context.request_query_string.as_deref()) {
+        Ok(value) => value,
+        Err(message) => {
+            return build_auth_error_response(http::StatusCode::BAD_REQUEST, message, false);
+        }
+    };
     // When polling for active (pending/streaming) requests without specific ids,
     // limit to the last 1 hour to avoid scanning all historical records.
     let items = match ids.as_ref() {
@@ -1314,6 +1401,7 @@ pub(super) async fn handle_users_me_usage_active_get(
                 limit: Some(50),
                 offset: None,
                 newest_first: true,
+                ..Default::default()
             })
             .await
         {
@@ -1415,21 +1503,23 @@ pub(super) async fn handle_users_me_usage_interval_timeline_get(
         }
     };
 
-    let mut points = Vec::new();
-    for row in intervals {
-        points.push(json!({
-            "x": unix_secs_to_rfc3339(row.created_at_unix_secs),
-            "y": round_to(row.interval_minutes, 2),
-            "model": row.model,
-        }));
-        if points.len() >= limit {
-            break;
-        }
-    }
+    // 按请求顺序抽样并保留首尾点，避免窗口末尾的稀疏请求被截掉。
+    let total_points = intervals.len();
+    let points = sample_interval_timeline(intervals, limit)
+        .into_iter()
+        .map(|row| {
+            json!({
+                "x": unix_secs_to_rfc3339(row.created_at_unix_secs),
+                "y": round_to(row.interval_minutes, 2),
+                "model": row.model,
+            })
+        })
+        .collect::<Vec<_>>();
 
     Json(json!({
         "analysis_period_hours": hours,
-        "total_points": points.len(),
+        "total_points": total_points,
+        "truncated": points.len() < total_points,
         "points": points,
     }))
     .into_response()

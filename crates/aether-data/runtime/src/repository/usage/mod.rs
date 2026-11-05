@@ -40,6 +40,9 @@ pub mod cleanup {
 }
 #[cfg(feature = "postgres")]
 pub use aether_data_postgres::SqlxUsageReadRepository;
-#[cfg(feature = "sqlite")]
-pub use aether_data_sqlite::{SqliteUsageReadRepository, SqliteUsageWriteRepository};
 pub use memory::InMemoryUsageReadRepository;
+
+pub(crate) use aether_data_contracts::repository::usage::{
+    sanitize_usage_capture_controls_for_persistence, sanitize_usage_for_persistence,
+    usage_lifecycle_update_allowed,
+};

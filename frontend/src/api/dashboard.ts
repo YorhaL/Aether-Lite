@@ -177,6 +177,16 @@ export interface RequestSettlementSnapshot {
   [key: string]: unknown
 }
 
+export type RequestBodyField = 'request_body' | 'provider_request_body' | 'response_body' | 'client_response_body'
+export type RequestBodyLoadErrorCode = 'too_large' | 'decode_failed' | 'missing' | 'storage_unavailable'
+
+export class RequestBodyProtocolError extends Error {
+  constructor() {
+    super('Invalid body response')
+    this.name = 'RequestBodyProtocolError'
+  }
+}
+
 export interface RequestDetail {
   id: string // UUID
   request_id: string
@@ -193,8 +203,12 @@ export interface RequestDetail {
   provider: string
   api_format?: string
   endpoint_api_format?: string
+  has_format_conversion?: boolean | null
+  /** 请求体实际发生过敏感信息脱敏（上游收到的是占位符）。 */
+  chat_pii_redaction?: boolean
   model: string
   target_model?: string | null  // 映射后的目标模型名
+  response_model?: string | null  // 上游响应体实际返回的模型名
   requested_reasoning_effort?: string | null
   reasoning_effort?: string | null
   service_tier?: string | null
@@ -225,6 +239,10 @@ export interface RequestDetail {
   output_cost?: number
   total_cost?: number
   actual_cost?: number
+  billing_multiplier?: number | null
+  routing_group_id?: string | null
+  routing_group_name?: string | null
+  billing_cost?: number | null
   cache_creation_cost?: number
   cache_read_cost?: number
   image_output_cost?: number
@@ -237,6 +255,14 @@ export interface RequestDetail {
   price_per_request?: number  // 按次计费价格
   request_type: string
   is_stream: boolean
+  is_websocket?: boolean
+  websocket_transport?: string | null
+  usage_available?: boolean
+  usage_pricing_available?: boolean
+  input_audio_tokens?: number | null
+  output_audio_tokens?: number | null
+  live_session?: Record<string, unknown> | null
+  realtime_session?: Record<string, unknown> | null
   upstream_is_stream?: boolean
   client_requested_stream?: boolean
   client_is_stream?: boolean
@@ -256,14 +282,14 @@ export interface RequestDetail {
   end_to_end_first_byte_time_ms?: number | null
   created_at: string
   updated_at?: string | null
-  request_headers?: Record<string, unknown>
-  request_body?: Record<string, unknown>
-  provider_request_headers?: Record<string, unknown>
-  provider_request_body?: Record<string, unknown>
-  response_headers?: Record<string, unknown>
-  client_response_headers?: Record<string, unknown>
-  response_body?: Record<string, unknown>
-  client_response_body?: Record<string, unknown>
+  request_headers?: Record<string, unknown> | null
+  request_body?: Record<string, unknown> | null
+  provider_request_headers?: Record<string, unknown> | null
+  provider_request_body?: Record<string, unknown> | null
+  response_headers?: Record<string, unknown> | null
+  client_response_headers?: Record<string, unknown> | null
+  response_body?: Record<string, unknown> | null
+  client_response_body?: Record<string, unknown> | null
   has_request_body?: boolean
   has_provider_request_body?: boolean
   has_response_body?: boolean
@@ -274,6 +300,7 @@ export interface RequestDetail {
     response_body?: boolean
     client_response_body?: boolean
   } | null
+  body_load_error_codes?: Partial<Record<RequestBodyField, RequestBodyLoadErrorCode>> | null
   metadata?: Record<string, unknown>
   routing?: Record<string, unknown>
   body_capture?: Record<string, unknown>
@@ -283,6 +310,7 @@ export interface RequestDetail {
     billing_snapshot_schema_version?: string
     billing_snapshot_status?: string
     rate_multiplier?: number
+    is_free_tier?: boolean
     input_price_per_1m?: number
     output_price_per_1m?: number
     cache_creation_price_per_1m?: number
@@ -299,6 +327,7 @@ export interface RequestDetail {
     current_tier: RequestPricingTier  // 当前命中的阶梯配置
     tiers: RequestPricingTier[]  // 完整阶梯配置列表
   } | null
+  // 视频/图像/音频计费信息
 }
 
 export interface CurlData {
@@ -430,21 +459,33 @@ export const dashboardApi = {
   // NOTE: This method now calls the new RESTful API at /api/admin/usage/{id}
   async getRequestDetail(
     requestId: string,
-    options: { includeBodies?: boolean, cacheTtlMs?: number } = {}
+    options: { includeBodies?: boolean, cacheTtlMs?: number, signal?: AbortSignal } = {}
   ): Promise<RequestDetail> {
-    const includeBodies = options.includeBodies ?? true
+    const includeBodies = options.includeBodies ?? false
     const cacheTtlMs = options.cacheTtlMs ?? 0
     const cacheKey = buildCacheKey('dashboard:request-detail', { requestId, includeBodies })
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<RequestDetail>(`/api/admin/usage/${requestId}`, {
-          params: { include_bodies: includeBodies },
-        })
-        return response.data
-      },
-      cacheTtlMs
-    )
+    const fetchDetail = async () => {
+      const response = await apiClient.get<RequestDetail>(`/api/admin/usage/${requestId}`, {
+        params: { include_bodies: includeBodies },
+        ...(options.signal ? { signal: options.signal } : {}),
+      })
+      return response.data
+    }
+    return options.signal ? fetchDetail() : cachedRequest(cacheKey, fetchDetail, cacheTtlMs)
+  },
+
+  async getRequestBody(requestId: string, field: RequestBodyField, signal?: AbortSignal, onProgress?: (loaded: number) => void) {
+    const response = await apiClient.get<ArrayBuffer>(`/api/admin/usage/${requestId}`, {
+      params: { include_bodies: true, body_field: field, body_format: 'raw' },
+      responseType: 'arraybuffer',
+      signal,
+      ...(onProgress ? { onDownloadProgress: (event: { loaded: number }) => onProgress(event.loaded) } : {}),
+    })
+    const encoding = response.headers['x-aether-body-encoding']
+    if ((encoding !== 'gzip' && encoding !== 'json') || response.headers['x-aether-usage-id'] !== requestId || response.headers['x-aether-body-field'] !== field) {
+      throw new RequestBodyProtocolError()
+    }
+    return { bytes: response.data, encoding: encoding as 'gzip' | 'json' }
   },
 
   async prefetchRequestDetail(requestId: string): Promise<void> {

@@ -44,28 +44,26 @@ pub(super) fn sample_local_openai_auth_snapshot(
     user_id: &str,
 ) -> StoredAuthApiKeySnapshot {
     StoredAuthApiKeySnapshot::new(
-        user_id.to_string(),
-        "alice".to_string(),
-        Some("alice@example.com".to_string()),
-        "user".to_string(),
-        "local".to_string(),
-        true,
-        false,
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-5"])),
-        api_key_id.to_string(),
-        Some("default".to_string()),
-        true,
-        false,
-        false,
-        Some(60),
-        Some(5),
-        Some(4_102_444_800),
-        Some(serde_json::json!(["openai"])),
-        Some(serde_json::json!(["openai:chat"])),
-        Some(serde_json::json!(["gpt-5"])),
-    )
+user_id.to_string(),
+"alice".to_string(),
+Some("alice@example.com".to_string()),
+"user".to_string(),
+"local".to_string(),
+true,
+false,
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-5"])),
+api_key_id.to_string(),
+Some("default".to_string()),
+true,
+false,
+false,
+Some(4_102_444_800),
+Some(serde_json::json!(["openai"])),
+Some(serde_json::json!(["openai:chat"])),
+Some(serde_json::json!(["gpt-5"])),
+)
     .expect("auth snapshot should build")
 }
 
@@ -111,18 +109,17 @@ pub(super) fn sample_local_openai_candidate_row() -> StoredMinimalCandidateSelec
 
 pub(super) fn sample_local_openai_provider() -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-        "provider-openai-usage-local-1".to_string(),
-        "openai".to_string(),
-        Some("https://example.com".to_string()),
-        "custom".to_string(),
-    )
+"provider-openai-usage-local-1".to_string(),
+"openai".to_string(),
+Some("https://example.com".to_string()),
+)
     .expect("provider should build")
     .with_transport_fields(
         true,
         false,
         false,
         None,
-        Some(2),
+        Some(1),
         None,
         Some(20.0),
         None,
@@ -144,7 +141,7 @@ pub(super) fn sample_local_openai_endpoint() -> StoredProviderCatalogEndpoint {
         "https://api.openai.example/v1".to_string(),
         None,
         None,
-        Some(2),
+        Some(1),
         None,
         None,
         None,

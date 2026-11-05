@@ -15,7 +15,7 @@
               {{ stats?.total ?? '-' }}
             </p>
             <p class="text-xs text-muted-foreground">
-              总任务数
+              {{ t('lite.text3be5a57c') }}
             </p>
           </div>
         </div>
@@ -36,7 +36,7 @@
               {{ runningCount || '-' }}
             </p>
             <p class="text-xs text-muted-foreground">
-              处理中
+              {{ t('lite.textfcb979ef') }}
             </p>
           </div>
         </div>
@@ -54,7 +54,7 @@
               {{ stats?.by_status?.succeeded ?? '-' }}
             </p>
             <p class="text-xs text-muted-foreground">
-              已完成
+              {{ t('lite.texte99b48a2') }}
             </p>
           </div>
         </div>
@@ -72,7 +72,7 @@
               {{ stats?.registered_tasks ?? '-' }}
             </p>
             <p class="text-xs text-muted-foreground">
-              已注册
+              {{ t('lite.text95e31fb7') }}
             </p>
           </div>
         </div>
@@ -88,7 +88,7 @@
       <div class="px-4 sm:px-6 py-3.5 border-b border-border/60">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <h3 class="text-base font-semibold">
-            异步任务
+            {{ t('lite.text6598e011') }}
           </h3>
           <div class="flex items-center gap-2">
             <!-- 状态筛选 -->
@@ -96,32 +96,32 @@
               v-model="filterStatus"
             >
               <SelectTrigger class="w-28 h-8 text-xs border-border/60">
-                <SelectValue placeholder="状态" />
+                <SelectValue :placeholder="t('lite.text62e951a6')" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">
-                  全部状态
+                  {{ t('lite.text1a4c26d9') }}
                 </SelectItem>
                 <SelectItem value="queued">
-                  排队中
+                  {{ t('lite.text4dcbbcfa') }}
                 </SelectItem>
                 <SelectItem value="running">
-                  运行中
+                  {{ t('lite.text59424970') }}
                 </SelectItem>
                 <SelectItem value="retrying">
-                  重试中
+                  {{ t('lite.textb7801301') }}
                 </SelectItem>
                 <SelectItem value="succeeded">
-                  成功
+                  {{ t('lite.text51991a5d') }}
                 </SelectItem>
                 <SelectItem value="failed">
-                  失败
+                  {{ t('lite.text3e3c8068') }}
                 </SelectItem>
                 <SelectItem value="cancelled">
-                  已取消
+                  {{ t('lite.texta5ffdc95') }}
                 </SelectItem>
                 <SelectItem value="skipped">
-                  已跳过
+                  {{ t('lite.text9f38afd4') }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -129,7 +129,7 @@
             <Input
               v-model="filterModel"
               type="text"
-              placeholder="任务 Key..."
+              :placeholder="t('lite.text859253af')"
               class="w-32 h-8 text-xs"
             />
             <!-- 刷新按钮 -->
@@ -156,7 +156,7 @@
       >
         <Loader2 class="w-8 h-8 animate-spin mx-auto text-muted-foreground" />
         <p class="mt-2 text-sm text-muted-foreground">
-          加载中...
+          {{ t('lite.text514c33af') }}
         </p>
       </div>
 
@@ -167,7 +167,7 @@
       >
         <Zap class="w-12 h-12 mx-auto text-muted-foreground/50" />
         <p class="mt-2 text-sm text-muted-foreground">
-          暂无异步任务
+          {{ t('lite.text7e129903') }}
         </p>
       </div>
 
@@ -179,22 +179,22 @@
         <TableHeader>
           <TableRow>
             <TableHead class="w-[25%]">
-              任务
+              {{ t('lite.text3172b317') }}
             </TableHead>
             <TableHead class="w-[15%]">
               {{ isAdmin ? '用户/Provider' : 'Provider' }}
             </TableHead>
             <TableHead class="w-[12%]">
-              状态
+              {{ t('lite.text62e951a6') }}
             </TableHead>
             <TableHead class="w-[10%]">
-              参数
+              {{ t('lite.text749d7652') }}
             </TableHead>
             <TableHead class="w-[15%]">
-              时间
+              {{ t('lite.text89b4aa63') }}
             </TableHead>
             <TableHead class="w-[8%] text-center">
-              操作
+              {{ t('lite.textf3ea6d34') }}
             </TableHead>
           </TableRow>
         </TableHeader>
@@ -295,7 +295,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  title="任务详情"
+                  :title="t('lite.textb19fb2fe')"
                   @click.stop="openTaskDetail(task)"
                 >
                   <Eye class="w-4 h-4" />
@@ -386,8 +386,7 @@
               class="h-7 text-xs text-red-500 border-red-200 hover:bg-red-50"
               @click.stop="cancelTask(task)"
             >
-              <XCircle class="w-3.5 h-3.5 mr-1" />
-              取消
+              <XCircle class="w-3.5 h-3.5 mr-1" /> {{ t('lite.text4d0b4688') }}
             </Button>
           </div>
         </div>
@@ -426,7 +425,7 @@
               <div class="flex items-center justify-between gap-4 mb-3">
                 <div class="flex items-center gap-3 flex-wrap">
                   <h3 class="text-lg font-semibold">
-                    任务详情
+                    {{ t('lite.textb19fb2fe') }}
                   </h3>
                   <div class="flex items-center gap-1 text-sm font-mono text-muted-foreground bg-muted px-2 py-0.5 rounded">
                     <span>{{ displayTaskName(selectedTask) }}</span>
@@ -453,7 +452,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    title="关闭"
+                    :title="t('lite.text6c14bd7f')"
                     @click="closeDetail"
                   >
                     <X class="w-4 h-4" />
@@ -470,7 +469,7 @@
                 <span>{{ formatDateFull(selectedTask.created_at) }}</span>
                 <template v-if="isAdmin">
                   <span class="opacity-40">|</span>
-                  <span>用户: {{ selectedTask.username }}</span>
+                  <span> {{ t('lite.text527ad151') }} {{ selectedTask.username }}</span>
                 </template>
                 <span class="opacity-40">|</span>
                 <span>{{ displayTaskSource(selectedTask) }}</span>
@@ -512,7 +511,7 @@
                       v-if="selectedTask.error_code"
                       class="text-xs font-medium text-red-600 dark:text-red-400 mb-1"
                     >
-                      错误码: {{ selectedTask.error_code }}
+                      {{ t('lite.text33c0874e') }} {{ selectedTask.error_code }}
                     </p>
                     <p class="text-sm text-red-600 dark:text-red-400">
                       {{ selectedTask.error_message }}
@@ -533,8 +532,7 @@
                     class="h-6 px-2 text-xs"
                     @click="copyToClipboard(displayTaskDescription(selectedTask))"
                   >
-                    <Copy class="w-3 h-3 mr-1" />
-                    复制
+                    <Copy class="w-3 h-3 mr-1" /> {{ t('lite.text4edd1d00') }}
                   </Button>
                 </div>
                 <div class="p-3 bg-muted/50 rounded-lg border border-border/60 text-sm whitespace-pre-wrap break-words max-h-32 overflow-y-auto leading-relaxed">
@@ -545,12 +543,12 @@
               <!-- 执行状态（网格布局） -->
               <div class="space-y-2">
                 <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                  执行状态
+                  {{ t('lite.text141ab8da') }}
                 </h4>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div class="p-3 bg-muted/30 rounded-lg">
                     <p class="text-xs text-muted-foreground mb-0.5">
-                      轮询
+                      {{ t('lite.text65a48f78') }}
                     </p>
                     <p class="text-sm font-medium">
                       {{ selectedTask.poll_count ?? selectedTask.attempt ?? 0 }} / {{ selectedTask.max_poll_count ?? selectedTask.max_attempts ?? 1 }}
@@ -558,7 +556,7 @@
                   </div>
                   <div class="p-3 bg-muted/30 rounded-lg">
                     <p class="text-xs text-muted-foreground mb-0.5">
-                      重试
+                      {{ t('lite.texte2d53a6d') }}
                     </p>
                     <p class="text-sm font-medium">
                       {{ selectedTask.retry_count ?? 0 }} / {{ selectedTask.max_retries ?? selectedTask.max_attempts ?? 1 }}
@@ -566,7 +564,7 @@
                   </div>
                   <div class="p-3 bg-muted/30 rounded-lg">
                     <p class="text-xs text-muted-foreground mb-0.5">
-                      轮询间隔
+                      {{ t('lite.text461056f7') }}
                     </p>
                     <p class="text-sm font-medium">
                       {{ selectedTask.poll_interval_seconds ? `${selectedTask.poll_interval_seconds}s` : selectedTask.trigger ?? '-' }}
@@ -577,7 +575,7 @@
                     class="p-3 bg-muted/30 rounded-lg"
                   >
                     <p class="text-xs text-muted-foreground mb-0.5">
-                      下次轮询
+                      {{ t('lite.text04a11b62') }}
                     </p>
                     <p class="text-sm font-medium">
                       {{ formatDate(selectedTask.next_poll_at) }}
@@ -589,7 +587,7 @@
               <!-- 时间范围 -->
               <div class="space-y-2">
                 <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                  时间范围
+                  {{ t('lite.text2be90408') }}
                 </h4>
                 <div class="flex items-center gap-1 text-sm font-medium">
                   <span>{{ formatTimeWithMs(selectedTask.created_at) }}</span>
@@ -606,7 +604,7 @@
                   <span
                     v-else
                     class="text-muted-foreground"
-                  >处理中...</span>
+                  > {{ t('lite.textdde1db57') }} </span>
                 </div>
               </div>
 
@@ -617,8 +615,7 @@
               >
                 <div class="flex items-center justify-between">
                   <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide flex items-center gap-2">
-                    <FileJson class="w-3.5 h-3.5" />
-                    响应数据
+                    <FileJson class="w-3.5 h-3.5" /> {{ t('lite.text2213f4c3') }}
                   </h4>
                   <Button
                     variant="ghost"
@@ -626,8 +623,7 @@
                     class="h-5 px-1.5 text-xs"
                     @click="copyToClipboard(JSON.stringify(selectedTask.request_metadata.poll_raw_response, null, 2))"
                   >
-                    <Copy class="w-3 h-3 mr-1" />
-                    复制
+                    <Copy class="w-3 h-3 mr-1" /> {{ t('lite.text4edd1d00') }}
                   </Button>
                 </div>
                 <div class="p-3 bg-muted/50 rounded-lg border border-border/40 overflow-x-auto max-h-48 overflow-y-auto">
@@ -645,8 +641,7 @@
                   class="w-full"
                   @click="cancelTask(selectedTask)"
                 >
-                  <XCircle class="w-4 h-4 mr-2" />
-                  取消任务
+                  <XCircle class="w-4 h-4 mr-2" /> {{ t('lite.textd258a63c') }}
                 </Button>
               </div>
             </div>
@@ -702,7 +697,7 @@ import { log } from '@/utils/logger'
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.canAccessAdmin)
 const { toast } = useToast()
-const { legacyT } = useI18n()
+const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 
 // 状态
@@ -870,7 +865,7 @@ function closeDetail() {
 
 // 取消任务
 async function cancelTask(task: AsyncTaskItem | AsyncTaskDetail) {
-  if (!confirm(legacyT('确定要取消这个任务吗？'))) return
+  if (!confirm(t('lite.text054940c9'))) return
   try {
     await asyncTasksApi.cancel(task.id)
     toast({

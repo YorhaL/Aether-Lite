@@ -1,7 +1,8 @@
+import type { MessageKey } from '@/i18n/messages'
 import type { User } from '@/api/users'
 
 type UserRateLimitPolicyInput = Pick<User, 'rate_limit' | 'effective_policy'>
-type Translate = (key: string) => string
+type Translate = (key: MessageKey) => string
 
 export function resolveUserEffectiveRateLimit(
   user: UserRateLimitPolicyInput,
@@ -18,18 +19,18 @@ export function formatUserEffectiveRateLimitSource(
   const policy = user.effective_policy?.rate_limit
   if (!policy) return ''
   if (policy.source === 'group' && policy.group_name) {
-    return `${translate('继承自分组：')}${policy.group_name}`
+    return `${translate('lite.text2453f200')}${policy.group_name}`
   }
   if (policy.source === 'combined') {
     const groupNames = Array.isArray(policy.group_names)
       ? policy.group_names.join(locale === 'en-US' ? ', ' : '、')
       : ''
     return groupNames
-      ? `${translate('继承自多个分组：')}${groupNames}`
-      : translate('继承自多个分组')
+      ? `${translate('lite.textfcc68a1c')}${groupNames}`
+      : translate('lite.text5e5aac84')
   }
   if (policy.source === 'user') {
-    return translate('用户单独配置')
+    return translate('lite.text130ad278')
   }
-  return translate('系统默认')
+  return translate('lite.text52298037')
 }

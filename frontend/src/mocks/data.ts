@@ -430,6 +430,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'DuckCodingFree',
     description: '',
     website: 'https://duckcoding.com',
+
+
+    global_model_ids: [],
     provider_priority: 1,
     is_active: true,
     total_endpoints: 3,
@@ -454,6 +457,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'OpenClaudeCode',
     description: '',
     website: 'https://www.openclaudecode.cn',
+
+
+    global_model_ids: [],
     provider_priority: 2,
     is_active: true,
     total_endpoints: 1,
@@ -476,6 +482,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: '88Code',
     description: '',
     website: 'https://www.88code.org/',
+
+
+    global_model_ids: [],
     provider_priority: 3,
     is_active: true,
     total_endpoints: 2,
@@ -499,6 +508,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'IKunCode',
     description: '',
     website: 'https://api.ikuncode.cc',
+
+
+    global_model_ids: [],
     provider_priority: 4,
     is_active: true,
     total_endpoints: 3,
@@ -523,6 +535,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'DuckCoding',
     description: '',
     website: 'https://duckcoding.com',
+
+
+    global_model_ids: [],
     provider_priority: 5,
     is_active: true,
     total_endpoints: 5,
@@ -549,6 +564,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'Privnode',
     description: '',
     website: 'https://privnode.com',
+
+
+    global_model_ids: [],
     provider_priority: 6,
     is_active: true,
     total_endpoints: 0,
@@ -569,6 +587,9 @@ export const MOCK_PROVIDERS: ProviderWithEndpointsSummary[] = [
     name: 'UndyingAPI',
     description: '',
     website: 'https://vip.undyingapi.com',
+
+
+    global_model_ids: [],
     provider_priority: 7,
     is_active: true,
     total_endpoints: 1,

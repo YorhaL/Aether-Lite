@@ -43,6 +43,7 @@ mod data;
 mod dispatch;
 mod email_delivery;
 mod error;
+mod execution_activity;
 mod execution_runtime;
 mod executor;
 mod fallback_metrics;
@@ -53,6 +54,7 @@ mod hooks;
 mod image_capabilities;
 mod important_notification;
 mod maintenance;
+mod management_token_auth;
 pub(crate) mod middleware;
 mod model_fetch;
 mod oauth;
@@ -62,9 +64,11 @@ mod process_metrics;
 mod provider_key_auth;
 pub(crate) use aether_provider_transport as provider_transport;
 mod rate_limit;
+mod request_activity;
 mod request_candidate_queue;
 mod request_candidate_runtime;
 mod request_diagnostics;
+mod request_lifecycle;
 mod roles;
 mod router;
 mod routing;
@@ -128,6 +132,14 @@ fn insert_header_if_missing(
     headers.insert(name, value);
     Ok(())
 }
+
+mod internal_gateway_auth;
+mod local_auth_token;
+
+pub use self::backup::{
+    restore_backup_json, BackupDecryptionKey, BackupRestoreError, BackupRestoreLimits,
+    DEFAULT_BACKUP_MAX_ENCRYPTED_BYTES, DEFAULT_BACKUP_MAX_JSON_BYTES,
+};
 
 #[cfg(test)]
 pub(crate) mod test_support;

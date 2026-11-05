@@ -1,3 +1,4 @@
+use aether_crypto::looks_like_fernet_ciphertext;
 use std::borrow::Cow;
 
 #[cfg(test)]
@@ -10,6 +11,12 @@ use serde_json::{json, Value};
 use crate::handlers::shared::{json_string_list, unix_secs_to_rfc3339};
 use crate::provider_key_auth::provider_key_configured_api_formats;
 use crate::AppState;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredCatalogSecret {
+    Encrypted(String),
+    LegacyPlaintext(String),
+}
 
 pub(crate) fn provider_catalog_key_supports_format(
     key: &StoredProviderCatalogKey,
@@ -54,8 +61,29 @@ pub(crate) fn decrypt_catalog_secret_with_fallbacks(
     None
 }
 
+pub(crate) fn decrypt_catalog_secret_or_legacy_plaintext(
+    encryption_key: Option<&str>,
+    stored_value: &str,
+) -> Result<StoredCatalogSecret, ()> {
+    if let Some(plaintext) = decrypt_catalog_secret_with_fallbacks(encryption_key, stored_value) {
+        return Ok(StoredCatalogSecret::Encrypted(plaintext));
+    }
+    if looks_like_fernet_ciphertext(stored_value) {
+        return Err(());
+    }
+    Ok(StoredCatalogSecret::LegacyPlaintext(
+        stored_value.to_string(),
+    ))
+}
+
 pub(crate) fn effective_catalog_encryption_key(state: &AppState) -> Option<Cow<'_, str>> {
-    let encryption_key = state.encryption_key().map(str::trim).unwrap_or("");
+    effective_catalog_encryption_key_from_config(state.encryption_key())
+}
+
+pub(crate) fn effective_catalog_encryption_key_from_config(
+    encryption_key: Option<&str>,
+) -> Option<Cow<'_, str>> {
+    let encryption_key = encryption_key.map(str::trim).unwrap_or("");
     if !encryption_key.is_empty() {
         return Some(Cow::Borrowed(encryption_key));
     }
@@ -334,4 +362,12 @@ pub(crate) fn build_admin_provider_key_response(
         "created_at": unix_secs_to_rfc3339(key.created_at_unix_ms.unwrap_or(now_unix_secs)),
         "updated_at": unix_secs_to_rfc3339(key.updated_at_unix_secs.unwrap_or(now_unix_secs)),
     })
+}
+
+pub(crate) fn encrypt_catalog_secret_with_configured_key_fallbacks(
+    encryption_key: Option<&str>,
+    plaintext: &str,
+) -> Option<String> {
+    let encryption_key = effective_catalog_encryption_key_from_config(encryption_key)?;
+    encrypt_fernet_plaintext(encryption_key.as_ref(), plaintext).ok()
 }

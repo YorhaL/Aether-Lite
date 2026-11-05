@@ -12,7 +12,7 @@ x-service-logging: &service-logging
 
 services:
   postgres:
-    image: postgres:15
+    image: postgres:15.19@sha256:5f72c7b5bd616308ccfd2e74d6be16fb06364e5eecbb815fe9dc6ab9761d2111
     environment:
       POSTGRES_DB: ${DB_NAME:-aether}
       POSTGRES_USER: ${DB_USER:-postgres}
@@ -54,7 +54,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.11-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     command:
@@ -86,6 +86,7 @@ services:
     environment:
       APP_PORT: ${APP_PORT:-8084}
       TZ: ${TZ:-Asia/Shanghai}
+      AETHER_DATABASE_DRIVER: postgres
       DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:?set DB_PASSWORD in .env}@postgres:5432/${DB_NAME:-aether}
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
       AETHER_RUNTIME_BACKEND: redis

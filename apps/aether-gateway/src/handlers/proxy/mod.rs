@@ -31,9 +31,9 @@ use crate::constants::{
     LOCAL_EXECUTION_RUNTIME_MISS_REASON_HEADER,
 };
 use crate::control::{
-    allows_control_execute_emergency, management_token_permission_keys_from_value,
-    maybe_execute_via_control, request_model_local_rejection, should_buffer_request_for_local_auth,
-    trusted_auth_local_rejection, GatewayControlDecision, GatewayPublicRequestContext,
+    allows_control_execute_emergency, maybe_execute_via_control, request_model_local_rejection,
+    should_buffer_request_for_local_auth, trusted_auth_local_rejection, GatewayControlDecision,
+    GatewayPublicRequestContext,
 };
 use crate::executor::{
     beautify_local_execution_client_error_message, build_local_execution_runtime_miss_context,
@@ -58,7 +58,6 @@ use crate::scheduler::candidate::{
     is_auth_api_key_concurrency_limit_skip_reason, AUTH_API_KEY_CONCURRENCY_LIMIT_SKIP_REASON,
     LEGACY_API_KEY_CONCURRENCY_LIMIT_SKIP_REASON,
 };
-use crate::scheduler::config::{read_scheduler_ordering_config, SchedulerSchedulingMode};
 use crate::stage_metrics::observe_gateway_stage_ms;
 use crate::{
     AppState, FrontdoorUserRpmOutcome, GatewayError, GatewayFallbackMetricKind,
@@ -68,7 +67,6 @@ use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{self, header::HeaderName, header::HeaderValue, Response};
 use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Instant};
 use tracing::{debug, info, warn};
 
@@ -89,6 +87,12 @@ const LOCAL_EXECUTION_LOOP_DETECTED_DETAIL: &str =
     "Gateway detected an execution runtime request loop back into the local frontdoor";
 const AUTH_API_KEY_CONCURRENCY_LIMIT_REACHED_DETAIL: &str =
     "当前调用方 API Key 并发请求数已达上限，请稍后重试";
+const PROVIDER_KEY_CAPACITY_LIMIT_REACHED_DETAIL: &str =
+    "所有可用上游账号当前均已达到并发或 RPM 上限，请稍后重试";
+const PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS: &[&str] = &[
+    "provider_key_concurrency_limit_reached",
+    "key_rpm_exhausted",
+];
 const LOCAL_EXECUTION_PLANNING_TIMEOUT_DETAIL: &str =
     "当前 AI 请求在本地执行规划阶段超时，请稍后重试";
 const MANAGEMENT_TOKEN_PREFIX: &str = "ae-";
@@ -140,12 +144,14 @@ fn finalize_local_execution_planning_timeout(
     phase: &'static str,
     timeout_ms: u64,
 ) -> Result<Response<Body>, GatewayError> {
+    let sanitized_path_and_query =
+        crate::middleware::sanitize_access_log_path(&request_context.request_path_and_query());
     warn!(
         event_name = "frontdoor_local_execution_planning_timeout",
         log_type = "ops",
         trace_id,
         method = %request_context.request_method,
-        path = %request_context.request_path_and_query(),
+        path = %sanitized_path_and_query,
         route_family = control_decision
             .and_then(|decision| decision.route_family.as_deref())
             .unwrap_or("-"),
@@ -209,29 +215,6 @@ fn execution_runtime_candidate_header_value(decision: &GatewayControlDecision) -
     }
 }
 
-fn extract_management_token_bearer(headers: &http::HeaderMap) -> Option<String> {
-    let header = crate::headers::header_value_str(headers, http::header::AUTHORIZATION.as_str())?;
-    let token = header
-        .strip_prefix("Bearer ")
-        .or_else(|| header.strip_prefix("bearer "))?
-        .trim()
-        .to_string();
-    (!token.is_empty()
-        && (token.starts_with(MANAGEMENT_TOKEN_PREFIX)
-            || token.starts_with(LEGACY_MANAGEMENT_TOKEN_PREFIX)))
-    .then_some(token)
-}
-
-fn hash_management_token(value: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value.as_bytes());
-    format!("{:x}", hasher.finalize())
-}
-
-fn remote_ip_allowed(allowed_ips: Option<&serde_json::Value>, remote_ip: std::net::IpAddr) -> bool {
-    json_ip_rules_allow(allowed_ips, remote_ip)
-}
-
 fn api_key_remote_ip_allowed(ip_rules: Option<&[String]>, remote_ip: std::net::IpAddr) -> bool {
     ip_rules_allow(ip_rules, remote_ip)
 }
@@ -251,67 +234,39 @@ async fn maybe_promote_management_token_admin_principal(
         return Ok(());
     }
 
-    let Some(token) = extract_management_token_bearer(headers) else {
-        return Ok(());
-    };
-    let token_hash = hash_management_token(&token);
-    let Some(token_with_user) = state
-        .get_management_token_with_user_by_hash(&token_hash)
-        .await?
-    else {
-        return Ok(());
-    };
-
-    if !token_with_user.token.is_active {
-        return Ok(());
-    }
-    if token_with_user
-        .token
-        .expires_at_unix_secs
-        .is_some_and(|value| value <= chrono::Utc::now().timestamp().max(0) as u64)
+    let authenticated = match crate::management_token_auth::authenticate_management_token(
+        state, headers, client_ip,
+    )
+    .await
     {
-        return Ok(());
-    }
-    if !remote_ip_allowed(token_with_user.token.allowed_ips.as_ref(), client_ip) {
-        return Ok(());
-    }
-    let Some(user) = state.find_user_auth_by_id(&token_with_user.user.id).await? else {
-        return Ok(());
-    };
-    if !user.is_active || user.is_deleted || !crate::roles::can_access_admin_console(&user.role) {
-        return Ok(());
-    }
-    let management_token_permissions = match management_token_permission_keys_from_value(
-        token_with_user.token.permissions.as_ref(),
-    ) {
-        Ok(value) => value,
-        Err(err) => {
-            warn!(
-                trace_id = %trace_id,
-                token_id = %token_with_user.token.id,
-                error = %err,
-                "gateway rejected management token with invalid permissions"
-            );
-            return Ok(());
+        Ok(authenticated) => authenticated,
+        Err(crate::management_token_auth::ManagementTokenAuthError::Unavailable) => {
+            return Err(GatewayError::Internal(
+                "management token authentication unavailable".to_string(),
+            ))
         }
+        Err(
+            crate::management_token_auth::ManagementTokenAuthError::Missing
+            | crate::management_token_auth::ManagementTokenAuthError::Invalid,
+        ) => return Ok(()),
     };
 
     decision.admin_principal = Some(crate::control::GatewayAdminPrincipalContext {
-        user_id: user.id.clone(),
-        user_role: user.role.clone(),
+        user_id: authenticated.user.id.clone(),
+        user_role: authenticated.user.role.clone(),
         session_id: None,
-        management_token_id: Some(token_with_user.token.id.clone()),
-        management_token_permissions,
+        management_token_id: Some(authenticated.token.id.clone()),
+        management_token_permissions: Some(authenticated.permissions),
     });
 
     let remote_ip = client_ip.to_string();
     if let Err(err) = state
-        .record_management_token_usage(&token_with_user.token.id, Some(remote_ip.as_str()))
+        .record_management_token_usage(&authenticated.token.id, Some(remote_ip.as_str()))
         .await
     {
         warn!(
             trace_id = %trace_id,
-            token_id = %token_with_user.token.id,
+            token_id = %authenticated.token.id,
             error = ?err,
             "gateway failed to record management token usage"
         );
@@ -343,13 +298,25 @@ fn request_is_stream(
 }
 
 fn collect_response_headers(headers: &http::HeaderMap) -> BTreeMap<String, String> {
+    let connection_declared = aether_http::connection_declared_header_names(
+        headers
+            .get_all(http::header::CONNECTION)
+            .iter()
+            .filter_map(|value| value.to_str().ok()),
+    );
     headers
         .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().unwrap_or_default().to_string(),
-            )
+        .filter_map(|(name, value)| {
+            let normalized = name.as_str().to_ascii_lowercase();
+            if crate::headers::should_skip_response_header(&normalized)
+                || connection_declared.contains(&normalized)
+            {
+                return None;
+            }
+            value
+                .to_str()
+                .ok()
+                .map(|value| (normalized, value.to_string()))
         })
         .collect()
 }
@@ -417,6 +384,7 @@ fn restore_redacted_stream_execution_response(
     };
     let headers = collect_response_headers(&parts.headers);
     let _ = crate::privacy::StreamingResponseRestorer::new(&headers, &session)?;
+    replace_response_headers(&mut parts.headers, &headers)?;
     parts.headers.remove(http::header::CONTENT_LENGTH);
     let stream_headers = headers;
     let stream = async_stream::stream! {
@@ -458,11 +426,10 @@ pub(crate) async fn proxy_request(
     ConnectInfo(remote_addr): ConnectInfo<std::net::SocketAddr>,
     request: Request,
 ) -> Result<Response<Body>, GatewayError> {
-    crate::request_diagnostics::scope_request_diagnostics(proxy_request_inner(
-        state,
-        remote_addr,
-        request,
-    ))
+    crate::request_lifecycle::run_request_with_usage(
+        state.usage_runtime.clone(),
+        Box::pin(proxy_request_inner(state, remote_addr, request)),
+    )
     .await
 }
 
@@ -472,7 +439,7 @@ async fn proxy_request_inner(
     request: Request,
 ) -> Result<Response<Body>, GatewayError> {
     let started_at = Instant::now();
-    let client_ip = effective_client_ip(request.headers(), &remote_addr);
+    let direct_client_ip = effective_client_ip(request.headers(), &remote_addr);
     let trace_id = extract_or_generate_trace_id(request.headers());
     let accepted_at = request
         .extensions()
@@ -509,6 +476,7 @@ async fn proxy_request_inner(
                 response,
                 &trace_id,
                 &remote_addr,
+                direct_client_ip,
                 request.method(),
                 request
                     .uri()
@@ -545,6 +513,7 @@ async fn proxy_request_inner(
                 response,
                 &trace_id,
                 &remote_addr,
+                direct_client_ip,
                 request.method(),
                 request
                     .uri()
@@ -563,6 +532,9 @@ async fn proxy_request_inner(
     };
     let request_admission_ms = started_at.elapsed().as_millis() as u64;
     observe_gateway_stage_ms("frontdoor_admission", request_admission_ms);
+    let (mut parts, body) = request.into_parts();
+    let mut request_body = Some(body);
+    let client_ip = direct_client_ip;
     match state.admin_security_ip_blacklisted(client_ip).await {
         Ok(true) => {
             warn!(
@@ -570,13 +542,13 @@ async fn proxy_request_inner(
                 log_type = "event",
                 trace_id = %trace_id,
                 client_ip = %client_ip,
-                path = %request.uri().path(),
+                path = %parts.uri.path(),
                 "gateway rejected blacklisted client IP"
             );
             let response = build_local_http_error_response_with_request_path(
                 &trace_id,
                 None,
-                Some(request.uri().path()),
+                Some(parts.uri.path()),
                 http::StatusCode::FORBIDDEN,
                 "当前 IP 已被禁止访问",
             )?;
@@ -585,9 +557,10 @@ async fn proxy_request_inner(
                 response,
                 &trace_id,
                 &remote_addr,
-                request.method(),
-                request
-                    .uri()
+                client_ip,
+                &parts.method,
+                parts
+                    .uri
                     .path_and_query()
                     .map(|value| value.as_str())
                     .unwrap_or("/"),
@@ -598,24 +571,47 @@ async fn proxy_request_inner(
             ));
         }
         Ok(false) => {}
-        Err(err) => warn!(
-            event_name = "frontdoor_ip_blacklist_check_failed",
-            log_type = "ops",
-            trace_id = %trace_id,
-            client_ip = %client_ip,
-            error = ?err,
-            "gateway failed open after IP blacklist check error"
-        ),
+        Err(err) => {
+            warn!(
+                event_name = "frontdoor_ip_blacklist_check_failed",
+                log_type = "ops",
+                trace_id = %trace_id,
+                client_ip = %client_ip,
+                error = ?err,
+                "gateway rejected request because IP blacklist state is unavailable"
+            );
+            let response = build_local_http_error_response_with_request_path(
+                &trace_id,
+                None,
+                Some(parts.uri.path()),
+                http::StatusCode::SERVICE_UNAVAILABLE,
+                "IP 访问控制暂时不可用",
+            )?;
+            return Ok(finalize_gateway_response(
+                &state,
+                response,
+                &trace_id,
+                &remote_addr,
+                client_ip,
+                &parts.method,
+                parts
+                    .uri
+                    .path_and_query()
+                    .map(|value| value.as_str())
+                    .unwrap_or("/"),
+                None,
+                EXECUTION_PATH_LOCAL_AUTH_DENIED,
+                &started_at,
+                request_permit.take(),
+            ));
+        }
     }
-    let (mut parts, body) = request.into_parts();
     let redaction_slot = crate::privacy::RedactionSessionSlot::default();
     parts.extensions.insert(redaction_slot.clone());
-    parts
-        .extensions
-        .insert(request_origin_from_headers_and_remote_addr(
-            &parts.headers,
-            &remote_addr,
-        ));
+    let mut request_origin =
+        request_origin_from_headers_and_remote_addr(&parts.headers, &remote_addr);
+    request_origin.client_ip = Some(client_ip.to_string());
+    parts.extensions.insert(request_origin);
     let trace_id = extract_or_generate_trace_id(&parts.headers);
     state.clear_local_execution_runtime_miss_diagnostic(&trace_id);
     if request_hits_execution_loop_guard(&parts) {
@@ -624,11 +620,7 @@ async fn proxy_request_inner(
             log_type = "ops",
             trace_id = %trace_id,
             method = %parts.method,
-            path = %parts
-                .uri
-                .path_and_query()
-                .map(|value| value.as_str())
-                .unwrap_or("/"),
+            path = %parts.uri.path(),
             loop_guard_header = EXECUTION_RUNTIME_LOOP_GUARD_HEADER,
             "gateway rejected execution runtime request loop into frontdoor"
         );
@@ -644,6 +636,7 @@ async fn proxy_request_inner(
             response,
             &trace_id,
             &remote_addr,
+            client_ip,
             &parts.method,
             parts
                 .uri
@@ -657,7 +650,7 @@ async fn proxy_request_inner(
         ));
     }
     let request_context_started_at = Instant::now();
-    let mut request_context = crate::control::resolve_public_request_context(
+    let mut request_context = crate::control::resolve_public_request_context_without_trusted_auth(
         &state,
         &parts.method,
         &parts.uri,
@@ -665,6 +658,7 @@ async fn proxy_request_inner(
         &trace_id,
     )
     .await?;
+    request_context.client_ip = Some(client_ip.to_string());
     maybe_promote_management_token_admin_principal(
         &state,
         client_ip,
@@ -713,47 +707,45 @@ async fn proxy_request_inner(
             log_type = "event",
             trace_id = %trace_id,
             method = %parts.method,
-            path = %parts
-                .uri
-                .path_and_query()
-                .map(|value| value.as_str())
-                .unwrap_or("/"),
+            path = %parts.uri.path(),
             request_admission_ms,
             request_context_ms,
             "measured admin api keys route pre-handler timing"
         );
     }
-    let mut request_body = Some(body);
     let local_proxy_body = if local_proxy_route_requires_buffered_body(&request_context) {
-        let body_buffer_policy = RequestBodyBufferPolicy::from_state(&state);
-        let stage_started_at = Instant::now();
-        let body = buffer_and_normalize_request_body(
-            &mut request_body,
-            &mut parts.headers,
-            "local proxy body buffering should own request body",
-            &trace_id,
-            &parts.method,
-            &request_context.request_path_and_query(),
-            "local_proxy",
-            body_buffer_policy,
-        )
-        .await;
-        observe_gateway_stage_ms(
-            "frontdoor_body_buffer",
-            stage_started_at.elapsed().as_millis() as u64,
-        );
-        match body {
-            Ok(body) => Some(body),
-            Err(err) => {
-                return finalize_request_body_buffer_rejection(
-                    &state,
-                    &request_context,
-                    &remote_addr,
-                    &started_at,
-                    &trace_id,
-                    request_permit.take(),
-                    &err,
-                );
+        {
+            let body_buffer_policy =
+                RequestBodyBufferPolicy::for_request_context(&state, &request_context);
+            let stage_started_at = Instant::now();
+            let body = buffer_and_normalize_request_body(
+                &mut request_body,
+                &mut parts.headers,
+                "local proxy body buffering should own request body",
+                &trace_id,
+                &parts.method,
+                &request_context.request_path_and_query(),
+                "local_proxy",
+                body_buffer_policy,
+            )
+            .await;
+            observe_gateway_stage_ms(
+                "frontdoor_body_buffer",
+                stage_started_at.elapsed().as_millis() as u64,
+            );
+            match body {
+                Ok(body) => Some(body),
+                Err(err) => {
+                    return finalize_request_body_buffer_rejection(
+                        &state,
+                        &request_context,
+                        &remote_addr,
+                        &started_at,
+                        &trace_id,
+                        request_permit.take(),
+                        &err,
+                    );
+                }
             }
         }
     } else {
@@ -767,6 +759,7 @@ async fn proxy_request_inner(
         &state,
         &request_context,
         &remote_addr,
+        &parts.headers,
         local_proxy_body.as_ref(),
     )
     .await?
@@ -786,6 +779,7 @@ async fn proxy_request_inner(
     if let Some(response) = maybe_build_local_admin_proxy_response(
         &state,
         &request_context,
+        &remote_addr,
         &parts.headers,
         local_proxy_body.as_ref(),
     )
@@ -857,10 +851,8 @@ async fn proxy_request_inner(
         &state,
         &request_context,
         &parts.headers,
-        parts
-            .extensions
-            .get::<crate::middleware::CfConnectingIp>()
-            .map(|value| value.0.as_str()),
+        &remote_addr,
+        client_ip,
         local_proxy_body.as_ref(),
     )
     .await
@@ -917,35 +909,38 @@ async fn proxy_request_inner(
         && request_enables_control_execute(&parts.headers);
 
     let buffered_body = if should_buffer_body {
-        let body_buffer_policy = RequestBodyBufferPolicy::from_state(&state);
-        let stage_started_at = Instant::now();
-        let body = buffer_and_normalize_request_body(
-            &mut request_body,
-            &mut parts.headers,
-            "buffered auth/execution runtime path should own request body",
-            &trace_id,
-            &parts.method,
-            &request_context.request_path_and_query(),
-            "auth_execution",
-            body_buffer_policy,
-        )
-        .await;
-        observe_gateway_stage_ms(
-            "frontdoor_body_buffer",
-            stage_started_at.elapsed().as_millis() as u64,
-        );
-        match body {
-            Ok(body) => Some(body),
-            Err(err) => {
-                return finalize_request_body_buffer_rejection(
-                    &state,
-                    &request_context,
-                    &remote_addr,
-                    &started_at,
-                    &trace_id,
-                    request_permit.take(),
-                    &err,
-                );
+        {
+            let body_buffer_policy =
+                RequestBodyBufferPolicy::for_request_context(&state, &request_context);
+            let stage_started_at = Instant::now();
+            let body = buffer_and_normalize_request_body(
+                &mut request_body,
+                &mut parts.headers,
+                "buffered auth/execution runtime path should own request body",
+                &trace_id,
+                &parts.method,
+                &request_context.request_path_and_query(),
+                "auth_execution",
+                body_buffer_policy,
+            )
+            .await;
+            observe_gateway_stage_ms(
+                "frontdoor_body_buffer",
+                stage_started_at.elapsed().as_millis() as u64,
+            );
+            match body {
+                Ok(body) => Some(body),
+                Err(err) => {
+                    return finalize_request_body_buffer_rejection(
+                        &state,
+                        &request_context,
+                        &remote_addr,
+                        &started_at,
+                        &trace_id,
+                        request_permit.take(),
+                        &err,
+                    );
+                }
             }
         }
     } else {
@@ -1048,7 +1043,8 @@ async fn proxy_request_inner(
         let api_key_id = auth_context
             .map(|auth_context| auth_context.api_key_id.as_str())
             .unwrap_or("-");
-        let path_and_query = request_context.request_path_and_query();
+        let path_and_query =
+            crate::middleware::sanitize_access_log_path(&request_context.request_path_and_query());
         info!(
             event_name = "frontdoor_user_rpm_rejected",
             log_type = "event",
@@ -1116,6 +1112,15 @@ async fn proxy_request_inner(
         ));
     }
 
+    if control_decision.is_some_and(|decision| {
+        decision.route_class.as_deref() == Some("ai_public") && decision.execution_runtime_candidate
+    }) {
+        let activity = state.request_activity.begin().into_admission_permit();
+        crate::request_lifecycle::track_request_activity(activity.clone());
+        request_permit = aether_runtime::AdmissionPermit::combine(
+            request_permit.into_iter().chain(Some(activity)),
+        );
+    }
     if should_try_control_execute {
         let buffered_body = buffered_body
             .as_ref()
@@ -1172,11 +1177,18 @@ async fn proxy_request_inner(
                 route_kind = control_decision
                     .and_then(|decision| decision.route_kind.as_deref())
                     .unwrap_or("-"),
-                request_path = %request_context.request_path_and_query(),
+                request_path = %crate::middleware::sanitize_access_log_path(
+                    &request_context.request_path_and_query()
+                ),
                 "gateway local stream execution returned to proxy"
             );
             match stream_outcome {
                 LocalExecutionRequestOutcome::Responded(execution_runtime_response) => {
+                    crate::executor::record_failed_usage_for_deferred_response(
+                        &state,
+                        &execution_runtime_response,
+                    )
+                    .await;
                     let execution_runtime_response = restore_redacted_stream_execution_response(
                         execution_runtime_response,
                         &redaction_slot,
@@ -1240,6 +1252,11 @@ async fn proxy_request_inner(
         );
         match sync_outcome {
             LocalExecutionRequestOutcome::Responded(execution_runtime_response) => {
+                crate::executor::record_failed_usage_for_deferred_response(
+                    &state,
+                    &execution_runtime_response,
+                )
+                .await;
                 let execution_runtime_response = restore_redacted_sync_execution_response(
                     execution_runtime_response,
                     &redaction_slot,
@@ -1305,6 +1322,11 @@ async fn proxy_request_inner(
             );
             match stream_outcome {
                 LocalExecutionRequestOutcome::Responded(execution_runtime_response) => {
+                    crate::executor::record_failed_usage_for_deferred_response(
+                        &state,
+                        &execution_runtime_response,
+                    )
+                    .await;
                     let execution_runtime_response = restore_redacted_stream_execution_response(
                         execution_runtime_response,
                         &redaction_slot,
@@ -1342,6 +1364,11 @@ async fn proxy_request_inner(
             .await?
             {
                 LocalExecutionRequestOutcome::Responded(control_response) => {
+                    crate::executor::record_failed_usage_for_deferred_response(
+                        &state,
+                        &control_response,
+                    )
+                    .await;
                     let reason = GatewayFallbackReason::ControlExecuteEmergency;
                     let control_execution_path = if stream_request {
                         EXECUTION_PATH_CONTROL_EXECUTE_STREAM
@@ -1403,12 +1430,23 @@ async fn proxy_request_inner(
             .all_candidates_skipped_for_reason(AUTH_API_KEY_CONCURRENCY_LIMIT_SKIP_REASON)
             || local_execution_runtime_miss_context
                 .all_candidates_skipped_for_reason(LEGACY_API_KEY_CONCURRENCY_LIMIT_SKIP_REASON);
-        let local_execution_runtime_miss_detail = (!auth_api_key_concurrency_limited)
-            .then(|| {
+        let provider_key_capacity_limited = local_execution_runtime_miss_diagnostic
+            .as_ref()
+            .map(|diagnostic| diagnostic_is_provider_key_capacity_limited(Some(diagnostic)))
+            .unwrap_or_else(|| {
                 local_execution_runtime_miss_context
-                    .all_provider_request_body_build_failures_detail()
+                    .all_candidates_skipped_for_reasons(PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS)
+            });
+        let local_execution_runtime_miss_detail = provider_key_capacity_limited
+            .then_some(PROVIDER_KEY_CAPACITY_LIMIT_REACHED_DETAIL.to_string())
+            .or_else(|| {
+                (!auth_api_key_concurrency_limited)
+                    .then(|| {
+                        local_execution_runtime_miss_context
+                            .all_provider_request_body_build_failures_detail()
+                    })
+                    .flatten()
             })
-            .flatten()
             .or_else(|| {
                 local_execution_runtime_miss_detail(
                     control_decision,
@@ -1524,7 +1562,7 @@ async fn proxy_request_inner(
         let mut response = build_local_http_error_response(
             &trace_id,
             control_decision,
-            http::StatusCode::SERVICE_UNAVAILABLE,
+            local_execution_runtime_miss_status(provider_key_capacity_limited),
             local_execution_runtime_miss_client_message(
                 local_execution_runtime_miss_detail.as_str(),
             )
@@ -1835,6 +1873,30 @@ fn diagnostic_is_auth_api_key_concurrency_limited(
             }))
 }
 
+fn diagnostic_is_provider_key_capacity_limited(
+    diagnostic: Option<&LocalExecutionRuntimeMissDiagnostic>,
+) -> bool {
+    let Some(diagnostic) = diagnostic else {
+        return false;
+    };
+    PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS.contains(&diagnostic.reason.as_str())
+        || (diagnostic.candidate_count.is_some_and(|candidate_count| {
+            candidate_count > 0
+                && diagnostic.skipped_candidate_count.unwrap_or(0) >= candidate_count
+        }) && !diagnostic.skip_reasons.is_empty()
+            && diagnostic.skip_reasons.iter().all(|(reason, count)| {
+                PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS.contains(&reason.as_str()) && *count > 0
+            }))
+}
+
+fn local_execution_runtime_miss_status(provider_key_capacity_limited: bool) -> http::StatusCode {
+    if provider_key_capacity_limited {
+        http::StatusCode::TOO_MANY_REQUESTS
+    } else {
+        http::StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 fn local_execution_runtime_miss_route_detail(
     decision: Option<&GatewayControlDecision>,
 ) -> Option<&'static str> {
@@ -1860,6 +1922,13 @@ fn local_execution_runtime_miss_route_detail(
     }
 }
 
+#[path = "finalize.rs"]
+mod finalize;
+
+use self::finalize::{
+    finalize_gateway_response, finalize_gateway_response_with_context, request_wants_stream,
+};
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1873,8 +1942,10 @@ mod tests {
         LocalExecutionRuntimeMissDiagnostic, RequestBodyBufferError, RequestBodyBufferPolicy,
     };
     use axum::body::{to_bytes, Body, Bytes};
-    use axum::http::{header, HeaderMap, HeaderValue, Method, Response};
+    use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+    use flate2::{write::GzEncoder, Compression};
     use serde_json::json;
+    use std::io::Write;
     use tokio::sync::Semaphore;
 
     #[test]
@@ -2072,19 +2143,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxy_pii_redaction_sync_wrapper_strips_all_connection_declared_headers() {
+        let (slot, sentinel) = redaction_slot_for_email();
+        let body = serde_json::to_vec(&json!({
+            "choices": [{"message": {"role": "assistant", "content": sentinel}}]
+        }))
+        .expect("response should serialize");
+        let mut response = Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .expect("response should build");
+        response
+            .headers_mut()
+            .append(header::CONNECTION, HeaderValue::from_static("x-first-hop"));
+        response
+            .headers_mut()
+            .append(header::CONNECTION, HeaderValue::from_static("x-second-hop"));
+        response
+            .headers_mut()
+            .insert("x-first-hop", HeaderValue::from_static("first-secret"));
+        response
+            .headers_mut()
+            .insert("x-second-hop", HeaderValue::from_static("second-secret"));
+
+        let restored = restore_redacted_sync_execution_response(response, &slot)
+            .await
+            .expect("sync wrapper should restore");
+
+        assert!(restored.headers().get(header::CONNECTION).is_none());
+        assert!(restored.headers().get("x-first-hop").is_none());
+        assert!(restored.headers().get("x-second-hop").is_none());
+    }
+
+    #[tokio::test]
     async fn proxy_pii_redaction_stream_response_wrapper_restores_current_request_sentinel() {
         let (slot, sentinel) = redaction_slot_for_email();
-        let response = Response::builder()
+        let mut response = Response::builder()
             .header(header::CONTENT_TYPE, "text/event-stream")
             .header(header::CONTENT_LENGTH, "999")
             .body(Body::from(format!(
                 "data: {{\"choices\":[{{\"delta\":{{\"content\":\"hello {sentinel}\"}}}}]}}\n\n"
             )))
             .expect("response should build");
+        response
+            .headers_mut()
+            .append(header::CONNECTION, HeaderValue::from_static("x-first-hop"));
+        response
+            .headers_mut()
+            .append(header::CONNECTION, HeaderValue::from_static("x-second-hop"));
+        response
+            .headers_mut()
+            .insert("x-first-hop", HeaderValue::from_static("first-secret"));
+        response
+            .headers_mut()
+            .insert("x-second-hop", HeaderValue::from_static("second-secret"));
 
         let restored = restore_redacted_stream_execution_response(response, &slot)
             .expect("stream wrapper should restore");
         assert!(restored.headers().get(header::CONTENT_LENGTH).is_none());
+        assert!(restored.headers().get(header::CONNECTION).is_none());
+        assert!(restored.headers().get("x-first-hop").is_none());
+        assert!(restored.headers().get("x-second-hop").is_none());
         let body = to_bytes(restored.into_body(), usize::MAX)
             .await
             .expect("body should read");
@@ -2141,6 +2260,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_body_buffer_caps_decompressed_body_at_shared_budget() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(&[b'a'; 128])
+            .expect("test gzip body should encode");
+        let encoded = encoder.finish().expect("test gzip body should finish");
+        assert!(
+            encoded.len() <= 64,
+            "fixture must fit the compressed budget"
+        );
+
+        let mut body = Some(Body::from(encoded));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        let err = buffer_and_normalize_request_body(
+            &mut body,
+            &mut headers,
+            "test owns body",
+            "trace-body-decompression-budget",
+            &Method::POST,
+            "/v1/responses",
+            "test",
+            RequestBodyBufferPolicy::for_tests_with_budget(
+                1024,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                64,
+                Arc::new(Semaphore::new(1)),
+            ),
+        )
+        .await
+        .expect_err("decoded body above the shared budget must fail closed");
+
+        assert!(matches!(
+            err,
+            RequestBodyBufferError::Normalization(
+                crate::headers::RequestBodyNormalizationError::DecompressedBodyTooLarge {
+                    limit_bytes: 64,
+                    ..
+                }
+            )
+        ));
+    }
+
+    #[tokio::test]
+    async fn request_body_buffer_allows_parallel_compressed_uploads() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(br#"{"model":"test"}"#).unwrap();
+        let encoded = Bytes::from(encoder.finish().unwrap());
+        let budget_bytes = 2 * crate::state::REQUEST_BODY_BUFFER_PERMIT_BYTES;
+        let budget = Arc::new(Semaphore::new(2));
+        let policy = RequestBodyBufferPolicy::for_tests_with_budget(
+            budget_bytes as u64,
+            Duration::from_secs(1),
+            Duration::from_millis(50),
+            budget_bytes,
+            Arc::clone(&budget),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(encoded.len()));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+        let first_policy = policy.clone();
+        let mut first_headers = headers.clone();
+        let first_encoded = encoded.clone();
+        let first = async move {
+            let stream = async_stream::stream! {
+                let middle = first_encoded.len() / 2;
+                yield Ok::<_, std::io::Error>(first_encoded.slice(..middle));
+                let _ = started_tx.send(());
+                let _ = finish_rx.await;
+                yield Ok(first_encoded.slice(middle..));
+            };
+            buffer_and_normalize_request_body(
+                &mut Some(Body::from_stream(stream)),
+                &mut first_headers,
+                "test owns body",
+                "trace-compressed-first",
+                &Method::POST,
+                "/v1/responses",
+                "test",
+                first_policy,
+            )
+            .await
+        };
+        let second = async move {
+            started_rx.await.unwrap();
+            let result = buffer_and_normalize_request_body(
+                &mut Some(Body::from(encoded)),
+                &mut headers,
+                "test owns body",
+                "trace-compressed-second",
+                &Method::POST,
+                "/v1/responses",
+                "test",
+                policy,
+            )
+            .await;
+            let _ = finish_tx.send(());
+            result
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(first, second)
+        })
+        .await
+        .expect("concurrent compressed requests should finish");
+        assert_eq!(first.unwrap().as_ref(), br#"{"model":"test"}"#);
+        assert_eq!(second.unwrap().as_ref(), br#"{"model":"test"}"#);
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn request_body_buffer_rejects_decompression_growth_when_budget_is_busy() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&vec![b'a'; 100_000]).unwrap();
+        let encoded = encoder.finish().unwrap();
+        let budget_bytes = 2 * crate::state::REQUEST_BODY_BUFFER_PERMIT_BYTES;
+        let budget = Arc::new(Semaphore::new(2));
+        let held = Arc::clone(&budget).acquire_owned().await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(encoded.len()));
+        let result = buffer_and_normalize_request_body(
+            &mut Some(Body::from(encoded)),
+            &mut headers,
+            "test owns body",
+            "trace-decompression-overload",
+            &Method::POST,
+            "/v1/responses",
+            "test",
+            RequestBodyBufferPolicy::for_tests_with_budget(
+                budget_bytes as u64,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                budget_bytes,
+                Arc::clone(&budget),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            result,
+            RequestBodyBufferError::Overloaded { timeout_ms: 0, .. }
+        ));
+        assert_eq!(result.http_status(), http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(budget.available_permits(), 1);
+        drop(held);
+        assert_eq!(budget.available_permits(), 2);
+    }
+
+    #[tokio::test]
     async fn request_body_buffer_times_out_instead_of_waiting_forever() {
         let stream = async_stream::stream! {
             yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{"));
@@ -2166,6 +2437,36 @@ mod tests {
             err,
             RequestBodyBufferError::Timeout { timeout_ms: 5 }
         ));
+    }
+
+    #[tokio::test]
+    async fn request_body_buffer_without_read_timeout_allows_slow_body_to_complete() {
+        let stream = async_stream::stream! {
+            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{"));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"}"));
+        };
+        let mut body = Some(Body::from_stream(stream));
+        let mut headers = HeaderMap::new();
+
+        let buffered = tokio::time::timeout(
+            Duration::from_secs(1),
+            buffer_and_normalize_request_body(
+                &mut body,
+                &mut headers,
+                "test owns body",
+                "trace-body-no-timeout",
+                &Method::POST,
+                "/v1/responses",
+                "test",
+                RequestBodyBufferPolicy::for_tests_without_read_timeout(1024),
+            ),
+        )
+        .await
+        .expect("test body should finish")
+        .expect("disabled read timeout should allow a slow body");
+
+        assert_eq!(buffered.as_ref(), b"{}");
     }
 
     #[tokio::test]
@@ -2290,10 +2591,3 @@ mod tests {
         )));
     }
 }
-
-#[path = "finalize.rs"]
-mod finalize;
-
-use self::finalize::{
-    finalize_gateway_response, finalize_gateway_response_with_context, request_wants_stream,
-};

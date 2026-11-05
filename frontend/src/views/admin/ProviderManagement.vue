@@ -1,188 +1,263 @@
 <template>
-  <div class="space-y-4">
-    <ProviderDeleteProgressCard
-      :progress="providerDeleteProgress"
-      :stage-label="providerDeleteStageLabel"
-      :total-units="providerDeleteTotalUnits"
-      :completed-units="providerDeleteCompletedUnits"
-      :overall-percent="providerDeleteOverallPercent"
-      :keys-percent="providerDeleteKeysPercent"
-      :endpoints-percent="providerDeleteEndpointsPercent"
-    />
-
-    <!-- 提供商表格 -->
-    <Card
-      variant="default"
+  <ProviderSchedulingView
+    ref="schedulingWorkspace"
+    v-slot="{ panelCollapsed, togglePanel }"
+    :provider-revision="providerRevision"
+    @inspect-provider="openProviderDrawer"
+    @context-change="updateSchedulingContext"
+  >
+    <div
+      ref="providerListRef"
+      class="flex h-full min-w-0 flex-col gap-4"
+      :class="{ 'select-none [&_*]:!cursor-grabbing': draggingProvider }"
+      @click.capture="handleSortClick"
     >
-      <!-- 标题和操作栏 -->
-      <ProviderTableHeader
-        :search-query="searchQuery"
-        :filter-status="filterStatus"
-        :filter-api-format="filterApiFormat"
-        :filter-model="filterModel"
-        :status-filters="statusFilters"
-        :api-format-filters="apiFormatFilters"
-        :model-filters="modelFilters"
-        :has-active-filters="hasActiveFilters"
-        :priority-mode-label="priorityModeConfig.label"
-        :loading="loading"
-        @update:search-query="searchQuery = $event"
-        @update:filter-status="filterStatus = $event"
-        @update:filter-api-format="filterApiFormat = $event"
-        @update:filter-model="filterModel = $event"
-        @reset-filters="resetFilters"
-        @open-priority-dialog="openPriorityDialog"
-        @batch-process="openProviderBatchDialog"
-        @add-provider="openAddProviderDialog"
-        @refresh="loadProviders"
+      <ProviderDeleteProgressCard
+        :progress="providerDeleteProgress"
+        :stage-label="providerDeleteStageLabel"
+        :total-units="providerDeleteTotalUnits"
+        :completed-units="providerDeleteCompletedUnits"
+        :overall-percent="providerDeleteOverallPercent"
+        :keys-percent="providerDeleteKeysPercent"
+        :endpoints-percent="providerDeleteEndpointsPercent"
       />
 
-      <!-- 加载状态 -->
-      <div
-        v-if="loading"
-        class="flex items-center justify-center py-12"
+      <!-- 提供商表格 -->
+      <Card
+        variant="default"
+        class="flex-1"
       >
-        <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-      </div>
-
-      <!-- 空状态 -->
-      <div
-        v-else-if="providers.length === 0"
-        class="contents"
-      >
-        <ProviderEmptyState
+        <!-- 标题和操作栏 -->
+        <ProviderTableHeader
+          :policy-panel-collapsed="panelCollapsed"
+          :search-query="searchQuery"
+          :filter-api-format="filterApiFormat"
+          filter-model="all"
+          :show-model-filter="false"
+          :api-format-filters="apiFormatFilters"
+          :model-filters="[]"
           :has-active-filters="hasActiveFilters"
+          :loading="loading"
+          @toggle-policy-panel="togglePanel"
+          @update:search-query="searchQuery = $event"
+          @update:filter-api-format="filterApiFormat = $event"
           @reset-filters="resetFilters"
+          @batch-process="openProviderBatchDialog"
+          @add-provider="openAddProviderDialog"
+          @refresh="loadProviders"
         />
-      </div>
 
-      <!-- 桌面端表格 -->
-      <div
-        v-else
-        class="hidden xl:block overflow-x-auto"
-      >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead class="w-[18%] min-w-[140px]">
-                {{ legacyT('提供商信息') }}
-              </TableHead>
-              <SortableTableHead
-                class="w-[12%] min-w-[100px] text-center"
-                column-key="model"
-                :sortable="false"
-                align="center"
-                :filter-active="filterModel !== 'all'"
-                :filter-title="legacyT('筛选模型')"
-                filter-content-class="w-64 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
-              >
-                {{ legacyT('资源统计') }}
-                <template #filter="{ close }">
-                  <TableFilterMenu
-                    v-model="filterModel"
-                    :options="modelFilters"
-                    @select="close"
-                  />
-                </template>
-              </SortableTableHead>
-              <SortableTableHead
-                class="w-[24%] min-w-[260px]"
-                column-key="api_format"
-                :sortable="false"
-                :filter-active="filterApiFormat !== 'all'"
-                :filter-title="legacyT('筛选 API 格式')"
-                filter-content-class="w-72 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
-              >
-                {{ legacyT('端点健康') }}
-                <template #filter="{ close }">
-                  <TableFilterMenu
-                    v-model="filterApiFormat"
-                    :options="apiFormatFilters"
-                    @select="close"
-                  />
-                </template>
-              </SortableTableHead>
-              <SortableTableHead
-                class="w-[8%] min-w-[60px] text-center"
-                column-key="status"
-                :sortable="false"
-                align="center"
-                :filter-active="filterStatus !== 'all'"
-                :filter-title="legacyT('筛选状态')"
-                filter-content-class="w-40 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
-              >
-                {{ legacyT('状态') }}
-                <template #filter="{ close }">
-                  <TableFilterMenu
-                    v-model="filterStatus"
-                    :options="statusFilters"
-                    @select="close"
-                  />
-                </template>
-              </SortableTableHead>
-              <TableHead class="w-[18%] min-w-[160px] text-center">
-                {{ legacyT('操作') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <ProviderTableRow
-              v-for="provider in displayedProviders"
-              :key="provider.id"
-              :provider="provider"
-              :editing-description-id="editingDescriptionId"
-              @mousedown="handleMouseDown"
-              @row-click="handleRowClick"
-              @view-detail="openProviderDrawer"
-              @edit-provider="openEditProviderDialog"
-              @toggle-status="toggleProviderStatus"
-              @delete-provider="handleDeleteProvider"
-              @start-edit-description="startEditDescription"
-              @save-description="saveDescription"
-              @cancel-edit-description="cancelEditDescription"
-            />
-          </TableBody>
-        </Table>
-      </div>
+        <!-- 加载状态 -->
+        <div
+          v-if="loading"
+          class="flex items-center justify-center py-12"
+        >
+          <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+        </div>
 
-      <!-- 移动端卡片列表 -->
-      <div
-        v-if="!loading && providers.length > 0"
-        class="xl:hidden divide-y divide-border/40"
-      >
-        <ProviderMobileCard
-          v-for="provider in displayedProviders"
-          :key="provider.id"
-          :provider="provider"
-          :editing-description-id="editingDescriptionId"
-          @view-detail="openProviderDrawer"
-          @edit-provider="openEditProviderDialog"
-          @toggle-status="toggleProviderStatus"
-          @delete-provider="handleDeleteProvider"
-          @start-edit-description="startEditDescription"
-          @save-description="saveDescription"
-          @cancel-edit-description="cancelEditDescription"
+        <!-- 空状态 -->
+        <div
+          v-else-if="displayedProviders.length === 0"
+          class="contents"
+        >
+          <ProviderEmptyState
+            :has-active-filters="hasActiveFilters"
+            @reset-filters="resetFilters"
+          />
+        </div>
+
+        <!-- 桌面端表格 -->
+        <div
+          v-else
+          class="hidden xl:block overflow-x-auto"
+        >
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead class="w-px px-2 text-center">
+                  <span class="sr-only">{{ t('ui.priority565d646') }}</span>
+                </TableHead>
+                <TableHead class="w-[18%] min-w-[200px]">
+                  {{ t('nav.providers') }}
+                </TableHead>
+
+                <TableHead class="w-[12%] min-w-[100px] text-center">
+                  {{ t('ui.resourceStats') }}
+                </TableHead>
+                <SortableTableHead
+                  class="w-[22%] min-w-[240px]"
+                  column-key="api_format"
+                  :sortable="false"
+                  :filter-active="filterApiFormat !== 'all'"
+                  :filter-title="t('ui.filterApiFormat')"
+                  filter-content-class="w-72 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
+                >
+                  {{ t('ui.endpointHealth') }}
+                  <template #filter="{ close }">
+                    <TableFilterMenu
+                      v-model="filterApiFormat"
+                      :options="apiFormatFilters"
+                      @select="close"
+                    />
+                  </template>
+                </SortableTableHead>
+                <TableHead class="w-[10%] min-w-[96px] text-center">
+                  {{ t('ui.status6320b4a') }}
+                </TableHead>
+                <TableHead class="w-[18%] min-w-[192px] text-center">
+                  {{ t('ui.actionsed31fbb') }}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <ProviderTableRow
+                v-for="provider in displayedProviders"
+                :key="provider.id"
+                :provider="provider"
+                :data-provider-sort-id="provider.id"
+                :class="sortItemClass(provider.id)"
+                :editing-description-id="editingDescriptionId"
+                @mousedown="handleMouseDown"
+                @row-click="handleRowClick"
+                @view-detail="openProviderDrawer"
+                @edit-provider="openEditProviderDialog"
+                @toggle-status="toggleProviderStatus"
+                @delete-provider="handleDeleteProvider"
+                @start-edit-description="startEditDescription"
+                @save-description="saveDescription"
+                @cancel-edit-description="cancelEditDescription"
+              >
+                <template #priority>
+                  <div class="flex items-center gap-0.5">
+                    <ProviderDragHandle
+                      :provider-name="provider.name"
+                      :disabled="loading || priorityEditingDisabled || displayedProviders.length < 2"
+                      @pointerdown="startDrag(provider.id, $event)"
+                      @keydown="handleSortKeydown(provider.id, $event)"
+                    />
+                    <ProviderPriorityInput
+                      :provider-name="provider.name"
+                      :priority="getGroupPriority(provider)"
+                      :edit-context="priorityEditContext"
+                      :disabled="priorityEditingDisabled"
+                      @update:priority="setGroupPriority(provider.id, $event)"
+                    />
+                  </div>
+                </template>
+                <template #scheduling>
+                  <ProviderGroupControls
+                    :provider-name="provider.name"
+                    :priority="getGroupPriority(provider)"
+                    :edit-context="priorityEditContext"
+                    :enabled="isGroupEnabled(provider.id)"
+                    :disabled="priorityEditingDisabled"
+                    :priority-disabled="priorityEditingDisabled"
+                    :show-priority="false"
+                    @update:priority="setGroupPriority(provider.id, $event)"
+                  />
+                </template>
+                <template #group-action>
+                  <ProviderGroupToggleButton
+                    :provider-name="provider.name"
+                    :enabled="isGroupEnabled(provider.id)"
+                    :disabled="priorityEditingDisabled"
+                    @update:enabled="setGroupEnabled(provider.id, $event)"
+                  />
+                </template>
+              </ProviderTableRow>
+            </TableBody>
+          </Table>
+        </div>
+
+        <!-- 移动端卡片列表 -->
+        <div
+          v-if="!loading && displayedProviders.length > 0"
+          class="xl:hidden divide-y divide-border/40"
+        >
+          <ProviderMobileCard
+            v-for="provider in displayedProviders"
+            :key="provider.id"
+            :provider="provider"
+            :data-provider-sort-id="provider.id"
+            :class="sortItemClass(provider.id)"
+            :editing-description-id="editingDescriptionId"
+            @view-detail="openProviderDrawer"
+            @edit-provider="openEditProviderDialog"
+            @toggle-status="toggleProviderStatus"
+            @delete-provider="handleDeleteProvider"
+            @start-edit-description="startEditDescription"
+            @save-description="saveDescription"
+            @cancel-edit-description="cancelEditDescription"
+          >
+            <template #scheduling>
+              <ProviderGroupControls
+                :provider-name="provider.name"
+                :priority="getGroupPriority(provider)"
+                :edit-context="priorityEditContext"
+                :enabled="isGroupEnabled(provider.id)"
+                :disabled="priorityEditingDisabled"
+                :priority-disabled="priorityEditingDisabled"
+                @update:priority="setGroupPriority(provider.id, $event)"
+              />
+            </template>
+            <template #group-action>
+              <ProviderGroupToggleButton
+                :provider-name="provider.name"
+                :enabled="isGroupEnabled(provider.id)"
+                :disabled="priorityEditingDisabled"
+                @update:enabled="setGroupEnabled(provider.id, $event)"
+              />
+            </template>
+            <template #drag-handle>
+              <ProviderDragHandle
+                class="-ml-2 w-4"
+                :provider-name="provider.name"
+                :disabled="loading || priorityEditingDisabled || displayedProviders.length < 2"
+                @pointerdown="startDrag(provider.id, $event)"
+                @keydown="handleSortKeydown(provider.id, $event)"
+              />
+            </template>
+          </ProviderMobileCard>
+        </div>
+
+        <!-- 分页 -->
+        <Pagination
+          v-if="!loading && total > 0"
+          :current="currentPage"
+          :total="total"
+          :page-size="pageSize"
+          cache-key="provider-management-page-size"
+          @update:current="currentPage = $event"
+          @update:page-size="pageSize = $event"
         />
-      </div>
+      </Card>
+      <span
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >{{ announcement }}</span>
+    </div>
+  </ProviderSchedulingView>
 
-      <!-- 分页 -->
-      <Pagination
-        v-if="!loading && total > 0"
-        :current="currentPage"
-        :total="total"
-        :page-size="pageSize"
-        cache-key="provider-management-page-size"
-        @update:current="currentPage = $event"
-        @update:page-size="pageSize = $event"
-      />
-    </Card>
-  </div>
+  <Teleport to="body">
+    <div
+      v-if="draggingProvider"
+      class="pointer-events-none fixed z-[100] w-[200px] truncate rounded-xl border border-primary/40 bg-card px-3 py-2 text-sm font-medium text-foreground shadow-lg"
+      :style="dragPreviewStyle"
+      aria-hidden="true"
+    >
+      {{ draggingProvider.name }}
+    </div>
+  </Teleport>
 
   <!-- 对话框 -->
   <ProviderFormDialog
     v-model="providerDialogOpen"
     :provider="providerToEdit"
     :max-priority="maxProviderPriority"
+    :routing-group-id="providerCreationGroup?.id"
+    :routing-group-name="providerCreationGroup?.name"
     @provider-created="handleProviderAdded"
     @provider-updated="handleProviderUpdated"
   />
@@ -191,11 +266,6 @@
     v-model="providerBatchDialogOpen"
     :providers="displayedProviders"
     @changed="handleProviderBatchChanged"
-  />
-
-  <PriorityManagementDialog
-    v-model="priorityDialogOpen"
-    @saved="handlePrioritySaved"
   />
 
   <ProviderDetailDrawer
@@ -221,33 +291,76 @@ import TableHead from '@/components/ui/table-head.vue'
 import SortableTableHead from '@/components/ui/sortable-table-head.vue'
 import TableFilterMenu from '@/components/ui/table-filter-menu.vue'
 import Pagination from '@/components/ui/pagination.vue'
-import { ProviderFormDialog, PriorityManagementDialog } from '@/features/providers/components'
+import ProviderFormDialog from '@/features/providers/components/ProviderFormDialog.vue'
 import ProviderBatchActionDialog from '@/features/providers/components/ProviderBatchActionDialog.vue'
 import ProviderTableHeader from '@/features/providers/components/ProviderTableHeader.vue'
 import ProviderTableRow from '@/features/providers/components/ProviderTableRow.vue'
 import ProviderMobileCard from '@/features/providers/components/ProviderMobileCard.vue'
+import ProviderGroupControls from '@/features/providers/components/ProviderGroupControls.vue'
+import ProviderGroupToggleButton from '@/features/providers/components/ProviderGroupToggleButton.vue'
+import ProviderPriorityInput from '@/features/providers/components/ProviderPriorityInput.vue'
+import { providerGroupPriority, sortGroupProviders, moveGroupProvider } from '@/features/providers/utils/groupPriority'
+import { getDefaultModelPolicy, isRoutingProviderEnabled, normalizeRoutingGroupConfig, type RoutingModelPolicy, type RoutingPriorityMode, type RoutingSchedulingMode, type RoutingGroupConfig } from '@/features/routing/utils/routingPolicy'
+import ProviderDragHandle from '@/features/providers/components/ProviderDragHandle.vue'
 import ProviderDeleteProgressCard from '@/features/providers/components/ProviderDeleteProgressCard.vue'
 import ProviderEmptyState from '@/features/providers/components/ProviderEmptyState.vue'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import { useRowClick } from '@/composables/useRowClick'
 import { useProviderFilters } from '@/features/providers/composables/useProviderFilters'
+import { useProviderPriorityOrder } from '@/features/providers/composables/useProviderPriorityOrder'
 import {
   getProvidersSummary,
   getProvider,
   deleteProvider,
   getProviderDeleteTask,
   updateProvider,
-  getGlobalModels,
   type ProviderWithEndpointsSummary,
 } from '@/api/endpoints'
-import { adminApi } from '@/api/admin'
 import { parseApiError } from '@/utils/errorParser'
 import { useI18n } from '@/i18n'
+
+const { t } = useI18n()
 
 const ProviderDetailDrawer = defineAsyncComponent(
   () => import('@/features/providers/components/ProviderDetailDrawer.vue'),
 )
+const ProviderSchedulingView = defineAsyncComponent(
+  () => import('@/features/providers/components/ProviderSchedulingView.vue'),
+)
+
+interface SchedulingSelection {
+  policy: RoutingModelPolicy | null
+  priorityMode: RoutingPriorityMode
+  schedulingMode: RoutingSchedulingMode
+  scope: 'all' | 'selected' | null
+  modelNames: string[]
+}
+interface SchedulingContext {
+  groupId: string | null
+  groupName: string
+  config: RoutingGroupConfig | null
+  busy: boolean
+  activePolicy: SchedulingSelection | null
+}
+const schedulingContext = ref<SchedulingContext>({ groupId: null, groupName: '', config: null, busy: true, activePolicy: null })
+const schedulingWorkspace = ref<{
+  updateDraftConfig: (config: RoutingGroupConfig) => void
+  updatePriorityPolicy: (policy: RoutingModelPolicy) => void
+  refreshGroups: () => Promise<void>
+  ensureSaved: () => Promise<boolean>
+} | null>(null)
+const schedulingBusy = computed(() => schedulingContext.value.busy || !schedulingContext.value.config)
+const providerCreationGroup = ref<{ id: string; name: string } | null>(null)
+const resourcesLoaded = ref(false)
+const providerRevision = ref(0)
+function updateSchedulingContext(context: SchedulingContext) {
+  if (context.groupId !== schedulingContext.value.groupId) {
+    currentPage.value = 1
+    cancelDrag()
+  }
+  schedulingContext.value = context
+}
 
 interface ProviderDeleteProgressState {
   providerId: string
@@ -264,10 +377,9 @@ interface ProviderDeleteProgressState {
 
 const { error: showError, success: showSuccess, info: showInfo } = useToast()
 const { confirmDanger } = useConfirm()
-const { legacyT } = useI18n()
 
-function showLegacyError(err: unknown, fallback: string, title = '错误') {
-  showError(legacyT(parseApiError(err, fallback)), legacyT(title))
+function showLegacyError(err: unknown, fallback: string, title = t('ui.error')) {
+  showError(parseApiError(err, fallback), title)
 }
 
 // 状态
@@ -277,14 +389,14 @@ let providersRequestId = 0
 const providerDialogOpen = ref(false)
 const providerBatchDialogOpen = ref(false)
 const providerToEdit = ref<ProviderWithEndpointsSummary | null>(null)
-const priorityDialogOpen = ref(false)
-const priorityMode = ref<'provider' | 'global_key'>('provider')
 const providerDrawerOpen = ref(false)
 const providerDrawerMounted = ref(false)
 const selectedProviderId = ref<string | null>(null)
+const selectedProviderSnapshot = ref<ProviderWithEndpointsSummary | null>(null)
 const selectedProvider = computed<ProviderWithEndpointsSummary | null>(() => {
   if (!selectedProviderId.value) return null
-  return providers.value.find(provider => provider.id === selectedProviderId.value) ?? null
+  return providers.value.find(provider => provider.id === selectedProviderId.value)
+    ?? (selectedProviderSnapshot.value?.id === selectedProviderId.value ? selectedProviderSnapshot.value : null)
 })
 const providerDeleteProgress = ref<ProviderDeleteProgressState | null>(null)
 let deletePollAbort: AbortController | null = null
@@ -293,8 +405,6 @@ const DELETE_POLL_INTERVAL_MS = 2000
 const DELETE_POLL_MAX_MS = 30 * 60 * 1000
 const DELETE_POLL_MAX_FAILURES = 3
 const PROVIDER_SUMMARY_CACHE_TTL_MS = 10 * 1000
-const PROVIDER_PRIORITY_MODE_CACHE_TTL_MS = 30 * 1000
-const PROVIDER_MODEL_FILTER_CACHE_TTL_MS = 10 * 1000
 
 async function pollProviderDeleteTask(providerId: string, taskId: string) {
   deletePollAbort?.abort()
@@ -342,23 +452,23 @@ async function pollProviderDeleteTask(providerId: string, taskId: string) {
 const providerDeleteStageLabel = computed(() => {
   switch (providerDeleteProgress.value?.stage) {
     case 'preparing':
-      return legacyT('准备删除')
+      return t('ui.preparingDeletion')
     case 'disabling':
-      return legacyT('停用提供商')
+      return t('ui.disableProvider31f1572')
     case 'cleaning_restrictions':
-      return legacyT('清理访问限制')
+      return t('ui.cleaningAccessLimits')
     case 'cleaning_provider_refs':
-      return legacyT('清理历史引用')
+      return t('ui.cleaningHistoricalReferences')
     case 'deleting_keys':
-      return legacyT('删除密钥')
+      return t('ui.deletingPoolAccounts')
     case 'deleting_endpoints':
-      return legacyT('删除端点')
+      return t('ui.deleteEndpoint')
     case 'completed':
-      return legacyT('删除完成')
+      return t('ui.deletionComplete')
     case 'failed':
-      return legacyT('删除失败')
+      return t('ui.deletionFailed')
     default:
-      return legacyT('等待执行')
+      return t('ui.waitingToRun')
   }
 })
 
@@ -397,18 +507,11 @@ const providerDeleteEndpointsPercent = computed(() => {
   return Math.min(100, Math.round((progress.deletedEndpoints / progress.totalEndpoints) * 100))
 })
 
-// 全局模型数据（用于模型筛选下拉）
-const globalModels = ref<{ id: string; name: string }[]>([])
-
 // Composables
 const {
   searchQuery,
-  filterStatus,
   filterApiFormat,
-  filterModel,
-  statusFilters,
   apiFormatFilters,
-  modelFilters,
   hasActiveFilters,
   currentPage,
   pageSize,
@@ -416,25 +519,107 @@ const {
   queryParams,
   resetFilters,
 } = useProviderFilters(
-  () => globalModels.value,
+  () => [],
 )
+
+
+
+// 扩展操作配置对话框
+
+
+
 
 // 内联编辑备注
 const editingDescriptionId = ref<string | null>(null)
 
-function sortProvidersByActiveAndPriority(items: ProviderWithEndpointsSummary[]) {
-  return [...items].sort((a, b) => {
-    if (a.is_active !== b.is_active) {
-      return a.is_active ? -1 : 1
-    }
-    if (a.provider_priority !== b.provider_priority) {
-      return a.provider_priority - b.provider_priority
-    }
-    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+const selectedPolicy = computed(() => schedulingContext.value.activePolicy)
+const priorityEditContext = computed(() => JSON.stringify([
+  schedulingContext.value.groupId,
+  selectedPolicy.value?.scope,
+  selectedPolicy.value?.modelNames,
+]))
+const priorityEditingDisabled = computed(() => schedulingBusy.value || !selectedPolicy.value?.policy
+  || (selectedPolicy.value.scope === 'selected' && selectedPolicy.value.modelNames.length === 0))
+// The active configuration owns this shared order. Directory filters only narrow its display.
+const priorityConfig = computed(() => {
+  const config = schedulingContext.value.config
+  const selection = selectedPolicy.value
+  if (!config || !selection?.policy) return config
+  const defaults = getDefaultModelPolicy(config).provider_priority_overrides
+  return normalizeRoutingGroupConfig({
+    ...config,
+    model_policies: [{ ...selection.policy, model: '*', provider_priority_overrides: { ...defaults, ...selection.policy.provider_priority_overrides } }],
+  })
+})
+function getGroupPriority(provider: ProviderWithEndpointsSummary) {
+  return providerGroupPriority(priorityConfig.value, provider)
+}
+function isGroupEnabled(providerId: string) {
+  const config = schedulingContext.value.config
+  return config ? isRoutingProviderEnabled(config, providerId, selectedPolicy.value?.policy) : true
+}
+function setGroupEnabled(providerId: string, enabled: boolean) {
+  const policy = selectedPolicy.value?.policy
+  if (!policy || priorityEditingDisabled.value) return
+  schedulingWorkspace.value?.updatePriorityPolicy({
+    ...policy,
+    provider_enabled_overrides: { ...policy.provider_enabled_overrides, [providerId]: enabled },
   })
 }
+function setGroupPriority(providerId: string, priority: number) {
+  const policy = selectedPolicy.value?.policy
+  if (!policy || priorityEditingDisabled.value) return
+  schedulingWorkspace.value?.updatePriorityPolicy({
+    ...policy,
+    provider_priority_overrides: { ...policy.provider_priority_overrides, [providerId]: priority },
+  })
+}
+const filteredProviders = computed(() => {
+  const search = searchQuery.value.trim().toLocaleLowerCase()
+  return providers.value.filter(provider => (
+    (!search || `${provider.name} ${provider.description ?? ''}`.toLocaleLowerCase().includes(search))
+    && (filterApiFormat.value === 'all' || provider.api_formats?.includes(filterApiFormat.value))
+  ))
+})
+const providerListRef = ref<HTMLElement | null>(null)
+const {
+  orderedProviders,
+  draggingProvider,
+  dragPreviewStyle,
+  announcement,
+  startDrag,
+  cancelDrag,
+  handleSortKeydown,
+  handleSortClick,
+  sortItemClass,
+} = useProviderPriorityOrder(
+  () => sortGroupProviders(priorityConfig.value, filteredProviders.value),
+  providerListRef,
+  {
+    disabled: () => priorityEditingDisabled.value || loading.value,
+    move(providerId, targetId) {
+      const config = priorityConfig.value
+      const policy = selectedPolicy.value?.policy
+      if (!config || !policy) return
+      const updated = getDefaultModelPolicy(moveGroupProvider(config, providers.value, providerId, targetId))
+      schedulingWorkspace.value?.updatePriorityPolicy({ ...policy, provider_priority_overrides: updated.provider_priority_overrides })
+    },
+  },
+)
+const displayedProviders = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return orderedProviders.value.slice(start, start + pageSize.value)
+})
+watch(() => filteredProviders.value.length, length => {
+  total.value = length
+  currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(length / pageSize.value)))
+}, { immediate: true })
+watch(() => [schedulingContext.value.busy, selectedPolicy.value?.scope, selectedPolicy.value?.modelNames.join('|')], () => {
+  cancelDrag()
+  currentPage.value = 1
+})
 
-const displayedProviders = computed(() => sortProvidersByActiveAndPriority(providers.value))
+watch([loading, queryParams], cancelDrag)
 
 function startEditDescription(_event: Event, provider: ProviderWithEndpointsSummary) {
   editingDescriptionId.value = provider.id
@@ -461,16 +646,9 @@ async function saveDescription(_event: Event, provider: ProviderWithEndpointsSum
     }
     cancelEditDescription()
   } catch (err: unknown) {
-    showLegacyError(err, '更新备注失败')
+    showLegacyError(err, t('ui.failedToUpdateNotes'))
   }
 }
-
-// 优先级模式配置
-const priorityModeConfig = computed(() => {
-  return {
-    label: legacyT(priorityMode.value === 'global_key' ? '全局 Key 优先' : '提供商优先'),
-  }
-})
 
 // 当前已有提供商的最大优先级
 const maxProviderPriority = computed(() => {
@@ -481,79 +659,43 @@ const maxProviderPriority = computed(() => {
   return priorities.length > 0 ? Math.max(...priorities) : undefined
 })
 
-// 加载优先级模式
-async function loadPriorityMode(options: { cacheTtlMs?: number } = {}) {
-  try {
-    const response = await adminApi.getSystemConfig('provider_priority_mode', {
-      cacheTtlMs: options.cacheTtlMs ?? 0,
-    })
-    if (response.value) {
-      priorityMode.value = response.value as 'provider' | 'global_key'
-    }
-  } catch {
-    priorityMode.value = 'provider'
-  }
-}
-
-// 加载全局模型列表（用于模型筛选下拉）
-async function loadGlobalModelList(options: { cacheTtlMs?: number } = {}) {
-  try {
-    const response = await getGlobalModels(
-      { is_active: true, limit: 1000 },
-      { cacheTtlMs: options.cacheTtlMs ?? 0 },
-    )
-    globalModels.value = response.models.map(m => ({ id: m.id, name: m.name }))
-  } catch {
-    globalModels.value = []
-  }
-}
-
-// 加载提供商列表（服务端分页）
+// 先取得完整目录，再按当前分组的优先级排序、筛选和分页。
 async function loadProviders(options: { cacheTtlMs?: number } = {}) {
   const requestId = ++providersRequestId
   loading.value = true
   try {
-    const response = await getProvidersSummary(queryParams.value, {
+    const response = await getProvidersSummary({ page: 1, page_size: 10_000 }, {
       cacheTtlMs: options.cacheTtlMs ?? 0,
     })
+    const items = new Map(response.items.map(item => [item.id, item]))
+    let nextPage = 2
+    while (items.size < response.total) {
+      if (requestId !== providersRequestId) return
+      const page = await getProvidersSummary({ page: nextPage++, page_size: 10_000 }, {
+        cacheTtlMs: options.cacheTtlMs ?? 0,
+      })
+      const previousSize = items.size
+      page.items.forEach(item => items.set(item.id, item))
+      if (items.size === previousSize) break
+    }
     if (requestId !== providersRequestId) return
     const existingProviders = new Map(providers.value.map(provider => [provider.id, provider]))
-    providers.value = response.items.map((item) => {
+    providers.value = [...items.values()].map((item) => {
       const existing = existingProviders.get(item.id)
       if (!existing) return item
       Object.assign(existing, item)
       return existing
     })
-    total.value = response.total
+    // 异步加载配置了 ops 的 provider 的余额数据
   } catch (err: unknown) {
     if (requestId !== providersRequestId) return
-    showLegacyError(err, '加载提供商列表失败')
+    showLegacyError(err, t('ui.failedToLoadProviderList'))
   } finally {
     if (requestId === providersRequestId) {
       loading.value = false
     }
   }
 }
-
-// 分页/筛选/搜索变化时重新加载
-let debounceTimer: ReturnType<typeof setTimeout> | null = null
-watch(queryParams, (newParams, oldParams) => {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  // 搜索输入 debounce 300ms，其他变化立即执行
-  const isSearchOnly = newParams.search !== oldParams?.search &&
-    newParams.page === oldParams?.page &&
-    newParams.page_size === oldParams?.page_size &&
-    newParams.status === oldParams?.status &&
-    newParams.api_format === oldParams?.api_format &&
-    newParams.model_id === oldParams?.model_id
-  if (isSearchOnly) {
-    debounceTimer = setTimeout(() => {
-      void loadProviders({ cacheTtlMs: PROVIDER_SUMMARY_CACHE_TTL_MS })
-    }, 300)
-  } else {
-    void loadProviders({ cacheTtlMs: PROVIDER_SUMMARY_CACHE_TTL_MS })
-  }
-}, { deep: true })
 
 // 使用复用的行点击逻辑
 const { handleMouseDown, shouldTriggerRowClick } = useRowClick()
@@ -566,13 +708,14 @@ function handleRowClick(event: MouseEvent, providerId: string) {
 
 // 打开添加提供商对话框
 function openAddProviderDialog() {
+  const { groupId, groupName, config } = schedulingContext.value
+  if (!groupId || schedulingBusy.value) {
+    showInfo(!groupId && config ? t('ui.saveTheNewGroupBeforeAddingProviders') : t('ui.createOrSelectAPolicyGroupFirst'))
+    return
+  }
+  providerCreationGroup.value = { id: groupId, name: groupName }
   providerToEdit.value = null
   providerDialogOpen.value = true
-}
-
-// 打开优先级管理对话框
-function openPriorityDialog() {
-  priorityDialogOpen.value = true
 }
 
 function openProviderBatchDialog() {
@@ -580,6 +723,7 @@ function openProviderBatchDialog() {
 }
 
 async function handleProviderBatchChanged() {
+  providerRevision.value += 1
   await loadProviders()
 }
 
@@ -591,6 +735,7 @@ function openProviderDrawer(providerId: string) {
 }
 
 function mergeUpdatedProvider(updated: ProviderWithEndpointsSummary) {
+  if (selectedProviderId.value === updated.id) selectedProviderSnapshot.value = updated
   const index = providers.value.findIndex(p => p.id === updated.id)
   if (index !== -1) {
     Object.assign(providers.value[index], updated)
@@ -599,7 +744,7 @@ function mergeUpdatedProvider(updated: ProviderWithEndpointsSummary) {
 
 async function refreshProviderSnapshot(
   providerId: string,
-  fallbackErrorMessage = '刷新提供商数据失败',
+  fallbackErrorMessage = t('ui.failedToRefreshProviderData'),
 ): Promise<ProviderWithEndpointsSummary | null> {
   try {
     const updated = await getProvider(providerId)
@@ -613,38 +758,42 @@ async function refreshProviderSnapshot(
 
 // 打开编辑提供商对话框
 async function openEditProviderDialog(provider: ProviderWithEndpointsSummary) {
-  const latest = await refreshProviderSnapshot(provider.id, '刷新提供商状态失败')
+  const latest = await refreshProviderSnapshot(provider.id, t('ui.failedToRefreshProviderStatus'))
   providerToEdit.value = latest ?? provider
   providerDialogOpen.value = true
 }
 
+// 打开扩展操作配置对话框
+
+
+// 扩展操作配置保存回调
+
+
 // 处理提供商编辑完成
 function handleProviderUpdated(updated: ProviderWithEndpointsSummary) {
   mergeUpdatedProvider(updated)
+  providerRevision.value += 1
 }
 
 // 处理详情抽屉内的刷新：只刷新当前查看的那一条提供商
 async function handleDrawerRefresh() {
   if (!selectedProviderId.value) return
   await refreshProviderSnapshot(selectedProviderId.value)
-}
-
-// 优先级保存成功回调
-async function handlePrioritySaved() {
-  await loadProviders()
-  await loadPriorityMode()
+  providerRevision.value += 1
 }
 
 // 处理提供商添加
 function handleProviderAdded() {
+  providerRevision.value += 1
   void loadProviders()
+  void schedulingWorkspace.value?.refreshGroups()
 }
 
 // 删除提供商
 async function handleDeleteProvider(provider: ProviderWithEndpointsSummary) {
   const confirmed = await confirmDanger(
-    legacyT('删除提供商'),
-    legacyT(`确定要删除提供商 "${provider.name}" 吗？\n\n这将同时删除其所有端点、密钥和配置。此操作不可恢复！`),
+    t('ui.deleteProvider'),
+    t('ui.deleteProviderValueThisAlsoDeletesAllItsEndpointsKeys', { name: provider.name }),
   )
 
   if (!confirmed) return
@@ -661,9 +810,9 @@ async function handleDeleteProvider(provider: ProviderWithEndpointsSummary) {
       deletedKeys: 0,
       totalEndpoints: provider.total_endpoints || 0,
       deletedEndpoints: 0,
-      message: result.message || '删除任务已提交，后台处理中',
+      message: result.message || t('ui.deleteTaskSubmittedAndProcessingInTheBackground'),
     }
-    showInfo(legacyT(result.message || '删除任务已提交，后台处理中'))
+    showInfo((result.message || t('ui.deleteTaskSubmittedAndProcessingInTheBackground')))
 
     const task = await pollProviderDeleteTask(provider.id, result.task_id)
     if (!task) return // aborted
@@ -671,12 +820,12 @@ async function handleDeleteProvider(provider: ProviderWithEndpointsSummary) {
       throw new Error(task.message || 'provider delete task failed')
     }
 
-    showSuccess(legacyT('提供商已删除'))
+    showSuccess(t('ui.providerDeleted'))
     providerDeleteProgress.value = null
     void loadProviders()
   } catch (err: unknown) {
     providerDeleteProgress.value = null
-    showLegacyError(err, '删除提供商失败')
+    showLegacyError(err, t('ui.failedToDeleteProvider'))
   }
 }
 
@@ -694,10 +843,11 @@ async function toggleProviderStatus(provider: ProviderWithEndpointsSummary) {
     if (targetProvider) {
       targetProvider.is_active = newStatus
     }
+    providerRevision.value += 1
 
-    showSuccess(legacyT(newStatus ? '提供商已启用' : '提供商已停用'))
+    showSuccess(newStatus ? t('ui.providerEnabled') : t('ui.providerDisabled793b685'))
   } catch (err: unknown) {
-    showLegacyError(err, '操作失败')
+    showLegacyError(err, t('ui.operationFailed'))
   }
 }
 
@@ -709,16 +859,19 @@ function handleGlobalClick(event: MouseEvent) {
   cancelEditDescription()
 }
 
-onMounted(() => {
+function ensureResourcesLoaded() {
+  if (resourcesLoaded.value) return
+  resourcesLoaded.value = true
   void loadProviders({ cacheTtlMs: PROVIDER_SUMMARY_CACHE_TTL_MS })
-  void loadPriorityMode({ cacheTtlMs: PROVIDER_PRIORITY_MODE_CACHE_TTL_MS })
-  void loadGlobalModelList({ cacheTtlMs: PROVIDER_MODEL_FILTER_CACHE_TTL_MS })
+}
+
+onMounted(() => {
+  ensureResourcesLoaded()
   document.addEventListener('click', handleGlobalClick, true)
 })
 
 onUnmounted(() => {
   deletePollAbort?.abort()
-  if (debounceTimer) clearTimeout(debounceTimer)
   document.removeEventListener('click', handleGlobalClick, true)
 })
 </script>

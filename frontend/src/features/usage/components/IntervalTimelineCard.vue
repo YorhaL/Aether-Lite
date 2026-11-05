@@ -23,10 +23,15 @@
           v-if="hiddenLegendCount > 0"
           class="text-muted-foreground"
         >
-          +{{ hiddenLegendCount }} 更多
-        </span>
+          +{{ hiddenLegendCount }} {{ t('site.home.section.more') }} </span>
       </div>
     </div>
+    <p
+      v-if="truncatedHint"
+      class="text-[11px] text-muted-foreground mb-2"
+    >
+      {{ truncatedHint }}
+    </p>
     <div
       v-if="loading"
       class="h-[160px] flex items-center justify-center"
@@ -48,18 +53,21 @@
       v-else
       class="h-[160px] flex items-center justify-center text-sm text-muted-foreground"
     >
-      暂无请求间隔数据
+      {{ t('ui.noRequestIntervalData') }}
     </div>
   </Card>
 </template>
 
 <script setup lang="ts">
+import { useI18n } from '@/i18n'
+
+import type { TimeScatterChartData } from '@/components/charts/types'
 import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import Card from '@/components/ui/card.vue'
 import ScatterChart from '@/components/charts/ScatterChart.vue'
 import { cacheAnalysisApi, type IntervalTimelineResponse } from '@/api/cache'
 import { meApi } from '@/api/me'
-import type { ChartData, ChartOptions } from 'chart.js'
+import type { ChartOptions } from 'chart.js'
 import { log } from '@/utils/logger'
 
 const props = withDefaults(defineProps<{
@@ -67,10 +75,14 @@ const props = withDefaults(defineProps<{
   isAdmin: boolean
   hours?: number
   refreshIntervalMs?: number
+  data?: IntervalTimelineResponse | null
 }>(), {
   hours: 24,  // 默认当天
-  refreshIntervalMs: 30000
+  refreshIntervalMs: 30000,
+  data: undefined,
 })
+
+const { t } = useI18n()
 
 const loading = ref(false)
 const timelineData = ref<IntervalTimelineResponse | null>(null)
@@ -118,6 +130,15 @@ const COLORS = [
 const hasData = computed(() =>
   timelineData.value && timelineData.value.points && timelineData.value.points.length > 0
 )
+
+// 窗口内数据量超过展示预算时后端会均匀抽样，提示用户避免误读为完整数据
+const truncatedHint = computed(() => {
+  const data = timelineData.value
+  if (!data?.points?.length) return ''
+  const total = data.total_points || data.points.length
+  if (total <= data.points.length) return ''
+  return `窗口内共 ${total.toLocaleString()} 个间隔点，已均匀抽样展示 ${data.points.length.toLocaleString()} 个`
+})
 
 // 判断是否有多个分组（管理员按用户分组，普通用户按模型分组）
 const hasMultipleGroups = computed(() => {
@@ -186,7 +207,7 @@ function formatModelName(model: string): string {
 }
 
 // 构建图表数据
-const chartData = computed<ChartData<'scatter'>>(() => {
+const chartData = computed<TimeScatterChartData>(() => {
   if (!timelineData.value?.points) {
     return { datasets: [] }
   }
@@ -258,7 +279,7 @@ const chartData = computed<ChartData<'scatter'>>(() => {
   // 单用户或单模型：使用主题色
   return {
     datasets: [{
-      label: '请求间隔',
+      get label() { return t('ui.requestInterval') },
       data: points.map(p => ({ x: p.x, y: p.y })),
       backgroundColor: `rgba(${primaryColor.value}, 0.6)`,
       borderColor: `rgba(${primaryColor.value}, 0.8)`,
@@ -280,7 +301,7 @@ const chartOptions = computed<ChartOptions<'scatter'>>(() => ({
           const realY = point._originalY ?? point.y
           const datasetLabel = context.dataset.label || ''
           if (hasMultipleGroups.value) {
-            return `${datasetLabel}: ${realY.toFixed(1)} 分钟`
+            return t('ui.valueValueMin', { value: datasetLabel, value2: realY.toFixed(1) })
           }
           return `间隔: ${realY.toFixed(1)} 分钟`
         }
@@ -291,6 +312,11 @@ const chartOptions = computed<ChartOptions<'scatter'>>(() => ({
 
 async function loadData() {
   const requestId = ++loadRequestId
+  if (props.data !== undefined) {
+    timelineData.value = props.data
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
     const limit = props.isAdmin ? ADMIN_TIMELINE_LIMIT : USER_TIMELINE_LIMIT
@@ -331,6 +357,7 @@ function stopRefreshTimer() {
 }
 
 function scheduleNextRefresh() {
+  if (props.data !== undefined) return
   if (refreshTimer) return
   if (!isPageVisible.value) return
   if (!props.refreshIntervalMs || props.refreshIntervalMs <= 0) return
@@ -354,7 +381,7 @@ function handleVisibilityChange() {
   scheduleNextRefresh()
 }
 
-watch([() => props.hours, () => props.isAdmin], () => {
+watch([() => props.hours, () => props.isAdmin, () => props.data], () => {
   void loadData()
   stopRefreshTimer()
   scheduleNextRefresh()
@@ -367,4 +394,5 @@ onBeforeUnmount(() => {
   }
   stopRefreshTimer()
 })
+
 </script>

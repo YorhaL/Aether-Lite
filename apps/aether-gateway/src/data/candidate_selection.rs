@@ -6,7 +6,7 @@ use aether_data_contracts::repository::candidate_selection::{
 use aether_scheduler_core::{
     auth_constraints_allow_api_format, collect_global_model_names_for_required_capability,
     enumerate_minimal_candidate_selection_with_model_directives, normalize_api_format,
-    resolve_requested_global_model_name_with_model_directives,
+    resolve_requested_global_model_name_with_reserved_global_model,
     row_supports_requested_model_with_model_directives, EnumerateMinimalCandidateSelectionInput,
     SchedulerAuthConstraints, SchedulerMinimalCandidateSelectionCandidate,
 };
@@ -50,6 +50,12 @@ pub(crate) trait MinimalCandidateSelectionRowSource {
             .skip(query.offset as usize)
             .take(query.limit as usize)
             .collect())
+    }
+    async fn read_reserved_global_model_name(
+        &self,
+        _model_name: &str,
+    ) -> Result<Option<String>, DataLayerError> {
+        Ok(None)
     }
 }
 
@@ -97,12 +103,16 @@ pub(crate) async fn read_requested_model_rows(
         return Ok(None);
     }
 
+    let reserved_global_model_name =
+        resolve_reserved_global_model_name(state, &rows, requested_model_name).await?;
     let Some(resolved_global_model_name) =
-        resolve_requested_global_model_name_with_model_directives(
+        resolve_requested_global_model_name_with_reserved_global_model(
             &rows,
             requested_model_name,
             api_format,
             enable_model_directives,
+            None,
+            reserved_global_model_name.as_deref(),
         )
     else {
         return Ok(None);
@@ -428,6 +438,20 @@ pub(crate) fn auth_snapshot_constraints(
             .effective_allowed_models()
             .map(|items| items.to_vec()),
     }
+}
+
+pub(crate) async fn resolve_reserved_global_model_name(
+    source: &(impl MinimalCandidateSelectionRowSource + Sync),
+    rows: &[StoredMinimalCandidateSelectionRow],
+    routing_model: &str,
+) -> Result<Option<String>, DataLayerError> {
+    if rows
+        .iter()
+        .any(|row| row.global_model_name == routing_model)
+    {
+        return Ok(Some(routing_model.to_string()));
+    }
+    source.read_reserved_global_model_name(routing_model).await
 }
 
 #[cfg(test)]

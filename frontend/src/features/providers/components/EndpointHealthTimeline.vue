@@ -7,7 +7,7 @@
     :time-range-end="monitor?.time_range_end"
     :lookback-hours="lookbackHours"
     :fallback-segments="segmentCount ?? GRID_COUNT"
-    entity-label="端点"
+    :entity-label="t('lite.text2a1cad5f')"
     :entity-name="monitor?.api_format"
   />
   <div
@@ -49,6 +49,8 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from '@/i18n'
+
 import { computed } from 'vue'
 import type { EndpointStatusMonitor, EndpointHealthEvent, PublicEndpointStatusMonitor, PublicHealthEvent } from '@/api/endpoints'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -63,6 +65,8 @@ const props = defineProps<{
   segmentCount?: number
   lookbackHours?: number
 }>()
+
+const { t } = useI18n()
 
 // 固定格子数量，将实际事件按时间均匀分布到格子中
 const GRID_COUNT = 60

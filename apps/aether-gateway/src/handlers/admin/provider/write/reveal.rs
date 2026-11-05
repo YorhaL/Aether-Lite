@@ -8,7 +8,9 @@ pub(crate) fn build_admin_reveal_key_payload(
 ) -> Result<serde_json::Value, String> {
     let decrypted = match key.encrypted_api_key.as_deref().map(str::trim) {
         Some(ciphertext) if !ciphertext.is_empty() => state
-            .decrypt_catalog_secret_with_fallbacks(ciphertext)
+            .app()
+            .decrypt_provider_catalog_key_api_key(key)
+            .map_err(|_| "无法解密 API Key，可能是加密密钥已更改。请重新添加该密钥。".to_string())?
             .ok_or_else(|| {
                 "无法解密 API Key，可能是加密密钥已更改。请重新添加该密钥。".to_string()
             })?,

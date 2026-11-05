@@ -80,6 +80,7 @@ impl RealtimeConnectionAdmission {
 }
 
 pub(super) struct PreparedRealtimeWebSocket {
+    activity: crate::execution_activity::ExecutionActivityGuard,
     upstream: wreq::ws::WebSocket,
     _admission: RealtimeConnectionAdmission,
     candidate: PlannedRealtimeCandidate,
@@ -176,6 +177,17 @@ pub(super) async fn prepare_realtime_websocket(
             "Realtime connection admission failed",
         )
     })?;
+    let activity = state.execution_activity.begin(
+        &candidate.admission_plan.request_id,
+        &candidate.provider_id,
+        candidate.admission_plan.provider_name.as_deref(),
+        candidate
+            .execution
+            .report_context
+            .as_ref()
+            .and_then(|c| c.get("model"))
+            .and_then(serde_json::Value::as_str),
+    );
     let upstream = match connect_upstream_websocket(
         &candidate.execution,
         REALTIME_WEBSOCKET_SESSION_LIMITS,
@@ -206,6 +218,7 @@ pub(super) async fn prepare_realtime_websocket(
     };
 
     Ok(PreparedRealtimeWebSocket {
+        activity,
         upstream,
         _admission: admission,
         candidate,
@@ -251,6 +264,7 @@ pub(super) async fn run_realtime_websocket(
     let connection_log = WebSocketConnectionLog::new(&context, REALTIME_CONNECTION_LOG_SPEC);
     connection_log.log_opened();
     let PreparedRealtimeWebSocket {
+        activity,
         mut upstream,
         _admission,
         candidate,
@@ -262,6 +276,7 @@ pub(super) async fn run_realtime_websocket(
     let terminal = relay_realtime(&mut client_socket, &mut upstream, &context, &candidate).await;
     close_upstream_socket(&mut upstream, None).await;
     drop(_admission);
+    drop(activity);
     if matches!(
         terminal.termination,
         "connection_duration_limit" | "connection_admission_lost"
@@ -560,6 +575,10 @@ fn rejection(
 fn admission_error_status(error: &GatewayError) -> StatusCode {
     match error {
         GatewayError::AdmissionTimeout { .. } => StatusCode::TOO_MANY_REQUESTS,
+
+        GatewayError::LastActiveAdminUpdateDenied | GatewayError::LastActiveAdminDeleteDenied => {
+            StatusCode::BAD_REQUEST
+        }
         GatewayError::Client { status, .. } => *status,
         GatewayError::LocalExecutionPlanningTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -572,6 +591,9 @@ fn gateway_error_kind(error: &GatewayError) -> &'static str {
         GatewayError::ControlUnavailable { .. } => "control_unavailable",
         GatewayError::LocalExecutionPlanningTimeout { .. } => "planning_timeout",
         GatewayError::AdmissionTimeout { .. } => "admission_timeout",
+
+        GatewayError::LastActiveAdminUpdateDenied => "last_admin_update_denied",
+        GatewayError::LastActiveAdminDeleteDenied => "last_admin_delete_denied",
         GatewayError::Client { .. } => "client_error",
         GatewayError::Internal(_) => "internal_error",
     }

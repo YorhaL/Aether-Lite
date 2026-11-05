@@ -21,31 +21,70 @@ use axum::body::{Body, Bytes};
 use axum::http::{self, HeaderName, HeaderValue, Response};
 use axum::response::IntoResponse;
 use axum::Json;
-use serde_json::json;
+use serde_json::{json, Value};
 
-async fn apply_supplied_auth_context(
-    state: &AppState,
-    decision: &mut GatewayControlDecision,
-    auth_context: Option<crate::control::GatewayControlAuthContext>,
-) -> Result<bool, GatewayError> {
-    let Some(auth_context) = auth_context else {
-        return Ok(false);
-    };
-    let refreshed = crate::control::refresh_execution_runtime_auth_context(
-        state,
-        auth_context,
-        decision.auth_endpoint_signature.as_deref(),
+fn reject_supplied_auth_context(
+    auth_context: Option<&crate::control::GatewayControlAuthContext>,
+) -> Result<(), Response<Body>> {
+    if auth_context.is_some() {
+        return Err(build_internal_control_error_response(
+            http::StatusCode::BAD_REQUEST,
+            "supplied auth_context is not accepted; authenticate through request headers",
+        ));
+    }
+    Ok(())
+}
+
+fn internal_gateway_data_error_response(operation: &'static str) -> Response<Body> {
+    tracing::error!(
+        event_name = "internal_gateway_data_error",
+        operation,
+        error_category = "repository_unavailable",
+        "internal gateway data operation failed"
+    );
+    build_internal_control_error_response(
+        http::StatusCode::INTERNAL_SERVER_ERROR,
+        "internal gateway data unavailable",
     )
-    .await?;
-    decision.local_auth_rejection = refreshed.local_rejection.clone();
-    decision.auth_context = Some(refreshed);
-    Ok(true)
+}
+
+async fn resolve_bound_internal_report_context(
+    state: &AppState,
+    trace_id: &str,
+    report_kind: &str,
+    report_context: Option<&Value>,
+    operation: &'static str,
+) -> Result<Value, Response<Body>> {
+    match crate::usage::resolve_bound_internal_gateway_report_context(
+        state,
+        trace_id,
+        report_kind,
+        report_context,
+    )
+    .await
+    {
+        Ok(Some(report_context)) => Ok(report_context),
+        Ok(None) => {
+            tracing::warn!(
+                event_name = "internal_gateway_report_context_rejected",
+                operation,
+                error_category = "unbound_report_context",
+                "internal gateway report context did not carry a valid planner capability"
+            );
+            Err(build_internal_control_error_response(
+                http::StatusCode::CONFLICT,
+                "internal gateway report context does not carry a valid planner capability",
+            ))
+        }
+        Err(_) => Err(internal_gateway_data_error_response(operation)),
+    }
 }
 
 pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
     state: &AppState,
     request_context: &GatewayPublicRequestContext,
     remote_addr: &std::net::SocketAddr,
+    request_headers: &http::HeaderMap,
     request_body: Option<&Bytes>,
 ) -> Result<Option<Response<Body>>, GatewayError> {
     let Some(decision) = request_context.control_decision.as_ref() else {
@@ -55,11 +94,39 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
         return Ok(None);
     }
     if decision.route_family.as_deref() == Some("internal_gateway") {
-        if !remote_addr.ip().is_loopback() {
+        if request_context.request_method != http::Method::POST
+            || decision.route_kind.as_deref() == Some("unhandled")
+        {
             return Ok(Some(build_internal_control_error_response(
-                http::StatusCode::FORBIDDEN,
-                "loopback access only",
+                http::StatusCode::NOT_FOUND,
+                "route not found",
             )));
+        }
+        let authenticated_body = request_body.map_or(&[][..], Bytes::as_ref);
+        if let Err(error) = crate::internal_gateway_auth::authenticate_internal_gateway_request(
+            state,
+            remote_addr,
+            &request_context.request_method,
+            &request_context.request_path_and_query(),
+            request_headers,
+            authenticated_body,
+        )
+        .await
+        {
+            let (status, message) = match error {
+                crate::internal_gateway_auth::InternalGatewayAuthError::Disabled => {
+                    (http::StatusCode::NOT_FOUND, "route not found")
+                }
+                crate::internal_gateway_auth::InternalGatewayAuthError::Invalid => (
+                    http::StatusCode::FORBIDDEN,
+                    "invalid internal gateway authentication",
+                ),
+                crate::internal_gateway_auth::InternalGatewayAuthError::Unavailable => (
+                    http::StatusCode::SERVICE_UNAVAILABLE,
+                    "internal gateway authentication unavailable",
+                ),
+            };
+            return Ok(Some(build_internal_control_error_response(status, message)));
         }
         match decision.route_kind.as_deref() {
             Some("resolve") if request_context.request_path == "/api/internal/gateway/resolve" => {
@@ -185,6 +252,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -218,23 +288,14 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         Json(build_internal_gateway_fallback_plan_payload(None)).into_response(),
                     ));
                 };
-                let provided_auth_context =
-                    apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 let auth_context = resolved.auth_context.as_ref();
                 if auth_context
                     .map(|value| !value.access_allowed)
                     .unwrap_or(true)
                 {
-                    let fallback_auth_context = if !provided_auth_context {
-                        auth_context
-                    } else {
-                        None
-                    };
                     return Ok(Some(
-                        Json(build_internal_gateway_fallback_plan_payload(
-                            fallback_auth_context,
-                        ))
-                        .into_response(),
+                        Json(build_internal_gateway_fallback_plan_payload(auth_context))
+                            .into_response(),
                     ));
                 }
                 let Some(mut local_payload) = api::maybe_build_sync_decision_payload(
@@ -248,21 +309,20 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 )
                 .await?
                 else {
-                    let fallback_auth_context = if !provided_auth_context {
-                        auth_context
-                    } else {
-                        None
-                    };
                     return Ok(Some(
-                        Json(build_internal_gateway_fallback_plan_payload(
-                            fallback_auth_context,
-                        ))
-                        .into_response(),
+                        Json(build_internal_gateway_fallback_plan_payload(auth_context))
+                            .into_response(),
                     ));
                 };
-                if provided_auth_context {
-                    local_payload.auth_context = None;
-                }
+                let report_kind = local_payload.report_kind.clone();
+                crate::usage::attach_internal_gateway_report_capability(
+                    state,
+                    trace_id.as_str(),
+                    report_kind.as_deref(),
+                    &local_payload.provider_request_headers,
+                    &mut local_payload.report_context,
+                )
+                .await?;
                 return Ok(Some(Json(local_payload).into_response()));
             }
             Some("decision_stream")
@@ -284,6 +344,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -317,23 +380,14 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         Json(build_internal_gateway_fallback_plan_payload(None)).into_response(),
                     ));
                 };
-                let provided_auth_context =
-                    apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 let auth_context = resolved.auth_context.as_ref();
                 if auth_context
                     .map(|value| !value.access_allowed)
                     .unwrap_or(true)
                 {
-                    let fallback_auth_context = if !provided_auth_context {
-                        auth_context
-                    } else {
-                        None
-                    };
                     return Ok(Some(
-                        Json(build_internal_gateway_fallback_plan_payload(
-                            fallback_auth_context,
-                        ))
-                        .into_response(),
+                        Json(build_internal_gateway_fallback_plan_payload(auth_context))
+                            .into_response(),
                     ));
                 }
                 let Some(mut local_payload) = api::maybe_build_stream_decision_payload(
@@ -346,21 +400,20 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 )
                 .await?
                 else {
-                    let fallback_auth_context = if !provided_auth_context {
-                        auth_context
-                    } else {
-                        None
-                    };
                     return Ok(Some(
-                        Json(build_internal_gateway_fallback_plan_payload(
-                            fallback_auth_context,
-                        ))
-                        .into_response(),
+                        Json(build_internal_gateway_fallback_plan_payload(auth_context))
+                            .into_response(),
                     ));
                 };
-                if provided_auth_context {
-                    local_payload.auth_context = None;
-                }
+                let report_kind = local_payload.report_kind.clone();
+                crate::usage::attach_internal_gateway_report_capability(
+                    state,
+                    trace_id.as_str(),
+                    report_kind.as_deref(),
+                    &local_payload.provider_request_headers,
+                    &mut local_payload.report_context,
+                )
+                .await?;
                 return Ok(Some(Json(local_payload).into_response()));
             }
             Some("plan_sync")
@@ -382,6 +435,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -413,8 +469,6 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(Some(build_internal_gateway_proxy_public_response()));
                 };
-                let provided_auth_context =
-                    apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 if let Some(mut planned) = api::maybe_build_sync_plan_payload(
                     state,
                     &parts,
@@ -426,9 +480,24 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 )
                 .await?
                 {
-                    if provided_auth_context {
-                        planned.auth_context = None;
-                    }
+                    let report_kind = planned.report_kind.clone();
+                    let provider_request_headers = planned
+                        .plan
+                        .as_ref()
+                        .map(|plan| &plan.headers)
+                        .ok_or_else(|| {
+                            crate::GatewayError::Internal(
+                                "internal gateway sync plan omitted its execution plan".to_string(),
+                            )
+                        })?;
+                    crate::usage::attach_internal_gateway_report_capability(
+                        state,
+                        trace_id.as_str(),
+                        report_kind.as_deref(),
+                        provider_request_headers,
+                        &mut planned.report_context,
+                    )
+                    .await?;
                     return Ok(Some(Json(planned).into_response()));
                 }
                 return Ok(Some(build_internal_gateway_proxy_public_response()));
@@ -452,6 +521,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -477,8 +549,6 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(Some(build_internal_gateway_proxy_public_response()));
                 };
-                let provided_auth_context =
-                    apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 if let Some(mut planned) = api::maybe_build_stream_plan_payload(
                     state,
                     &parts,
@@ -489,9 +559,25 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 )
                 .await?
                 {
-                    if provided_auth_context {
-                        planned.auth_context = None;
-                    }
+                    let report_kind = planned.report_kind.clone();
+                    let provider_request_headers = planned
+                        .plan
+                        .as_ref()
+                        .map(|plan| &plan.headers)
+                        .ok_or_else(|| {
+                            crate::GatewayError::Internal(
+                                "internal gateway stream plan omitted its execution plan"
+                                    .to_string(),
+                            )
+                        })?;
+                    crate::usage::attach_internal_gateway_report_capability(
+                        state,
+                        trace_id.as_str(),
+                        report_kind.as_deref(),
+                        provider_request_headers,
+                        &mut planned.report_context,
+                    )
+                    .await?;
                     return Ok(Some(Json(planned).into_response()));
                 }
                 return Ok(Some(build_internal_gateway_proxy_public_response()));
@@ -515,6 +601,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -546,7 +635,6 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(None);
                 };
-                apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 if let Some(plan_payload) = api::maybe_build_sync_plan_payload(
                     state,
                     &parts,
@@ -602,6 +690,9 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             )));
                         }
                     };
+                if let Err(response) = reject_supplied_auth_context(payload.auth_context.as_ref()) {
+                    return Ok(Some(response));
+                }
                 let parts = match build_internal_gateway_request_parts(
                     &payload.method,
                     &payload.path,
@@ -627,7 +718,6 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(None);
                 };
-                apply_supplied_auth_context(state, &mut resolved, payload.auth_context).await?;
                 if let Some(plan_payload) = api::maybe_build_stream_plan_payload(
                     state,
                     &parts,
@@ -671,9 +761,10 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         "invalid internal gateway report-sync payload",
                     )));
                 };
-                let payload = match serde_json::from_slice::<crate::usage::GatewaySyncReportRequest>(
-                    request_body,
-                ) {
+                let mut payload = match serde_json::from_slice::<
+                    crate::usage::GatewaySyncReportRequest,
+                >(request_body)
+                {
                     Ok(payload) => payload,
                     Err(_) => {
                         return Ok(Some(build_internal_control_error_response(
@@ -682,6 +773,20 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         )));
                     }
                 };
+                payload.report_context = Some(
+                    match resolve_bound_internal_report_context(
+                        state,
+                        payload.trace_id.as_str(),
+                        payload.report_kind.as_str(),
+                        payload.report_context.as_ref(),
+                        "report_sync",
+                    )
+                    .await
+                    {
+                        Ok(report_context) => report_context,
+                        Err(response) => return Ok(Some(response)),
+                    },
+                );
                 crate::usage::submit_sync_report(state, payload).await?;
                 return Ok(Some(Json(json!({ "ok": true })).into_response()));
             }
@@ -694,9 +799,10 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         "invalid internal gateway report-stream payload",
                     )));
                 };
-                let payload = match serde_json::from_slice::<crate::usage::GatewayStreamReportRequest>(
-                    request_body,
-                ) {
+                let mut payload = match serde_json::from_slice::<
+                    crate::usage::GatewayStreamReportRequest,
+                >(request_body)
+                {
                     Ok(payload) => payload,
                     Err(_) => {
                         return Ok(Some(build_internal_control_error_response(
@@ -705,6 +811,20 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                         )));
                     }
                 };
+                payload.report_context = Some(
+                    match resolve_bound_internal_report_context(
+                        state,
+                        payload.trace_id.as_str(),
+                        payload.report_kind.as_str(),
+                        payload.report_context.as_ref(),
+                        "report_stream",
+                    )
+                    .await
+                    {
+                        Ok(report_context) => report_context,
+                        Err(response) => return Ok(Some(response)),
+                    },
+                );
                 crate::usage::submit_stream_report(state, payload).await?;
                 return Ok(Some(Json(json!({ "ok": true })).into_response()));
             }

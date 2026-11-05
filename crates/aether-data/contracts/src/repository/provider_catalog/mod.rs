@@ -11,3 +11,7 @@ pub use types::{
     StoredProviderCatalogKeyMaintenanceSummary, StoredProviderCatalogKeyPage,
     StoredProviderCatalogKeyStats, StoredProviderCatalogProvider,
 };
+
+pub use types::ProviderCatalogProviderConfigCasUpdate;
+
+pub use types::ProviderCatalogKeyCredentialsCasUpdate;

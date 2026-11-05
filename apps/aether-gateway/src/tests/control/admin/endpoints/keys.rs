@@ -18,8 +18,8 @@ use http::StatusCode;
 use serde_json::json;
 
 use super::super::super::{
-    build_router_with_state, build_state_with_execution_runtime_override, sample_endpoint,
-    sample_key, sample_provider, start_server, AppState,
+    build_router_with_state, build_state_with_execution_runtime_override, sample_bound_auth_config,
+    sample_bound_key, sample_endpoint, sample_provider, start_server, AppState,
 };
 use crate::constants::{
     GATEWAY_HEADER, TRUSTED_ADMIN_SESSION_ID_HEADER, TRUSTED_ADMIN_USER_ID_HEADER,
@@ -29,26 +29,28 @@ use crate::data::GatewayDataState;
 
 const PROVIDER_KEYS_TEST_STACK_BYTES: usize = 16 * 1024 * 1024;
 
+fn open_provider_catalog_api_key_for_test(key: &StoredProviderCatalogKey) -> String {
+    let state = AppState::new()
+        .expect("gateway state should build")
+        .with_data_state_for_tests(
+            GatewayDataState::disabled().with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY),
+        );
+    state
+        .decrypt_provider_catalog_key_api_key(key)
+        .expect("provider catalog API key should decrypt")
+        .expect("provider catalog API key should be present")
+}
+
 fn run_provider_keys_test<F, Fut>(test_name: &'static str, make_future: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + 'static,
 {
-    let handle = std::thread::Builder::new()
-        .name(test_name.to_string())
-        .stack_size(PROVIDER_KEYS_TEST_STACK_BYTES)
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("test runtime should build");
-            runtime.block_on(make_future());
-        })
-        .expect("provider keys test thread should spawn");
-
-    if let Err(payload) = handle.join() {
-        std::panic::resume_unwind(payload);
-    }
+    crate::tests::run_async_test_on_large_stack(
+        test_name,
+        PROVIDER_KEYS_TEST_STACK_BYTES,
+        make_future,
+    );
 }
 
 struct SummaryNullingProviderCatalogReadRepository {
@@ -172,7 +174,7 @@ async fn gateway_handles_admin_provider_keys_locally_with_trusted_admin_principa
         }),
     );
 
-    let mut key_a = sample_key(
+    let mut key_a = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -193,7 +195,7 @@ async fn gateway_handles_admin_provider_keys_locally_with_trusted_admin_principa
         "quota": {"code": "unknown", "exhausted": false}
     }));
 
-    let mut key_b = sample_key(
+    let mut key_b = sample_bound_key(
         "key-openai-b",
         "provider-openai",
         "openai:chat",
@@ -245,7 +247,7 @@ async fn gateway_handles_admin_provider_keys_locally_with_trusted_admin_principa
     assert_eq!(items[0]["success_count"], 9);
     assert_eq!(items[0]["error_count"], 3);
     assert_eq!(items[0]["note"], "primary key");
-    assert_eq!(items[0]["api_key_masked"], "sk-test-a***");
+    assert_eq!(items[0]["api_key_masked"], "sk***-a");
     assert_eq!(items[1]["id"], "key-openai-b");
     assert_eq!(*upstream_hits.lock().expect("mutex should lock"), 0);
 
@@ -255,25 +257,26 @@ async fn gateway_handles_admin_provider_keys_locally_with_trusted_admin_principa
 
 #[tokio::test]
 async fn gateway_provider_keys_expose_circuit_breaker_and_recover_clears_it() {
-    let key = sample_key("key-1", "provider-1", "openai:chat", "sk-test-a").with_health_fields(
-        Some(json!({"openai:chat": {
-            "health_score": 0.2,
-            "consecutive_failures": 8,
-            "last_failure_at": "2026-03-26T12:00:00+00:00"
-        }})),
-        Some(json!({"openai:chat": {
-            "open": true,
-            "open_at": "2026-03-26T12:00:00+00:00",
-            "reason": "consecutive_failures_8",
-            "next_probe_at": "2099-03-26T12:01:00+00:00",
-            "next_probe_at_unix_secs": 4078209660u64,
-            "probe_interval_minutes": 1,
-            "max_probe_interval_minutes": 32,
-            "half_open_until": null,
-            "half_open_successes": 0,
-            "half_open_failures": 0
-        }})),
-    );
+    let key = sample_bound_key("key-1", "provider-1", "openai:chat", "sk-test-a")
+        .with_health_fields(
+            Some(json!({"openai:chat": {
+                "health_score": 0.2,
+                "consecutive_failures": 8,
+                "last_failure_at": "2026-03-26T12:00:00+00:00"
+            }})),
+            Some(json!({"openai:chat": {
+                "open": true,
+                "open_at": "2026-03-26T12:00:00+00:00",
+                "reason": "consecutive_failures_8",
+                "next_probe_at": "2099-03-26T12:01:00+00:00",
+                "next_probe_at_unix_secs": 4078209660u64,
+                "probe_interval_minutes": 1,
+                "max_probe_interval_minutes": 32,
+                "half_open_until": null,
+                "half_open_successes": 0,
+                "half_open_failures": 0
+            }})),
+        );
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-1", "openai", 10)],
         vec![sample_endpoint(
@@ -369,7 +372,7 @@ async fn gateway_handles_admin_provider_keys_page_locally_with_total() {
         }),
     );
 
-    let mut key_a = sample_key(
+    let mut key_a = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -378,7 +381,7 @@ async fn gateway_handles_admin_provider_keys_page_locally_with_total() {
     key_a.internal_priority = 10;
     key_a.created_at_unix_ms = Some(1_711_000_000);
 
-    let mut key_b = sample_key(
+    let mut key_b = sample_bound_key(
         "key-openai-b",
         "provider-openai",
         "openai:chat",
@@ -387,7 +390,7 @@ async fn gateway_handles_admin_provider_keys_page_locally_with_total() {
     key_b.internal_priority = 20;
     key_b.created_at_unix_ms = Some(1_711_100_000);
 
-    let mut key_c = sample_key(
+    let mut key_c = sample_bound_key(
         "key-openai-c",
         "provider-openai",
         "openai:chat",
@@ -498,7 +501,7 @@ async fn gateway_creates_admin_provider_key_locally_with_trusted_admin_principal
     assert_eq!(payload["name"], "created key");
     assert_eq!(payload["internal_priority"], 15);
     assert_eq!(payload["api_formats"], json!(["openai:chat"]));
-    assert_eq!(payload["api_key_masked"], "sk-creat***enai");
+    assert_eq!(payload["api_key_masked"], "sk-c***enai");
     assert_eq!(payload["request_count"], 0);
     assert_eq!(payload["success_count"], 0);
     assert_eq!(payload["error_count"], 0);
@@ -523,7 +526,7 @@ async fn generic_key_routes_reject_agent_identity_credential_writes() {
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-codex", "codex", 10)],
         vec![],
-        vec![sample_key(
+        vec![sample_bound_key(
             "key-codex-existing",
             "provider-codex",
             "openai:responses",
@@ -780,7 +783,7 @@ async fn provider_key_concurrent_limit_create_and_list_responses() {
 
 #[tokio::test]
 async fn provider_key_concurrent_limit_reads_existing_list_response() {
-    let mut key_a = sample_key(
+    let mut key_a = sample_bound_key(
         "provider-key-a",
         "test-provider-a",
         "openai:chat",
@@ -788,7 +791,7 @@ async fn provider_key_concurrent_limit_reads_existing_list_response() {
     );
     key_a.concurrent_limit = Some(1);
 
-    let mut key_b = sample_key(
+    let mut key_b = sample_bound_key(
         "provider-key-b",
         "test-provider-a",
         "openai:chat",
@@ -974,7 +977,7 @@ async fn gateway_reveals_admin_provider_key_locally_with_trusted_admin_principal
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-openai", "openai", 10)],
         vec![],
-        vec![sample_key(
+        vec![sample_bound_key(
             "key-openai-a",
             "provider-openai",
             "openai:chat",
@@ -1032,7 +1035,7 @@ async fn gateway_updates_admin_provider_key_locally_with_trusted_admin_principal
         }),
     );
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1123,7 +1126,7 @@ async fn gateway_updates_admin_provider_key_locally_with_trusted_admin_principal
 
 #[tokio::test]
 async fn provider_key_concurrent_limit_update_presence_semantics() {
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1269,7 +1272,7 @@ async fn gateway_clears_allowed_models_when_disabling_auto_fetch_on_provider_key
         }),
     );
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1375,7 +1378,7 @@ async fn gateway_overwrites_allowed_models_immediately_when_enabling_auto_fetch_
     );
     let (execution_runtime_url, execution_runtime_handle) = start_server(execution_runtime).await;
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1491,7 +1494,7 @@ async fn gateway_fetches_allowed_models_immediately_when_enabling_auto_fetch_fro
     );
     let (execution_runtime_url, execution_runtime_handle) = start_server(execution_runtime).await;
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1606,7 +1609,7 @@ async fn gateway_refreshes_allowed_models_when_updating_include_patterns_with_au
     );
     let (execution_runtime_url, execution_runtime_handle) = start_server(execution_runtime).await;
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1718,7 +1721,7 @@ async fn gateway_refreshes_allowed_models_when_updating_exclude_patterns_with_au
     );
     let (execution_runtime_url, execution_runtime_handle) = start_server(execution_runtime).await;
 
-    let mut key = sample_key(
+    let mut key = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -1813,13 +1816,13 @@ async fn gateway_rejects_admin_provider_key_update_when_api_key_duplicates_exist
         vec![sample_provider("provider-openai", "openai", 10)],
         vec![],
         vec![
-            sample_key(
+            sample_bound_key(
                 "key-openai-a",
                 "provider-openai",
                 "openai:chat",
                 "sk-test-a",
             ),
-            sample_key(
+            sample_bound_key(
                 "key-openai-b",
                 "provider-openai",
                 "openai:chat",
@@ -1886,7 +1889,7 @@ async fn gateway_deletes_admin_provider_key_locally_with_trusted_admin_principal
     let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
         vec![sample_provider("provider-openai", "openai", 10)],
         vec![],
-        vec![sample_key(
+        vec![sample_bound_key(
             "key-openai-a",
             "provider-openai",
             "openai:chat",
@@ -1953,13 +1956,13 @@ async fn gateway_batch_deletes_admin_provider_keys_locally_with_trusted_admin_pr
         vec![sample_provider("provider-openai", "openai", 10)],
         vec![],
         vec![
-            sample_key(
+            sample_bound_key(
                 "key-openai-a",
                 "provider-openai",
                 "openai:chat",
                 "sk-test-a",
             ),
-            sample_key(
+            sample_bound_key(
                 "key-openai-b",
                 "provider-openai",
                 "openai:chat",
@@ -2030,7 +2033,7 @@ async fn gateway_handles_admin_keys_grouped_by_format_locally_with_trusted_admin
         }),
     );
 
-    let mut key_a = sample_key(
+    let mut key_a = sample_bound_key(
         "key-openai-a",
         "provider-openai",
         "openai:chat",
@@ -2046,7 +2049,7 @@ async fn gateway_handles_admin_keys_grouped_by_format_locally_with_trusted_admin
     key_a.health_by_format = Some(json!({"openai:chat": {"health_score": 0.8}}));
     key_a.circuit_breaker_by_format = Some(json!({"openai:chat": {"open": false}}));
 
-    let mut key_b = sample_key(
+    let mut key_b = sample_bound_key(
         "key-claude-a",
         "provider-claude",
         "claude:messages",

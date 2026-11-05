@@ -28,3 +28,11 @@ pub(crate) use self::request::{
     AdminRouteResponse, AdminRouteResult,
 };
 pub(crate) use self::routes::maybe_build_local_admin_response;
+
+pub(crate) use request::SystemExportMode;
+pub(crate) use system::{execute_admin_system_import_exclusively, AdminSystemImportLockError};
+
+#[cfg(test)]
+pub(crate) use self::system::{
+    release_admin_system_import_lease, try_acquire_admin_system_import_lease,
+};

@@ -2,11 +2,10 @@ import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
 import { execSync } from 'child_process'
-import { legacyTemplateI18nPlugin } from './src/i18n/legacy-template-transform'
 
 function normalizeVersion(version: string): string {
   const trimmed = version.trim()
-  if (!trimmed) {
+  if (!trimmed || trimmed.startsWith('tunnel-v')) {
     return ''
   }
   return trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.slice(1) : trimmed
@@ -36,7 +35,9 @@ export default defineConfig(({ mode }) => {
   const gatewayTarget = `http://127.0.0.1:${appPort}`
 
   return {
-    plugins: [legacyTemplateI18nPlugin(), vue()],
+    // GitHub Pages 部署时使用仓库名作为 base
+    base: process.env.GITHUB_PAGES === 'true' ? '/Aether/' : '/',
+    plugins: [vue()],
     define: {
       __APP_VERSION__: JSON.stringify(getGitVersion()),
     },
@@ -78,6 +79,7 @@ export default defineConfig(({ mode }) => {
           target: gatewayTarget,
           changeOrigin: true,
           secure: false,
+          ws: true,
         },
         '/v1/': {
           target: gatewayTarget,

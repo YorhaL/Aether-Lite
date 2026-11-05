@@ -2,13 +2,11 @@ import type { App, InjectionKey, Ref } from 'vue'
 import { computed, inject, readonly, ref } from 'vue'
 import {
   defaultLocale,
-  messages,
   supportedLocales,
-  translateLegacyText,
+  translateMessage,
   type Locale,
   type MessageKey,
 } from './messages'
-import { installLegacyDomTranslator } from './dom-translator'
 
 type Params = Record<string, string | number>
 
@@ -16,7 +14,6 @@ interface I18nContext {
   locale: Ref<Locale>
   setLocale: (locale: Locale) => void
   t: (key: MessageKey, params?: Params) => string
-  legacyT: (value: string) => string
 }
 
 const STORAGE_KEY = 'aether_locale'
@@ -30,8 +27,12 @@ function isLocale(value: string | null | undefined): value is Locale {
 function readInitialLocale(): Locale {
   if (typeof window === 'undefined') return defaultLocale
 
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (isLocale(stored)) return stored
+  try {
+    const stored = normalizeLocale(localStorage.getItem(STORAGE_KEY))
+    if (stored) return stored
+  } catch {
+    // Browser storage may be unavailable; the in-memory preference still works.
+  }
 
   const preferred = navigator.languages?.find(language => {
     const normalized = normalizeLocale(language)
@@ -41,44 +42,39 @@ function readInitialLocale(): Locale {
   return isLocale(normalizedPreferred) ? normalizedPreferred : defaultLocale
 }
 
-function normalizeLocale(value: string | undefined): string | undefined {
+export function normalizeLocale(value: string | null | undefined): Locale | undefined {
   if (!value) return undefined
-  const lower = value.toLowerCase()
-  if (lower.startsWith('zh')) return 'zh-CN'
-  if (lower.startsWith('en')) return 'en-US'
-  return value
+  const language = value.trim().toLowerCase().split(/[-_]/)[0]
+  if (language === 'zh') return 'zh-CN'
+  if (language === 'en') return 'en-US'
+  return undefined
 }
 
 function setLocale(nextLocale: Locale): void {
+  if (!isLocale(nextLocale)) return
   locale.value = nextLocale
   if (typeof document !== 'undefined') {
     document.documentElement.lang = nextLocale
   }
   if (typeof window !== 'undefined') {
-    localStorage.setItem(STORAGE_KEY, nextLocale)
+    try {
+      localStorage.setItem(STORAGE_KEY, nextLocale)
+    } catch {
+      // Persistence is optional; do not interrupt language switching.
+    }
   }
 }
 
-function formatMessage(template: string, params?: Params): string {
-  if (!params) return template
-  return template.replace(/\{(\w+)\}/g, (_, key: string) => String(params[key] ?? `{${key}}`))
+export function translate(key: MessageKey, params?: Params): string {
+  return translateMessage(key, locale.value, params)
 }
 
-function t(key: MessageKey, params?: Params): string {
-  const bundle = messages[locale.value] ?? messages[defaultLocale]
-  const template = bundle[key] ?? messages[defaultLocale][key] ?? key
-  return formatMessage(template, params)
-}
-
-function legacyT(value: string): string {
-  return translateLegacyText(value, locale.value)
-}
+const t = translate
 
 const context: I18nContext = {
   locale,
   setLocale,
   t,
-  legacyT,
 }
 
 export function createI18n() {
@@ -86,9 +82,7 @@ export function createI18n() {
     install(app: App) {
       app.provide(i18nKey, context)
       app.config.globalProperties.$t = t
-      app.config.globalProperties.$legacyT = legacyT
       setLocale(locale.value)
-      installLegacyDomTranslator(locale)
     }
   }
 }

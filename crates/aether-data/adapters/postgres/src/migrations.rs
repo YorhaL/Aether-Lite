@@ -4,19 +4,21 @@ use std::pin::Pin;
 
 use sqlx::{
     migrate::{AppliedMigration, Migrate, MigrateError, Migrator},
-    query, query_scalar, PgConnection, PgPool,
+    query, query_scalar, Connection, PgConnection, PgPool,
 };
 use tracing::{error, info, warn};
 
 use aether_data_contracts::PendingMigrationInfo;
 
+mod cancellation;
+mod timeouts;
+use cancellation::MigrationAbortGuard;
+use timeouts::{with_deadline, MigrationTimeouts};
+
 pub static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const MIGRATIONS_TABLE_EXISTS_SQL: &str =
     "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL";
-const USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_MIGRATION_VERSION: i64 = 20260715000000;
-const USAGE_SETTLEMENT_DASHBOARD_INDEX_MIGRATION_VERSION: i64 = 20260715130000;
-const USAGE_STALE_PENDING_CLEANUP_INDEX_MIGRATION_VERSION: i64 = 20260720000000;
-const INVALID_USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_EXISTS_SQL: &str = r#"
+const INVALID_CONCURRENT_INDEX_EXISTS_SQL: &str = r#"
 SELECT EXISTS (
     SELECT 1
     FROM pg_catalog.pg_class AS index_relation
@@ -25,42 +27,10 @@ SELECT EXISTS (
     JOIN pg_catalog.pg_index AS index_state
       ON index_state.indexrelid = index_relation.oid
     WHERE index_namespace.nspname = 'public'
-      AND index_relation.relname = 'idx_usage_legacy_body_ref_cleanup_created_at'
+      AND index_relation.relname = $1
       AND NOT index_state.indisvalid
 )
 "#;
-const DROP_USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_SQL: &str =
-    "DROP INDEX CONCURRENTLY IF EXISTS public.idx_usage_legacy_body_ref_cleanup_created_at";
-const INVALID_USAGE_SETTLEMENT_DASHBOARD_INDEX_EXISTS_SQL: &str = r#"
-SELECT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_class AS index_relation
-    JOIN pg_catalog.pg_namespace AS index_namespace
-      ON index_namespace.oid = index_relation.relnamespace
-    JOIN pg_catalog.pg_index AS index_state
-      ON index_state.indexrelid = index_relation.oid
-    WHERE index_namespace.nspname = 'public'
-      AND index_relation.relname = 'idx_usage_settlement_dashboard_cover'
-      AND NOT index_state.indisvalid
-)
-"#;
-const DROP_USAGE_SETTLEMENT_DASHBOARD_INDEX_SQL: &str =
-    "DROP INDEX CONCURRENTLY IF EXISTS public.idx_usage_settlement_dashboard_cover";
-const INVALID_USAGE_STALE_PENDING_CLEANUP_INDEX_EXISTS_SQL: &str = r#"
-SELECT EXISTS (
-    SELECT 1
-    FROM pg_catalog.pg_class AS index_relation
-    JOIN pg_catalog.pg_namespace AS index_namespace
-      ON index_namespace.oid = index_relation.relnamespace
-    JOIN pg_catalog.pg_index AS index_state
-      ON index_state.indexrelid = index_relation.oid
-    WHERE index_namespace.nspname = 'public'
-      AND index_relation.relname = 'idx_usage_stale_pending_created_request'
-      AND NOT index_state.indisvalid
-)
-"#;
-const DROP_USAGE_STALE_PENDING_CLEANUP_INDEX_SQL: &str =
-    "DROP INDEX CONCURRENTLY IF EXISTS public.idx_usage_stale_pending_created_request";
 
 pub type BootstrapFuture<'a> = Pin<Box<dyn Future<Output = Result<(), MigrateError>> + 'a>>;
 
@@ -93,27 +63,38 @@ pub async fn run_migrations_with_bootstrap(
     pool: &PgPool,
     bootstrap: &dyn PostgresMigrationBootstrap,
 ) -> Result<(), MigrateError> {
-    let mut conn = pool.acquire().await?;
-
-    if POSTGRES_MIGRATOR.locking {
-        conn.lock().await?;
-    }
-
-    let result = run_migrations_locked(&mut conn, bootstrap).await;
-
-    if POSTGRES_MIGRATOR.locking {
-        match conn.unlock().await {
-            Ok(()) => {}
-            Err(unlock_error) if result.is_ok() => return Err(unlock_error),
-            Err(unlock_error) => {
-                warn!(
-                    error = %unlock_error,
-                    "database migration lock release failed after migration error"
-                );
+    let timeouts = MigrationTimeouts::from_env()?;
+    let mut conn = crate::pool::acquire_postgres_migration_connection(pool).await?;
+    let mut abort_guard = MigrationAbortGuard::new(pool, &mut conn).await?;
+    let result = async {
+        with_deadline(timeouts.transaction_ms, None, async {
+            timeouts.apply(&mut conn, false).await?;
+            if POSTGRES_MIGRATOR.locking {
+                conn.lock().await?;
             }
+            prepare_database_for_startup_locked(&mut conn, bootstrap).await?;
+            Ok(())
+        })
+        .await?;
+        run_migrations_locked(&mut conn, timeouts).await?;
+        if POSTGRES_MIGRATOR.locking {
+            conn.unlock().await?;
         }
+        Ok(())
     }
-
+    .await;
+    // A dropped SQLx future can leave an active/aborted transaction behind. Do
+    // not issue more SQL or return this connection to the pool on any error.
+    if result.is_err() {
+        abort_guard.abort().await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            conn.detach().close_hard(),
+        )
+        .await;
+    } else {
+        abort_guard.disarm();
+    }
     result
 }
 
@@ -132,37 +113,41 @@ pub async fn prepare_database_for_startup_with_bootstrap(
     pool: &PgPool,
     bootstrap: &dyn PostgresMigrationBootstrap,
 ) -> Result<Vec<PendingMigrationInfo>, MigrateError> {
-    let mut conn = pool.acquire().await?;
-
-    if POSTGRES_MIGRATOR.locking {
-        conn.lock().await?;
-    }
-
-    let result = prepare_database_for_startup_locked(&mut conn, bootstrap).await;
-
-    if POSTGRES_MIGRATOR.locking {
-        match conn.unlock().await {
-            Ok(()) => {}
-            Err(unlock_error) if result.is_ok() => return Err(unlock_error),
-            Err(unlock_error) => {
-                warn!(
-                    error = %unlock_error,
-                    "database migration lock release failed after startup preparation error"
-                );
-            }
+    let timeouts = MigrationTimeouts::from_env()?;
+    let mut conn = crate::pool::acquire_postgres_migration_connection(pool).await?;
+    let mut abort_guard = MigrationAbortGuard::new(pool, &mut conn).await?;
+    let result = with_deadline(timeouts.transaction_ms, None, async {
+        timeouts.apply(&mut conn, false).await?;
+        if POSTGRES_MIGRATOR.locking {
+            conn.lock().await?;
         }
+        let pending = prepare_database_for_startup_locked(&mut conn, bootstrap).await?;
+        if POSTGRES_MIGRATOR.locking {
+            conn.unlock().await?;
+        }
+        Ok(pending)
+    })
+    .await;
+    if result.is_err() {
+        abort_guard.abort().await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            conn.detach().close_hard(),
+        )
+        .await;
+    } else {
+        abort_guard.disarm();
     }
-
     result
 }
 
 async fn run_migrations_locked(
     conn: &mut PgConnection,
-    bootstrap: &dyn PostgresMigrationBootstrap,
+    timeouts: MigrationTimeouts,
 ) -> Result<(), MigrateError> {
-    conn.ensure_migrations_table().await?;
-    bootstrap.apply_snapshot(conn, &POSTGRES_MIGRATOR).await?;
-
+    // Snapshot SQL and legacy migrations may change session settings. Restore
+    // the limits before inspecting or applying the next migration.
+    timeouts.apply(conn, false).await?;
     if let Some(version) = conn.dirty_version().await? {
         error!(version, "database migration state is dirty");
         return Err(MigrateError::Dirty(version));
@@ -208,10 +193,20 @@ async fn run_migrations_locked(
             total = pending_migrations.len(),
             version = migration.version,
             description = %migration.description,
+            lock_timeout_ms = timeouts.lock_ms,
+            migration_timeout_ms = timeouts.execution_ms(migration.no_tx),
             "applying database migration"
         );
-        repair_invalid_concurrent_index(conn, migration.version).await?;
-        let elapsed = conn.apply(migration).await?;
+        let elapsed = with_deadline(
+            timeouts.execution_ms(migration.no_tx),
+            Some(migration.version),
+            async {
+                timeouts.apply(conn, migration.no_tx).await?;
+                repair_invalid_concurrent_index(conn, migration.version).await?;
+                conn.apply(migration).await
+            },
+        )
+        .await?;
         info!(
             current,
             total = pending_migrations.len(),
@@ -234,26 +229,20 @@ async fn repair_invalid_concurrent_index(
     conn: &mut PgConnection,
     migration_version: i64,
 ) -> Result<(), MigrateError> {
-    let (index_name, invalid_index_exists_sql, drop_index_sql) = match migration_version {
-        USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_MIGRATION_VERSION => (
-            "idx_usage_legacy_body_ref_cleanup_created_at",
-            INVALID_USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_EXISTS_SQL,
-            DROP_USAGE_LEGACY_BODY_REF_CLEANUP_INDEX_SQL,
-        ),
-        USAGE_SETTLEMENT_DASHBOARD_INDEX_MIGRATION_VERSION => (
-            "idx_usage_settlement_dashboard_cover",
-            INVALID_USAGE_SETTLEMENT_DASHBOARD_INDEX_EXISTS_SQL,
-            DROP_USAGE_SETTLEMENT_DASHBOARD_INDEX_SQL,
-        ),
-        USAGE_STALE_PENDING_CLEANUP_INDEX_MIGRATION_VERSION => (
-            "idx_usage_stale_pending_created_request",
-            INVALID_USAGE_STALE_PENDING_CLEANUP_INDEX_EXISTS_SQL,
-            DROP_USAGE_STALE_PENDING_CLEANUP_INDEX_SQL,
-        ),
+    // Only these fixed, trusted identifiers may be interpolated into DROP INDEX.
+    let index_name = match migration_version {
+        20260715000000 => "idx_usage_legacy_body_ref_cleanup_created_at",
+        20260715130000 => "idx_usage_settlement_dashboard_cover",
+        20260720000000 => "idx_usage_stale_pending_created_request",
+        20260918000000 => "idx_usage_settlement_dashboard_cover_v2",
+        20260920000000 => "idx_payment_orders_status_credited_user",
+        20260921020000 => "ix_usage_attribution_owner_request",
+        20260921020100 => "ix_usage_analytics_actor_metadata",
         _ => return Ok(()),
     };
 
-    let invalid_index_exists: bool = query_scalar(invalid_index_exists_sql)
+    let invalid_index_exists: bool = query_scalar(INVALID_CONCURRENT_INDEX_EXISTS_SQL)
+        .bind(index_name)
         .fetch_one(&mut *conn)
         .await?;
     if !invalid_index_exists {
@@ -265,7 +254,11 @@ async fn repair_invalid_concurrent_index(
         index = index_name,
         "dropping invalid index left by an interrupted concurrent migration"
     );
-    query(drop_index_sql).execute(&mut *conn).await?;
+    query(&format!(
+        "DROP INDEX CONCURRENTLY IF EXISTS public.{index_name}"
+    ))
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -328,6 +321,22 @@ pub fn pending_migrations_from_applied(
         .collect()
 }
 
+// Exact SHA-384 checksums shipped by Lite at 7116af3b3. The baseline now keeps
+// runner deadlines and uses text for proxy ciphertext (also repaired by the new
+// 20260827040000 migration); routing repair changed only its final newline.
+// Do not rewrite applied history or accept arbitrary checksum drift.
+fn accepts_lite_historical_checksum(version: i64, checksum: &[u8]) -> bool {
+    let expected = match version {
+        20260403000000 => "b3c6abd54529f63c649b704797d8d979010824b434abe23083e7825d5002a35a3da90a962df555b9d4fafb2c15730900",
+        20260528010000 => "9bd4f487ea21615154e6c31872070e10790ced8e7a55c0d9352a96caa569f75a2d2c355b09cab0114a1a66d4287b0090",
+        _ => return false,
+    };
+    checksum.len() == 48
+        && checksum.iter().enumerate().all(|(index, byte)| {
+            u8::from_str_radix(&expected[index * 2..index * 2 + 2], 16).ok() == Some(*byte)
+        })
+}
+
 fn validate_applied_migrations(
     applied_migrations: &[AppliedMigration],
 ) -> Result<(), MigrateError> {
@@ -356,10 +365,13 @@ fn validate_applied_migrations(
             .find(|applied_migration| applied_migration.version == migration.version)
         {
             if migration.checksum != applied_migration.checksum {
-                warn!(
+                if !accepts_lite_historical_checksum(migration.version, &applied_migration.checksum)
+                {
+                    return Err(MigrateError::VersionMismatch(migration.version));
+                }
+                info!(
                     version = migration.version,
-                    description = %migration.description,
-                    "database migration checksum mismatch (ignored: version-only validation)"
+                    "accepted verified historical Lite migration checksum"
                 );
             }
         }
@@ -369,7 +381,44 @@ fn validate_applied_migrations(
 
 #[cfg(test)]
 mod tests {
-    use super::{all_up_migrations, pending_migrations_from_applied, POSTGRES_MIGRATOR};
+    use super::{
+        all_up_migrations, pending_migrations_from_applied, validate_applied_migrations,
+        POSTGRES_MIGRATOR,
+    };
+
+    #[test]
+    fn historical_account_attribution_migration_remains_valid() {
+        let checksum = "16210b169c8fc1e428de0336b836170652014a39a53e966bc3a25d5080c5b7e2532c7aed085b7e186c4c9a0d7ea0ea2f";
+        let historical = sqlx::migrate::AppliedMigration {
+            version: 20260917000000,
+            checksum: (0..checksum.len())
+                .step_by(2)
+                .map(|offset| u8::from_str_radix(&checksum[offset..offset + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        validate_applied_migrations(std::slice::from_ref(&historical)).unwrap();
+        let embedded = POSTGRES_MIGRATOR
+            .iter()
+            .find(|migration| migration.version == historical.version)
+            .unwrap();
+        assert_eq!(embedded.checksum, historical.checksum);
+        assert!(!pending_migrations_from_applied(&[historical])
+            .iter()
+            .any(|migration| migration.version == 20260917000000));
+    }
+
+    #[test]
+    fn unknown_applied_migrations_still_block_startup() {
+        let unknown = sqlx::migrate::AppliedMigration {
+            version: 20990101000000,
+            checksum: Vec::new().into(),
+        };
+        assert!(matches!(
+            validate_applied_migrations(&[unknown]),
+            Err(sqlx::migrate::MigrateError::VersionMissing(20990101000000))
+        ));
+    }
 
     #[test]
     fn embeds_ordered_postgres_migration_sources() {
@@ -384,7 +433,16 @@ mod tests {
 
     #[test]
     fn concurrent_index_migrations_opt_out_of_transactions() {
-        for version in [20260715000000, 20260715130000, 20260720000000] {
+        for version in [
+            20260715000000,
+            20260715130000,
+            20260720000000,
+            20260918000000,
+            20260918000100,
+            20260920000000,
+            20260921020000,
+            20260921020100,
+        ] {
             let migration = POSTGRES_MIGRATOR
                 .iter()
                 .find(|migration| migration.version == version)
@@ -400,5 +458,38 @@ mod tests {
             .find(|migration| migration.version == 20260715130100)
             .expect("analyze tuning migration should be embedded");
         assert!(!analyze_tuning.no_tx);
+    }
+
+    #[test]
+    fn tunnel_generation_backfill_does_not_require_pgcrypto() {
+        let migration = POSTGRES_MIGRATOR
+            .iter()
+            .find(|migration| migration.version == 20260831010000)
+            .expect("tunnel generation migration should be embedded");
+        let sql = migration.sql.as_ref();
+
+        // Existing installations may not have the optional pgcrypto extension.
+        // Legacy rows only need an opaque epoch marker; new registrations use a
+        // CSPRNG in the application layer.
+        assert!(sql.contains("SET tunnel_generation = md5("));
+        assert!(sql.contains("ctid::text"));
+        assert!(!sql.contains("gen_random_uuid"));
+    }
+
+    #[test]
+    fn gemini_file_mapping_metadata_migration_expands_legacy_columns() {
+        let migration = POSTGRES_MIGRATOR
+            .iter()
+            .find(|migration| migration.version == 20260901000000)
+            .expect("Gemini file mapping metadata migration should be embedded");
+        let sql = migration.sql.as_ref();
+
+        for expected in [
+            "file_name TYPE character varying(512)",
+            "display_name TYPE character varying(512)",
+            "mime_type TYPE character varying(255)",
+        ] {
+            assert!(sql.contains(expected), "migration is missing {expected}");
+        }
     }
 }

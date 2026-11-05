@@ -8,7 +8,7 @@
       <div class="flex flex-col items-center text-center">
         <div class="mb-4 rounded-3xl border border-primary/30 dark:border-[#cc785c]/30 bg-primary/5 dark:bg-transparent p-4 shadow-inner shadow-white/40 dark:shadow-[#cc785c]/10">
           <img
-            src="/aether_adaptive.svg"
+            src="/aether.svg"
             alt="Logo"
             class="h-16 w-16"
           >
@@ -304,7 +304,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch,  onUnmounted, nextTick } from 'vue'
+
 import { RouterLink } from 'vue-router'
 import { marked } from 'marked'
 import { authApi, type RegisterRequest, type RegistrationPrivacyPolicySettings } from '@/api/auth'
@@ -492,6 +493,7 @@ const isLoading = ref(false)
 const loadingText = ref(t('auth.register.submit'))
 const isSendingCode = ref(false)
 const emailVerified = ref(false)
+const emailVerificationToken = ref('')
 const verificationError = ref(false)
 const codeSentAt = ref<number | null>(null)
 const cooldownSeconds = ref(0)
@@ -620,10 +622,10 @@ const canSubmit = computed(() => {
 
 // 查询并恢复验证状态
 const checkAndRestoreVerificationStatus = async (email: string) => {
-  if (!email || !props.requireEmailVerification) return
+  if (!email || !props.requireEmailVerification || !emailVerificationToken.value) return
 
   try {
-    const status = await authApi.getVerificationStatus(email)
+    const status = await authApi.getVerificationStatus(email, emailVerificationToken.value)
 
     // 注意：不恢复 is_verified 状态
     // 刷新页面后需要重新发送验证码并验证，防止验证码被他人使用
@@ -652,6 +654,7 @@ watch(
     // 邮箱变化时重置验证状态
     if (newEmail !== oldEmail) {
       emailVerified.value = false
+      emailVerificationToken.value = ''
       verificationError.value = false
       codeSentAt.value = null
       cooldownSeconds.value = 0
@@ -728,6 +731,7 @@ const resetForm = () => {
     verificationCode: ''
   }
   emailVerified.value = false
+  emailVerificationToken.value = ''
   verificationError.value = false
   isSendingCode.value = false
   codeSentAt.value = null
@@ -771,6 +775,7 @@ const handleSendCode = async () => {
     )
 
     if (response.success) {
+      emailVerificationToken.value = response.verification_token
       resetTurnstile()
       codeSentAt.value = Date.now()
       if (response.expire_minutes) {
@@ -810,7 +815,16 @@ const handleCodeComplete = async (code: string) => {
   verificationError.value = false
 
   try {
-    const response = await authApi.verifyEmail(formData.value.email, code)
+    if (!emailVerificationToken.value) {
+      verificationError.value = true
+      showError(t('auth.register.codeRetry'), t('auth.register.verifyFailed'))
+      return
+    }
+    const response = await authApi.verifyEmail(
+      formData.value.email,
+      code,
+      emailVerificationToken.value
+    )
 
     if (response.success) {
       emailVerified.value = true
@@ -875,6 +889,9 @@ const handleSubmit = async () => {
     if (formData.value.email && formData.value.email.trim()) {
       registerData.email = formData.value.email
     }
+    if (props.requireEmailVerification && emailVerificationToken.value) {
+      registerData.email_verification_token = emailVerificationToken.value
+    }
     if (turnstileRequired.value && currentTurnstileAction.value === 'register') {
       registerData.turnstile_token = turnstileToken.value
     }
@@ -897,6 +914,7 @@ const handleSubmit = async () => {
     resetTurnstile()
   }
 }
+
 
 const handleCancel = () => {
   isOpen.value = false

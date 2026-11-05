@@ -123,7 +123,7 @@ vi.mock('@/components/ui/label.vue', async () => {
 
 const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 
-function mountRegisterDialog() {
+function mountRegisterDialog(props: Record<string, unknown> = {}) {
   const root = document.createElement('div')
   document.body.appendChild(root)
   const app = createApp(RegisterDialog, {
@@ -133,6 +133,7 @@ function mountRegisterDialog() {
     turnstileEnabled: true,
     turnstileSiteKey: 'site-key-123',
     'onUpdate:open': vi.fn(),
+    ...props,
   })
   app.mount(root)
   mountedApps.push({ app, root })
@@ -147,6 +148,8 @@ async function settle() {
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  window.history.replaceState({}, '', '/')
   authApiMocks.sendVerificationCode.mockReset()
   authApiMocks.getVerificationStatus.mockReset()
   authApiMocks.verifyEmail.mockReset()
@@ -161,6 +164,7 @@ beforeEach(() => {
     success: true,
     message: 'ok',
     expire_minutes: 5,
+    verification_token: 'verification-session-token',
   })
 })
 
@@ -202,5 +206,30 @@ describe('RegisterDialog Turnstile verification flow', () => {
       'alice@example.com',
       'turnstile-token-123'
     )
+  })
+})
+
+async function fillRegistration(root: HTMLElement) {
+  for (const [selector, value] of [['#reg-uname', 'new-user'], ['input[autocomplete="new-password"]', 'securePass123']]) {
+    const fields = root.querySelectorAll<HTMLInputElement>(selector)
+    for (const input of fields) {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+    }
+  }
+  await settle()
+}
+function submit(root: HTMLElement) { root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }
+
+describe('Lite direct registration', () => {
+  it('registers directly without an invitation input or validation request', async () => {
+    authApiMocks.register.mockResolvedValue({ message: '注册成功' })
+    const root = mountRegisterDialog({ requireEmailVerification: false, turnstileEnabled: false })
+    await settle()
+    expect(root.querySelector('#reg-invite-code')).toBeNull()
+    await fillRegistration(root)
+    submit(root)
+    await settle()
+    expect(authApiMocks.register).toHaveBeenCalledWith({ username: 'new-user', password: 'securePass123' })
   })
 })

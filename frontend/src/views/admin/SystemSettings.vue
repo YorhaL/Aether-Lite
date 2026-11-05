@@ -4,8 +4,8 @@
       <!-- 主内容 -->
       <div class="flex-1 min-w-0">
         <PageHeader
-          title="系统设置"
-          description="管理系统级别的配置和参数"
+          :title="t('nav.systemSettings')"
+          :description="t('ui.manageSystemWideSettingsAndParameters')"
         />
 
         <div
@@ -18,7 +18,7 @@
             v-if="systemConfigLoading"
             class="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground"
           >
-            系统配置加载中...
+            {{ t('ui.loadingSystemConfiguration') }}
           </div>
 
           <!-- 站点信息 -->
@@ -101,11 +101,15 @@
             id="section-request-log"
             :request-record-level="systemConfig.request_record_level"
             :sensitive-headers-str="sensitiveHeadersStr"
+            :compact-base64-images="systemConfig.request_record_compact_base64_images"
+            :max-body-size-kb="systemConfig.request_record_max_body_size_kb"
             :loading="systemConfigLoading || logConfigLoading"
             :has-changes="hasLogConfigChanges"
             @save="saveLogConfig"
             @update:request-record-level="systemConfig.request_record_level = $event"
             @update:sensitive-headers-str="sensitiveHeadersStr = $event"
+            @update:compact-base64-images="systemConfig.request_record_compact_base64_images = $event"
+            @update:max-body-size-kb="systemConfig.request_record_max_body_size_kb = $event"
           />
 
           <!-- 请求记录清理策略 -->
@@ -225,27 +229,30 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from '@/i18n'
+const { t } = useI18n()
+
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { PageHeader, PageContainer } from '@/components/layout'
 
 // Composables
-import { useSystemConfig } from './system-settings/composables/useSystemConfig'
-import { useConfigExportImport } from './system-settings/composables/useConfigExportImport'
+import { useSystemConfig } from '@/features/system-settings/composables/useSystemConfig'
+import { useConfigExportImport } from '@/features/system-settings/composables/useConfigExportImport'
 
 // Section components
-import SiteInfoSection from './system-settings/SiteInfoSection.vue'
-import DataManagementSection from './system-settings/DataManagementSection.vue'
-import BasicConfigSection from './system-settings/BasicConfigSection.vue'
-import AdmissionPolicySection from './system-settings/AdmissionPolicySection.vue'
-import RequestLogSection from './system-settings/RequestLogSection.vue'
-import CleanupPolicySection from './system-settings/CleanupPolicySection.vue'
-import SystemInfoSection from './system-settings/SystemInfoSection.vue'
-import type { SystemAdmissionPolicyConfigKey } from './system-settings/admissionPolicyConfig'
+import SiteInfoSection from '@/features/system-settings/SiteInfoSection.vue'
+import DataManagementSection from '@/features/system-settings/DataManagementSection.vue'
+import BasicConfigSection from '@/features/system-settings/BasicConfigSection.vue'
+import AdmissionPolicySection from '@/features/system-settings/AdmissionPolicySection.vue'
+import RequestLogSection from '@/features/system-settings/RequestLogSection.vue'
+import CleanupPolicySection from '@/features/system-settings/CleanupPolicySection.vue'
+import SystemInfoSection from '@/features/system-settings/SystemInfoSection.vue'
+import type { SystemAdmissionPolicyConfigKey } from '@/features/system-settings/admissionPolicyConfig'
 
 // Dialog components
-import ConfigImportDialog from './system-settings/ConfigImportDialog.vue'
-import UsersImportDialog from './system-settings/UsersImportDialog.vue'
-import AggregateImportDialog from './system-settings/AggregateImportDialog.vue'
+import ConfigImportDialog from '@/features/system-settings/ConfigImportDialog.vue'
+import UsersImportDialog from '@/features/system-settings/UsersImportDialog.vue'
+import AggregateImportDialog from '@/features/system-settings/AggregateImportDialog.vue'
 
 // TOC 目录导航
 const tocItems = [
@@ -414,4 +421,5 @@ onBeforeUnmount(() => {
     observer = null
   }
 })
+
 </script>

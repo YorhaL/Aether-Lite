@@ -1,5 +1,6 @@
+use aether_data_contracts::repository::provider_catalog::ProviderCatalogProviderConfigCasUpdate;
 use std::collections::BTreeMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -28,6 +29,8 @@ struct MemoryProviderCatalogIndex {
 #[derive(Debug, Default)]
 pub struct InMemoryProviderCatalogReadRepository {
     index: RwLock<MemoryProviderCatalogIndex>,
+    routing_groups:
+        Option<Arc<crate::repository::routing_profiles::InMemoryRoutingGroupRepository>>,
 }
 
 impl InMemoryProviderCatalogReadRepository {
@@ -37,6 +40,7 @@ impl InMemoryProviderCatalogReadRepository {
         keys: Vec<StoredProviderCatalogKey>,
     ) -> Self {
         Self {
+            routing_groups: None,
             index: RwLock::new(MemoryProviderCatalogIndex {
                 providers: providers
                     .into_iter()
@@ -49,6 +53,14 @@ impl InMemoryProviderCatalogReadRepository {
                 keys: keys.into_iter().map(|key| (key.id.clone(), key)).collect(),
             }),
         }
+    }
+
+    pub fn with_routing_groups(
+        mut self,
+        repository: Arc<crate::repository::routing_profiles::InMemoryRoutingGroupRepository>,
+    ) -> Self {
+        self.routing_groups = Some(repository);
+        self
     }
 
     fn snapshot(&self) -> ProviderCatalogSnapshot {
@@ -249,6 +261,63 @@ impl ProviderCatalogReadRepository for InMemoryProviderCatalogReadRepository {
 
 #[async_trait]
 impl ProviderCatalogWriteRepository for InMemoryProviderCatalogReadRepository {
+    async fn compare_and_swap_key_credentials(
+        &self,
+        update: &aether_data_contracts::repository::provider_catalog::ProviderCatalogKeyCredentialsCasUpdate,
+    ) -> Result<bool, crate::DataLayerError> {
+        let mut index = self.index.write().expect("provider catalog lock");
+        let Some(key) = index.keys.get_mut(&update.key_id) else {
+            return Ok(false);
+        };
+        if key.provider_id != update.expected_provider_id
+            || key.encrypted_api_key != update.expected_encrypted_api_key
+        {
+            return Ok(false);
+        }
+        key.encrypted_api_key = update.encrypted_api_key.clone();
+        Ok(true)
+    }
+
+    async fn create_provider_in_routing_group(
+        &self,
+        provider: &StoredProviderCatalogProvider,
+        shift_existing_priorities_from: Option<i32>,
+        routing_group_id: &str,
+    ) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+        let groups = self.routing_groups.as_ref().ok_or_else(|| {
+            DataLayerError::InvalidConfiguration(
+                "atomic provider creation requires a shared routing group repository".to_string(),
+            )
+        })?;
+        groups.create_scoped_provider(routing_group_id, &provider.id, || {
+            let mut index = self
+                .index
+                .write()
+                .expect("provider catalog repository lock");
+            if index.providers.contains_key(&provider.id)
+                || index
+                    .providers
+                    .values()
+                    .any(|existing| existing.name == provider.name)
+            {
+                return Err(DataLayerError::InvalidInput(
+                    "provider already exists".to_string(),
+                ));
+            }
+            if let Some(target_priority) = shift_existing_priorities_from {
+                for existing in index.providers.values_mut() {
+                    if existing.provider_priority >= target_priority {
+                        existing.provider_priority += 1;
+                    }
+                }
+            }
+            index
+                .providers
+                .insert(provider.id.clone(), provider.clone());
+            Ok(provider.clone())
+        })
+    }
+
     async fn create_provider(
         &self,
         provider: &StoredProviderCatalogProvider,
@@ -287,6 +356,25 @@ impl ProviderCatalogWriteRepository for InMemoryProviderCatalogReadRepository {
         };
         *stored = provider.clone();
         Ok(stored.clone())
+    }
+
+    async fn compare_and_swap_provider_config(
+        &self,
+        update: &ProviderCatalogProviderConfigCasUpdate,
+    ) -> Result<bool, DataLayerError> {
+        let mut index = self
+            .index
+            .write()
+            .expect("provider catalog repository lock");
+        let Some(provider) = index.providers.get_mut(&update.provider_id) else {
+            return Ok(false);
+        };
+        if provider.config != update.expected_config {
+            return Ok(false);
+        }
+        provider.config = update.config.clone();
+        provider.updated_at_unix_secs = Some(current_unix_secs());
+        Ok(true)
     }
 
     async fn delete_provider(&self, provider_id: &str) -> Result<bool, DataLayerError> {

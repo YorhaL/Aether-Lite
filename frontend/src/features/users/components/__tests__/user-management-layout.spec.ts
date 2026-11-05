@@ -11,11 +11,11 @@ describe('user management layout', () => {
     const listSource = readSource('src/features/users/components/UserManagementList.vue')
     const rowSource = readSource('src/features/users/components/UserTableRow.vue')
 
-    expect(listSource).toContain("legacyT('统计')")
-    expect(listSource).toContain("legacyT('流控策略')")
+    expect(listSource).toContain("t('lite.textca8ffc39')")
+    expect(listSource).toContain("t('lite.textd36ec292')")
     expect(listSource).not.toContain("legacyT('统计/限速')")
 
-    const statisticsCell = rowSource.split("legacyT('请求:')")[1]?.split('</TableCell>')[0]
+    const statisticsCell = rowSource.split("t('ui.requests82c54b3')")[1]?.split('</TableCell>')[0]
     const policyCell = rowSource.split('RPM:')[1]?.split('</TableCell>')[0]
 
     expect(statisticsCell).toContain('row.tokensLabel')
@@ -32,8 +32,8 @@ describe('user management layout', () => {
     const cardSource = readSource('src/features/users/components/UserMobileCard.vue')
     const statusSource = readSource('src/features/users/components/UserStatusBadges.vue')
 
-    expect(cardSource).toContain("legacyT('统计')")
-    expect(cardSource).toContain("legacyT('流控策略')")
+    expect(cardSource).toContain("t('lite.textca8ffc39')")
+    expect(cardSource).toContain("t('lite.textd36ec292')")
     expect(cardSource).toContain('row.rateLimitLabel')
     expect(cardSource).toContain('row.dailyUsageLimitLabel')
     expect(cardSource).toContain('row.concurrentLimitLabel')

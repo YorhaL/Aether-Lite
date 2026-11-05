@@ -17,6 +17,7 @@ use semver::Version;
 use serde::{de, de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+use url::Url;
 
 #[derive(Debug, Clone)]
 pub struct AdminSystemSettingsUpdate {
@@ -39,10 +40,30 @@ pub struct AdminEmailTemplateUpdate {
     pub html: Option<String>,
 }
 
+/// Email templates are administrator-configured, but they are rendered on
+/// authentication and notification paths. Keep their resource and protocol
+/// surface bounded before values reach storage or an SMTP header/body.
+pub const ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES: usize = 512;
+pub const ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES: usize = 256 * 1024;
+pub const ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES: usize = 512 * 1024;
+pub const ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES: usize = 64 * 1024;
+
+pub fn admin_email_template_subject_is_valid(value: &str) -> bool {
+    value.len() <= ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES
+        && !value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+}
+
+pub fn admin_email_template_html_is_valid(value: &str) -> bool {
+    value.len() <= ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES
+        && !value.bytes().any(|byte| {
+            byte == 0 || byte == 0x7f || (byte < 0x20 && !matches!(byte, b'\r' | b'\n' | b'\t'))
+        })
+}
+
 pub const ADMIN_SYSTEM_CONFIG_EXPORT_VERSION: &str = "2.3";
 pub const ADMIN_SYSTEM_CONFIG_SUPPORTED_VERSIONS: &[&str] =
     &["2.0", "2.1", "2.2", ADMIN_SYSTEM_CONFIG_EXPORT_VERSION];
-pub const ADMIN_SYSTEM_USERS_EXPORT_VERSION: &str = "1.5";
+pub const ADMIN_SYSTEM_USERS_EXPORT_VERSION: &str = "1.6";
 pub const ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS: &[&str] =
     &["1.3", "1.4", ADMIN_SYSTEM_USERS_EXPORT_VERSION];
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,7 +365,7 @@ pub struct AdminSystemConfigGlobalModel {
     pub is_active: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigEndpoint {
     pub api_format: String,
     pub base_url: String,
@@ -362,9 +383,31 @@ pub struct AdminSystemConfigEndpoint {
     pub config: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for AdminSystemConfigEndpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSystemConfigEndpoint")
+            .field("api_format", &self.api_format)
+            .field("base_url", &self.base_url)
+            .field(
+                "header_rules",
+                &self.header_rules.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "body_rules",
+                &self.body_rules.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("max_retries", &self.max_retries)
+            .field("is_active", &self.is_active)
+            .field("custom_path", &self.custom_path)
+            .field("config", &self.config.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigProviderKey {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     #[serde(default)]
     pub auth_type: Option<String>,
@@ -404,6 +447,23 @@ pub struct AdminSystemConfigProviderKey {
     pub is_active: bool,
     #[serde(default)]
     pub fingerprint: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_state: Option<String>,
+}
+
+impl std::fmt::Debug for AdminSystemConfigProviderKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSystemConfigProviderKey")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("auth_type", &self.auth_type)
+            .field("name", &self.name)
+            .field("note", &self.note)
+            .field("api_formats", &self.api_formats)
+            .field("is_active", &self.is_active)
+            .field("credential_state", &self.credential_state)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -433,7 +493,7 @@ pub struct AdminSystemConfigProviderModel {
     pub config: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigProvider {
     pub name: String,
     #[serde(default)]
@@ -462,11 +522,11 @@ pub struct AdminSystemConfigProvider {
     pub models: Vec<AdminSystemConfigProviderModel>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigLdap {
     pub server_url: String,
     pub bind_dn: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_password: Option<String>,
     pub base_dn: String,
     #[serde(default)]
@@ -487,12 +547,31 @@ pub struct AdminSystemConfigLdap {
     pub connect_timeout: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for AdminSystemConfigLdap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSystemConfigLdap")
+            .field("server_url", &self.server_url)
+            .field("bind_dn", &self.bind_dn)
+            .field(
+                "bind_password",
+                &self.bind_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("base_dn", &self.base_dn)
+            .field("is_enabled", &self.is_enabled)
+            .field("is_exclusive", &self.is_exclusive)
+            .field("use_starttls", &self.use_starttls)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigOAuthProvider {
     pub provider_type: String,
     pub display_name: String,
     pub client_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
     #[serde(default)]
     pub authorization_url_override: Option<String>,
@@ -512,7 +591,25 @@ pub struct AdminSystemConfigOAuthProvider {
     pub is_enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for AdminSystemConfigOAuthProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSystemConfigOAuthProvider")
+            .field("provider_type", &self.provider_type)
+            .field("display_name", &self.display_name)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("redirect_uri", &self.redirect_uri)
+            .field("frontend_callback_url", &self.frontend_callback_url)
+            .field("is_enabled", &self.is_enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigEntry {
     pub key: String,
     #[serde(default)]
@@ -521,11 +618,26 @@ pub struct AdminSystemConfigEntry {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl std::fmt::Debug for AdminSystemConfigEntry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("AdminSystemConfigEntry");
+        debug.field("key", &self.key);
+        if is_sensitive_admin_system_config_key(&self.key) {
+            debug.field("value", &"[REDACTED]");
+        } else {
+            debug.field("value", &self.value);
+        }
+        debug.field("description", &self.description).finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigDocument {
     pub version: String,
     #[serde(default)]
     pub exported_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_state: Option<String>,
     #[serde(default)]
     pub global_models: Vec<AdminSystemConfigGlobalModel>,
     #[serde(default)]
@@ -538,6 +650,22 @@ pub struct AdminSystemConfigDocument {
     pub system_configs: Vec<AdminSystemConfigEntry>,
 }
 
+impl std::fmt::Debug for AdminSystemConfigDocument {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AdminSystemConfigDocument")
+            .field("version", &self.version)
+            .field("exported_at", &self.exported_at)
+            .field("credential_state", &self.credential_state)
+            .field("global_models", &self.global_models.len())
+            .field("provider_count", &self.providers.len())
+            .field("ldap_config", &self.ldap_config)
+            .field("oauth_providers", &self.oauth_providers)
+            .field("system_configs", &self.system_configs)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigImportRequest {
     #[serde(flatten)]
@@ -546,16 +674,36 @@ pub struct AdminSystemConfigImportRequest {
     pub merge_mode: AdminImportMergeMode,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ParsedAdminSystemConfigImportRequest {
     pub request: AdminSystemConfigImportRequest,
     pub root: Map<String, Value>,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for ParsedAdminSystemConfigImportRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ParsedAdminSystemConfigImportRequest")
+            .field("request", &self.request)
+            .field("root", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 pub struct ParsedAdminSystemConfigObject<T> {
     pub raw: Map<String, Value>,
     pub value: T,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for ParsedAdminSystemConfigObject<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ParsedAdminSystemConfigObject")
+            .field("raw", &"[REDACTED]")
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 impl<T> ParsedAdminSystemConfigObject<T> {
@@ -1013,6 +1161,12 @@ pub fn admin_email_template_not_found_error(
 pub fn parse_admin_email_template_update(
     request_body: &[u8],
 ) -> Result<AdminEmailTemplateUpdate, (http::StatusCode, serde_json::Value)> {
+    if request_body.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            json!({ "detail": "模板请求体超过允许大小" }),
+        ));
+    }
     let payload = match serde_json::from_slice::<serde_json::Value>(request_body) {
         Ok(serde_json::Value::Object(payload)) => payload,
         _ => {
@@ -1024,7 +1178,15 @@ pub fn parse_admin_email_template_update(
     };
 
     let subject = match payload.get("subject") {
-        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(serde_json::Value::String(value)) if admin_email_template_subject_is_valid(value) => {
+            Some(value.clone())
+        }
+        Some(serde_json::Value::String(_)) => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                json!({ "detail": "模板 subject 超过大小限制或包含非法控制字符" }),
+            ));
+        }
         Some(serde_json::Value::Null) | None => None,
         Some(_) => {
             return Err((
@@ -1034,7 +1196,15 @@ pub fn parse_admin_email_template_update(
         }
     };
     let html = match payload.get("html") {
-        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(serde_json::Value::String(value)) if admin_email_template_html_is_valid(value) => {
+            Some(value.clone())
+        }
+        Some(serde_json::Value::String(_)) => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                json!({ "detail": "模板 html 超过大小限制或包含非法控制字符" }),
+            ));
+        }
         Some(serde_json::Value::Null) | None => None,
         Some(_) => {
             return Err((
@@ -1058,8 +1228,40 @@ pub fn parse_admin_email_template_preview_payload(
     request_body: Option<&[u8]>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, (http::StatusCode, serde_json::Value)> {
     match request_body {
+        Some(bytes) if bytes.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES => Err((
+            http::StatusCode::BAD_REQUEST,
+            json!({ "detail": "模板预览请求体超过允许大小" }),
+        )),
         Some(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
-            Ok(serde_json::Value::Object(payload)) => Ok(payload),
+            Ok(serde_json::Value::Object(payload)) => {
+                if let Some(serde_json::Value::String(value)) = payload.get("html") {
+                    if !admin_email_template_html_is_valid(value) {
+                        return Err((
+                            http::StatusCode::BAD_REQUEST,
+                            json!({ "detail": "模板 html 超过大小限制或包含非法控制字符" }),
+                        ));
+                    }
+                }
+                if let Some(serde_json::Value::String(value)) = payload.get("subject") {
+                    if !admin_email_template_subject_is_valid(value) {
+                        return Err((
+                            http::StatusCode::BAD_REQUEST,
+                            json!({ "detail": "模板 subject 超过大小限制或包含非法控制字符" }),
+                        ));
+                    }
+                }
+                if payload.values().any(|value| {
+                    value.as_str().is_some_and(|value| {
+                        value.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES
+                    })
+                }) {
+                    return Err((
+                        http::StatusCode::BAD_REQUEST,
+                        json!({ "detail": "模板预览变量超过允许大小" }),
+                    ));
+                }
+                Ok(payload)
+            }
             Ok(serde_json::Value::Null) => Ok(serde_json::Map::new()),
             _ => Err((
                 http::StatusCode::BAD_REQUEST,
@@ -1150,15 +1352,244 @@ pub fn ldap_module_config_is_valid(config: Option<&StoredLdapModuleConfig>) -> b
     let Some(config) = config else {
         return false;
     };
-    !config.server_url.trim().is_empty()
-        && !config.bind_dn.trim().is_empty()
-        && !config.base_dn.trim().is_empty()
+    normalize_ldap_transport_server_url(&config.server_url, config.use_starttls).is_some()
+        && ldap_module_config_fields_are_valid(config)
+}
+
+/// Validate LDAP configuration fields other than the transport endpoint.
+///
+/// Keeping this separate lets gateway test builds use their in-process
+/// `mockldap` transport while sharing every production data-shape check.
+pub fn ldap_module_config_fields_are_valid(config: &StoredLdapModuleConfig) -> bool {
+    let search_filter = config
+        .user_search_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("(uid={username})");
+    let username_attr = config
+        .username_attr
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("uid");
+    let email_attr = config
+        .email_attr
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("mail");
+    let display_name_attr = config
+        .display_name_attr
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("cn");
+
+    ldap_distinguished_name_is_valid(&config.bind_dn)
+        && ldap_distinguished_name_is_valid(&config.base_dn)
+        && ldap_search_filter_is_valid(search_filter)
+        && ldap_attribute_description_is_valid(username_attr)
+        && ldap_attribute_description_is_valid(email_attr)
+        && ldap_attribute_description_is_valid(display_name_attr)
         && config
             .bind_password_encrypted
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .is_some()
+}
+
+/// Validate the bounded LDAP user filter shape used by the gateway login
+/// implementation.  This pure helper is shared by admin status/validation
+/// code so an imported malformed filter cannot be reported as active.
+pub fn ldap_search_filter_is_valid(value: &str) -> bool {
+    if value.chars().any(char::is_control) {
+        return false;
+    }
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 200
+        || !value.contains("{username}")
+        || !value.starts_with('(')
+        || !value.ends_with(')')
+    {
+        return false;
+    }
+
+    let mut depth = 0i32;
+    let mut max_depth = 0i32;
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '(' => {
+                depth += 1;
+                max_depth = max_depth.max(depth);
+            }
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+                // A valid LDAP filter has one outer pair. Reaching depth zero
+                // before EOF would allow a second top-level expression.
+                if depth == 0 && chars.peek().is_some() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && max_depth <= 5
+}
+
+/// Validate a DN as bounded, protocol-safe configuration data.
+///
+/// DN strings are encoded as their own LDAP protocol fields, so reparsing the
+/// full RFC 4514 grammar here would add compatibility risk without preventing
+/// filter injection. Raw control characters and unbounded values are the
+/// relevant configuration hazards at this boundary.
+pub fn ldap_distinguished_name_is_valid(value: &str) -> bool {
+    if value.chars().any(char::is_control) {
+        return false;
+    }
+    let value = value.trim();
+    !value.is_empty() && value.len() <= 4096
+}
+
+/// Validate an RFC 4512 AttributeDescription used both for requested LDAP
+/// attributes and, for the default username lookup, as filter syntax.
+pub fn ldap_attribute_description_is_valid(value: &str) -> bool {
+    if value.chars().any(char::is_control) {
+        return false;
+    }
+    let value = value.trim();
+    if value.is_empty() || value.len() > 128 || !value.is_ascii() {
+        return false;
+    }
+
+    let mut parts = value.split(';');
+    let Some(attribute_type) = parts.next() else {
+        return false;
+    };
+    if !ldap_attribute_type_is_valid(attribute_type) {
+        return false;
+    }
+    parts.all(|option| {
+        !option.is_empty()
+            && option
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+fn ldap_attribute_type_is_valid(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    if value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    }
+
+    let mut components = value.split('.');
+    let Some(first) = components.next() else {
+        return false;
+    };
+    let Some(second) = components.next() else {
+        return false;
+    };
+    ldap_oid_component_is_valid(first)
+        && ldap_oid_component_is_valid(second)
+        && components.all(ldap_oid_component_is_valid)
+}
+
+fn ldap_oid_component_is_valid(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && (value.len() == 1 || !value.starts_with('0'))
+}
+
+/// Parse and canonicalize an LDAP transport endpoint.
+///
+/// LDAP simple binds carry credentials, therefore plaintext `ldap://` is only
+/// accepted when StartTLS is explicitly enabled.  This helper validates the
+/// transport URL shape and removes URL-controlled request data (credentials,
+/// query strings, fragments, and paths).  It intentionally does not apply an
+/// IP allow/deny policy: LDAP servers are commonly deployed on private
+/// networks, and network reachability policy belongs to the outbound
+/// transport layer rather than this pure configuration validator.
+pub fn normalize_ldap_transport_server_url(raw: &str, use_starttls: bool) -> Option<String> {
+    normalize_ldap_transport_server_url_inner(raw, use_starttls, false)
+}
+
+/// Test-only variant used by gateway fixtures that emulate an LDAP endpoint
+/// with the `mockldap://` scheme.  Production callers must use
+/// [`normalize_ldap_transport_server_url`].
+#[doc(hidden)]
+pub fn normalize_ldap_transport_server_url_for_tests(
+    raw: &str,
+    use_starttls: bool,
+) -> Option<String> {
+    normalize_ldap_transport_server_url_inner(raw, use_starttls, true)
+}
+
+fn normalize_ldap_transport_server_url_inner(
+    raw: &str,
+    use_starttls: bool,
+    allow_mockldap: bool,
+) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('@') {
+        return None;
+    }
+    let candidate = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("ldap://{raw}")
+    };
+    let Ok(mut parsed) = Url::parse(&candidate) else {
+        return None;
+    };
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let secure_transport = match scheme.as_str() {
+        "ldaps" => true,
+        "ldap" => use_starttls,
+        "mockldap" => allow_mockldap,
+        _ => false,
+    };
+    if !secure_transport
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "" && parsed.path() != "/")
+    {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    parsed.set_host(Some(&host)).ok()?;
+    let default_port = match scheme.as_str() {
+        "ldaps" => Some(636),
+        "ldap" => Some(389),
+        "mockldap" => None,
+        _ => None,
+    };
+    if default_port.is_some_and(|port| parsed.port() == Some(port)) {
+        parsed.set_port(None).ok()?;
+    }
+    Some(parsed.to_string().trim_end_matches('/').to_string())
 }
 
 pub struct AdminModuleValidationInput<'a> {
@@ -1229,14 +1660,50 @@ pub fn build_admin_module_validation_result(
             let Some(config) = ldap_config else {
                 return (false, Some("请先配置 LDAP 连接信息".to_string()));
             };
-            if config.server_url.trim().is_empty() {
+            if normalize_ldap_transport_server_url(&config.server_url, config.use_starttls)
+                .is_none()
+            {
                 return (false, Some("请配置 LDAP 服务器地址".to_string()));
             }
-            if config.bind_dn.trim().is_empty() {
-                return (false, Some("请配置绑定 DN".to_string()));
+            if !ldap_distinguished_name_is_valid(&config.bind_dn) {
+                return (false, Some("请配置有效的绑定 DN".to_string()));
             }
-            if config.base_dn.trim().is_empty() {
-                return (false, Some("请配置搜索基准 DN".to_string()));
+            if !ldap_distinguished_name_is_valid(&config.base_dn) {
+                return (false, Some("请配置有效的搜索基准 DN".to_string()));
+            }
+            let search_filter = config
+                .user_search_filter
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("(uid={username})");
+            if !ldap_search_filter_is_valid(search_filter) {
+                return (false, Some("请配置有效的 LDAP 搜索过滤器".to_string()));
+            }
+            for (attribute, label) in [
+                (
+                    config.username_attr.as_deref().unwrap_or("uid"),
+                    "用户名属性",
+                ),
+                (config.email_attr.as_deref().unwrap_or("mail"), "邮箱属性"),
+                (
+                    config.display_name_attr.as_deref().unwrap_or("cn"),
+                    "显示名称属性",
+                ),
+            ] {
+                let attribute = attribute.trim();
+                let attribute = if attribute.is_empty() {
+                    match label {
+                        "用户名属性" => "uid",
+                        "邮箱属性" => "mail",
+                        _ => "cn",
+                    }
+                } else {
+                    attribute
+                };
+                if !ldap_attribute_description_is_valid(attribute) {
+                    return (false, Some(format!("请配置有效的 LDAP {label}")));
+                }
             }
             if config
                 .bind_password_encrypted
@@ -1472,7 +1939,9 @@ pub fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value>
         "daily_usage_limit_usd" => Some(json!(0.0)),
         "concurrent_limit" => Some(json!(0)),
         "password_policy_level" => Some(json!("weak")),
-        REQUEST_RECORD_LEVEL_KEY => Some(json!("full")),
+        REQUEST_RECORD_LEVEL_KEY => Some(json!("basic")),
+        REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY => Some(json!(false)),
+        REQUEST_RECORD_MAX_BODY_SIZE_KB_KEY => Some(json!(0)),
         "max_request_body_size" => Some(json!(0)),
         "max_response_body_size" => Some(json!(0)),
         "sensitive_headers" => Some(json!([
@@ -1492,8 +1961,6 @@ pub fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value>
         "request_candidates_cleanup_batch_size" => Some(json!(5000)),
         "enable_provider_checkin" => Some(json!(true)),
         "provider_checkin_time" => Some(json!("01:05")),
-        "provider_priority_mode" => Some(json!("provider")),
-        "scheduling_mode" => Some(json!("cache_affinity")),
         "auto_delete_expired_keys" => Some(json!(false)),
         "turnstile_enabled" => Some(json!(false)),
         "turnstile_site_key" => Some(serde_json::Value::Null),
@@ -1522,6 +1989,9 @@ pub fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value>
         "email_suffix_list" => Some(json!([])),
         "cyber_continue_failover" => Some(json!(false)),
         "enable_model_directives" => Some(json!(false)),
+        // Failover after a provider-side Cyber policy refusal is an explicit
+        // opt-in.  Keep the system-config fallback aligned with the routing
+        // policy default so an unset value cannot accidentally enable it.
         "model_directives" => Some(aether_ai_formats::default_model_directives_config()),
         "enable_db_maintenance" => Some(json!(true)),
         "smtp_host" => Some(serde_json::Value::Null),
@@ -1952,8 +2422,9 @@ pub fn parse_admin_system_config_update(
     }
 
     match normalized_key.as_str() {
-        "cyber_continue_failover"
-        | "enable_model_directives"
+        "enable_model_directives"
+        | "cyber_continue_failover"
+        | REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY
         | "module.important_notification.enabled"
         | "module.important_notification.email_enabled" => match value.as_bool() {
             Some(enabled) => value = json!(enabled),
@@ -1961,6 +2432,20 @@ pub fn parse_admin_system_config_update(
                 value = admin_system_config_default_value(&normalized_key).unwrap_or(json!(false));
             }
             None => {
+                return Err((
+                    http::StatusCode::BAD_REQUEST,
+                    json!({ "detail": "请求数据验证失败" }),
+                ));
+            }
+        },
+        REQUEST_RECORD_MAX_BODY_SIZE_KB_KEY => match value.as_u64() {
+            Some(size_kb) if size_kb <= MAX_REQUEST_RECORD_BODY_SIZE_KB => {
+                value = json!(size_kb);
+            }
+            None if value.is_null() => {
+                value = admin_system_config_default_value(&normalized_key).unwrap_or(json!(0));
+            }
+            Some(_) | None => {
                 return Err((
                     http::StatusCode::BAD_REQUEST,
                     json!({ "detail": "请求数据验证失败" }),
@@ -2066,6 +2551,15 @@ pub fn parse_admin_system_config_update(
             }
         },
         _ => {}
+    }
+
+    if is_sensitive_admin_system_config_key(&normalized_key)
+        && !matches!(&value, Value::Null | Value::String(_))
+    {
+        return Err((
+            http::StatusCode::BAD_REQUEST,
+            json!({ "detail": "请求数据验证失败" }),
+        ));
     }
 
     Ok(AdminSystemConfigUpdate {
@@ -2425,6 +2919,12 @@ fn suffixed_path_identifier_from_path(
         .map(|value| value.trim().trim_matches('/').to_string())
         .filter(|value| !value.is_empty() && !value.contains('/'))
 }
+
+const REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY: &str = "request_record_compact_base64_images";
+
+const MAX_REQUEST_RECORD_BODY_SIZE_KB: u64 = 1_048_576;
+
+const REQUEST_RECORD_MAX_BODY_SIZE_KB_KEY: &str = "request_record_max_body_size_kb";
 
 #[cfg(test)]
 mod api_format_tests {

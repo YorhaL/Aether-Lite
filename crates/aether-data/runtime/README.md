@@ -1,33 +1,36 @@
 # aether-data
 
-`aether-data` is the runtime data-access crate. It owns repository composition,
-migration/backfill/export workflows, and the application-facing backend
-handles. Concrete SQL drivers live in the adapter crates.
+`aether-data` is the runtime data-access crate. It owns concrete SQL/database
+drivers, concrete repository implementations, migration/backfill/export
+workflows, and the composition layer that wires those pieces into the rest of
+the application.
 
 It does not own the cross-crate DTO contracts. Shared repository records and
-errors that are consumed by scheduler, billing, admin, and usage runtime live in
-the sibling `../contracts` crate (`aether-data-contracts`).
+errors that are consumed by scheduler, billing, admin, usage runtime, and video
+task crates live in the sibling `../contracts` crate (`aether-data-contracts`).
 
 ## Directory Map
 
 | Path | Responsibility |
 |---|---|
+| `src/database.rs` | Logical SQL driver selection and shared pool configuration. |
 | `src/config.rs` | Data-layer config for SQL drivers and repository wiring. |
 | `src/maintenance.rs` | Maintenance DTOs and aggregation summaries used by backend dispatch and runtime maintenance entrypoints. |
-| `src/repository` | Domain composition and concrete in-memory implementations. Shared contracts live in `aether-data-contracts`; driver-specific request-path SQL lives in the adapter crates. |
+| `src/driver/postgres.rs` | Thin compatibility facades for the selected adapter crates. Low-level pools, transactions, and leases live in `aether-data-postgres`. |
+| `src/repository` | Compatibility modules that re-export contracts and selected SQL adapters, plus concrete in-memory implementations. Driver-specific request-path SQL lives in the adapter crates. |
 | `src/backend` | Composition root. Builds concrete driver backends and exposes app-facing read/write/worker/lock/lease handles. |
 | `src/backend/{maintenance,stats,wallet,system}.rs` | Backend-owned maintenance, aggregation, wallet ledger, and system config workflows that are not normal request-path repositories. |
-| `src/lifecycle/migrate.rs` and `src/lifecycle/migrate/*` | Migration entry points and the Postgres snapshot bootstrap adapter. |
+| `src/lifecycle/migrate.rs` and `src/lifecycle/migrate/*` | Compatibility entry points and Postgres snapshot bootstrap adapter. |
 | `src/lifecycle/backfill.rs` | Backfill entry points and backfill discovery. |
 | `src/lifecycle/export.rs` | Cross-database export/import workflows. |
-| `../adapters/{postgres,sqlite}/migrations` | Executable `sqlx` migrations owned and embedded by each adapter crate. |
+| `../adapters/postgres/migrations` | Executable `sqlx` migrations owned and embedded by each adapter crate. |
 | `schema` | Schema maintenance workspace for logical definitions, driver fragments, and generated output. |
 | `schema/logical` | Human-maintained logical table definitions used by `aether-data-schema`. |
-| `schema/drivers/{postgres,sqlite}` | Human-maintained driver fragments that compose back into executable SQL while generation is being promoted. |
+| `schema/drivers/postgres` | Human-maintained driver fragments that compose back into executable SQL while generation is being promoted. |
 | `schema/bootstrap/postgres` | Human-maintained source fragments for the Postgres bootstrap snapshot. `build.rs` composes them into the runtime embedded artifact during crate builds. |
 | `schema/generated` | Machine-written SQL generated from logical schema for audit and drift detection only. |
 | `schema/overrides` | Rare driver-specific SQL escape hatch. Keep README-only until a real override is needed. |
-| `backfills/{postgres,sqlite}` | Executable backfill SQL grouped by driver. |
+| `backfills/postgres` | Executable backfill SQL grouped by driver. |
 
 ## Layering Rules
 
@@ -36,11 +39,13 @@ The crate is easiest to read as five layers:
 1. Contracts: DTOs, input structs, repository traits, and `DataLayerError`.
    Prefer `aether-data-contracts` for anything that another crate needs to
    compile against.
-2. Driver primitives: `aether-data-postgres` and `aether-data-sqlite` connect
-   to infrastructure and expose pools, runners, and executable migrations.
-3. Repository implementations: `aether-data-{postgres,sqlite}` translate
-   contract types to driver-specific SQL. `src/repository/<domain>` composes
-   those implementations and owns the in-memory implementation where one exists.
+2. Driver primitives: `aether-data-postgres` connect to infrastructure and expose pools, runners,
+   and executable migrations;
+   the matching `src/driver/*.rs` files only preserve the existing import paths.
+3. Repository implementations: `aether-data-postgres` translate
+   contract types to driver-specific SQL. `src/repository/<domain>` keeps the
+   compatibility import path and owns the in-memory implementation where one
+   exists.
 4. Backend composition: `backend` chooses one SQL driver from config and wires
    repository implementations into app-facing handles. Backend-owned runtime
    maintenance workflows live in focused backend modules rather than in the
@@ -62,7 +67,6 @@ src/repository/<domain>/
   mod.rs      # exports trait/type names and concrete implementations
   types.rs    # implementation-local DTOs when they are not already in contracts
   postgres.rs # Postgres implementation
-  sqlite.rs   # SQLite implementation
   memory.rs   # tests/dev in-memory implementation
 ```
 
@@ -71,48 +75,31 @@ new generic `sql.rs` modules for driver-specific code.
 
 ## SQL Driver Policy
 
-The project supports PostgreSQL and SQLite at the repository/backend boundary.
-That does not mean every raw SQL file is shared.
-The portable contract is the Rust shape and behavior; the physical SQL stays
-driver-specific where syntax, indexes, JSON support, timestamps, locking, or
-upsert semantics differ.
+The repository/backend boundary supports PostgreSQL only. Repository contracts
+remain independent of SQLx, while physical SQL, pools, and migrations belong to
+`aether-data-postgres`.
 
-Use logical types in design docs and reviews:
-
-| Logical type | Postgres | SQLite |
-|---|---|---|
-| `json` | `json` or `jsonb` | text JSON |
-| `bool` | `boolean` | integer |
-| `time_unix` | `bigint` or legacy timestamp | integer |
-| `money_decimal` | `numeric` / legacy double | real |
-
-`jsonb` is acceptable only in Postgres SQL. SQLite migrations must not contain
-`jsonb`; this is guarded by migration tests. Prefer `serde_json::Value`
-or typed Rust structs at the repository boundary so callers do not depend on the
-physical storage type.
+| Logical type | PostgreSQL |
+|---|---|
+| `json` | `json` or `jsonb` |
+| `bool` | `boolean` |
+| `time_unix` | `bigint` or timestamp |
+| `money_decimal` | `numeric` / legacy double |
 
 ### Feature Matrix
 
-`aether-data` enables only PostgreSQL by default so local checks do not compile
-all SQLx drivers:
+`aether-data` enables PostgreSQL by default. The `all-drivers` feature selects
+the same PostgreSQL backend; a no-driver build remains available for pure
+in-memory repository tests.
 
 ```bash
 cargo check -p aether-data
-cargo check -p aether-data --no-default-features --features sqlite
-cargo check -p aether-data --no-default-features --features postgres,sqlite
+cargo check -p aether-data --no-default-features
+cargo check -p aether-data --no-default-features --features postgres
 ```
 
-Services selecting SQLite in `Cargo.toml` must also disable the default Postgres
-feature:
-
-```toml
-aether-data = { workspace = true, default-features = false, features = ["sqlite"] }
-```
-
-The gateway explicitly enables both supported drivers. New services should
-select only the driver they deploy with. A configured driver
-that is not enabled in the build returns an explicit configuration error rather
-than silently constructing an empty backend.
+Database URLs must use `postgres:` or `postgresql:`. Unsupported drivers and
+URL schemes fail explicitly instead of falling back to another backend.
 
 ## Schema Maintenance
 
@@ -139,11 +126,11 @@ normal driver fragments.
 
 `compose_schema.sh check` also verifies that required baseline/portable
 table-creation SQL is represented in `schema/logical`. This is the guardrail
-that keeps table structure from drifting back into three manually maintained
+that keeps table structure from drifting back into multiple manually maintained
 definitions.
 
 For executable fragments that have not been promoted to generated output yet,
-edit fragments under `schema/drivers/{postgres,sqlite}` directly, run
+edit fragments under `schema/drivers/postgres` directly, run
 `compose`, then run `check`. Do not edit baseline executable SQL and fragments
 independently.
 
@@ -164,7 +151,7 @@ When adding a table:
 
 ## Known Cleanup Targets
 
-These are intentionally staged to keep the multi-database refactor reviewable:
+These are intentionally staged to keep the data-layer refactor reviewable:
 
 1. Retire the compatibility re-export paths once downstream crates use
    `aether-data-contracts` for contracts and `aether-data` only as the runtime
@@ -179,3 +166,17 @@ These are intentionally staged to keep the multi-database refactor reviewable:
    query/mapping/read/write/test modules before considering any additional
    crates. New crate boundaries should follow stable ownership, not file size
    alone.
+
+## Lite migration ownership
+
+Lite runs PostgreSQL only. The 84 core SQL migrations synchronized at
+`0eb3233903ec74806a7046669115d69eea54bce8` remain byte-for-byte upstream files.
+Historical commercial columns are schema compatibility only; Lite exposes the
+internal quota balance and does not implement payment, gift or plan workflows.
+
+Lite admission policies and quota adjustment idempotency live in the independent
+`aether_lite` schema, tracked by `aether_lite._aether_lite_migrations`.
+Only the two explicitly verified historical core checksum aliases are accepted;
+unknown checksums still fail migration validation. The `lite_merge` tests cover a
+fresh database, those historical aliases, unknown-checksum rejection, preserved
+Lite policy records, atomic key updates and quota replay.

@@ -43,6 +43,10 @@ pub fn resolve_execution_runtime_stream_plan_kind_with_client_surface(
     method: &Method,
     path: &str,
 ) -> Option<&'static str> {
+    let path = path
+        .strip_prefix("/openai")
+        .filter(|p| *p == "/v1/videos" || p.starts_with("/v1/videos/"))
+        .unwrap_or(path);
     if route_class != Some("ai_public") {
         return None;
     }
@@ -142,6 +146,10 @@ pub fn resolve_execution_runtime_sync_plan_kind_with_client_surface(
     method: &Method,
     path: &str,
 ) -> Option<&'static str> {
+    let path = path
+        .strip_prefix("/openai")
+        .filter(|p| *p == "/v1/videos" || p.starts_with("/v1/videos/"))
+        .unwrap_or(path);
     if route_class != Some("ai_public") {
         return None;
     }
@@ -319,7 +327,19 @@ pub fn sanitize_request_path(path: &str) -> Option<String> {
         .map(|(path, _)| path)
         .unwrap_or_else(|| path.trim())
         .trim();
-    (!path.is_empty()).then(|| path.to_string())
+    if path.is_empty() {
+        return None;
+    }
+    if path
+        .strip_prefix("/v1/live/")
+        .is_some_and(|call_id| !call_id.is_empty())
+    {
+        // A Live call id identifies an in-progress WebRTC session. Keep this
+        // bearer-like capability out of logs and persisted request metadata,
+        // including for malformed routes that will later be rejected.
+        return Some("/v1/live/{call_id}".to_string());
+    }
+    Some(sanitize_sensitive_request_path(path))
 }
 
 pub fn sanitize_request_query_string(query: &str) -> Option<String> {
@@ -348,6 +368,7 @@ pub fn sanitize_request_path_and_query(path: &str, query: Option<&str>) -> Optio
         return None;
     }
 
+    let path = sanitize_request_path(path)?;
     let sanitized_query = query
         .and_then(sanitize_request_query_string)
         .or_else(|| embedded_query.and_then(sanitize_request_query_string));
@@ -518,6 +539,18 @@ pub fn supports_stream_execution_decision_kind(plan_kind: &str) -> bool {
             | GEMINI_CLI_STREAM_PLAN_KIND
             | GEMINI_INTERACTIONS_STREAM_PLAN_KIND
     )
+}
+
+fn sanitize_sensitive_request_path(path: &str) -> String {
+    for prefix in ["/install-tunnel/", "/install/", "/i/"] {
+        if path
+            .strip_prefix(prefix)
+            .is_some_and(|secret| !secret.is_empty())
+        {
+            return format!("{prefix}[redacted]");
+        }
+    }
+    path.to_string()
 }
 
 #[cfg(test)]
@@ -851,6 +884,29 @@ mod tests {
             )
             .as_deref(),
             Some("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse")
+        );
+    }
+
+    #[test]
+    fn request_path_metadata_sanitizer_redacts_install_session_codes() {
+        for (raw, expected) in [
+            ("/install/secret-code", "/install/[redacted]"),
+            ("/install/secret-code.ps1", "/install/[redacted]"),
+            ("/i/secret-code", "/i/[redacted]"),
+            (
+                "/install-tunnel/secret-code.ps1?token=also-secret",
+                "/install-tunnel/[redacted]",
+            ),
+        ] {
+            assert_eq!(sanitize_request_path(raw).as_deref(), Some(expected));
+            assert_eq!(
+                sanitize_request_path_and_query(raw, None).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            sanitize_request_path("/install/").as_deref(),
+            Some("/install/")
         );
     }
 

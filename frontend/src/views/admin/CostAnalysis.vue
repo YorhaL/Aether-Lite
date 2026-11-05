@@ -3,10 +3,10 @@
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
       <div>
         <h1 class="text-lg font-semibold">
-          成本分析
+          {{ t('lite.text68f3ff02') }}
         </h1>
         <p class="text-xs text-muted-foreground">
-          成本趋势、预测与节省统计
+          {{ t('lite.text46773dc8') }}
         </p>
       </div>
       <TimeRangePicker v-model="timeRange" />
@@ -15,42 +15,42 @@
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <Card class="p-4 space-y-2">
         <div class="text-xs text-muted-foreground">
-          缓存节省
+          {{ t('lite.text6a0c9ac4') }}
         </div>
         <div class="text-lg font-semibold">
           {{ formatCurrency(costSavings?.cache_savings ?? 0) }}
         </div>
         <div class="text-xs text-muted-foreground">
-          读取成本 {{ formatCurrency(costSavings?.cache_read_cost ?? 0) }}
+          {{ t('lite.text2938a1c6') }} {{ formatCurrency(costSavings?.cache_read_cost ?? 0) }}
         </div>
       </Card>
       <Card class="p-4 space-y-2">
         <div class="text-xs text-muted-foreground">
-          缓存读取 Tokens
+          {{ t('lite.textb885ca30') }}
         </div>
         <div class="text-lg font-semibold">
           {{ formatTokens(costSavings?.cache_read_tokens ?? 0) }}
         </div>
         <div class="text-xs text-muted-foreground">
-          预计全额成本 {{ formatCurrency(costSavings?.estimated_full_cost ?? 0) }}
+          {{ t('lite.text68ade67e') }} {{ formatCurrency(costSavings?.estimated_full_cost ?? 0) }}
         </div>
       </Card>
       <Card class="p-4 space-y-2">
         <div class="text-xs text-muted-foreground">
-          缓存创建成本
+          {{ t('lite.textbac4c564') }}
         </div>
         <div class="text-lg font-semibold">
           {{ formatCurrency(costSavings?.cache_creation_cost ?? 0) }}
         </div>
         <div class="text-xs text-muted-foreground">
-          基于当前时间范围
+          {{ t('lite.text9987176c') }}
         </div>
       </Card>
     </div>
 
     <Card class="p-4">
       <CostForecastChart
-        title="成本趋势预测"
+        :title="t('lite.text151aa5c2')"
         :history="forecastHistory"
         :forecast="forecastFuture"
         :loading="forecastLoading"
@@ -58,7 +58,7 @@
     </Card>
 
     <LeaderboardTable
-      title="API Key 用量排行"
+      :title="t('lite.text5ac54b07')"
       :items="apiKeyLeaderboard"
       :metric="apiKeyLeaderboardMetric"
       :loading="apiKeyLeaderboardLoading"
@@ -94,16 +94,19 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from "@/i18n"
+const { t } = useI18n()
+
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import Card from '@/components/ui/card.vue'
 import { Pagination } from '@/components/ui'
 import { TimeRangePicker } from '@/components/common'
 import { CostForecastChart, LeaderboardControls, LeaderboardTable } from '@/components/stats'
-import { UsageProviderTable } from '@/features/usage/components'
+import UsageProviderTable from '@/features/usage/components/UsageProviderTable.vue'
 import { adminApi, type CostForecastResponse, type CostSavingsResponse, type LeaderboardItem } from '@/api/admin'
 import { usageApi } from '@/api/usage'
 import { formatCurrency, formatTokens } from '@/utils/format'
-import { getDateRangeFromPeriod } from '@/features/usage/composables'
+import { getDateRangeFromPeriod } from '@/features/usage/composables/useDateRange'
 import { normalizeUsageProviderStats } from '@/features/usage/utils/providerStats'
 import type { DateRangeParams } from '@/features/usage/types'
 import type { ProviderStatsItem } from '@/features/usage/types'

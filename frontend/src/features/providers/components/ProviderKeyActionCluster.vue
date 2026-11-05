@@ -7,7 +7,7 @@
       :title="circuitBreakerTitle"
       data-testid="provider-key-circuit-badge"
     >
-      {{ legacyT('熔断') }}{{ circuitProbeCountdown }}
+      {{ t('ui.circuitOpen') }}{{ circuitProbeCountdown }}
     </Badge>
 
     <div
@@ -45,7 +45,7 @@
       variant="ghost"
       size="icon"
       class="h-7 w-7"
-      :title="legacyT('模型权限')"
+      :title="t('guide.nav.concepts.modelPermission')"
       @click="$emit('permissions')"
     >
       <Shield class="w-3.5 h-3.5" />
@@ -55,7 +55,7 @@
       variant="ghost"
       size="icon"
       class="h-7 w-7"
-      :title="legacyT('编辑密钥')"
+      :title="t('ui.editKey')"
       @click="$emit('edit')"
     >
       <Edit class="w-3.5 h-3.5" />
@@ -66,8 +66,8 @@
       size="icon"
       class="h-7 w-7"
       :disabled="toggling"
-      :title="legacyT(apiKey.is_active ? '点击停用' : '点击启用')"
-      :aria-label="legacyT(apiKey.is_active ? '点击停用' : '点击启用')"
+      :title="apiKey.is_active ? t('ui.clickToDisable') : t('ui.clickToEnable')"
+      :aria-label="apiKey.is_active ? t('ui.clickToDisable') : t('ui.clickToEnable')"
       data-testid="provider-key-toggle-active"
       @click="$emit('toggleActive')"
     >
@@ -78,7 +78,7 @@
       variant="ghost"
       size="icon"
       class="h-7 w-7"
-      :title="legacyT('删除密钥')"
+      :title="t('ui.deleteKey')"
       @click="$emit('delete')"
     >
       <Trash2 class="w-3.5 h-3.5" />
@@ -127,7 +127,7 @@ defineEmits<{
   (e: 'delete'): void
 }>()
 
-const { legacyT } = useI18n()
+const { t } = useI18n()
 
 const healthScorePercent = computed(() => {
   const score = Number(props.apiKey.health_score ?? 0)

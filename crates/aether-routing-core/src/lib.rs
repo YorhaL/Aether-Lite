@@ -1,5 +1,6 @@
 mod actions;
 mod conditions;
+mod failover;
 mod model;
 mod mutations;
 mod policy;
@@ -12,9 +13,14 @@ pub use actions::{
     RoutingSchedulingMode, RoutingSetPriorityMode,
 };
 pub use conditions::{RoutingCondition, RoutingConditionContext, RoutingConditionOp};
+pub use failover::{
+    validate_routing_failover_rules, RoutingFailoverRule, RoutingFailoverRules,
+    MAX_ROUTING_FAILOVER_PATTERN_BYTES, MAX_ROUTING_FAILOVER_RULES,
+};
 pub use model::{
-    RoutingGroupBinding, RoutingGroupBindingSubject, RoutingGroupConfig, RoutingGroupRecord,
-    RoutingGroupVersionRecord, RoutingModelPolicy, RoutingRule,
+    RoutingDefaultPolicy, RoutingExecutionPolicy, RoutingGroupBinding, RoutingGroupBindingSubject,
+    RoutingGroupConfig, RoutingGroupRecord, RoutingGroupVersionRecord, RoutingModelPolicy,
+    RoutingRule, DEFAULT_STICKY_KEY_ATTEMPTS,
 };
 pub use mutations::{
     apply_json_patch_operations, validate_header_patch, validate_json_patch_operations,
@@ -29,7 +35,8 @@ pub use ranking::{
     RoutingCandidateRankVector, ROUTING_PRIORITY_UNSPECIFIED,
 };
 pub use trace::{
-    RoutingCandidateTrace, RoutingDecisionTrace, RoutingPatchSummary, RoutingRuntimeFacts,
+    RoutingCandidateTrace, RoutingDecisionTrace, RoutingPatchSummary, RoutingPoolExpansionTrace,
+    RoutingRuntimeFacts,
 };
 pub use validation::{
     validate_routing_group_config, RoutingValidationError, MAX_ROUTING_ALLOWED_KEYS,

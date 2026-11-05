@@ -16,3 +16,5 @@ pub(crate) use crate::handlers::shared::{
     query_param_value, take_secret_prefix, take_secret_suffix, unix_secs_to_rfc3339,
     OFFICIAL_EXTERNAL_MODEL_PROVIDERS,
 };
+
+pub(crate) use crate::handlers::shared::mark_sensitive_admin_response_no_store;

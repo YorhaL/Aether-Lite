@@ -11,6 +11,7 @@ use aether_data_contracts::repository::candidates::DecisionTrace;
 use aether_data_contracts::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
+
 use aether_data_contracts::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
 use aether_data_contracts::repository::usage::{
     StoredRequestUsageAudit, UpsertUsageRecord, UsageWriteRepository,
@@ -30,22 +31,27 @@ use crate::provider_transport::ProviderTransportSnapshotSource;
 
 const REQUEST_RECORD_LEVEL_KEY: &str = "request_record_level";
 const LEGACY_REQUEST_LOG_LEVEL_KEY: &str = "request_log_level";
+const REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY: &str = "request_record_compact_base64_images";
+const REQUEST_RECORD_MAX_BODY_SIZE_KB_KEY: &str = "request_record_max_body_size_kb";
 
 fn usage_request_record_level_from_value(value: Option<&Value>) -> UsageRequestRecordLevel {
     let Some(value) = value.and_then(Value::as_str).map(str::trim) else {
-        return UsageRequestRecordLevel::Full;
+        return UsageRequestRecordLevel::Basic;
     };
 
-    if value.eq_ignore_ascii_case("basic")
-        || value.eq_ignore_ascii_case("base")
-        || value.eq_ignore_ascii_case("headers")
-        || value.eq_ignore_ascii_case("minimal")
-        || value.eq_ignore_ascii_case("none")
-    {
-        UsageRequestRecordLevel::Basic
-    } else {
+    if value.eq_ignore_ascii_case("full") {
         UsageRequestRecordLevel::Full
+    } else {
+        UsageRequestRecordLevel::Basic
     }
+}
+
+fn usage_body_capture_limit_bytes_from_value(value: Option<&Value>) -> Option<usize> {
+    value
+        .and_then(Value::as_u64)
+        .filter(|kilobytes| *kilobytes > 0)
+        .and_then(|kilobytes| kilobytes.checked_mul(1024))
+        .and_then(|bytes| usize::try_from(bytes).ok())
 }
 
 #[async_trait]
@@ -160,6 +166,15 @@ impl MinimalCandidateSelectionRowSource for GatewayDataState {
         self.list_minimal_candidate_selection_rows_for_api_format_page(query)
             .await
     }
+    async fn read_reserved_global_model_name(
+        &self,
+        model_name: &str,
+    ) -> Result<Option<String>, DataLayerError> {
+        Ok(self
+            .get_public_global_model_by_name(model_name)
+            .await?
+            .map(|global_model| global_model.name))
+    }
 }
 
 #[async_trait]
@@ -252,8 +267,23 @@ impl UsageRuntimeAccess for GatewayDataState {
                     .await?
             }
         };
+        let compact_base64_images = GatewayDataState::find_system_config_value(
+            self,
+            REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY,
+        )
+        .await?
+        .as_ref()
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+        let max_body_bytes =
+            GatewayDataState::find_system_config_value(self, REQUEST_RECORD_MAX_BODY_SIZE_KB_KEY)
+                .await?
+                .as_ref()
+                .and_then(|value| usage_body_capture_limit_bytes_from_value(Some(value)));
         Ok(UsageBodyCapturePolicy {
             record_level: usage_request_record_level_from_value(value.as_ref()),
+            compact_base64_images,
+            max_body_bytes,
         })
     }
 }

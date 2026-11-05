@@ -34,6 +34,8 @@ pub(crate) async fn build_admin_create_provider_key_record(
     let auth_type = normalize_auth_type(payload.auth_type.as_deref())?;
     let api_key = payload.api_key.unwrap_or_default().trim().to_string();
 
+    let key_id = Uuid::new_v4().to_string();
+
     let existing_keys = state
         .list_provider_catalog_keys_by_provider_ids(std::slice::from_ref(&provider.id))
         .await
@@ -44,12 +46,10 @@ pub(crate) async fn build_admin_create_provider_key_record(
             .iter()
             .filter(|existing| raw_secret_auth_type(&existing.auth_type))
         {
-            let Some(decrypted) = existing
-                .encrypted_api_key
-                .as_deref()
-                .and_then(|ciphertext| {
-                    decrypt_catalog_secret_with_fallbacks(state.encryption_key(), ciphertext)
-                })
+            let Some(decrypted) = state
+                .decrypt_provider_catalog_key_api_key(existing)
+                .ok()
+                .flatten()
             else {
                 continue;
             };
@@ -77,7 +77,7 @@ pub(crate) async fn build_admin_create_provider_key_record(
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
     let mut key = StoredProviderCatalogKey::new(
-        Uuid::new_v4().to_string(),
+        key_id,
         provider.id.clone(),
         name.to_string(),
         auth_type,

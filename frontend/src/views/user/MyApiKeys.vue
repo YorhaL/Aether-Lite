@@ -9,7 +9,7 @@
       <div class="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-border/60">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
           <h3 class="text-sm sm:text-base font-semibold shrink-0">
-            我的 API Keys
+            {{ t('ui.myApiKeys') }}
           </h3>
 
           <!-- 操作按钮 -->
@@ -19,7 +19,7 @@
               variant="ghost"
               size="icon"
               class="h-8 w-8"
-              title="创建新 API Key"
+              :title="t('ui.createNewApiKey')"
               @click="openCreateApiKeyDialog"
             >
               <Plus class="w-3.5 h-3.5" />
@@ -39,7 +39,7 @@
         v-if="loading"
         class="flex items-center justify-center py-12"
       >
-        <LoadingState message="加载中..." />
+        <LoadingState :message="t('common.loading')" />
       </div>
 
       <!-- 空状态 -->
@@ -48,8 +48,8 @@
         class="flex items-center justify-center py-12"
       >
         <EmptyState
-          title="暂无 API 密钥"
-          description="创建你的第一个 API 密钥开始使用"
+          :title="t('ui.noApiKeys')"
+          :description="t('ui.createYourFirstApiKeyToGetStarted')"
           :icon="Key"
         >
           <template #actions>
@@ -58,8 +58,7 @@
               class="shadow-lg shadow-primary/20"
               @click="openCreateApiKeyDialog"
             >
-              <Plus class="mr-2 h-4 w-4" />
-              创建新 API Key
+              <Plus class="mr-2 h-4 w-4" /> {{ t('ui.createNewApiKey') }}
             </Button>
           </template>
         </EmptyState>
@@ -74,25 +73,25 @@
           <TableHeader>
             <TableRow class="border-b border-border/60 hover:bg-transparent">
               <TableHead class="min-w-[200px] h-12 font-semibold">
-                密钥名称
+                {{ t('ui.keyName') }}
               </TableHead>
               <TableHead class="min-w-[160px] h-12 font-semibold">
-                密钥
+                {{ t('ui.key') }}
               </TableHead>
               <TableHead class="min-w-[100px] h-12 font-semibold">
-                费用(USD)
+                {{ t('ui.costUsd') }}
               </TableHead>
               <TableHead class="min-w-[100px] h-12 font-semibold">
-                请求次数
+                {{ t('ui.requestCount') }}
               </TableHead>
               <TableHead class="min-w-[70px] h-12 font-semibold text-center">
-                状态
+                {{ t('ui.status6320b4a') }}
               </TableHead>
               <TableHead class="min-w-[100px] h-12 font-semibold">
-                最后使用
+                {{ t('ui.lastUsed') }}
               </TableHead>
               <TableHead class="min-w-[80px] h-12 font-semibold text-center">
-                操作
+                {{ t('ui.actionsed31fbb') }}
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -111,11 +110,14 @@
                   >
                     {{ apiKey.name }}
                   </div>
+                  <div class="text-xs text-muted-foreground mt-0.5 truncate">
+                    {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
+                  </div>
                   <div class="text-xs text-muted-foreground mt-0.5">
-                    创建于 {{ formatDate(apiKey.created_at) }}
+                    {{ t('ui.createdAtdc4d662') }} {{ formatDateOnly(apiKey.created_at) }}
                   </div>
                   <div class="text-xs text-muted-foreground mt-0.5 truncate">
-                    IP 限制：{{ formatIpRules(apiKey.ip_rules) }}
+                    {{ t('ui.ipRestrictions') }}{{ formatIpRules(apiKey.ip_rules) }}
                   </div>
                 </div>
               </TableCell>
@@ -130,7 +132,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-6 w-6"
-                    title="复制完整密钥"
+                    :title="t('ui.copyFullKey')"
                     @click="copyApiKey(apiKey)"
                   >
                     <Copy class="h-3.5 w-3.5" />
@@ -162,14 +164,14 @@
                     :variant="apiKey.is_active ? 'success' : 'secondary'"
                     class="h-5 px-2 py-0 text-[10px] font-medium"
                   >
-                    {{ apiKey.is_active ? '活跃' : '禁用' }}
+                    {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
                   </Badge>
                   <Badge
                     v-if="apiKey.is_locked"
                     variant="warning"
                     class="h-5 px-2 py-0 text-[10px] font-medium"
                   >
-                    已锁定
+                    {{ t('ui.locked') }}
                   </Badge>
                   <Badge
                     variant="secondary"
@@ -195,7 +197,7 @@
 
               <!-- 最后使用时间 -->
               <TableCell class="py-4 text-sm text-muted-foreground">
-                {{ apiKey.last_used_at ? formatRelativeTime(apiKey.last_used_at) : '从未使用' }}
+                {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
               </TableCell>
 
               <!-- 操作按钮 -->
@@ -206,7 +208,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    title="导入到 CC Switch"
+                    :title="t('ui.importIntoCcSwitch')"
                     @click="openCcSwitchImportDialog(apiKey)"
                   >
                     <Download class="h-4 w-4" />
@@ -215,7 +217,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    title="一键安装并配置 CLI"
+                    :title="t('ui.oneClickInstallAndConfigureCli')"
                     @click="openInstallDialog(apiKey)"
                   >
                     <Terminal class="h-4 w-4" />
@@ -224,7 +226,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    :title="apiKey.is_locked ? '已锁定' : '编辑'"
+                    :title="apiKey.is_locked ? t('ui.locked') : t('ui.edit0518365')"
                     :disabled="apiKey.is_locked"
                     @click="openEditApiKeyDialog(apiKey)"
                   >
@@ -234,7 +236,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    :title="apiKey.is_locked ? '已锁定' : (apiKey.is_active ? '禁用' : '启用')"
+                    :title="apiKey.is_locked ? t('ui.locked') : (apiKey.is_active ? t('ui.disable') : t('ui.enablef4f0ead'))"
                     :disabled="apiKey.is_locked"
                     @click="toggleApiKey(apiKey)"
                   >
@@ -244,7 +246,7 @@
                     variant="ghost"
                     size="icon"
                     class="h-8 w-8"
-                    :title="apiKey.is_locked ? '已锁定' : '删除'"
+                    :title="apiKey.is_locked ? t('ui.locked') : t('ui.delete')"
                     :disabled="apiKey.is_locked"
                     @click="confirmDelete(apiKey)"
                   >
@@ -279,14 +281,14 @@
                   :variant="apiKey.is_active ? 'success' : 'secondary'"
                   class="text-xs px-1.5 py-0"
                 >
-                  {{ apiKey.is_active ? '活跃' : '禁用' }}
+                  {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
                 </Badge>
                 <Badge
                   v-if="apiKey.is_locked"
                   variant="warning"
                   class="text-[10px] px-1.5 py-0"
                 >
-                  已锁定
+                  {{ t('ui.locked') }}
                 </Badge>
                 <Badge
                   variant="secondary"
@@ -307,7 +309,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  title="导入到 CC Switch"
+                  :title="t('ui.importIntoCcSwitch')"
                   @click="openCcSwitchImportDialog(apiKey)"
                 >
                   <Download class="h-3.5 w-3.5" />
@@ -316,7 +318,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  title="一键安装并配置 CLI"
+                  :title="t('ui.oneClickInstallAndConfigureCli')"
                   @click="openInstallDialog(apiKey)"
                 >
                   <Terminal class="h-3.5 w-3.5" />
@@ -325,7 +327,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  :title="apiKey.is_locked ? '已锁定' : '编辑'"
+                  :title="apiKey.is_locked ? t('ui.locked') : t('ui.edit0518365')"
                   :disabled="apiKey.is_locked"
                   @click="openEditApiKeyDialog(apiKey)"
                 >
@@ -335,7 +337,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  title="复制"
+                  :title="t('common.copy')"
                   @click="copyApiKey(apiKey)"
                 >
                   <Copy class="h-3.5 w-3.5" />
@@ -344,7 +346,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  :title="apiKey.is_locked ? '已锁定' : (apiKey.is_active ? '禁用' : '启用')"
+                  :title="apiKey.is_locked ? t('ui.locked') : (apiKey.is_active ? t('ui.disable') : t('ui.enablef4f0ead'))"
                   :disabled="apiKey.is_locked"
                   @click="toggleApiKey(apiKey)"
                 >
@@ -354,7 +356,7 @@
                   variant="ghost"
                   size="icon"
                   class="h-7 w-7"
-                  :title="apiKey.is_locked ? '已锁定' : '删除'"
+                  :title="apiKey.is_locked ? t('ui.locked') : t('ui.delete')"
                   :disabled="apiKey.is_locked"
                   @click="confirmDelete(apiKey)"
                 >
@@ -365,11 +367,14 @@
 
             <!-- 第二行：密钥、时间、统计 -->
             <div class="space-y-1.5">
+              <div class="text-xs text-muted-foreground truncate">
+                {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
+              </div>
               <div class="flex items-center gap-2 text-xs">
                 <code class="font-mono text-muted-foreground">{{ apiKey.key_display || 'sk-••••••••' }}</code>
                 <span class="text-muted-foreground">•</span>
                 <span class="text-muted-foreground">
-                  {{ apiKey.last_used_at ? formatRelativeTime(apiKey.last_used_at) : '从未使用' }}
+                  {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
                 </span>
               </div>
               <div class="flex items-center gap-3 text-xs">
@@ -378,15 +383,14 @@
                 </span>
                 <span class="text-muted-foreground">•</span>
                 <span class="text-foreground font-medium">
-                  {{ formatNumber(apiKey.total_requests || 0) }} 次
-                </span>
+                  {{ formatNumber(apiKey.total_requests || 0) }} {{ t('ui.times') }} </span>
                 <span class="text-muted-foreground">•</span>
                 <span class="text-muted-foreground">
                   {{ formatRateLimitSimple(apiKey.rate_limit) }}
                 </span>
               </div>
               <div class="text-xs text-muted-foreground truncate">
-                IP 限制：{{ formatIpRules(apiKey.ip_rules) }}
+                {{ t('ui.ipRestrictions') }}{{ formatIpRules(apiKey.ip_rules) }}
               </div>
             </div>
           </div>
@@ -415,10 +419,10 @@
             </div>
             <div class="flex-1 min-w-0">
               <h3 class="text-lg font-semibold text-foreground leading-tight">
-                {{ editingApiKey ? '编辑 API 密钥' : '创建 API 密钥' }}
+                {{ editingApiKey ? t('ui.editApiKey') : t('ui.createApiKey') }}
               </h3>
               <p class="text-xs text-muted-foreground">
-                {{ editingApiKey ? '更新密钥名称、速率限制和并发限制' : '创建一个新的密钥用于访问 API 服务' }}
+                {{ editingApiKey ? t('ui.updateTheKeyNameRateLimitAndConcurrencyLimit') : t('ui.createAKeyToAccessTheApi') }}
               </p>
             </div>
           </div>
@@ -430,17 +434,81 @@
           <Label
             for="key-name"
             class="text-sm font-semibold"
-          >密钥名称</Label>
+          >{{ t('ui.keyName') }}</Label>
           <Input
             id="key-name"
             v-model="newKeyName"
-            placeholder="例如：生产环境密钥"
+            :placeholder="t('ui.eGProductionKey')"
             class="h-11 border-border/60"
             autocomplete="off"
             required
           />
           <p class="text-xs text-muted-foreground">
-            给密钥起一个有意义的名称方便识别
+            {{ t('ui.useADescriptiveNameToIdentifyThisKey') }}
+          </p>
+        </div>
+
+        <div class="space-y-2">
+          <Label
+            for="key-routing-group"
+            class="text-sm font-semibold"
+          >{{ t('ui.policyGroups') }}</Label>
+          <Select
+            v-model="newKeyRoutingGroup"
+            :disabled="routingGroupsLoading || Boolean(routingGroupsError) || creating"
+          >
+            <SelectTrigger
+              id="key-routing-group"
+              :aria-label="t('ui.policyGroups')"
+              class="h-11 border-border/60"
+            >
+              <SelectValue>{{ selectedRoutingGroupLabel }}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="DEFAULT_ROUTING_GROUP">
+                {{ t('ui.useDefaulta44f9f9') }}
+              </SelectItem>
+              <SelectItem
+                v-if="unavailableRoutingGroup"
+                :value="unavailableRoutingGroup.id"
+                disabled
+              >
+                {{ unavailableRoutingGroup.name }}{{ t('ui.currentlyAssigned') }}
+              </SelectItem>
+              <SelectItem
+                v-for="group in routingGroups"
+                :key="group.id"
+                :value="group.id"
+              >
+                {{ group.name }}{{ group.is_default ? " " + t('ui.defaulte99c9aa') : '' }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p
+            v-if="routingGroupsLoading"
+            class="text-xs text-muted-foreground"
+          >
+            {{ t('ui.loadingPolicyGroups') }}
+          </p>
+          <div
+            v-else-if="routingGroupsError"
+            class="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+          >
+            <span role="status">{{ routingGroupsError }}{{ t('ui.theCurrentSelectionIsUnchanged') }}</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-6 shrink-0 px-2 text-xs"
+              @click="loadRoutingGroups"
+            >
+              {{ t('common.retry') }}
+            </Button>
+          </div>
+          <p
+            v-else
+            class="text-xs text-muted-foreground"
+          >
+            {{ unavailableRoutingGroup ? t('ui.theCurrentGroupIsNoLongerAvailableSelectAnotherGroup') : routingGroups.length ? t('ui.chooseTheSchedulingAndBillingPolicyForThisKeyUse') : t('ui.noPolicyGroupsAreAvailableYouCanUseDefaultScheduling') }}
           </p>
         </div>
 
@@ -448,19 +516,19 @@
           <Label
             for="key-rate-limit"
             class="text-sm font-semibold"
-          >速率限制 (请求/分钟)</Label>
+          >{{ t('ui.rateLimitRequestsMin') }}</Label>
           <Input
             id="key-rate-limit"
             :model-value="newKeyRateLimit ?? ''"
             type="number"
             min="0"
             max="10000"
-            placeholder="留空不限"
+            :placeholder="t('ui.leaveEmptyForUnlimited')"
             class="h-11 border-border/60"
             @update:model-value="(v) => newKeyRateLimit = parseNumberInput(v, { min: 0, max: 10000 })"
           />
           <p class="text-xs text-muted-foreground">
-            留空不限
+            {{ t('ui.leaveEmptyForUnlimited') }}
           </p>
         </div>
 
@@ -468,19 +536,19 @@
           <Label
             for="key-concurrent-limit"
             class="text-sm font-semibold"
-          >并发限制</Label>
+          >{{ t('ui.concurrencyLimit') }}</Label>
           <Input
             id="key-concurrent-limit"
             :model-value="newKeyConcurrentLimit ?? ''"
             type="number"
             min="0"
             max="10000"
-            placeholder="0 = 不限并发"
+            :placeholder="t('ui.0UnlimitedConcurrency')"
             class="h-11 border-border/60"
             @update:model-value="(v) => newKeyConcurrentLimit = parseNumberInput(v, { min: 0, max: 10000 })"
           />
           <p class="text-xs text-muted-foreground">
-            {{ editingApiKey ? '留空表示保持当前值，填 0 表示不限并发' : '留空表示不限并发，填 0 也表示不限并发' }}
+            {{ editingApiKey ? t('ui.leaveEmptyToKeepTheCurrentValueEnter0For') : t('ui.leaveEmptyForUnlimitedConcurrency0IsAlsoUnlimited') }}
           </p>
         </div>
 
@@ -488,19 +556,19 @@
           <Label
             for="key-daily-usage-limit"
             class="text-sm font-semibold"
-          >额度限制 (美元/日)</Label>
+          > {{ t('lite.text70beb2e4') }} </Label>
           <Input
             id="key-daily-usage-limit"
             :model-value="newKeyDailyUsageLimitUsd ?? ''"
             type="number"
             min="0"
             step="0.01"
-            placeholder="留空不增加 Key 级限制"
+            :placeholder="t('lite.text8e8fefac')"
             class="h-11 border-border/60"
             @update:model-value="(v) => newKeyDailyUsageLimitUsd = parseNumberInput(v, { allowFloat: true, min: 0 })"
           />
           <p class="text-xs text-muted-foreground">
-            正数会进一步收窄账户额度限制；0 或留空不增加 Key 级限制。
+            {{ t('lite.textcefae281') }}
           </p>
         </div>
 
@@ -508,25 +576,25 @@
           <Label
             for="key-ip-rules"
             class="text-sm font-semibold"
-          >IP 限制</Label>
+          >{{ t('ui.ipRestrictions477036d') }}</Label>
           <Input
             id="key-ip-rules"
             v-model="newKeyIpRulesText"
-            placeholder="例如：203.0.113.10, 10.0.0.0/24, !10.0.0.13"
+            :placeholder="t('ui.eG20301131010000')"
             class="h-11 border-border/60"
             autocomplete="off"
           />
           <p class="text-xs text-muted-foreground">
-            留空表示不限制；支持 IP、CIDR、IPv4 通配符、*，用 ! 前缀拒绝，多个规则用英文逗号分隔
+            {{ t('ui.leaveEmptyForNoRestrictionSupportsIpCidrIpv4Wildcardsc2888de') }}
           </p>
         </div>
 
         <div class="rounded-lg border border-border/60 bg-muted/30 p-4">
           <div class="flex items-center justify-between gap-4">
             <div>
-              <Label class="text-sm font-semibold">敏感信息保护</Label>
+              <Label class="text-sm font-semibold">{{ t('ui.sensitiveInformationProtection') }}</Label>
               <p class="mt-1 text-xs text-muted-foreground">
-                {{ keyRedactionMode === 'inherit' ? '默认跟随账户设置' : '管理员开启功能后生效' }}
+                {{ keyRedactionMode === 'inherit' ? t('ui.usesAccountSettingsByDefault') : t('ui.takesEffectAfterAnAdministratorEnablesThisFeature') }}
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -535,14 +603,14 @@
                 :variant="keyRedactionMode === 'inherit' ? 'default' : 'outline'"
                 @click="keyRedactionMode = 'inherit'"
               >
-                跟随账户
+                {{ t('ui.useAccountSettings') }}
               </Button>
               <Button
                 size="sm"
                 :variant="keyRedactionMode === 'custom' ? 'default' : 'outline'"
                 @click="keyRedactionMode = 'custom'"
               >
-                单独配置
+                {{ t('ui.separateConfiguration') }}
               </Button>
             </div>
           </div>
@@ -551,9 +619,9 @@
             class="mt-4 flex items-center justify-between gap-4 border-t border-border/50 pt-4"
           >
             <div>
-              <Label class="text-sm font-medium">启用保护</Label>
+              <Label class="text-sm font-medium">{{ t('ui.enableProtection') }}</Label>
               <p class="mt-1 text-xs text-muted-foreground">
-                只影响此 API Key
+                {{ t('ui.appliesOnlyToThisApiKey') }}
               </p>
             </div>
             <Switch v-model="newKeyRedactionEnabled" />
@@ -563,9 +631,9 @@
             class="mt-4 flex items-center justify-between gap-4 border-t border-border/50 pt-4"
           >
             <div>
-              <Label class="text-sm font-medium">占位符说明</Label>
+              <Label class="text-sm font-medium">{{ t('ui.placeholderNotes') }}</Label>
               <p class="mt-1 text-xs text-muted-foreground">
-                向模型说明占位符含义
+                {{ t('ui.explainPlaceholderMeaningToTheModel') }}
               </p>
             </div>
             <Switch v-model="newKeyRedactionInjectNotice" />
@@ -579,7 +647,7 @@
           class="h-11 px-6"
           @click="closeApiKeyDialog"
         >
-          取消
+          {{ t('common.cancel') }}
         </Button>
         <Button
           class="h-11 px-6 shadow-lg shadow-primary/20"
@@ -590,7 +658,7 @@
             v-if="creating"
             class="animate-spin h-4 w-4 mr-2"
           />
-          {{ creating ? (editingApiKey ? '保存中...' : '创建中...') : (editingApiKey ? '保存' : '创建') }}
+          {{ creating ? (editingApiKey ? t('ui.saving') : t('ui.creating')) : (editingApiKey ? t('ui.save') : t('ui.create')) }}
         </Button>
       </template>
     </Dialog>
@@ -608,10 +676,10 @@
             </div>
             <div class="flex-1 min-w-0">
               <h3 class="text-lg font-semibold text-foreground leading-tight">
-                创建成功
+                {{ t('ui.createdSuccessfully') }}
               </h3>
               <p class="text-xs text-muted-foreground">
-                请妥善保管, 切勿泄露给他人
+                {{ t('ui.storeItSecurelyAndDoNotShareIt') }}
               </p>
             </div>
           </div>
@@ -620,7 +688,7 @@
 
       <div class="space-y-4">
         <div class="space-y-2">
-          <Label class="text-sm font-medium">API 密钥</Label>
+          <Label class="text-sm font-medium">{{ t('nav.apiKeys') }}</Label>
           <div class="flex items-center gap-2">
             <Input
               type="text"
@@ -631,9 +699,9 @@
             />
             <Button
               class="h-11"
-              @click="copyTextToClipboard(newKeyValue)"
+              @click="copyToClipboard(newKeyValue)"
             >
-              复制
+              {{ t('common.copy') }}
             </Button>
           </div>
         </div>
@@ -647,14 +715,13 @@
           :disabled="!createdApiKey || !newKeyValue"
           @click="openCcSwitchImportDialogForCreatedKey"
         >
-          <Download class="h-4 w-4" />
-          导入 CC Switch
+          <Download class="h-4 w-4" /> {{ t('ui.importIntoCcSwitch0e05066') }}
         </Button>
         <Button
           class="h-10 px-5"
           @click="closeCreatedKeyDialog"
         >
-          确定
+          {{ t('ui.confirmfac2a67') }}
         </Button>
       </template>
     </Dialog>
@@ -672,10 +739,10 @@
             </div>
             <div class="flex-1 min-w-0">
               <h3 class="text-lg font-semibold text-foreground leading-tight">
-                导入到 CC Switch
+                {{ t('ui.importIntoCcSwitch') }}
               </h3>
               <p class="text-xs text-muted-foreground truncate">
-                当前密钥：{{ selectedCcSwitchApiKey?.name || '未选择' }}
+                {{ t('ui.currentKey') }}{{ selectedCcSwitchApiKey?.name || t('ui.notSelected') }}
               </p>
             </div>
           </div>
@@ -684,11 +751,11 @@
 
       <div class="space-y-5">
         <div class="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-          选择目标客户端和模型 ID。点击导入后浏览器会请求打开 CC Switch，本页面不会展示或保存包含 API Key 的链接。
+          {{ t('ui.selectAClientAndModelIdImportOpensCcSwitch') }}
         </div>
 
         <div class="space-y-2">
-          <Label class="text-sm font-semibold">目标客户端</Label>
+          <Label class="text-sm font-semibold">{{ t('ui.targetClient') }}</Label>
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <Button
               v-for="option in ccSwitchTargetOptions"
@@ -707,7 +774,7 @@
           <Label
             for="ccswitch-provider-name"
             class="text-sm font-semibold"
-          >站点名称</Label>
+          >{{ t('ui.siteName') }}</Label>
           <Input
             id="ccswitch-provider-name"
             :model-value="ccSwitchProviderName"
@@ -720,7 +787,7 @@
 
         <div class="space-y-3">
           <Label class="text-sm font-semibold">
-            {{ ccSwitchTargetApp === 'claude' ? '模型 ID 选择' : '模型 ID' }}
+            {{ ccSwitchTargetApp === 'claude' ? t('ui.modelSelection') : t('ui.modelId') }}
           </Label>
 
           <div class="space-y-3">
@@ -744,11 +811,11 @@
                   :data-testid="`ccswitch-model-select-${field.key}`"
                   class="h-11 rounded-2xl border-border/60 bg-card/80 font-mono text-xs"
                 >
-                  <SelectValue placeholder="选择模型 ID" />
+                  <SelectValue :placeholder="t('ui.selectModelId')" />
                 </SelectTrigger>
                 <SelectContent
                   class="max-w-[min(26rem,calc(100vw-4rem))] max-h-[22rem]"
-                  search-placeholder="搜索模型 ID..."
+                  :search-placeholder="t('ui.searchModelIds')"
                   :search-threshold="4"
                 >
                   <SelectItem
@@ -772,7 +839,7 @@
             v-if="!ccSwitchPreparing && !ccSwitchHasModelOptions"
             class="text-xs text-destructive"
           >
-            暂无可用模型，请联系管理员配置可用模型后再导入。
+            {{ t('ui.noModelsAvailableAskAnAdministratorToConfigureModelsBefore') }}
           </p>
         </div>
 
@@ -780,7 +847,7 @@
           v-if="ccSwitchPreparing"
           class="text-xs text-muted-foreground"
         >
-          正在加载导入配置...
+          {{ t('ui.loadingImportSettings') }}
         </div>
       </div>
 
@@ -790,7 +857,7 @@
           class="h-10 px-5"
           @click="showCcSwitchDialog = false"
         >
-          关闭
+          {{ t('ui.close') }}
         </Button>
         <Button
           data-testid="ccswitch-confirm"
@@ -802,135 +869,25 @@
             v-if="ccSwitchLoading"
             class="animate-spin h-4 w-4 mr-2"
           />
-          {{ ccSwitchLoading ? '准备中...' : '导入到 CC Switch' }}
+          {{ ccSwitchLoading ? t('ui.preparing') : t('ui.importIntoCcSwitch') }}
         </Button>
       </template>
     </Dialog>
 
     <!-- 一键安装并配置 CLI 对话框 -->
-    <Dialog
-      v-model="showInstallDialog"
-      size="lg"
-    >
-      <template #header>
-        <div class="border-b border-border px-6 py-4">
-          <div class="flex items-center gap-3">
-            <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 flex-shrink-0">
-              <Terminal class="h-5 w-5 text-primary" />
-            </div>
-            <div class="flex-1 min-w-0">
-              <h3 class="text-lg font-semibold text-foreground leading-tight">
-                一键安装并配置 CLI
-              </h3>
-              <p class="text-xs text-muted-foreground truncate">
-                当前密钥：{{ selectedInstallApiKey?.name || '未选择' }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <div class="space-y-5">
-        <div class="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-          选择要配置的 CLI 和目标系统，Aether Lite 会生成 15 分钟内有效的一次性 install code。页面命令不会包含原始 API Key。
-        </div>
-
-        <div class="space-y-2">
-          <Label class="text-sm font-semibold">目标 CLI</Label>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <Button
-              v-for="option in installCliOptions"
-              :key="option.value"
-              :variant="installCli === option.value ? 'default' : 'outline'"
-              class="justify-start h-auto py-3"
-              @click="selectInstallCli(option.value)"
-            >
-              {{ option.label }}
-            </Button>
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <Label class="text-sm font-semibold">目标系统</Label>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <Button
-              v-for="option in installSystemOptions"
-              :key="option.value"
-              :variant="installSystem === option.value ? 'default' : 'outline'"
-              class="justify-start h-auto py-3"
-              @click="selectInstallSystem(option.value)"
-            >
-              {{ option.label }}
-            </Button>
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <Label class="text-sm font-semibold">复制到目标机器执行</Label>
-            <div class="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                class="gap-1.5"
-                :disabled="installLoading || !installCommand"
-                :title="installCopied ? '已复制' : '一键复制安装命令'"
-                @click="copyInstallCommand"
-              >
-                <CheckCircle
-                  v-if="installCopied"
-                  class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                />
-                <Copy
-                  v-else
-                  class="h-3.5 w-3.5"
-                />
-                {{ installCopied ? '已复制' : '一键复制' }}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                :disabled="installLoading || !selectedInstallApiKey"
-                @click="refreshInstallCommand"
-              >
-                {{ installLoading ? '生成中...' : '重新生成' }}
-              </Button>
-            </div>
-          </div>
-          <div class="rounded-lg border border-border/60 bg-background overflow-hidden">
-            <pre class="max-h-32 overflow-x-auto whitespace-pre-wrap break-all p-3 text-xs font-mono">{{ installCommand || '正在生成短命令...' }}</pre>
-          </div>
-          <p class="text-xs text-muted-foreground">
-            {{ installCommandHint }}
-          </p>
-        </div>
-      </div>
-
-      <template #footer>
-        <Button
-          variant="outline"
-          class="h-10 px-5"
-          @click="showInstallDialog = false"
-        >
-          关闭
-        </Button>
-        <Button
-          class="h-10 px-5 shadow-lg shadow-primary/20"
-          :disabled="!installCommand || installLoading"
-          @click="copyInstallCommand"
-        >
-          {{ installCopied ? '已复制' : '复制命令' }}
-        </Button>
-      </template>
-    </Dialog>
+    <ApiKeyInstallDialog
+      v-model:open="showInstallDialog"
+      :api-key="selectedInstallApiKey"
+      :create-session="meApi.createApiKeyInstallSession"
+    />
 
     <!-- 删除确认对话框 -->
     <AlertDialog
       v-model="showDeleteDialog"
       type="danger"
-      title="确认删除"
-      :description="`确定要删除密钥 &quot;${keyToDelete?.name}&quot; 吗？此操作不可恢复。`"
-      confirm-text="删除"
+      :title="t('ui.confirmDeletion')"
+      :description="t('ui.deleteKeyValueThisCannotBeUndone', { name: keyToDelete?.name ?? '' })"
+      :confirm-text="t('ui.delete')"
       :loading="deleting"
       @confirm="deleteApiKey"
       @cancel="showDeleteDialog = false"
@@ -939,8 +896,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed, watch, reactive } from 'vue'
-import { meApi, type ApiKey, type InstallSessionTargetSystem, type InstallTargetCli, type ApiKeyInstallSession } from '@/api/me'
+import { useI18n } from '@/i18n'
+const { t } = useI18n()
+
+import { ref, onMounted, computed, watch, reactive } from 'vue'
+import { meApi, type ApiKey, type UserRoutingGroup } from '@/api/me'
 import Card from '@/components/ui/card.vue'
 import Button from '@/components/ui/button.vue'
 import Input from '@/components/ui/input.vue'
@@ -970,7 +930,7 @@ import { Plus, Key, Copy, Trash2, Loader2, Activity, CheckCircle, Power, SquareP
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
 import { parseApiError } from '@/utils/errorParser'
-import { formatRateLimitSimple } from '@/utils/format'
+import { formatRateLimitSimple, formatDateOnly, formatNumber, formatTimeAgo } from '@/utils/format'
 import { parseNumberInput } from '@/utils/form'
 import { getErrorStatus } from '@/types/api-error'
 import {
@@ -985,20 +945,12 @@ import {
   type CcSwitchModelIds,
   type CcSwitchTargetApp,
 } from '@/features/api-keys/utils/ccswitchImport'
+import { useClipboard } from '@/composables/useClipboard'
+import { useClientPagination } from '@/composables/useClientPagination'
+import ApiKeyInstallDialog from '@/features/api-keys/components/ApiKeyInstallDialog.vue'
 
 const { success, error: showError } = useToast()
-
-const installCliOptions: Array<{ value: InstallTargetCli; label: string }> = [
-  { value: 'claude_code', label: 'Claude Code' },
-  { value: 'codex_cli', label: 'Codex CLI' },
-  { value: 'gemini_cli', label: 'Gemini CLI' }
-]
-
-const installSystemOptions: Array<{ value: InstallSessionTargetSystem; label: string }> = [
-  { value: 'macos', label: 'macOS' },
-  { value: 'linux', label: 'Linux' },
-  { value: 'windows', label: 'Windows' }
-]
+const { copyToClipboard } = useClipboard()
 
 const ccSwitchTargetOptions = CC_SWITCH_TARGET_OPTIONS
 type CcSwitchModelFieldKey = keyof Required<CcSwitchModelIds>
@@ -1014,13 +966,7 @@ const creating = ref(false)
 const deleting = ref(false)
 
 // 分页相关
-const currentPage = ref(1)
-const pageSize = ref(10)
-
-const paginatedApiKeys = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value
-  return apiKeys.value.slice(start, start + pageSize.value)
-})
+const { currentPage, pageSize, pageItems: paginatedApiKeys } = useClientPagination(apiKeys, { pageSize: 10 })
 
 const showCreateDialog = ref(false)
 const showKeyDialog = ref(false)
@@ -1033,6 +979,12 @@ const newKeyRateLimit = ref<number | undefined>(undefined)
 const newKeyDailyUsageLimitUsd = ref<number | undefined>(undefined)
 const newKeyConcurrentLimit = ref<number | undefined>(undefined)
 const newKeyIpRulesText = ref('')
+const DEFAULT_ROUTING_GROUP = '__follow_default__'
+const newKeyRoutingGroup = ref(DEFAULT_ROUTING_GROUP)
+const routingGroups = ref<UserRoutingGroup[]>([])
+const routingGroupsLoading = ref(false)
+const routingGroupsError = ref('')
+let routingGroupsRequest = 0
 const keyRedactionMode = ref<'inherit' | 'custom'>('inherit')
 const newKeyRedactionEnabled = ref(false)
 const newKeyRedactionInjectNotice = ref(true)
@@ -1040,14 +992,19 @@ const newKeyValue = ref('')
 const createdApiKey = ref<ApiKey | null>(null)
 const keyToDelete = ref<ApiKey | null>(null)
 const editingApiKey = ref<ApiKey | null>(null)
+const unavailableRoutingGroup = computed(() => {
+  const key = editingApiKey.value
+  return key?.routing_group_id && !routingGroups.value.some(group => group.id === key.routing_group_id)
+    ? { id: key.routing_group_id, name: apiKeyRoutingGroupName(key) }
+    : null
+})
+const selectedRoutingGroupLabel = computed(() => {
+  if (newKeyRoutingGroup.value === DEFAULT_ROUTING_GROUP) return t('ui.useDefaulta44f9f9')
+  const group = routingGroups.value.find(group => group.id === newKeyRoutingGroup.value)
+  return group ? group.name : unavailableRoutingGroup.value?.name ?? '已选择分组'
+})
 const selectedInstallApiKey = ref<ApiKey | null>(null)
 const pendingFirstInstallApiKey = ref<ApiKey | null>(null)
-const installCli = ref<InstallTargetCli>('claude_code')
-const installSystem = ref<InstallSessionTargetSystem>('linux')
-const installSession = ref<ApiKeyInstallSession | null>(null)
-const installLoading = ref(false)
-const installCopied = ref(false)
-let installCopiedResetTimer: ReturnType<typeof setTimeout> | null = null
 const selectedCcSwitchApiKey = ref<ApiKey | null>(null)
 const ccSwitchPlainApiKey = ref('')
 const ccSwitchTargetApp = ref<CcSwitchTargetApp>('claude')
@@ -1065,20 +1022,6 @@ const ccSwitchAvailableModels = ref<string[]>([])
 const ccSwitchPreparing = ref(false)
 const ccSwitchLoading = ref(false)
 
-const installCommand = computed(() => {
-  if (!installSession.value) return ''
-  return installSystem.value === 'windows'
-    ? installSession.value.powershell_command
-    : installSession.value.unix_command
-})
-
-const installCommandHint = computed(() => {
-  if (installSystem.value === 'windows') {
-    return 'Windows 请在 PowerShell 中执行。install code 使用后立即失效，如需再次执行请重新生成。'
-  }
-  return 'macOS / Linux 请在 sh 兼容终端中执行。install code 使用后立即失效，如需再次执行请重新生成。'
-})
-
 const ccSwitchModelOptions = computed(() => ccSwitchAvailableModels.value)
 const ccSwitchHasModelOptions = computed(() => ccSwitchModelOptions.value.length > 0)
 const ccSwitchConfirmDisabled = computed(() =>
@@ -1089,15 +1032,15 @@ const ccSwitchModelFields = computed<CcSwitchModelField[]>(() => {
     return [
       {
         key: 'haiku',
-        label: 'Haiku 模型 ID',
+        get label() { return t('ui.haikuModelId') },
       },
       {
         key: 'sonnet',
-        label: 'Sonnet 模型 ID',
+        get label() { return t('ui.sonnetModelId') },
       },
       {
         key: 'opus',
-        label: 'Opus 模型 ID',
+        get label() { return t('ui.opusModelId') },
       },
     ]
   }
@@ -1105,7 +1048,7 @@ const ccSwitchModelFields = computed<CcSwitchModelField[]>(() => {
   return [
     {
       key: 'default',
-      label: '默认模型 ID',
+      get label() { return t('ui.defaultModelId') },
     },
   ]
 })
@@ -1116,18 +1059,7 @@ const ccSwitchModelHelpText = computed(() =>
 )
 
 onMounted(() => {
-  installSystem.value = detectCurrentSystem()
   loadApiKeys()
-})
-
-onBeforeUnmount(() => {
-  resetInstallCopiedState()
-})
-
-watch(showInstallDialog, (isOpen) => {
-  if (!isOpen) {
-    resetInstallCopiedState()
-  }
 })
 
 watch(showKeyDialog, (isOpen) => {
@@ -1144,27 +1076,34 @@ async function loadApiKeys() {
     log.error('加载 API 密钥失败:', error)
     const status = getErrorStatus(error)
     if (status === undefined) {
-      showError('无法连接到服务器，请检查后端服务是否运行')
+      showError(t('ui.unableToConnectToTheServerCheckThatTheBackend'))
     } else if (status === 401) {
-      showError('认证失败，请重新登录')
+      showError(t('ui.authenticationFailedSignInAgain'))
     } else {
-      showError(parseApiError(error, '加载 API 密钥失败'))
+      showError(parseApiError(error, t('ui.failedToLoadApiKeys')))
     }
   } finally {
     loading.value = false
   }
 }
 
-function clearInstallCopiedResetTimer() {
-  if (installCopiedResetTimer) {
-    clearTimeout(installCopiedResetTimer)
-    installCopiedResetTimer = null
-  }
+function apiKeyRoutingGroupName(apiKey: ApiKey): string {
+  return apiKey.routing_group_id ? apiKey.routing_group_name || '已绑定分组' : '跟随默认'
 }
 
-function resetInstallCopiedState() {
-  clearInstallCopiedResetTimer()
-  installCopied.value = false
+async function loadRoutingGroups() {
+  const request = ++routingGroupsRequest
+  routingGroupsLoading.value = true
+  routingGroupsError.value = ''
+  try {
+    const response = await meApi.getRoutingGroups()
+    if (request === routingGroupsRequest) routingGroups.value = response.items
+  } catch (error) {
+    if (request === routingGroupsRequest) routingGroupsError.value = '策略分组加载失败'
+    log.error('加载用户策略分组失败:', error)
+  } finally {
+    if (request === routingGroupsRequest) routingGroupsLoading.value = false
+  }
 }
 
 function openEditApiKeyDialog(apiKey: ApiKey) {
@@ -1176,6 +1115,9 @@ function openEditApiKeyDialog(apiKey: ApiKey) {
   newKeyDailyUsageLimitUsd.value = apiKey.daily_usage_limit_usd ?? undefined
   newKeyConcurrentLimit.value = apiKey.concurrent_limit ?? undefined
   newKeyIpRulesText.value = apiKey.ip_rules?.join(', ') ?? ''
+  newKeyRoutingGroup.value = apiKey.routing_group_id ?? DEFAULT_ROUTING_GROUP
+  routingGroups.value = []
+  void loadRoutingGroups()
   keyRedactionMode.value = hasRedactionFeature ? 'custom' : 'inherit'
   newKeyRedactionEnabled.value = redactionFeature.enabled
   newKeyRedactionInjectNotice.value = redactionFeature.inject_model_instruction
@@ -1190,68 +1132,18 @@ function openCreateApiKeyDialog() {
   newKeyDailyUsageLimitUsd.value = undefined
   newKeyConcurrentLimit.value = undefined
   newKeyIpRulesText.value = ''
+  newKeyRoutingGroup.value = DEFAULT_ROUTING_GROUP
+  routingGroups.value = []
+  void loadRoutingGroups()
   keyRedactionMode.value = 'inherit'
   newKeyRedactionEnabled.value = false
   newKeyRedactionInjectNotice.value = true
   showCreateDialog.value = true
 }
 
-function detectCurrentSystem(): InstallSessionTargetSystem {
-  const platform = window.navigator.platform.toLowerCase()
-  const userAgent = window.navigator.userAgent.toLowerCase()
-  if (platform.includes('mac')) return 'macos'
-  if (platform.includes('win') || userAgent.includes('windows')) return 'windows'
-  return 'linux'
-}
-
-async function openInstallDialog(apiKey: ApiKey) {
+function openInstallDialog(apiKey: ApiKey) {
   selectedInstallApiKey.value = apiKey
-  installSession.value = null
-  resetInstallCopiedState()
   showInstallDialog.value = true
-  await refreshInstallCommand()
-}
-
-async function selectInstallCli(value: InstallTargetCli) {
-  installCli.value = value
-  await refreshInstallCommand()
-}
-
-async function selectInstallSystem(value: InstallSessionTargetSystem) {
-  installSystem.value = value
-  await refreshInstallCommand()
-}
-
-async function refreshInstallCommand() {
-  if (!selectedInstallApiKey.value) return
-  installLoading.value = true
-  installSession.value = null
-  resetInstallCopiedState()
-  try {
-    installSession.value = await meApi.createApiKeyInstallSession(selectedInstallApiKey.value.id, {
-      target_cli: installCli.value,
-      target_system: installSystem.value,
-    })
-  } catch (error) {
-    log.error('生成 CLI 安装命令失败:', error)
-    showError(parseApiError(error, '生成 CLI 安装命令失败'))
-  } finally {
-    installLoading.value = false
-  }
-}
-
-async function copyInstallCommand() {
-  if (!installCommand.value) return
-  const copied = await copyTextToClipboard(installCommand.value, false)
-  if (!copied) return
-
-  installCopied.value = true
-  success('安装命令已复制到剪贴板')
-  clearInstallCopiedResetTimer()
-  installCopiedResetTimer = setTimeout(() => {
-    installCopied.value = false
-    installCopiedResetTimer = null
-  }, 2000)
 }
 
 function uniqueModelNames(models: Array<{ name?: string | null; display_name?: string | null }>): string[] {
@@ -1366,7 +1258,7 @@ async function prepareCcSwitchDialog() {
     applyRecommendedCcSwitchModelIds(ccSwitchTargetApp.value)
   } catch (error) {
     log.error('加载 CC Switch 导入配置失败:', error)
-    showError(parseApiError(error, '加载 CC Switch 导入配置失败'))
+    showError(parseApiError(error, t('ui.failedToLoadCcSwitchImportSettings')))
   } finally {
     ccSwitchPreparing.value = false
   }
@@ -1407,7 +1299,7 @@ async function confirmCcSwitchImport() {
   if (!selectedCcSwitchApiKey.value) return
 
   if (!ccSwitchHasModelOptions.value) {
-    showError('暂无可用模型，请联系管理员配置可用模型后再导入')
+    showError(t('ui.noModelsAvailableAskAnAdministratorToConfigureModelsBeforeb336abe'))
     return
   }
 
@@ -1433,19 +1325,19 @@ async function confirmCcSwitchImport() {
     })
 
     if (importUrl.length > 8000) {
-      showError('CC Switch 导入链接过长，请减少模型配置后重试')
+      showError(t('ui.theCcSwitchImportUrlIsTooLongSelectFewer'))
       return
     }
 
     window.location.href = importUrl
-    success('如果浏览器询问是否打开 CC Switch，请选择允许')
+    success(t('ui.allowYourBrowserToOpenCcSwitchWhenPrompted'))
     showCcSwitchDialog.value = false
   } catch (error) {
     log.error('生成 CC Switch 导入链接失败:', error)
-    const message = parseApiError(error, '生成 CC Switch 导入链接失败')
+    const message = parseApiError(error, t('ui.failedToGenerateCcSwitchImportUrl'))
     showError(
       isMissingFullApiKeyError(message)
-        ? '该密钥缺少完整密钥信息，请重新创建 API Key'
+        ? t('ui.theFullKeyIsUnavailableCreateANewApiKey')
         : message,
     )
   } finally {
@@ -1464,6 +1356,8 @@ function closeCreatedKeyDialog() {
 }
 
 function closeApiKeyDialog() {
+  ++routingGroupsRequest
+  routingGroupsLoading.value = false
   showCreateDialog.value = false
   editingApiKey.value = null
   if (!showKeyDialog.value) {
@@ -1474,6 +1368,7 @@ function closeApiKeyDialog() {
   newKeyDailyUsageLimitUsd.value = undefined
   newKeyConcurrentLimit.value = undefined
   newKeyIpRulesText.value = ''
+  newKeyRoutingGroup.value = DEFAULT_ROUTING_GROUP
   keyRedactionMode.value = 'inherit'
   newKeyRedactionEnabled.value = false
   newKeyRedactionInjectNotice.value = true
@@ -1481,7 +1376,15 @@ function closeApiKeyDialog() {
 
 async function saveApiKey() {
   if (!newKeyName.value.trim()) {
-    showError('请输入密钥名称')
+    showError(t('ui.enterAKeyName'))
+    return
+  }
+  const routingGroupId = newKeyRoutingGroup.value === DEFAULT_ROUTING_GROUP ? null : newKeyRoutingGroup.value
+  const routingGroupChanged = routingGroupId !== (editingApiKey.value?.routing_group_id ?? null)
+  if (routingGroupChanged && routingGroupId && (
+    routingGroupsLoading.value || routingGroupsError.value || !routingGroups.value.some(group => group.id === routingGroupId)
+  )) {
+    showError('请重新加载并选择可用策略分组')
     return
   }
 
@@ -1496,6 +1399,7 @@ async function saveApiKey() {
         daily_usage_limit_usd: newKeyDailyUsageLimitUsd.value ?? 0,
         concurrent_limit: newKeyConcurrentLimit.value,
         ip_rules: ipRules,
+        ...(routingGroupChanged ? { routing_group_id: routingGroupId } : {}),
         feature_settings: keyRedactionMode.value === 'custom'
           ? mergeChatPiiRedactionFeatureSettings(editingApiKey.value.feature_settings, {
                 enabled: newKeyRedactionEnabled.value,
@@ -1503,7 +1407,7 @@ async function saveApiKey() {
             })
           : null,
       })
-      success('API 密钥更新成功')
+      success(t('ui.apiKeyUpdated'))
     } else {
       const newKey = await meApi.createApiKey({
         name: newKeyName.value,
@@ -1511,6 +1415,7 @@ async function saveApiKey() {
         daily_usage_limit_usd: newKeyDailyUsageLimitUsd.value ?? 0,
         concurrent_limit: newKeyConcurrentLimit.value,
         ip_rules: ipRules,
+        routing_group_id: routingGroupId,
         ...(keyRedactionMode.value === 'custom'
           ? {
               feature_settings: mergeChatPiiRedactionFeatureSettings(null, {
@@ -1526,13 +1431,13 @@ async function saveApiKey() {
         pendingFirstInstallApiKey.value = newKey
       }
       showKeyDialog.value = true
-      success('API 密钥创建成功')
+      success(t('ui.apiKeyCreated'))
     }
     closeApiKeyDialog()
     await loadApiKeys()
   } catch (error) {
     log.error(editingApiKey.value ? '更新 API 密钥失败:' : '创建 API 密钥失败:', error)
-    showError(editingApiKey.value ? '更新 API 密钥失败' : '创建 API 密钥失败')
+    showError(editingApiKey.value ? t('ui.failedToUpdateApiKey') : t('ui.failedToCreateApiKey'))
   } finally {
     creating.value = false
   }
@@ -1551,10 +1456,10 @@ async function deleteApiKey() {
     await meApi.deleteApiKey(keyToDelete.value.id)
     apiKeys.value = apiKeys.value.filter(k => k.id !== keyToDelete.value?.id)
     showDeleteDialog.value = false
-    success('API 密钥已删除')
+    success(t('ui.apiKeyDeleted'))
   } catch (error) {
     log.error('删除 API 密钥失败:', error)
-    showError('删除 API 密钥失败')
+    showError(t('ui.failedToDeleteApiKey'))
   } finally {
     deleting.value = false
     keyToDelete.value = null
@@ -1568,10 +1473,10 @@ async function toggleApiKey(apiKey: ApiKey) {
     if (index !== -1) {
       apiKeys.value[index].is_active = updated.is_active
     }
-    success(updated.is_active ? '密钥已启用' : '密钥已禁用')
+    success(updated.is_active ? t('ui.keyEnabled') : t('ui.keyDisabled'))
   } catch (error) {
     log.error('切换密钥状态失败:', error)
-    showError('操作失败')
+    showError(t('ui.operationFailed'))
   }
 }
 
@@ -1579,64 +1484,19 @@ async function copyApiKey(apiKey: ApiKey) {
   try {
     // 调用后端 API 获取完整密钥
     const response = await meApi.getFullApiKey(apiKey.id)
-    const copied = await copyTextToClipboard(response.key, false) // 不显示内部提示
+    const copied = await copyToClipboard(response.key, false) // 不显示内部提示
     if (copied) {
-      success('完整密钥已复制到剪贴板')
+      success(t('ui.fullKeyCopiedToClipboard'))
     }
   } catch (error) {
     log.error('复制密钥失败:', error)
-    showError('复制失败，请重试')
+    showError(t('ui.copyFailedPleaseTryAgain'))
   }
-}
-
-async function copyTextToClipboard(text: string, showToast: boolean = true): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-      if (showToast) success('已复制到剪贴板')
-      return true
-    } else {
-      const textArea = document.createElement('textarea')
-      textArea.value = text
-      textArea.style.position = 'fixed'
-      textArea.style.left = '-999999px'
-      textArea.style.top = '-999999px'
-      document.body.appendChild(textArea)
-      textArea.focus()
-      textArea.select()
-
-      try {
-        const successful = document.execCommand('copy')
-        if (successful && showToast) {
-          success('已复制到剪贴板')
-        }
-        if (successful) {
-          return true
-        } else {
-          showError('复制失败，请手动复制')
-          return false
-        }
-      } finally {
-        document.body.removeChild(textArea)
-      }
-    }
-  } catch (error) {
-    log.error('复制失败:', error)
-    showError('复制失败，请手动选择文本进行复制')
-    return false
-  }
-}
-
-function formatNumber(num: number | undefined | null): string {
-  if (num === undefined || num === null) {
-    return '0'
-  }
-  return num.toLocaleString('zh-CN')
 }
 
 function formatConcurrentLimitSimple(concurrentLimit?: number | null): string {
   if (concurrentLimit == null || concurrentLimit === 0) {
-    return '不限并发'
+    return t('ui.unlimitedConcurrency')
   }
   return `${concurrentLimit} 并发`
 }
@@ -1655,34 +1515,6 @@ function parseIpRulesInput(value: string): string[] | null {
     .map((item) => item.trim())
     .filter(Boolean)
   return items.length > 0 ? items : null
-}
-
-function formatDate(dateString?: string | null): string {
-  if (!dateString) return '未知'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return '未知'
-  return date.toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit'
-  })
-}
-
-function formatRelativeTime(dateString: string): string {
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return '未知'
-  const now = new Date()
-  const diffMs = now.getTime() - date.getTime()
-  const diffMins = Math.floor(diffMs / (1000 * 60))
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-
-  if (diffMins < 1) return '刚刚'
-  if (diffMins < 60) return `${diffMins}分钟前`
-  if (diffHours < 24) return `${diffHours}小时前`
-  if (diffDays < 7) return `${diffDays}天前`
-
-  return formatDate(dateString)
 }
 
 </script>

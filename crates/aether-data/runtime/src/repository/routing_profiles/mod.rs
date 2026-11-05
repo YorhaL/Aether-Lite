@@ -10,5 +10,3 @@ pub use memory::InMemoryRoutingGroupRepository;
 
 #[cfg(feature = "postgres")]
 pub use aether_data_postgres::PostgresRoutingGroupRepository;
-#[cfg(feature = "sqlite")]
-pub use aether_data_sqlite::SqliteRoutingGroupRepository;

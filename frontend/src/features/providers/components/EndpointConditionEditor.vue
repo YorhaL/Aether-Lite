@@ -15,7 +15,7 @@
           variant="ghost"
           size="icon"
           class="h-6 w-6 shrink-0 text-muted-foreground"
-          title="转回单条件"
+          :title="t('ui.useASingleCondition')"
           @click="convertToLeaf"
         >
           <ListFilter class="w-3.5 h-3.5" />
@@ -41,11 +41,10 @@
           variant="ghost"
           size="sm"
           class="h-6 px-1.5 text-xs text-muted-foreground"
-          title="添加条件"
+          :title="t('ui.addCondition')"
           @click="addLeafChild"
         >
-          <Plus class="w-3 h-3 mr-0.5" />
-          条件
+          <Plus class="w-3 h-3 mr-0.5" /> {{ t('ui.condition') }}
         </Button>
         <Button
           v-if="!nested"
@@ -54,8 +53,7 @@
           class="h-6 px-1.5 text-xs text-muted-foreground"
           @click="addGroupChild(modelValue.mode === 'all' ? 'any' : 'all')"
         >
-          <Plus class="w-3 h-3 mr-0.5" />
-          子组
+          <Plus class="w-3 h-3 mr-0.5" /> {{ t('ui.subgroup') }}
         </Button>
         <Button
           v-if="removable && nested"
@@ -114,7 +112,7 @@
         variant="ghost"
         size="icon"
         class="h-7 w-7 shrink-0 text-muted-foreground"
-        title="转为组合条件 (AND/OR)"
+        :title="t('ui.useAConditionGroupAndOr')"
         @click="convertToGroup('all')"
       >
         <ListFilter class="w-3.5 h-3.5" />
@@ -128,19 +126,19 @@
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="body">
-            请求体
+            {{ t('ui.requestBody') }}
           </SelectItem>
           <SelectItem value="original">
-            原始请求体
+            {{ t('ui.originalRequestBody') }}
           </SelectItem>
           <SelectItem value="request_headers">
-            请求头
+            {{ t('ui.requestHeaders') }}
           </SelectItem>
         </SelectContent>
       </Select>
       <Input
         :model-value="modelValue.path"
-        :placeholder="modelValue.source === 'request_headers' ? 'Header 名称' : (pathHint || '字段路径')"
+        :placeholder="modelValue.source === 'request_headers' ? t('ui.headerName') : (pathHint || t('ui.fieldPath'))"
         size="sm"
         class="flex-1 min-w-[120px] h-7 text-xs"
         @update:model-value="(value) => updateLeafField('path', value)"
@@ -184,6 +182,8 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from '@/i18n'
+
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui'
 import { ListFilter, Plus, X } from 'lucide-vue-next'
 
@@ -218,6 +218,8 @@ const emit = defineEmits<{
   remove: []
 }>()
 
+const { t } = useI18n()
+
 defineOptions({ name: 'EndpointConditionEditor' })
 
 function updateLeafField(field: keyof EditableConditionLeaf, rawValue: string): void {
@@ -232,6 +234,7 @@ function updateLeafField(field: keyof EditableConditionLeaf, rawValue: string): 
     next.source = rawValue as ConditionSource
   } else if (field === 'path' || field === 'value') {
     next[field] = rawValue
+    if (field === 'value') next.retainValue = false
   }
 
   emit('update:modelValue', next)
@@ -299,4 +302,5 @@ function removeChild(index: number): void {
 
   emit('update:modelValue', next)
 }
+
 </script>

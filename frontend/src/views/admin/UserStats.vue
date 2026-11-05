@@ -3,10 +3,10 @@
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
       <div>
         <h1 class="text-lg font-semibold">
-          用户统计
+          {{ t('lite.text30e1b70f') }}
         </h1>
         <p class="text-xs text-muted-foreground">
-          查看用户排行榜与使用趋势
+          {{ t('lite.textf0ebcd91') }}
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-3">
@@ -18,7 +18,7 @@
           v-model="selectedUserId"
         >
           <SelectTrigger class="h-8 text-xs w-52">
-            <SelectValue placeholder="选择用户" />
+            <SelectValue :placeholder="t('lite.text412af847')" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem
@@ -34,11 +34,11 @@
           v-model="compareUserId"
         >
           <SelectTrigger class="h-8 text-xs w-52">
-            <SelectValue placeholder="对比用户（可选）" />
+            <SelectValue :placeholder="t('lite.text39c35774')" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__none__">
-              不对比
+              {{ t('lite.text026ce875') }}
             </SelectItem>
             <SelectItem
               v-for="user in users"
@@ -54,7 +54,7 @@
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <LeaderboardTable
-        title="用户排行榜"
+        :title="t('lite.textbb06b3e1')"
         :items="leaderboard"
         :metric="metric"
         :loading="leaderboardLoading"
@@ -92,7 +92,7 @@
 
       <Card class="p-4 space-y-3">
         <h3 class="text-sm font-semibold">
-          用户摘要
+          {{ t('lite.textfc8a4cd7') }}
         </h3>
         <div
           v-if="summaryLoading"
@@ -107,7 +107,7 @@
           <div class="grid grid-cols-2 gap-3 text-sm">
             <div>
               <div class="text-xs text-muted-foreground">
-                请求数
+                {{ t('lite.textb28376ff') }}
               </div>
               <div class="font-semibold">
                 {{ userSummary?.total_requests ?? 0 }}
@@ -123,7 +123,7 @@
             </div>
             <div>
               <div class="text-xs text-muted-foreground">
-                成本
+                {{ t('lite.text5354b098') }}
               </div>
               <div class="font-semibold">
                 {{ formatCurrency(userSummary?.total_cost ?? 0) }}
@@ -131,7 +131,7 @@
             </div>
             <div>
               <div class="text-xs text-muted-foreground">
-                错误率
+                {{ t('lite.text31152668') }}
               </div>
               <div class="font-semibold">
                 {{ userSummary?.error_rate ?? 0 }}%
@@ -143,17 +143,16 @@
             <section class="min-w-0 space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="text-xs font-medium">
-                  Model 用量
+                  {{ t('lite.text7ba7eb79') }}
                 </h4>
                 <span class="text-[11px] text-muted-foreground">
-                  {{ modelUsage.length }} 种
-                </span>
+                  {{ modelUsage.length }} {{ t('lite.textf09a897c') }} </span>
               </div>
               <div
                 v-if="modelUsage.length === 0"
                 class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground"
               >
-                当前范围内暂无 Model 用量
+                {{ t('lite.text92486f73') }}
               </div>
               <div
                 v-else
@@ -182,7 +181,7 @@
                     />
                   </div>
                   <div class="mt-2 flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
-                    <span>{{ item.request_count }} 次</span>
+                    <span>{{ item.request_count }} {{ t('lite.text5e5b8169') }} </span>
                     <span>{{ formatTokens(item.total_tokens) }}</span>
                     <span>{{ formatCurrency(item.total_cost) }}</span>
                   </div>
@@ -193,17 +192,16 @@
             <section class="min-w-0 space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="text-xs font-medium">
-                  Provider 用量
+                  {{ t('lite.text1e2fe0fa') }}
                 </h4>
                 <span class="text-[11px] text-muted-foreground">
-                  {{ providerUsage.length }} 个
-                </span>
+                  {{ providerUsage.length }} {{ t('lite.textf7b2a6ee') }} </span>
               </div>
               <div
                 v-if="providerUsage.length === 0"
                 class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground"
               >
-                当前范围内暂无 Provider 用量
+                {{ t('lite.text0a6d5c49') }}
               </div>
               <div
                 v-else
@@ -232,7 +230,7 @@
                     />
                   </div>
                   <div class="mt-2 flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
-                    <span>{{ item.request_count }} 次</span>
+                    <span>{{ item.request_count }} {{ t('lite.text5e5b8169') }} </span>
                     <span>{{ formatTokens(item.total_tokens) }}</span>
                     <span>{{ formatCurrency(item.total_cost) }}</span>
                   </div>
@@ -246,7 +244,7 @@
 
     <Card class="p-4 space-y-4">
       <h3 class="text-sm font-semibold">
-        用户使用趋势
+        {{ t('lite.textc9799857') }}
       </h3>
       <div
         v-if="seriesLoading"
@@ -267,7 +265,7 @@
       class="p-4 space-y-4"
     >
       <h3 class="text-sm font-semibold">
-        用户对比趋势
+        {{ t('lite.text685735ee') }}
       </h3>
       <div class="h-[280px]">
         <LineChart :data="comparisonChartData" />
@@ -277,6 +275,9 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from "@/i18n"
+const { t } = useI18n()
+
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { Badge, Card, Pagination, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui'
 import LineChart from '@/components/charts/LineChart.vue'
@@ -286,7 +287,7 @@ import { adminApi, type LeaderboardItem } from '@/api/admin'
 import { usersApi, type User } from '@/api/users'
 import { usageApi, type UsageByModel, type UsageByProvider } from '@/api/usage'
 import { formatCurrency, formatTokens } from '@/utils/format'
-import { getDateRangeFromPeriod } from '@/features/usage/composables'
+import { getDateRangeFromPeriod } from '@/features/usage/composables/useDateRange'
 import type { DateRangeParams } from '@/features/usage/types'
 
 const timeRange = ref<DateRangeParams>(getDateRangeFromPeriod('today'))
@@ -423,7 +424,7 @@ async function loadSummary() {
       usageApi.getUsageByProvider({ ...filters, limit: 100 })
     ])
     if (requestId !== summaryRequestId) return
-    userSummary.value = summary
+    userSummary.value = { ...summary, error_rate: summary.error_rate ?? 0 }
     modelUsage.value = [...models].sort((left, right) => right.total_tokens - left.total_tokens)
     providerUsage.value = [...providers].sort((left, right) => right.total_tokens - left.total_tokens)
   } finally {
