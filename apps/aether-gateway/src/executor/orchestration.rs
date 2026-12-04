@@ -21,9 +21,13 @@ pub(crate) async fn maybe_execute_sync_local_path(
     parts: &http::request::Parts,
     body_bytes: &axum::body::Bytes,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
 ) -> Result<LocalExecutionRequestOutcome, GatewayError> {
-    super::maybe_execute_via_sync_decision_path(state, parts, body_bytes, trace_id, decision).await
+    super::maybe_execute_via_sync_decision_path(
+        state, parts, body_bytes, trace_id, request_id, decision,
+    )
+    .await
 }
 
 pub(crate) async fn maybe_execute_stream_local_path(
@@ -31,16 +35,20 @@ pub(crate) async fn maybe_execute_stream_local_path(
     parts: &http::request::Parts,
     body_bytes: &axum::body::Bytes,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
 ) -> Result<LocalExecutionRequestOutcome, GatewayError> {
-    super::maybe_execute_via_stream_decision_path(state, parts, body_bytes, trace_id, decision)
-        .await
+    super::maybe_execute_via_stream_decision_path(
+        state, parts, body_bytes, trace_id, request_id, decision,
+    )
+    .await
 }
 
 pub(crate) async fn maybe_execute_sync_via_local_same_format_provider_decision(
     state: &AppState,
     parts: &http::request::Parts,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
     body_json: &serde_json::Value,
     plan_kind: &str,
@@ -50,7 +58,7 @@ pub(crate) async fn maybe_execute_sync_via_local_same_format_provider_decision(
         return Ok(LocalExecutionRequestOutcome::NoPath);
     };
     let Some((attempt_source, _candidate_count)) = build_local_same_format_sync_attempt_source(
-        state, parts, trace_id, decision, body_json, spec,
+        state, parts, request_id, decision, body_json, spec,
     )
     .await?
     else {
@@ -73,6 +81,7 @@ pub(crate) async fn maybe_execute_stream_via_local_same_format_provider_decision
     state: &AppState,
     parts: &http::request::Parts,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
     body_json: &serde_json::Value,
     plan_kind: &str,
@@ -82,7 +91,7 @@ pub(crate) async fn maybe_execute_stream_via_local_same_format_provider_decision
         return Ok(LocalExecutionRequestOutcome::NoPath);
     };
     let Some((attempt_source, _candidate_count)) = build_local_same_format_stream_attempt_source(
-        state, parts, trace_id, decision, body_json, spec,
+        state, parts, request_id, decision, body_json, spec,
     )
     .await?
     else {
@@ -105,6 +114,7 @@ pub(crate) fn maybe_execute_sync_request<'a>(
     parts: &'a http::request::Parts,
     body_bytes: &'a axum::body::Bytes,
     trace_id: &'a str,
+    request_id: &'a str,
     decision: Option<&'a GatewayControlDecision>,
 ) -> Pin<Box<dyn Future<Output = Result<LocalExecutionRequestOutcome, GatewayError>> + Send + 'a>> {
     Box::pin(async move {
@@ -114,7 +124,8 @@ pub(crate) fn maybe_execute_sync_request<'a>(
         if parts.method != http::Method::POST {
             return Ok(LocalExecutionRequestOutcome::NoPath);
         }
-        maybe_execute_sync_local_path(state, parts, body_bytes, trace_id, decision).await
+        maybe_execute_sync_local_path(state, parts, body_bytes, trace_id, request_id, decision)
+            .await
     })
 }
 
@@ -123,6 +134,7 @@ pub(crate) fn maybe_execute_stream_request<'a>(
     parts: &'a http::request::Parts,
     body_bytes: &'a axum::body::Bytes,
     trace_id: &'a str,
+    request_id: &'a str,
     decision: Option<&'a GatewayControlDecision>,
 ) -> Pin<Box<dyn Future<Output = Result<LocalExecutionRequestOutcome, GatewayError>> + Send + 'a>> {
     Box::pin(async move {
@@ -132,7 +144,8 @@ pub(crate) fn maybe_execute_stream_request<'a>(
         if parts.method != http::Method::POST {
             return Ok(LocalExecutionRequestOutcome::NoPath);
         }
-        maybe_execute_stream_local_path(state, parts, body_bytes, trace_id, decision).await
+        maybe_execute_stream_local_path(state, parts, body_bytes, trace_id, request_id, decision)
+            .await
     })
 }
 

@@ -108,6 +108,14 @@ pub(crate) fn build_local_execution_report_context(
         parts.original_request_body_base64,
     );
     let mut extra_fields = parts.extra_fields;
+    if !extra_fields.contains_key("trace_id") {
+        if let Some(trace_id) = crate::headers::header_value_str(
+            parts.original_headers,
+            crate::constants::TRACE_ID_HEADER,
+        ) {
+            extra_fields.insert("trace_id".to_string(), Value::String(trace_id));
+        }
+    }
     // Always overwrite caller-supplied extras with the planner's immutable policy snapshot.
 
     for (field, value) in [
@@ -546,6 +554,74 @@ mod tests {
         assert_eq!(
             extra_fields.get(super::CHAT_PII_REDACTION_METADATA_KEY),
             Some(&Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn local_execution_report_context_preserves_x_trace_id_separately_from_request_id() {
+        let auth_context = ExecutionRuntimeAuthContext {
+            user_id: "user-1".to_string(),
+            api_key_id: "key-1".to_string(),
+            username: Some("alice".to_string()),
+            api_key_name: Some("workbuddy".to_string()),
+            balance_remaining: None,
+            access_allowed: true,
+            api_key_is_standalone: false,
+        };
+        let mut original_headers = http::HeaderMap::new();
+        original_headers.insert(
+            crate::constants::TRACE_ID_HEADER,
+            "5ad0b471151b49818e8a2c0b292017da".parse().unwrap(),
+        );
+        let provider_request_headers = BTreeMap::new();
+
+        let report_context =
+            build_local_execution_report_context(LocalExecutionReportContextParts {
+                auth_context: &auth_context,
+                request_id: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+                candidate_id: "candidate-1",
+                attempt_identity: ExecutionAttemptIdentity::new(0, 0),
+                model: "deepseek-flash",
+                provider_name: "DeepSeek - CMC",
+                provider_id: "provider-1",
+                endpoint_id: "endpoint-1",
+                key_id: "key-1",
+                key_name: Some("JP"),
+                model_id: None,
+                global_model_id: None,
+                global_model_name: None,
+                provider_api_format: "openai:chat",
+                client_api_format: "openai:chat",
+                mapped_model: None,
+                ranking: None,
+                upstream_url: None,
+                header_rules: None,
+                body_rules: None,
+                provider_request_method: None,
+                provider_request_headers: Some(&provider_request_headers),
+                original_headers: &original_headers,
+                request_path: Some("/v1/chat/completions"),
+                request_query_string: None,
+                request_origin: None,
+                original_request_body_json: Some(&json!({"model": "deepseek-flash"})),
+                original_request_body_base64: None,
+                client_session_affinity: None,
+                routing_policy: None,
+                scheduler_affinity_epoch: None,
+                sticky_key_attempts: None,
+                client_requested_stream: false,
+                upstream_is_stream: false,
+                has_envelope: false,
+                extra_fields: Map::new(),
+            });
+
+        assert_eq!(
+            report_context["request_id"],
+            "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        );
+        assert_eq!(
+            report_context["trace_id"],
+            "5ad0b471151b49818e8a2c0b292017da"
         );
     }
 }

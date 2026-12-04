@@ -333,6 +333,7 @@ pub(crate) fn build_fast_local_execution_runtime_miss_context(
 pub(crate) async fn record_failed_usage_for_exhausted_request(
     state: &AppState,
     exhaustion: LocalExecutionExhaustion,
+    trace_id: &str,
     started_at: &Instant,
     local_execution_runtime_miss_detail: &str,
     execution_path: &str,
@@ -395,7 +396,7 @@ pub(crate) async fn record_failed_usage_for_exhausted_request(
         Some(other) => Map::from_iter([("seed".to_string(), other)]),
         None => Map::new(),
     };
-    request_metadata.insert("trace_id".to_string(), Value::String(request_id.clone()));
+    request_metadata.insert("trace_id".to_string(), Value::String(trace_id.to_string()));
     if !request_metadata.contains_key("analytics_failure") {
         request_metadata.insert(
             "analytics_failure".into(),
@@ -430,6 +431,7 @@ pub(crate) async fn record_failed_usage_for_exhausted_request(
 pub(crate) async fn record_failed_usage_for_runtime_miss_request(
     state: &AppState,
     request_id: &str,
+    trace_id: &str,
     started_at: &Instant,
     local_execution_runtime_miss_detail: &str,
     execution_path: &str,
@@ -489,10 +491,7 @@ pub(crate) async fn record_failed_usage_for_runtime_miss_request(
     request_metadata.insert("analytics_failure".into(), json!({
         "origin": "gateway", "stage": "routing", "reason": "execution_route_unavailable", "schema_version": 1,
     }));
-    request_metadata.insert(
-        "trace_id".to_string(),
-        Value::String(request_id.to_string()),
-    );
+    request_metadata.insert("trace_id".to_string(), Value::String(trace_id.to_string()));
     let mut data = UsageEventData {
         user_id: context.auth_user_id.clone(),
         api_key_id: context.auth_api_key_id.clone(),

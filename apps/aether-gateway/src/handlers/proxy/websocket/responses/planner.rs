@@ -82,6 +82,13 @@ pub(super) async fn plan_responses_turn(
     let spec = resolve_local_same_format_stream_spec(OPENAI_RESPONSES_STREAM_PLAN_KIND)
         .expect("OpenAI Responses stream spec must be registered");
     let request_id = uuid::Uuid::new_v4().to_string();
+    struct RuntimeMissCleanup<'a>(&'a AppState, &'a str);
+    impl Drop for RuntimeMissCleanup<'_> {
+        fn drop(&mut self) {
+            self.0.clear_local_execution_runtime_miss_diagnostic(self.1);
+        }
+    }
+    let _cleanup = RuntimeMissCleanup(state, request_id.as_str());
     let Some((mut source, _candidate_count)) = build_local_same_format_stream_attempt_source(
         state,
         &parts,

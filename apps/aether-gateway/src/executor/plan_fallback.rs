@@ -13,6 +13,7 @@ pub(crate) async fn maybe_execute_sync_via_plan_fallback(
     state: &AppState,
     parts: &http::request::Parts,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
     body_json: &serde_json::Value,
     body_base64: Option<String>,
@@ -25,7 +26,7 @@ pub(crate) async fn maybe_execute_sync_via_plan_fallback(
     let Some(payload) = maybe_build_sync_plan_payload(
         state,
         parts,
-        trace_id,
+        request_id,
         decision,
         body_json,
         body_base64.as_deref(),
@@ -69,6 +70,7 @@ pub(crate) async fn maybe_execute_stream_via_plan_fallback(
     state: &AppState,
     parts: &http::request::Parts,
     trace_id: &str,
+    request_id: &str,
     decision: &GatewayControlDecision,
     body_json: &serde_json::Value,
     body_base64: Option<String>,
@@ -79,7 +81,7 @@ pub(crate) async fn maybe_execute_stream_via_plan_fallback(
     let Some(payload) = maybe_build_stream_plan_payload(
         state,
         parts,
-        trace_id,
+        request_id,
         decision,
         body_json,
         body_base64.as_deref(),

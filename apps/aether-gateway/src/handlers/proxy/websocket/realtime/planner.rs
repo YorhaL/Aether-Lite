@@ -27,10 +27,18 @@ pub(super) async fn plan_realtime_candidate(
 ) -> Result<Option<PlannedRealtimeCandidate>, GatewayError> {
     let parts = realtime_planning_parts(context);
     let body = json!({"model": client_model});
+    let request_id = uuid::Uuid::new_v4().to_string();
+    struct RuntimeMissCleanup<'a>(&'a AppState, &'a str);
+    impl Drop for RuntimeMissCleanup<'_> {
+        fn drop(&mut self) {
+            self.0.clear_local_execution_runtime_miss_diagnostic(self.1);
+        }
+    }
+    let _cleanup = RuntimeMissCleanup(state, request_id.as_str());
     let Some(execution) = maybe_build_stream_decision_payload(
         state,
         &parts,
-        context.trace_id.as_str(),
+        request_id.as_str(),
         &context.decision,
         &body,
         None,

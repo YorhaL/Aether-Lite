@@ -298,17 +298,19 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             .into_response(),
                     ));
                 }
-                let Some(mut local_payload) = api::maybe_build_sync_decision_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let local_payload = api::maybe_build_sync_decision_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                     body_is_empty,
                 )
-                .await?
-                else {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                let Some(mut local_payload) = local_payload? else {
                     return Ok(Some(
                         Json(build_internal_gateway_fallback_plan_payload(auth_context))
                             .into_response(),
@@ -390,16 +392,18 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                             .into_response(),
                     ));
                 }
-                let Some(mut local_payload) = api::maybe_build_stream_decision_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let local_payload = api::maybe_build_stream_decision_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                 )
-                .await?
-                else {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                let Some(mut local_payload) = local_payload? else {
                     return Ok(Some(
                         Json(build_internal_gateway_fallback_plan_payload(auth_context))
                             .into_response(),
@@ -469,17 +473,19 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(Some(build_internal_gateway_proxy_public_response()));
                 };
-                if let Some(mut planned) = api::maybe_build_sync_plan_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let planned = api::maybe_build_sync_plan_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                     body_is_empty,
                 )
-                .await?
-                {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                if let Some(mut planned) = planned? {
                     let report_kind = planned.report_kind.clone();
                     let provider_request_headers = planned
                         .plan
@@ -549,16 +555,18 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(Some(build_internal_gateway_proxy_public_response()));
                 };
-                if let Some(mut planned) = api::maybe_build_stream_plan_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let planned = api::maybe_build_stream_plan_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                 )
-                .await?
-                {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                if let Some(mut planned) = planned? {
                     let report_kind = planned.report_kind.clone();
                     let provider_request_headers = planned
                         .plan
@@ -635,17 +643,19 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(None);
                 };
-                if let Some(plan_payload) = api::maybe_build_sync_plan_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let plan_payload = api::maybe_build_sync_plan_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                     body_is_empty,
                 )
-                .await?
-                {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                if let Some(plan_payload) = plan_payload? {
                     let plan_kind = plan_payload.plan_kind.unwrap_or_default();
                     if let Some(plan) = plan_payload.plan {
                         if !plan_kind.trim().is_empty() {
@@ -718,16 +728,18 @@ pub(crate) async fn maybe_build_local_internal_proxy_response_impl(
                 else {
                     return Ok(None);
                 };
-                if let Some(plan_payload) = api::maybe_build_stream_plan_payload(
+                let execution_request_id = uuid::Uuid::new_v4().to_string();
+                let plan_payload = api::maybe_build_stream_plan_payload(
                     state,
                     &parts,
-                    trace_id.as_str(),
+                    execution_request_id.as_str(),
                     &resolved,
                     &payload.body_json,
                     payload.body_base64.as_deref(),
                 )
-                .await?
-                {
+                .await;
+                state.clear_local_execution_runtime_miss_diagnostic(execution_request_id.as_str());
+                if let Some(plan_payload) = plan_payload? {
                     let plan_kind = plan_payload.plan_kind.unwrap_or_default();
                     if let Some(plan) = plan_payload.plan {
                         if !plan_kind.trim().is_empty() {

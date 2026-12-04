@@ -72,7 +72,6 @@ use crate::api::response::{
     build_client_response_from_parts_with_mutator,
 };
 use crate::clock::current_unix_ms as current_request_candidate_unix_ms;
-use crate::constants::{CONTROL_CANDIDATE_ID_HEADER, CONTROL_REQUEST_ID_HEADER};
 use crate::control::GatewayControlDecision;
 use crate::execution_runtime::attempt_cancellation::AttemptCancellationGuard;
 use crate::execution_runtime::build_direct_execution_frame_stream;
@@ -2113,17 +2112,7 @@ async fn execute_stream_from_direct_passthrough(
         response_header_rules_started_at.elapsed().as_millis() as u64,
     );
     let headers_for_report = headers.clone();
-    headers.insert(CONTROL_REQUEST_ID_HEADER.to_string(), request_id.clone());
-    if let Some(candidate_id) = candidate_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        headers.insert(
-            CONTROL_CANDIDATE_ID_HEADER.to_string(),
-            candidate_id.to_string(),
-        );
-    }
+    let candidate_id_for_header = candidate_id.clone();
     headers.remove("content-length");
 
     let direct_stream_finalize_kind = resolve_core_stream_direct_finalize_report_kind(plan_kind);
@@ -2196,12 +2185,17 @@ async fn execute_stream_from_direct_passthrough(
         upstream_started_at,
         stream_first_byte_timeout,
     );
-    Ok(Some(build_client_response_from_parts(
+    let response = build_client_response_from_parts(
         status_code,
         &headers,
         Body::from_stream(body_stream),
         trace_id,
         Some(decision),
+    )?;
+    Ok(Some(attach_control_metadata_headers(
+        response,
+        Some(request_id.as_str()),
+        candidate_id_for_header.as_deref(),
     )?))
 }
 
