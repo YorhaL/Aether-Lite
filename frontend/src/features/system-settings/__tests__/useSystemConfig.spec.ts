@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getAllSystemConfigsMock, updateSystemConfigMock, updateReferralSettingsMock, fetchModulesMock, successMock, errorMock, logErrorMock } = vi.hoisted(() => ({
+const { getAllSystemConfigsMock, updateSystemConfigMock, updateReferralSettingsMock, successMock, errorMock, logErrorMock } = vi.hoisted(() => ({
   getAllSystemConfigsMock: vi.fn(),
   updateSystemConfigMock: vi.fn(),
   updateReferralSettingsMock: vi.fn(),
-  fetchModulesMock: vi.fn(),
   successMock: vi.fn(),
   errorMock: vi.fn(),
   logErrorMock: vi.fn(),
@@ -38,10 +37,6 @@ vi.mock('@/utils/logger', () => ({
   },
 }))
 
-vi.mock('@/stores/modules', () => ({
-  useModuleStore: () => ({ fetchModules: fetchModulesMock }),
-}))
-
 import { useSystemConfig } from '../composables/useSystemConfig'
 import { getI18nLocale, setI18nLocale } from '@/i18n'
 
@@ -50,7 +45,6 @@ describe('useSystemConfig', () => {
     getAllSystemConfigsMock.mockReset()
     updateSystemConfigMock.mockReset()
     updateReferralSettingsMock.mockReset()
-    fetchModulesMock.mockReset().mockResolvedValue({})
     successMock.mockReset()
     errorMock.mockReset()
     logErrorMock.mockReset()

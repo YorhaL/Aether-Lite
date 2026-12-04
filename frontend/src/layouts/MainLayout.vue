@@ -432,8 +432,6 @@ import { computed, provide, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { useModuleStore } from '@/stores/modules'
-import { useNavigationModules } from '@/layouts/main-layout/modules'
 import { useSiteInfo } from '@/composables/useSiteInfo'
 import { useToast } from '@/composables/useToast'
 import { useSidebarResize } from '@/composables/useSidebarResize'
@@ -467,8 +465,6 @@ import { buildBreadcrumbs, buildNavigation } from './main-layout/navigation'
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
-const moduleStore = useModuleStore()
-useNavigationModules(() => authStore.canAccessAdmin)
 const announcementStore = useAnnouncementStore()
 const { siteName, siteSubtitle } = useSiteInfo()
 const { error: showError } = useToast()
@@ -633,8 +629,6 @@ function prefetchNavigationItem(href: string) {
 const navigation = computed(() => {
   return buildNavigation({
     canAccessAdmin: authStore.canAccessAdmin,
-    modules: moduleStore.modules,
-    isModuleActive: authStore.canAccessAdmin ? moduleStore.isActive : moduleStore.isUserActive,
     t,
   })
 })
@@ -648,7 +642,6 @@ const currentRoleLabel = computed(() => {
 const breadcrumbs = computed(() => buildBreadcrumbs({
   route,
   navigation: navigation.value,
-  modules: moduleStore.modules,
   isNavActive,
   t,
 }))

@@ -1,7 +1,7 @@
 pub(super) use super::{
     build_public_support_route_not_found_response, escape_admin_email_template_html,
-    module_available_from_env, read_admin_email_template_payload, render_admin_email_template_html,
-    system_config_bool, system_config_string, AppState, GatewayError, GatewayPublicRequestContext,
+    read_admin_email_template_payload, render_admin_email_template_html, system_config_bool,
+    system_config_string, AppState, GatewayError, GatewayPublicRequestContext,
 };
 pub(super) use axum::{
     body::Body,

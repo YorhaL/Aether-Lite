@@ -2,7 +2,6 @@ mod adaptive;
 mod core;
 mod import_lock;
 mod management_tokens;
-mod modules;
 mod routes;
 pub(super) mod shared;
 

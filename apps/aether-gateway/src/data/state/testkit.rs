@@ -80,7 +80,6 @@ impl GatewayDataState {
             admission_test_policies: Default::default(),
             auth_api_key_reader: Some(auth_api_key_repository),
             auth_api_key_writer: None,
-            auth_module_reader: None,
             announcement_reader: None,
             announcement_writer: None,
             management_token_reader: None,

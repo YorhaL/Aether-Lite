@@ -175,16 +175,6 @@ fn stored_secret_uses_known_envelope_family(value: &str) -> bool {
         || value.starts_with("aether-")
 }
 
-pub(crate) fn module_available_from_env(env_key: &str, default_available: bool) -> bool {
-    match std::env::var(env_key) {
-        Ok(value) => matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "true" | "1" | "yes"
-        ),
-        Err(_) => default_available,
-    }
-}
-
 pub(crate) fn system_config_bool(value: Option<&serde_json::Value>, default: bool) -> bool {
     match value {
         Some(serde_json::Value::Bool(value)) => *value,

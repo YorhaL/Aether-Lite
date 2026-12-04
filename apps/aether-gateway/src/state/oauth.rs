@@ -1,18 +1,6 @@
 use super::{AppState, GatewayError};
 
 impl AppState {
-    pub(crate) async fn list_enabled_oauth_module_providers(
-        &self,
-    ) -> Result<
-        Vec<aether_data::repository::auth_modules::StoredOAuthProviderModuleConfig>,
-        GatewayError,
-    > {
-        self.data
-            .list_enabled_oauth_module_providers()
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn count_active_local_admin_users_with_valid_password(
         &self,
     ) -> Result<u64, GatewayError> {

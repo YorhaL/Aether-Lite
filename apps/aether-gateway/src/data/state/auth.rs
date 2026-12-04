@@ -5,10 +5,9 @@ use super::{
     GatewayAuthApiKeyExportRecord, GatewayAuthApiKeySnapshot, GatewayDataState, GatewayUserGroup,
     ManagementTokenCounterDelta, ManagementTokenListQuery, RegenerateManagementTokenSecret,
     StoredAuthApiKeySnapshot, StoredManagementToken, StoredManagementTokenListPage,
-    StoredManagementTokenWithUser, StoredOAuthProviderConfig, StoredOAuthProviderModuleConfig,
-    StoredUserAuthRecord, StoredUserOAuthLinkSummary, StoredUserPreferenceRecord,
-    StoredUserSessionRecord, StoredWalletSnapshot, UpdateManagementTokenRecord,
-    UpsertOAuthProviderConfigRecord,
+    StoredManagementTokenWithUser, StoredOAuthProviderConfig, StoredUserAuthRecord,
+    StoredUserOAuthLinkSummary, StoredUserPreferenceRecord, StoredUserSessionRecord,
+    StoredWalletSnapshot, UpdateManagementTokenRecord, UpsertOAuthProviderConfigRecord,
 };
 use crate::LocalMutationOutcome;
 use aether_data::backend::PrivacyDataState;
@@ -998,15 +997,6 @@ impl GatewayDataState {
         repository
             .revoke_all_user_sessions(user_id, revoked_at, reason)
             .await
-    }
-
-    pub(crate) async fn list_enabled_oauth_module_providers(
-        &self,
-    ) -> Result<Vec<StoredOAuthProviderModuleConfig>, DataLayerError> {
-        match &self.auth_module_reader {
-            Some(repository) => repository.list_enabled_oauth_providers().await,
-            None => Ok(Vec::new()),
-        }
     }
 
     pub(crate) async fn list_oauth_provider_configs(

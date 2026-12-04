@@ -7,7 +7,6 @@ use super::PostgresBackend;
 use crate::repository::admission::AdmissionPolicyReadRepository;
 use crate::repository::announcements::AnnouncementReadRepository;
 use crate::repository::auth::AuthApiKeyReadRepository;
-use crate::repository::auth_modules::AuthModuleReadRepository;
 use crate::repository::background_tasks::BackgroundTaskReadRepository;
 use crate::repository::billing::BillingReadRepository;
 use crate::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
@@ -26,7 +25,6 @@ pub struct DataReadRepositories {
     admission_policies: Option<Arc<dyn AdmissionPolicyReadRepository>>,
     announcements: Option<Arc<dyn AnnouncementReadRepository>>,
     auth_api_keys: Option<Arc<dyn AuthApiKeyReadRepository>>,
-    auth_modules: Option<Arc<dyn AuthModuleReadRepository>>,
     background_tasks: Option<Arc<dyn BackgroundTaskReadRepository>>,
     billing: Option<Arc<dyn BillingReadRepository>>,
     global_models: Option<Arc<dyn GlobalModelReadRepository>>,
@@ -47,7 +45,6 @@ impl fmt::Debug for DataReadRepositories {
             .field("has_admission_policies", &self.admission_policies.is_some())
             .field("has_auth_api_keys", &self.auth_api_keys.is_some())
             .field("has_announcements", &self.announcements.is_some())
-            .field("has_auth_modules", &self.auth_modules.is_some())
             .field("has_background_tasks", &self.background_tasks.is_some())
             .field("has_billing", &self.billing.is_some())
             .field("has_global_models", &self.global_models.is_some())
@@ -91,9 +88,6 @@ impl DataReadRepositories {
         }
         if self.auth_api_keys.is_none() {
             self.auth_api_keys = Some(PostgresBackend::auth_api_key_read_repository(backend));
-        }
-        if self.auth_modules.is_none() {
-            self.auth_modules = Some(PostgresBackend::auth_module_read_repository(backend));
         }
         if self.background_tasks.is_none() {
             self.background_tasks = Some(PostgresBackend::background_task_read_repository(backend));
@@ -147,10 +141,6 @@ impl DataReadRepositories {
 
     pub fn announcements(&self) -> Option<Arc<dyn AnnouncementReadRepository>> {
         self.announcements.clone()
-    }
-
-    pub fn auth_modules(&self) -> Option<Arc<dyn AuthModuleReadRepository>> {
-        self.auth_modules.clone()
     }
 
     pub fn background_tasks(&self) -> Option<Arc<dyn BackgroundTaskReadRepository>> {
@@ -207,7 +197,6 @@ impl DataReadRepositories {
         self.admission_policies.is_some()
             || self.auth_api_keys.is_some()
             || self.announcements.is_some()
-            || self.auth_modules.is_some()
             || self.background_tasks.is_some()
             || self.billing.is_some()
             || self.global_models.is_some()

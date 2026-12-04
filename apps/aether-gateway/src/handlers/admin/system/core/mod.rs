@@ -62,15 +62,6 @@ pub(crate) async fn maybe_build_local_admin_core_response(
     {
         return Ok(Some(response));
     }
-    if let Some(response) = super::modules::maybe_build_local_admin_modules_response(
-        state,
-        request_context,
-        request_body,
-    )
-    .await?
-    {
-        return Ok(Some(response));
-    }
     if let Some(response) = system_routes::maybe_build_local_admin_core_system_response(
         state,
         request_context,

@@ -7,7 +7,6 @@ mod external_models;
 pub(crate) mod health_monitor;
 mod identity_oauth_provider_secret;
 mod management_tokens;
-mod module_status;
 mod multipart;
 mod normalize;
 mod request_utils;
@@ -46,7 +45,6 @@ pub(crate) use self::identity_oauth_provider_secret::{
     identity_oauth_provider_secret_binding_matches, seal_identity_oauth_provider_client_secret,
 };
 pub(crate) use self::management_tokens::build_management_token_payload;
-pub(crate) use self::module_status::{module_enabled_config_key, read_module_enabled};
 pub(crate) use self::multipart::{
     find_multipart_boundary, find_multipart_boundary_after_crlf, parse_multipart_boundary,
     MAX_MULTIPART_PARTS, MAX_MULTIPART_PART_HEADER_BYTES,
@@ -79,8 +77,7 @@ pub(crate) use self::runtime_secret::{
 pub(crate) use self::system_config_values::{
     decrypt_or_migrate_smtp_password, decrypt_or_migrate_system_config_secret,
     decrypt_system_config_secret, encrypt_smtp_password, encrypt_system_config_secret,
-    module_available_from_env, smtp_password_binding, system_config_bool, system_config_string,
-    SmtpPasswordBinding,
+    smtp_password_binding, system_config_bool, system_config_string, SmtpPasswordBinding,
 };
 pub(crate) use self::usage_stats::{
     admin_stats_bad_request_response, parse_bounded_u32, round_to, sample_interval_timeline,

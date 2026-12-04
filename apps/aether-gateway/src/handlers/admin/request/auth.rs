@@ -200,13 +200,4 @@ impl<'a> AdminAppState<'a> {
             .count_active_local_admin_users_with_valid_password()
             .await
     }
-
-    pub(crate) async fn list_enabled_oauth_module_providers(
-        &self,
-    ) -> Result<
-        Vec<aether_data::repository::auth_modules::StoredOAuthProviderModuleConfig>,
-        GatewayError,
-    > {
-        self.app.list_enabled_oauth_module_providers().await
-    }
 }

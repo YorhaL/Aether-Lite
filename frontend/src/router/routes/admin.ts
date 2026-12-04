@@ -35,8 +35,7 @@ export const adminRoutes: RouteRecordRaw[] = [
       {
         path: 'management-tokens',
         name: 'AdminManagementTokens',
-        component: view(() => import('@/views/user/ManagementTokens.vue')),
-        meta: { module: 'management_tokens' }
+        component: view(() => import('@/views/user/ManagementTokens.vue'))
       },
       {
         path: 'providers',
@@ -106,31 +105,19 @@ export const adminRoutes: RouteRecordRaw[] = [
         component: view(() => import('@/views/admin/SystemSettings.vue'))
       },
       {
-        path: 'modules',
-        name: 'ModuleManagement',
-        component: view(() => import('@/views/admin/ModuleManagement.vue'))
-      },
-      {
         path: 'model-directives',
         name: 'ModelDirectivesManagement',
-        component: view(() => import('@/views/admin/ModelDirectivesManagement.vue')),
-        meta: { module: 'model_directives' }
+        component: view(() => import('@/views/admin/ModelDirectivesManagement.vue'))
       },
       {
-        path: 'modules/chat-pii-redaction',
-        name: 'ChatPiiRedactionModule',
-        component: view(() => import('@/views/admin/modules/ChatPiiRedaction.vue')),
-        meta: { module: 'chat_pii_redaction' }
-      },
-      {
-        path: 'modules/important-notification',
-        redirect: '/admin/notification-service'
+        path: 'chat-pii-redaction',
+        name: 'ChatPiiRedaction',
+        component: view(() => import('@/views/admin/modules/ChatPiiRedaction.vue'))
       },
       {
         path: 'notification-service',
-        name: 'ImportantNotificationModule',
-        component: view(() => import('@/views/admin/modules/ImportantNotification.vue')),
-        meta: { module: 'important_notification' }
+        name: 'ImportantNotification',
+        component: view(() => import('@/views/admin/modules/ImportantNotification.vue'))
       },
       {
         path: 'email',
@@ -140,8 +127,7 @@ export const adminRoutes: RouteRecordRaw[] = [
       {
         path: 'oauth',
         name: 'OAuthSettings',
-        component: view(() => import('@/views/admin/OAuthSettings.vue')),
-        meta: { module: 'oauth' }
+        component: view(() => import('@/views/admin/OAuthSettings.vue'))
       },
       {
         path: 'cache-monitoring',

@@ -25,63 +25,6 @@ fn classifies_admin_endpoint_health_api_formats_as_admin_proxy_route() {
 }
 
 #[test]
-fn classifies_admin_modules_status_list_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/modules/status"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("modules_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("status_list"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:modules")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_modules_status_detail_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/modules/status/oauth"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("modules_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("status_detail"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:modules")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_modules_set_enabled_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/modules/status/management_tokens/enabled"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::PUT, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("modules_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("set_enabled"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:modules")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
 fn classifies_admin_system_version_as_admin_proxy_route() {
     let headers = headers(&[]);
     let uri: Uri = "/api/admin/system/version"

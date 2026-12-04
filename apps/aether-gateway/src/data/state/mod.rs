@@ -22,9 +22,6 @@ use aether_data::repository::auth::{
     AuthApiKeyLookupKey, AuthApiKeyReadRepository, AuthApiKeyWriteRepository,
     StoredAuthApiKeyExportRecord, StoredAuthApiKeySnapshot,
 };
-use aether_data::repository::auth_modules::{
-    AuthModuleReadRepository, StoredOAuthProviderModuleConfig,
-};
 use aether_data::repository::management_tokens::{
     ActivateManagementTokenIfMatches, CreateManagementTokenRecord, ManagementTokenListQuery,
     ManagementTokenReadRepository, ManagementTokenWriteRepository, RegenerateManagementTokenSecret,
@@ -108,7 +105,6 @@ pub(crate) struct GatewayDataState {
     >,
     auth_api_key_reader: Option<Arc<dyn AuthApiKeyReadRepository>>,
     auth_api_key_writer: Option<Arc<dyn AuthApiKeyWriteRepository>>,
-    auth_module_reader: Option<Arc<dyn AuthModuleReadRepository>>,
     announcement_reader: Option<Arc<dyn AnnouncementReadRepository>>,
     announcement_writer: Option<Arc<dyn AnnouncementWriteRepository>>,
     management_token_reader: Option<Arc<dyn ManagementTokenReadRepository>>,
@@ -204,7 +200,6 @@ impl fmt::Debug for GatewayDataState {
                 "has_auth_api_key_writer",
                 &self.auth_api_key_writer.is_some(),
             )
-            .field("has_auth_module_reader", &self.auth_module_reader.is_some())
             .field(
                 "has_announcement_reader",
                 &self.announcement_reader.is_some(),

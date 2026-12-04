@@ -116,7 +116,6 @@ fn admin_system_and_endpoint_roots_stay_thin() {
     for pattern in [
         "super::management_tokens::maybe_build_local_admin_management_tokens_response",
         "maybe_build_local_admin_oauth_response",
-        "super::modules::maybe_build_local_admin_modules_response",
         "maybe_build_local_admin_model_catalog_response",
     ] {
         assert!(
@@ -220,68 +219,6 @@ fn admin_model_root_owns_model_catalog_routes() {
         assert!(
             model_catalog_routes.contains(pattern),
             "handlers/admin/model/catalog_routes.rs should own {pattern}"
-        );
-    }
-}
-
-#[test]
-fn admin_system_owns_admin_module_helpers() {
-    let public_modules_helpers =
-        read_workspace_file("apps/aether-gateway/src/handlers/public/system_modules_helpers.rs");
-    for pattern in [
-        "admin_module_by_name",
-        "admin_module_name_from_enabled_path",
-        "admin_module_name_from_status_path",
-        "build_admin_module_runtime_state",
-        "build_admin_module_status_payload",
-        "build_admin_module_validation_result",
-        "build_admin_modules_status_payload",
-        "AdminSetModuleEnabledRequest",
-    ] {
-        assert!(
-            !public_modules_helpers.contains(pattern),
-            "handlers/public/system_modules_helpers.rs should not re-export admin module helper {pattern}"
-        );
-    }
-
-    let public_modules = read_workspace_file(
-        "apps/aether-gateway/src/handlers/public/system_modules_helpers/modules.rs",
-    );
-    for pattern in [
-        "pub(crate) struct AdminModuleDefinition",
-        "pub(crate) struct AdminSetModuleEnabledRequest",
-        "pub(crate) struct AdminModuleRuntimeState",
-        "pub(crate) fn admin_module_by_name",
-        "pub(crate) async fn build_admin_module_runtime_state",
-        "pub(crate) fn build_admin_module_validation_result",
-        "pub(crate) async fn build_admin_module_status_payload",
-        "pub(crate) async fn build_admin_modules_status_payload",
-        "pub(crate) fn admin_module_name_from_status_path",
-        "pub(crate) fn admin_module_name_from_enabled_path",
-    ] {
-        assert!(
-            !public_modules.contains(pattern),
-            "handlers/public/system_modules_helpers/modules.rs should not own admin module helper {pattern}"
-        );
-    }
-
-    let system_shared_modules =
-        read_workspace_file("apps/aether-gateway/src/handlers/admin/system/shared/modules.rs");
-    for pattern in [
-        "pub(crate) struct AdminModuleDefinition",
-        "pub(crate) struct AdminSetModuleEnabledRequest",
-        "pub(crate) struct AdminModuleRuntimeState",
-        "pub(crate) fn admin_module_by_name",
-        "pub(crate) async fn build_admin_module_runtime_state",
-        "pub(crate) fn build_admin_module_validation_result",
-        "pub(crate) async fn build_admin_module_status_payload",
-        "pub(crate) async fn build_admin_modules_status_payload",
-        "pub(crate) fn admin_module_name_from_status_path",
-        "pub(crate) fn admin_module_name_from_enabled_path",
-    ] {
-        assert!(
-            system_shared_modules.contains(pattern),
-            "handlers/admin/system/shared/modules.rs should own {pattern}"
         );
     }
 }
@@ -392,7 +329,6 @@ fn admin_system_owns_system_route_helpers() {
     let shared_system_config_values =
         read_workspace_file("apps/aether-gateway/src/handlers/shared/system_config_values.rs");
     for pattern in [
-        "pub(crate) fn module_available_from_env",
         "pub(crate) fn system_config_bool",
         "pub(crate) fn system_config_string",
     ] {
@@ -423,7 +359,6 @@ fn admin_system_owns_system_route_helpers() {
     for pattern in [
         "pub(crate) mod configs;",
         "pub(crate) mod export;",
-        "pub(crate) mod modules;",
         "pub(crate) mod paths;",
         "pub(crate) mod settings;",
     ] {

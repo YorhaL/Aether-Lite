@@ -7,11 +7,6 @@ const apiMocks = vi.hoisted(() => ({
   getSystemConfig: vi.fn(),
   updateSystemConfig: vi.fn(),
 }))
-const moduleStoreMocks = vi.hoisted(() => ({
-  modules: {} as Record<string, { enabled: boolean }>,
-  fetchModules: vi.fn(),
-  setEnabled: vi.fn(),
-}))
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }))
 
 vi.mock('@/api/admin', () => ({
@@ -19,10 +14,6 @@ vi.mock('@/api/admin', () => ({
     getSystemConfig: apiMocks.getSystemConfig,
     updateSystemConfig: apiMocks.updateSystemConfig,
   },
-}))
-
-vi.mock('@/stores/modules', () => ({
-  useModuleStore: () => moduleStoreMocks,
 }))
 
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
@@ -111,17 +102,16 @@ async function flushPromises() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  apiMocks.getSystemConfig.mockResolvedValue({
-    key: 'model_directives',
-    value: { reasoning_effort: { enabled: true, api_formats: {} } },
+  apiMocks.getSystemConfig.mockImplementation(async (key: string) => {
+    if (key === 'enable_model_directives') {
+      return { key, value: false }
+    }
+    return {
+      key: 'model_directives',
+      value: { reasoning_effort: { enabled: true, api_formats: {} } },
+    }
   })
   apiMocks.updateSystemConfig.mockResolvedValue(undefined)
-  moduleStoreMocks.modules = { model_directives: { enabled: false } }
-  moduleStoreMocks.fetchModules.mockResolvedValue(moduleStoreMocks.modules)
-  moduleStoreMocks.setEnabled.mockImplementation(async (_name: string, enabled: boolean) => {
-    moduleStoreMocks.modules = { model_directives: { enabled } }
-    return true
-  })
 })
 
 afterEach(() => {
@@ -132,7 +122,7 @@ afterEach(() => {
 })
 
 describe('ModelDirectivesManagement', () => {
-  it('binds the page switch to the real module status, not the reasoning sub-setting', async () => {
+  it('binds the page switch directly to enable_model_directives, not the reasoning sub-setting', async () => {
     root = document.createElement('div')
     document.body.appendChild(root)
     app = createApp(defineComponent({
@@ -151,12 +141,24 @@ describe('ModelDirectivesManagement', () => {
     moduleSwitch.click()
     await flushPromises()
 
-    expect(moduleStoreMocks.setEnabled).toHaveBeenCalledWith('model_directives', true)
+    expect(apiMocks.updateSystemConfig).toHaveBeenCalledWith(
+      'enable_model_directives',
+      true,
+      '模型后缀参数启用状态',
+    )
     expect(moduleSwitch.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('keeps the configuration visible when only the module status request fails', async () => {
-    moduleStoreMocks.fetchModules.mockRejectedValueOnce(new Error('module status unavailable'))
+  it('keeps the configuration visible when only the enable_model_directives request fails', async () => {
+    apiMocks.getSystemConfig.mockImplementation(async (key: string) => {
+      if (key === 'enable_model_directives') {
+        throw new Error('toggle status unavailable')
+      }
+      return {
+        key: 'model_directives',
+        value: { reasoning_effort: { enabled: true, api_formats: {} } },
+      }
+    })
     root = document.createElement('div')
     document.body.appendChild(root)
     app = createApp(defineComponent({
@@ -170,10 +172,13 @@ describe('ModelDirectivesManagement', () => {
     expect(toastMocks.error).toHaveBeenCalledWith('获取模型后缀参数模块状态失败')
   })
 
-  it('applies the module status even when the configuration request fails', async () => {
-    apiMocks.getSystemConfig.mockRejectedValueOnce(new Error('configuration unavailable'))
-    moduleStoreMocks.modules = { model_directives: { enabled: true } }
-    moduleStoreMocks.fetchModules.mockResolvedValueOnce(moduleStoreMocks.modules)
+  it('applies enable_model_directives even when the configuration request fails', async () => {
+    apiMocks.getSystemConfig.mockImplementation(async (key: string) => {
+      if (key === 'enable_model_directives') {
+        return { key, value: true }
+      }
+      throw new Error('configuration unavailable')
+    })
     root = document.createElement('div')
     document.body.appendChild(root)
     app = createApp(defineComponent({

@@ -4,7 +4,6 @@ use crate::GatewayError;
 mod adaptive;
 mod export;
 mod import;
-mod modules;
 mod templates;
 
 const ADMIN_SYSTEM_DATA_EXPORT_VERSION: &str = "1.0";

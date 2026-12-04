@@ -222,11 +222,10 @@ import Switch from '@/components/ui/switch.vue'
 import Textarea from '@/components/ui/textarea.vue'
 import {
   CHAT_PII_REDACTION_DEFAULT_RULES,
-  modulesApi,
+  chatPiiRedactionApi,
   type ChatPiiRedactionConfig,
   type ChatPiiRedactionRule,
-} from '@/api/modules'
-import { useModuleStore } from '@/stores/modules'
+} from '@/api/chat-pii-redaction'
 import { useToast } from '@/composables/useToast'
 import { parseApiError } from '@/utils/errorParser'
 import { log } from '@/utils/logger'
@@ -251,7 +250,6 @@ const ttlOptions = [
   },
 ]
 
-const moduleStore = useModuleStore()
 const { success, error } = useToast()
 
 const loading = ref(false)
@@ -261,11 +259,7 @@ const originalConfig = ref<ChatPiiRedactionConfig>(cloneConfig(defaultConfig))
 
 const hasChanges = computed(() => JSON.stringify(redactionConfig.value) !== JSON.stringify(originalConfig.value))
 
-const statusLabel = computed(() => {
-  const moduleStatus = moduleStore.modules.chat_pii_redaction
-  if (moduleStatus && !moduleStatus.config_validated) return t('ui.configurationError')
-  return redactionConfig.value.enabled ? '已开启' : ''
-})
+const statusLabel = computed(() => (redactionConfig.value.enabled ? '已开启' : ''))
 
 function cloneConfig(config: ChatPiiRedactionConfig): ChatPiiRedactionConfig {
   return {
@@ -339,10 +333,7 @@ function sanitizeRules(): ChatPiiRedactionRule[] | null {
 async function loadConfig() {
   loading.value = true
   try {
-    const [config] = await Promise.all([
-      modulesApi.getChatPiiRedactionConfig(),
-      moduleStore.fetchModules(),
-    ])
+    const config = await chatPiiRedactionApi.getConfig()
     redactionConfig.value = cloneConfig(config)
     originalConfig.value = cloneConfig(config)
   } catch (err) {
@@ -363,14 +354,13 @@ async function saveConfig() {
   }
   saving.value = true
   try {
-    const saved = await modulesApi.updateChatPiiRedactionConfig({
+    const saved = await chatPiiRedactionApi.updateConfig({
       ...redactionConfig.value,
       placeholder_prefix: placeholderPrefix,
       rules,
     })
     redactionConfig.value = cloneConfig(saved)
     originalConfig.value = cloneConfig(saved)
-    await moduleStore.fetchModules()
     success(t('ui.sensitiveDataProtectionSettingsSavedfef37f7'))
   } catch (err) {
     error(parseApiError(err, t('ui.failedToSaveSensitiveDataProtectionSettings')))

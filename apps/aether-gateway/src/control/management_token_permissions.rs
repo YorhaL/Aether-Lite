@@ -68,11 +68,6 @@ const PERMISSION_GROUPS: &[PermissionGroup] = &[
         assignable: true,
     },
     PermissionGroup {
-        scope: "modules",
-        label: "模块管理",
-        assignable: true,
-    },
-    PermissionGroup {
         scope: "monitoring",
         label: "监控",
         assignable: true,
@@ -454,7 +449,6 @@ fn access_for_route(method: &http::Method, decision: &GatewayControlDecision) ->
                 Some("admin:security"),
                 Some("blacklist_add" | "blacklist_remove" | "whitelist_add" | "whitelist_remove")
             )
-            | (Some("admin:modules"), Some("set_enabled"))
             | (
                 Some("admin:users"),
                 Some("reveal_user_api_key" | "create_user_api_key")
@@ -523,9 +517,6 @@ fn permission_key(scope: &str, access: &str) -> &'static str {
         ("models", "read") => "admin:models:read",
         ("models", "write") => "admin:models:write",
         ("models", "admin") => "admin:models:admin",
-        ("modules", "read") => "admin:modules:read",
-        ("modules", "write") => "admin:modules:write",
-        ("modules", "admin") => "admin:modules:admin",
         ("monitoring", "read") => "admin:monitoring:read",
         ("monitoring", "write") => "admin:monitoring:write",
         ("monitoring", "admin") => "admin:monitoring:admin",
@@ -591,7 +582,6 @@ mod tests {
             "endpoints_rpm",
             "management_tokens",
             "models",
-            "modules",
             "monitoring",
             "oauth",
             "provider_query",
@@ -1204,7 +1194,6 @@ mod tests {
             (http::Method::DELETE, "admin:security", "blacklist_remove"),
             (http::Method::POST, "admin:security", "whitelist_add"),
             (http::Method::DELETE, "admin:security", "whitelist_remove"),
-            (http::Method::PUT, "admin:modules", "set_enabled"),
         ] {
             let scope = signature.trim_start_matches("admin:");
             let decision = GatewayControlDecision::synthetic(

@@ -20,8 +20,7 @@ export const dashboardRoutes: RouteRecordRaw[] = [
       {
         path: 'management-tokens',
         name: 'ManagementTokens',
-        component: view(() => import('@/views/user/ManagementTokens.vue')),
-        meta: { module: 'management_tokens' }
+        component: view(() => import('@/views/user/ManagementTokens.vue'))
       },
       {
         path: 'announcements',

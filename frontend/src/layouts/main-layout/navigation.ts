@@ -1,31 +1,28 @@
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
-import type { LucideIcon } from 'lucide-vue-next'
 import {
   Activity,
   BarChart3,
+  BellRing,
   Box,
   Cog,
-  FileUp,
   FolderTree,
   Gauge,
   Home,
   Key,
   KeyRound,
   Layers,
-  Puzzle,
+  Mail,
+  Megaphone,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Users,
   Wallet,
   Zap,
-  Megaphone,
 } from 'lucide-vue-next'
 import type { NavigationGroup } from '@/components/layout/SidebarNav.vue'
-import type { ModuleStatus } from '@/api/modules'
-import { BUILTIN_TOOL_BREADCRUMBS } from '@/config/builtin-tools'
 import type { MessageKey } from '@/i18n'
 
-type ModuleRecord = Record<string, ModuleStatus>
 type Translate = (key: MessageKey) => string
 
 export interface BreadcrumbItem {
@@ -33,35 +30,11 @@ export interface BreadcrumbItem {
   href?: string
 }
 
-type NavItem = NavigationGroup['items'][number]
-
-const moduleIconMap: Record<string, LucideIcon> = {
-  Key,
-  KeyRound,
-  FileUp,
-  Shield,
-  Puzzle,
-  SlidersHorizontal,
-}
-
-function activeModuleItems(modules: ModuleRecord, group: string): NavItem[] {
-  return Object.values(modules)
-    .filter(m => m.active && m.admin_route && m.admin_menu_group === group)
-    .sort((a, b) => a.admin_menu_order - b.admin_menu_order)
-    .map(m => ({
-      name: m.display_name,
-      href: m.admin_route ?? '',
-      icon: moduleIconMap[m.admin_menu_icon || ''] || Puzzle
-    }))
-}
-
 export function buildNavigation(options: {
   canAccessAdmin: boolean
-  modules: ModuleRecord
-  isModuleActive: (name: string) => boolean
   t?: Translate
 }): NavigationGroup[] {
-  const { canAccessAdmin, modules } = options
+  const { canAccessAdmin } = options
   const t = options.t ?? ((key: MessageKey) => key)
 
   if (!canAccessAdmin) {
@@ -78,6 +51,7 @@ export function buildNavigation(options: {
         items: [
           { name: t('nav.modelCatalog'), href: '/dashboard/models', icon: Box },
           { name: t('nav.apiKeys'), href: '/dashboard/api-keys', icon: Key },
+          { name: t('nav.managementTokens'), href: '/dashboard/management-tokens', icon: KeyRound },
         ]
       },
       {
@@ -90,14 +64,6 @@ export function buildNavigation(options: {
     ]
   }
 
-  const systemItems: NavItem[] = [
-    { name: t('nav.announcements'), href: '/admin/announcements', icon: Megaphone },
-    { name: t('nav.cacheMonitoring'), href: '/admin/cache-monitoring', icon: Gauge },
-    ...activeModuleItems(modules, 'system'),
-    { name: t('nav.moduleManagement'), href: '/admin/modules', icon: Puzzle },
-    { name: t('nav.systemSettings'), href: '/admin/system', icon: Cog },
-  ]
-
   return [
     {
       title: t('nav.group.overview'),
@@ -107,7 +73,6 @@ export function buildNavigation(options: {
         { name: t('nav.userStats'), href: '/admin/user-stats', icon: Users },
         { name: t('nav.costAnalysis'), href: '/admin/cost-analysis', icon: Gauge },
         { name: t('nav.healthMonitor'), href: '/admin/health-monitor', icon: Activity },
-        ...activeModuleItems(modules, 'overview'),
       ]
     },
     {
@@ -118,14 +83,29 @@ export function buildNavigation(options: {
         { name: t('nav.modelManagement'), href: '/admin/models', icon: Layers },
         { name: t('nav.standaloneKeys'), href: '/admin/keys', icon: Key },
         { name: t('nav.walletManagement'), href: '/admin/wallets', icon: Wallet },
-        ...activeModuleItems(modules, 'management'),
+        { name: t('nav.managementTokens'), href: '/admin/management-tokens', icon: KeyRound },
         { name: t('nav.asyncTasks'), href: '/admin/async-tasks', icon: Zap },
         { name: t('nav.usageRecords'), href: '/admin/usage', icon: BarChart3 },
       ]
     },
     {
+      title: t('nav.group.security'),
+      items: [
+        { name: t('nav.oauth'), href: '/admin/oauth', icon: Key },
+        { name: t('nav.ipSecurity'), href: '/admin/ip-security', icon: Shield },
+        { name: t('nav.chatPiiRedaction'), href: '/admin/chat-pii-redaction', icon: ShieldCheck },
+        { name: t('nav.modelDirectives'), href: '/admin/model-directives', icon: SlidersHorizontal },
+        { name: t('nav.emailSettings'), href: '/admin/email', icon: Mail },
+        { name: t('nav.notificationService'), href: '/admin/notification-service', icon: BellRing },
+      ]
+    },
+    {
       title: t('nav.group.system'),
-      items: systemItems
+      items: [
+        { name: t('nav.announcements'), href: '/admin/announcements', icon: Megaphone },
+        { name: t('nav.cacheMonitoring'), href: '/admin/cache-monitoring', icon: Gauge },
+        { name: t('nav.systemSettings'), href: '/admin/system', icon: Cog },
+      ]
     }
   ]
 }
@@ -133,36 +113,16 @@ export function buildNavigation(options: {
 export function buildBreadcrumbs(options: {
   route: RouteLocationNormalizedLoaded
   navigation: NavigationGroup[]
-  modules: ModuleRecord
   isNavActive: (href: string) => boolean
   t?: Translate
 }): BreadcrumbItem[] {
-  const { route, navigation, modules, isNavActive } = options
+  const { route, navigation, isNavActive } = options
   const t = options.t ?? ((key: MessageKey) => key)
 
   if (route.path === '/dashboard/settings') {
     return [
       { label: t('nav.group.account') },
       { label: t('breadcrumb.personalSettings') }
-    ]
-  }
-
-  if (route.meta?.module) {
-    const moduleName = route.meta.module as string
-    const moduleStatus = modules[moduleName]
-    const displayName = moduleStatus?.display_name || moduleName
-    return [
-      { label: t('nav.group.system') },
-      { label: t('nav.moduleManagement'), href: '/admin/modules' },
-      { label: displayName }
-    ]
-  }
-
-  if (BUILTIN_TOOL_BREADCRUMBS[route.path]) {
-    return [
-      { label: t('nav.group.system') },
-      { label: t('nav.moduleManagement'), href: '/admin/modules' },
-      { label: BUILTIN_TOOL_BREADCRUMBS[route.path] }
     ]
   }
 
@@ -174,16 +134,6 @@ export function buildBreadcrumbs(options: {
         { label: activeItem.name }
       ]
     }
-  }
-
-  const currentModule = Object.values(modules).find(
-    m => m.admin_route && route.path === m.admin_route
-  )
-  if (currentModule) {
-    return [
-      { label: t('nav.moduleManagement'), href: '/admin/modules' },
-      { label: currentModule.display_name }
-    ]
   }
 
   return [{ label: t('nav.dashboard') }]

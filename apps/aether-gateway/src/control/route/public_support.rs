@@ -656,23 +656,6 @@ pub(super) fn classify_public_support_route(
     } else if method == http::Method::GET
         && matches!(
             normalized_path,
-            "/api/modules/auth-status" | "/api/modules/user-status"
-        )
-    {
-        Some(classified(
-            "public_support",
-            "modules",
-            if normalized_path == "/api/modules/user-status" {
-                "user_status"
-            } else {
-                "auth_status"
-            },
-            "public:modules",
-            false,
-        ))
-    } else if method == http::Method::GET
-        && matches!(
-            normalized_path,
             "/" | "/health" | "/v1/health" | "/v1/providers" | "/v1/test-connection"
         )
     {

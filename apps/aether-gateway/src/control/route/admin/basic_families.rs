@@ -98,35 +98,6 @@ pub(super) fn classify_admin_basic_family_route(
             "admin:management_tokens",
             false,
         ))
-    } else if method == http::Method::GET && normalized_path == "/api/admin/modules/status" {
-        Some(classified(
-            "admin_proxy",
-            "modules_manage",
-            "status_list",
-            "admin:modules",
-            false,
-        ))
-    } else if method == http::Method::GET
-        && normalized_path.starts_with("/api/admin/modules/status/")
-    {
-        Some(classified(
-            "admin_proxy",
-            "modules_manage",
-            "status_detail",
-            "admin:modules",
-            false,
-        ))
-    } else if method == http::Method::PUT
-        && normalized_path.starts_with("/api/admin/modules/status/")
-        && normalized_path.ends_with("/enabled")
-    {
-        Some(classified(
-            "admin_proxy",
-            "modules_manage",
-            "set_enabled",
-            "admin:modules",
-            false,
-        ))
     } else if method == http::Method::GET
         && matches!(
             normalized_path,

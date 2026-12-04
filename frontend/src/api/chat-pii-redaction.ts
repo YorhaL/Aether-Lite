@@ -1,33 +1,7 @@
 import apiClient from './client'
 import { buildCacheKey, cache, cachedRequest } from '@/utils/cache'
 
-const MODULE_MANAGEMENT_ORDER_CONFIG_KEY = 'module_management.extension_order'
 const ALL_SYSTEM_CONFIGS_CACHE_KEY = 'admin:system:configs'
-
-export interface ModuleStatus {
-  name: string
-  available: boolean
-  enabled: boolean
-  active: boolean
-  config_validated: boolean
-  config_error: string | null
-  display_name: string
-  description: string
-  category: 'auth' | 'monitoring' | 'security' | 'integration'
-  admin_route: string | null
-  admin_menu_icon: string | null
-  admin_menu_group: string | null
-  admin_menu_order: number
-  health: 'healthy' | 'degraded' | 'unhealthy' | 'unknown'
-}
-
-export interface AuthModuleInfo {
-  name: string
-  display_name: string
-  active: boolean
-}
-
-export type UserModuleStatus = Pick<ModuleStatus, 'name' | 'available' | 'enabled' | 'active'>
 
 export type ChatPiiRedactionTtlSeconds = 300 | 3600
 
@@ -81,20 +55,6 @@ const CHAT_PII_REDACTION_DEFAULT_CONFIG: ChatPiiRedactionConfig = {
   placeholder_prefix: 'AETHER',
 }
 
-export function normalizeModuleManagementOrder(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  const seen = new Set<string>()
-  const order: string[] = []
-  for (const item of value) {
-    if (typeof item !== 'string') continue
-    const name = item.trim()
-    if (!name || seen.has(name)) continue
-    seen.add(name)
-    order.push(name)
-  }
-  return order
-}
-
 function cloneDefaultChatPiiRedactionRules(): ChatPiiRedactionRule[] {
   return CHAT_PII_REDACTION_DEFAULT_RULES.map(rule => ({ ...rule }))
 }
@@ -142,6 +102,14 @@ function normalizeChatPiiRedactionRules(value: unknown): ChatPiiRedactionRule[] 
     .filter((item): item is ChatPiiRedactionRule => item !== null)
 }
 
+function normalizePlaceholderPrefix(value: unknown): string {
+  if (typeof value !== 'string') return CHAT_PII_REDACTION_DEFAULT_CONFIG.placeholder_prefix
+  const normalized = value.trim().toUpperCase()
+  return /^[A-Z0-9_]{1,32}$/.test(normalized)
+    ? normalized
+    : CHAT_PII_REDACTION_DEFAULT_CONFIG.placeholder_prefix
+}
+
 function normalizeChatPiiRedactionConfig(values: {
   enabled: unknown
   rules: unknown
@@ -154,14 +122,6 @@ function normalizeChatPiiRedactionConfig(values: {
     cache_ttl_seconds: values.cache_ttl_seconds === 3600 ? 3600 : 300,
     placeholder_prefix: normalizePlaceholderPrefix(values.placeholder_prefix),
   }
-}
-
-function normalizePlaceholderPrefix(value: unknown): string {
-  if (typeof value !== 'string') return CHAT_PII_REDACTION_DEFAULT_CONFIG.placeholder_prefix
-  const normalized = value.trim().toUpperCase()
-  return /^[A-Z0-9_]{1,32}$/.test(normalized)
-    ? normalized
-    : CHAT_PII_REDACTION_DEFAULT_CONFIG.placeholder_prefix
 }
 
 async function updateSystemConfigValue(key: string, value: unknown, description: string) {
@@ -188,74 +148,8 @@ async function getAllSystemConfigValues(): Promise<Map<string, unknown>> {
   return new Map(configs.map(config => [config.key, config.value]))
 }
 
-export const modulesApi = {
-  /** 用户入口只需要功能状态，不读取管理员配置。 */
-  async getUserStatus(): Promise<Record<string, UserModuleStatus>> {
-    const response = await apiClient.get<Record<string, UserModuleStatus>>('/api/modules/user-status')
-    return response.data
-  },
-  /**
-   * 获取所有模块状态（管理员）
-   */
-  async getAllStatus(): Promise<Record<string, ModuleStatus>> {
-    const response = await apiClient.get<Record<string, ModuleStatus>>(
-      '/api/admin/modules/status'
-    )
-    return response.data
-  },
-
-  /**
-   * 获取单个模块状态（管理员）
-   */
-  async getStatus(moduleName: string): Promise<ModuleStatus> {
-    const response = await apiClient.get<ModuleStatus>(
-      `/api/admin/modules/status/${moduleName}`
-    )
-    return response.data
-  },
-
-  /**
-   * 设置模块启用状态（管理员）
-   */
-  async setEnabled(moduleName: string, enabled: boolean): Promise<ModuleStatus> {
-    const response = await apiClient.put<ModuleStatus>(
-      `/api/admin/modules/status/${moduleName}/enabled`,
-      { enabled }
-    )
-    cache.delete(ALL_SYSTEM_CONFIGS_CACHE_KEY)
-    return response.data
-  },
-
-  async getModuleManagementOrder(): Promise<string[]> {
-    try {
-      const response = await apiClient.get<{ key: string; value: unknown }>(
-        `/api/admin/system/configs/${MODULE_MANAGEMENT_ORDER_CONFIG_KEY}`
-      )
-      return normalizeModuleManagementOrder(response.data.value)
-    } catch (err) {
-      const status = (err as { response?: { status?: number } }).response?.status
-      if (status === 404) return []
-      throw err
-    }
-  },
-
-  async updateModuleManagementOrder(order: string[]): Promise<string[]> {
-    const normalized = normalizeModuleManagementOrder(order)
-    const response = await apiClient.put<{ key: string; value: unknown }>(
-      `/api/admin/system/configs/${MODULE_MANAGEMENT_ORDER_CONFIG_KEY}`,
-      {
-        value: normalized,
-        description: '模块管理扩展模块展示顺序',
-      },
-    )
-    cache.delete(ALL_SYSTEM_CONFIGS_CACHE_KEY)
-    cache.delete(buildCacheKey('admin:system:config', {
-      key: MODULE_MANAGEMENT_ORDER_CONFIG_KEY,
-    }))
-    return normalizeModuleManagementOrder(response.data.value)
-  },
-
-  async getChatPiiRedactionConfig(): Promise<ChatPiiRedactionConfig> {
+export const chatPiiRedactionApi = {
+  async getConfig(): Promise<ChatPiiRedactionConfig> {
     const configsByKey = await getAllSystemConfigValues()
 
     return normalizeChatPiiRedactionConfig({
@@ -266,7 +160,7 @@ export const modulesApi = {
     })
   },
 
-  async updateChatPiiRedactionConfig(config: ChatPiiRedactionConfig): Promise<ChatPiiRedactionConfig> {
+  async updateConfig(config: ChatPiiRedactionConfig): Promise<ChatPiiRedactionConfig> {
     const [enabled, rules, cacheTtlSeconds, placeholderPrefix] = await Promise.all([
       updateSystemConfigValue(CHAT_PII_REDACTION_CONFIG_KEYS.enabled, config.enabled, '敏感信息保护总开关'),
       updateSystemConfigValue(CHAT_PII_REDACTION_CONFIG_KEYS.rules, config.rules, '敏感信息保护替换规则'),
@@ -280,13 +174,5 @@ export const modulesApi = {
       cache_ttl_seconds: cacheTtlSeconds,
       placeholder_prefix: placeholderPrefix,
     })
-  },
-
-  /**
-   * 获取认证模块状态（公开接口，供登录页使用）
-   */
-  async getAuthModulesStatus(): Promise<AuthModuleInfo[]> {
-    const response = await apiClient.get<AuthModuleInfo[]>('/api/modules/auth-status')
-    return response.data
   },
 }

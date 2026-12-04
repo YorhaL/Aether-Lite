@@ -1,8 +1,7 @@
 use super::{
     build_api_format_health_monitor_payload, build_model_health_monitor_payload,
-    build_public_auth_modules_status_payload, build_public_catalog_models_payload,
-    build_public_catalog_search_models_payload, build_public_providers_payload,
-    build_public_user_modules_status_payload, build_related_health_monitor_payload,
+    build_public_catalog_models_payload, build_public_catalog_search_models_payload,
+    build_public_providers_payload, build_related_health_monitor_payload,
     capability_detail_by_name, sanitize_public_model_capabilities,
     sanitize_public_model_config_for_user, sanitize_public_tiered_pricing,
     serialize_public_capability, supported_capability_names, ApiFormatHealthMonitorOptions,
@@ -12,10 +11,9 @@ use crate::control::GatewayPublicRequestContext;
 use crate::handlers::shared::{
     decrypt_catalog_secret_with_fallbacks, decrypt_or_migrate_auth_api_key_secret,
     decrypt_or_migrate_system_config_secret, encrypt_catalog_secret_with_fallbacks,
-    escape_admin_email_template_html, module_available_from_env, query_param_bool,
-    query_param_optional_bool, query_param_value, read_admin_email_template_payload,
-    render_admin_email_template_html, system_config_bool, system_config_string,
-    unix_secs_to_rfc3339,
+    escape_admin_email_template_html, query_param_bool, query_param_optional_bool,
+    query_param_value, read_admin_email_template_payload, render_admin_email_template_html,
+    system_config_bool, system_config_string, unix_secs_to_rfc3339,
 };
 use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::global_models::PublicGlobalModelQuery;
@@ -677,25 +675,6 @@ async fn build_local_public_support_response(
                 }))
                 .into_response(),
             );
-        }
-    }
-
-    if decision.route_family.as_deref() == Some("modules") {
-        if decision.route_kind.as_deref() == Some("user_status")
-            && request_context.request_path == "/api/modules/user-status"
-        {
-            return Some(
-                match build_public_user_modules_status_payload(state).await {
-                    Ok(payload) => Json(payload).into_response(),
-                    Err(error) => error.into_response(),
-                },
-            );
-        }
-        if decision.route_kind.as_deref() == Some("auth_status")
-            && request_context.request_path == "/api/modules/auth-status"
-        {
-            let payload = build_public_auth_modules_status_payload(state).await.ok()?;
-            return Some(Json(payload).into_response());
         }
     }
 

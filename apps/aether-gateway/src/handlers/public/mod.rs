@@ -18,8 +18,7 @@ pub(crate) use self::catalog_helpers::{
     ModelHealthMonitorOptions,
 };
 pub(crate) use self::system_modules_helpers::{
-    build_admin_keys_grouped_by_format_payload, build_public_auth_modules_status_payload,
-    build_public_user_modules_status_payload, capability_detail_by_name,
+    build_admin_keys_grouped_by_format_payload, capability_detail_by_name,
     enabled_key_capability_short_names, serialize_public_capability, supported_capability_names,
     PUBLIC_CAPABILITY_DEFINITIONS,
 };

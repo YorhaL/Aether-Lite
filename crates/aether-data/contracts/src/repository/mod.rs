@@ -1,7 +1,6 @@
 pub mod admission;
 pub mod announcements;
 pub mod auth;
-pub mod auth_modules;
 pub mod background_tasks;
 pub mod billing;
 pub mod candidate_selection;

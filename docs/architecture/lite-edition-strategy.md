@@ -44,6 +44,7 @@ Aether Lite 是本仓库的主产品和对外品牌，不再把 Lite 作为 Aeth
 | 备份与升级 | S3 对象存储自动备份/恢复（`object_store`）、裸机二进制自更新（`tar`/`semver`） | 删除 S3 自动备份与二进制自更新；仅保留后台交互式 JSON 配置/用户导出导入，数据库灾备使用 `pg_dump` / 托管快照，升级统一走容器镜像与 `./update.sh` |
 | 宿主监控与拆面桥接 | 宿主机进程监控（`sysinfo`）、`/api/internal/gateway/*` 拆面内部桥接、`/v1internal:*` 路由 | 删除。单镜像一体运行，不保留拆面内部桥接与宿主进程采集 |
 | 前端 Demo / Mock | 前端离线演示模式与 `src/mocks` 模拟服务端 | 删除，避免维护两套接口契约与冗余前端代码 |
+| 模块管理抽象层 | `/api/admin/modules/status*`、`/api/modules/*-status`、“模块管理”卡片页及 `*_AVAILABLE` 环境变量开关 | 删除伪插件外壳；保留的 OAuth 登录、访问令牌、IP 安全、敏感信息保护、模型后缀参数、邮件配置与通知服务直接作为后台一级导航入口，由各自配置页直接控制启用状态 |
 | 数据库 | PostgreSQL（早期含 SQLite、MySQL/MariaDB） | 只支持 PostgreSQL；不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或兼容逻辑 |
 | 版本迁移 | 可能包含旧 Python/Alembic 升级和过渡路径 | 只支持从当前 Rust 主版本切换；不保留 Python 运行时、过渡模式、兼容层或 wrapper |
 

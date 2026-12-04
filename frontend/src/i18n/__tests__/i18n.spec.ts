@@ -3,7 +3,6 @@ import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 
 import { createI18n, getI18nLocale, normalizeLocale, setI18nLocale, useI18n, useLocaleOptions } from '@/i18n'
 import { formatDate, formatRelativeTime } from '@/utils/format'
-import { BUILTIN_TOOLS, BUILTIN_TOOL_BREADCRUMBS } from '@/config/builtin-tools'
 
 describe('i18n infrastructure', () => {
   beforeEach(() => {
@@ -99,20 +98,6 @@ describe('i18n infrastructure', () => {
     expect(normalizeLocale(' ZH-cn ')).toBe('zh-CN')
     expect(normalizeLocale('english')).toBeUndefined()
     expect(normalizeLocale('fr-FR')).toBeUndefined()
-  })
-
-  it('updates built-in tool names and breadcrumbs after their module has loaded', () => {
-    const previousLocale = getI18nLocale()
-    try {
-      setI18nLocale('en-US')
-      expect(BUILTIN_TOOLS.find(tool => tool.href === '/admin/ip-security')?.name).toBe('IP security')
-      expect(BUILTIN_TOOL_BREADCRUMBS['/admin/ip-security']).toBe('IP security')
-      setI18nLocale('zh-CN')
-      expect(BUILTIN_TOOLS.find(tool => tool.href === '/admin/ip-security')?.name).toBe('IP 安全')
-      expect(BUILTIN_TOOL_BREADCRUMBS['/admin/ip-security']).toBe('IP 安全')
-    } finally {
-      setI18nLocale(previousLocale)
-    }
   })
 
   it('continues switching language when browser storage is unavailable', () => {

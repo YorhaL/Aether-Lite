@@ -55,7 +55,6 @@ import Card from '@/components/ui/card.vue'
 import Switch from '@/components/ui/switch.vue'
 import { PageContainer, PageHeader } from '@/components/layout'
 import { adminApi } from '@/api/admin'
-import { useModuleStore } from '@/stores/modules'
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
 import { getErrorMessage } from '@/types/api-error'
@@ -67,7 +66,6 @@ import {
 } from '@/features/model-directives/modelDirectivesConfig'
 
 const { success, error } = useToast()
-const moduleStore = useModuleStore()
 
 const modelDirectivesConfig = ref<ModelDirectivesConfig>(createDefaultModelDirectivesConfig())
 const loading = ref(false)
@@ -78,15 +76,15 @@ const moduleEnabled = ref(false)
 async function loadConfig() {
   loading.value = true
   try {
-    const [configResult, modulesResult] = await Promise.allSettled([
+    const [configResult, enabledResult] = await Promise.allSettled([
       adminApi.getSystemConfig('model_directives'),
-      moduleStore.fetchModules(),
+      adminApi.getSystemConfig('enable_model_directives'),
     ])
-    if (modulesResult.status === 'fulfilled') {
-      moduleEnabled.value = modulesResult.value.model_directives?.enabled === true
+    if (enabledResult.status === 'fulfilled') {
+      moduleEnabled.value = enabledResult.value.value === true
     } else {
       error(t('ui.failedToLoadTheModelSuffixParametersModuleStatus'))
-      log.error('获取模型后缀参数模块状态失败:', modulesResult.reason)
+      log.error('获取模型后缀参数开关状态失败:', enabledResult.reason)
     }
     if (configResult.status === 'rejected') throw configResult.reason
     const normalized = normalizeModelDirectivesConfig(configResult.value.value)
@@ -121,12 +119,17 @@ async function saveConfig(nextConfig: ModelDirectivesConfig) {
 async function setModuleEnabled(value: boolean) {
   moduleSaving.value = true
   try {
-    await moduleStore.setEnabled('model_directives', Boolean(value))
-    moduleEnabled.value = moduleStore.modules.model_directives?.enabled === true
+    const nextEnabled = Boolean(value)
+    await adminApi.updateSystemConfig(
+      'enable_model_directives',
+      nextEnabled,
+      '模型后缀参数启用状态'
+    )
+    moduleEnabled.value = nextEnabled
     success(moduleEnabled.value ? t('ui.modelSuffixParametersModuleEnabled') : t('ui.modelSuffixParametersModuleDisabled'))
   } catch (err) {
-    error(getErrorMessage(err, '更新模型后缀参数模块状态失败'))
-    log.error('更新模型后缀参数模块状态失败:', err)
+    error(getErrorMessage(err, '更新模型后缀参数开关状态失败'))
+    log.error('更新模型后缀参数开关状态失败:', err)
   } finally {
     moduleSaving.value = false
   }
