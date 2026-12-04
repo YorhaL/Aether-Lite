@@ -194,9 +194,6 @@ pub(super) fn classify_public_support_route(
                 | "/api/public/search/models"
                 | "/api/public/stats"
                 | "/api/public/global-models"
-                | "/api/public/health/api-formats"
-                | "/api/public/health/models"
-                | "/api/public/health/related"
         )
     {
         let route_kind = match normalized_path {
@@ -206,9 +203,6 @@ pub(super) fn classify_public_support_route(
             "/api/public/search/models" => "search_models",
             "/api/public/stats" => "stats",
             "/api/public/global-models" => "global_models",
-            "/api/public/health/api-formats" => "health_api_formats",
-            "/api/public/health/models" => "health_models",
-            "/api/public/health/related" => "health_related",
             _ => "site_info",
         };
         Some(classified(
@@ -410,7 +404,6 @@ pub(super) fn classify_public_support_route(
                 | "/api/users/me/routing-groups"
                 | "/api/users/me/available-models"
                 | "/api/users/me/client-config"
-                | "/api/users/me/endpoint-status"
                 | "/api/users/me/preferences"
                 | "/api/users/me/model-capabilities"
         )
@@ -427,7 +420,6 @@ pub(super) fn classify_public_support_route(
             "/api/users/me/routing-groups" => "routing_groups",
             "/api/users/me/available-models" => "available_models",
             "/api/users/me/client-config" => "client_config",
-            "/api/users/me/endpoint-status" => "endpoint_status",
             "/api/users/me/preferences" => "preferences",
             "/api/users/me/model-capabilities" => "model_capabilities",
             _ => "detail",

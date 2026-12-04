@@ -88,17 +88,6 @@ pub(super) fn classify_admin_model_provider_family_route(
         ))
     } else if method == http::Method::GET
         && normalized_path.starts_with("/api/admin/providers/")
-        && normalized_path.ends_with("/health-monitor")
-    {
-        Some(classified(
-            "admin_proxy",
-            "providers_manage",
-            "health_monitor",
-            "admin:providers",
-            false,
-        ))
-    } else if method == http::Method::GET
-        && normalized_path.starts_with("/api/admin/providers/")
         && normalized_path.ends_with("/mapping-preview")
     {
         Some(classified(

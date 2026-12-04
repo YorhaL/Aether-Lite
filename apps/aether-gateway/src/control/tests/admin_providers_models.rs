@@ -96,25 +96,6 @@ fn classifies_admin_provider_summary_as_admin_proxy_route() {
 }
 
 #[test]
-fn classifies_admin_provider_health_monitor_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/providers/provider-openai/health-monitor?lookback_hours=6"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("providers_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_monitor"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:providers")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
 fn classifies_admin_provider_mapping_preview_as_admin_proxy_route() {
     let headers = headers(&[]);
     let uri: Uri = "/api/admin/providers/provider-openai/mapping-preview"

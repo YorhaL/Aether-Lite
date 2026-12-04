@@ -1,11 +1,8 @@
 use super::{
-    build_api_format_health_monitor_payload, build_model_health_monitor_payload,
     build_public_catalog_models_payload, build_public_catalog_search_models_payload,
-    build_public_providers_payload, build_related_health_monitor_payload,
-    capability_detail_by_name, sanitize_public_model_capabilities,
+    build_public_providers_payload, capability_detail_by_name, sanitize_public_model_capabilities,
     sanitize_public_model_config_for_user, sanitize_public_tiered_pricing,
-    serialize_public_capability, supported_capability_names, ApiFormatHealthMonitorOptions,
-    HealthMonitorRelationDimension, ModelHealthMonitorOptions, PUBLIC_CAPABILITY_DEFINITIONS,
+    serialize_public_capability, supported_capability_names, PUBLIC_CAPABILITY_DEFINITIONS,
 };
 use crate::control::GatewayPublicRequestContext;
 use crate::handlers::shared::{
@@ -451,145 +448,6 @@ async fn build_local_public_support_response(
                 }))
                 .into_response(),
             );
-        }
-
-        if decision.route_kind.as_deref() == Some("health_api_formats")
-            && request_context.request_path == "/api/public/health/api-formats"
-        {
-            let lookback_hours = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "lookback_hours",
-            )
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| (1..=168).contains(value))
-            .unwrap_or(6);
-            let per_format_limit = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "per_format_limit",
-            )
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (10..=500).contains(value))
-            .unwrap_or(100);
-            let payload = build_api_format_health_monitor_payload(
-                state,
-                lookback_hours,
-                per_format_limit,
-                ApiFormatHealthMonitorOptions {
-                    include_api_path: true,
-                    include_provider_count: false,
-                    include_key_count: false,
-                },
-            )
-            .await?;
-            return Some(Json(payload).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("health_models")
-            && request_context.request_path == "/api/public/health/models"
-        {
-            let lookback_hours = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "lookback_hours",
-            )
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| (1..=168).contains(value))
-            .unwrap_or(6);
-            let model_limit = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "model_limit",
-            )
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (1..=50).contains(value))
-            .unwrap_or(12);
-            let per_model_limit = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "per_model_limit",
-            )
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (10..=500).contains(value))
-            .unwrap_or(100);
-            let payload = build_model_health_monitor_payload(
-                state,
-                lookback_hours,
-                model_limit,
-                per_model_limit,
-                ModelHealthMonitorOptions {
-                    include_provider_count: false,
-                },
-            )
-            .await?;
-            return Some(Json(payload).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("health_related")
-            && request_context.request_path == "/api/public/health/related"
-        {
-            let Some(dimension) =
-                query_param_value(request_context.request_query_string.as_deref(), "dimension")
-                    .and_then(|value| HealthMonitorRelationDimension::parse(&value))
-            else {
-                return Some(
-                    (
-                        http::StatusCode::BAD_REQUEST,
-                        Json(json!({ "detail": "dimension 必须是 endpoint 或 model" })),
-                    )
-                        .into_response(),
-                );
-            };
-            if matches!(dimension, HealthMonitorRelationDimension::Provider) {
-                return Some(
-                    (
-                        http::StatusCode::BAD_REQUEST,
-                        Json(json!({ "detail": "公开健康监控不支持 provider 维度" })),
-                    )
-                        .into_response(),
-                );
-            }
-            let Some(value) =
-                query_param_value(request_context.request_query_string.as_deref(), "value")
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-            else {
-                return Some(
-                    (
-                        http::StatusCode::BAD_REQUEST,
-                        Json(json!({ "detail": "value 不能为空" })),
-                    )
-                        .into_response(),
-                );
-            };
-            let lookback_hours = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "lookback_hours",
-            )
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| (1..=168).contains(value))
-            .unwrap_or(6);
-            let related_limit = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "related_limit",
-            )
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (1..=50).contains(value))
-            .unwrap_or(8);
-            let per_item_limit = query_param_value(
-                request_context.request_query_string.as_deref(),
-                "per_item_limit",
-            )
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|value| (10..=500).contains(value))
-            .unwrap_or(100);
-            let payload = build_related_health_monitor_payload(
-                state,
-                lookback_hours,
-                dimension,
-                &value,
-                related_limit,
-                per_item_limit,
-                false,
-            )
-            .await?;
-            return Some(Json(payload).into_response());
         }
     }
 

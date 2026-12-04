@@ -36,6 +36,8 @@ pub struct HealthObservationMetrics {
     pub attempt_cancelled_count: u64,
     pub latency_sum_ms: f64,
     pub latency_sample_count: u64,
+    pub first_byte_sum_ms: f64,
+    pub first_byte_sample_count: u64,
     pub last_request_at_unix_ms: Option<u64>,
 }
 

@@ -848,7 +848,7 @@ mod tests {
 
         let extracted = extract_request_credentials(
             &headers,
-            &uri("/api/admin/endpoints/health/api-formats"),
+            &uri("/api/admin/endpoints/health/v2/summary"),
             "admin:endpoints_health",
         );
         assert_eq!(
@@ -881,7 +881,7 @@ mod tests {
 
         let extracted = extract_request_credentials(
             &headers,
-            &uri("/api/admin/endpoints/health/api-formats"),
+            &uri("/api/admin/endpoints/health/v2/summary"),
             "admin:endpoints_health",
         );
         assert_eq!(
@@ -913,7 +913,7 @@ mod tests {
 
         let extracted = extract_request_credentials(
             &headers,
-            &uri("/api/admin/endpoints/health/api-formats"),
+            &uri("/api/admin/endpoints/health/v2/summary"),
             "admin:endpoints_health",
         );
         assert_eq!(extracted.trusted_admin_headers, None);

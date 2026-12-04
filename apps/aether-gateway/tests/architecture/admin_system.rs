@@ -105,10 +105,8 @@ fn admin_system_and_endpoint_roots_stay_thin() {
         );
     }
     assert!(
-        endpoint_mod.contains(
-            "pub(crate) use self::health_builders::build_admin_endpoint_health_status_payload;"
-        ),
-        "handlers/admin/endpoint/mod.rs should keep only the crate-facing health status payload seam"
+        !endpoint_mod.contains("build_admin_endpoint_health_status_payload"),
+        "handlers/admin/endpoint/mod.rs should not keep removed V1 health status payload seam"
     );
 
     let system_core_mod =

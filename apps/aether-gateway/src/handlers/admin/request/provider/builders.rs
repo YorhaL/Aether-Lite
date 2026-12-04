@@ -158,21 +158,6 @@ impl<'a> AdminAppState<'a> {
         .await
     }
 
-    pub(crate) async fn build_admin_provider_health_monitor_payload(
-        &self,
-        provider_id: &str,
-        lookback_hours: u64,
-        per_endpoint_limit: usize,
-    ) -> Option<serde_json::Value> {
-        crate::handlers::admin::provider::summary::build_admin_provider_health_monitor_payload(
-            self,
-            provider_id,
-            lookback_hours,
-            per_endpoint_limit,
-        )
-        .await
-    }
-
     pub(crate) async fn build_admin_provider_mapping_preview_payload(
         &self,
         provider_id: &str,

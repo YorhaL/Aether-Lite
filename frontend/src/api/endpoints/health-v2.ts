@@ -29,6 +29,8 @@ export interface PublicHealthObject {
   }
   average_latency_ms: number | null
   latency_sample_count: number
+  average_first_byte_ms?: number | null
+  first_byte_sample_count?: number
   last_request_at: string | null
   timeline: Array<{
     from: string
@@ -72,7 +74,7 @@ export interface HealthSummaryV2 {
   requests: PublicHealthObject
 }
 export interface HealthObjectsPage<T> { items: T[]; total: number; limit: number; offset: number }
-export interface HealthQuery { kind: HealthObjectKind; window: HealthWindow; limit?: number; offset?: number }
+export interface HealthQuery { kind: HealthObjectKind; window: HealthWindow; limit?: number; offset?: number; search?: string }
 export type PublicHealthQuery = Omit<HealthQuery, 'kind'> & { kind: PublicHealthObjectKind }
 export interface HealthPublication {
   enabled: boolean

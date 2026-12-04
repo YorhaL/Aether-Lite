@@ -512,12 +512,6 @@ export const meApi = {
     return response.data
   },
 
-  // 获取端点状态（不包含敏感信息）
-  async getEndpointStatus(): Promise<Array<Record<string, unknown>>> {
-    const response = await apiClient.get<Array<Record<string, unknown>>>('/api/users/me/endpoint-status')
-    return response.data
-  },
-
   // 偏好设置
   async getPreferences(): Promise<UserPreferences> {
     const response = await apiClient.get<UserPreferences>('/api/users/me/preferences')

@@ -1,7 +1,3 @@
-pub(crate) fn admin_provider_id_for_health_monitor(request_path: &str) -> Option<String> {
-    admin_provider_id_for_suffix(request_path, "/health-monitor")
-}
-
 pub(crate) fn admin_provider_id_for_mapping_preview(request_path: &str) -> Option<String> {
     admin_provider_id_for_suffix(request_path, "/mapping-preview")
 }

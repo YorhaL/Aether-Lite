@@ -85,6 +85,7 @@ describe.each([
     const health = root.querySelector('[title*="健康"]')
     const bar = health?.querySelector<HTMLElement>('.transition-all')
 
+    expect(health?.getAttribute('title')).toContain('OpenAI Chat')
     expect(health?.querySelectorAll('span')[1]?.textContent?.trim()).toBe(label)
     expect(bar?.style.width).toBe(width)
     expect(bar?.classList.contains(color)).toBe(true)

@@ -1029,6 +1029,7 @@ impl InMemoryUsageReadRepository {
         };
         let mut result = HealthObservationSummary {
             timeline: timeline(),
+            data_through_unix_ms: Some(query.to_unix_ms),
             ..Default::default()
         };
         let mut objects = BTreeMap::<String, HealthObservationObject>::new();
@@ -1078,6 +1079,10 @@ impl InMemoryUsageReadRepository {
                 if let Some(latency) = row.response_time_ms {
                     m.latency_sample_count += 1;
                     m.latency_sum_ms += latency as f64;
+                }
+                if let Some(first_byte) = row.first_byte_time_ms {
+                    m.first_byte_sample_count += 1;
+                    m.first_byte_sum_ms += first_byte as f64;
                 }
                 let origin = metadata(row, "analytics_failure", "origin");
                 let excluded = matches!(row.status.as_str(), "failed" | "cancelled")

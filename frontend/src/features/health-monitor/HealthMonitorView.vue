@@ -21,6 +21,26 @@
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <div class="relative">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            v-model="searchInput"
+            type="search"
+            :placeholder="t('health.searchPlaceholder')"
+            :aria-label="t('health.searchPlaceholder')"
+            class="h-9 w-48 rounded-md border border-input bg-background pl-8 pr-7 text-sm sm:w-56"
+            maxlength="128"
+          >
+          <button
+            v-if="searchInput"
+            type="button"
+            :aria-label="t('ui.clearFilters')"
+            class="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            @click="clearSearch"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
         <label
           class="sr-only"
           for="health-window"
@@ -42,7 +62,7 @@
           </option>
         </select>
         <button
-          v-if="isAdmin"
+          v-if="showPublicationButton"
           type="button"
           class="flex h-9 items-center gap-2 rounded-md border border-input px-3 text-sm hover:bg-muted"
           @click="openPublication"
@@ -75,7 +95,7 @@
         class="shrink-0 border-b-2 px-1 pb-3 text-sm"
         :class="kind === tab.kind ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground'"
         :aria-current="kind === tab.kind ? 'page' : undefined"
-        @click="setQuery({ kind: tab.kind, offset: undefined, object: undefined }, true)"
+        @click="selectTab(tab.kind)"
       >
         {{ tab.label }}
       </button>
@@ -144,13 +164,13 @@
         v-if="page.items.length === 0"
         class="border-y border-dashed border-border py-16 text-center text-sm text-muted-foreground"
       >
-        {{ publicPage ? t('ui.noPublicServicesInThisView') : t('ui.noMonitoredTargetsInThisView') }}
+        {{ search ? t('health.noMatchingTargets') : publicPage ? t('ui.noPublicServicesInThisView') : t('ui.noMonitoredTargetsInThisView') }}
       </div>
       <div
         v-else
         class="relative max-w-full overflow-x-auto"
       >
-        <table class="health-object-table w-full min-w-[740px] text-left text-sm">
+        <table class="health-object-table w-full min-w-[820px] text-left text-sm">
           <thead class="border-b border-border text-xs text-muted-foreground">
             <tr>
               <th class="py-3 pr-4 font-medium">
@@ -163,6 +183,8 @@
                 {{ t('stats.metric.requests') }}
               </th><th class="px-3 py-3 text-right font-medium">
                 {{ t('ui.averageDuration') }}
+              </th><th class="px-3 py-3 text-right font-medium">
+                {{ t('health.averageTtfb') }}
               </th><th class="px-3 py-3 font-medium">
                 {{ t('ui.windowStatus') }}
               </th><th class="w-10">
@@ -184,6 +206,12 @@
                 >
                   {{ object.name }}
                 </button>
+                <div
+                  v-if="objectSubtitle(object)"
+                  class="mt-0.5 truncate font-mono text-xs text-muted-foreground"
+                >
+                  {{ objectSubtitle(object) }}
+                </div>
               </td>
               <td class="whitespace-nowrap px-3 py-4">
                 <span class="inline-flex items-center gap-2"><span
@@ -206,7 +234,9 @@
               </td><td class="px-3 py-4 text-right tabular-nums">
                 {{ object.request_count.toLocaleString() }}
               </td><td class="whitespace-nowrap px-3 py-4 text-right tabular-nums">
-                {{ object.average_latency_ms == null ? t('chart.unknown') : `${Math.round(object.average_latency_ms).toLocaleString()} ms` }}
+                {{ durationMs(object.average_latency_ms) }}
+              </td><td class="whitespace-nowrap px-3 py-4 text-right tabular-nums">
+                {{ durationMs(object.average_first_byte_ms) }}
               </td>
               <td class="px-3 py-4">
                 <div class="flex h-7 min-w-36 gap-0.5">
@@ -215,7 +245,7 @@
                     :key="index"
                     class="min-w-1 flex-1 rounded-sm"
                     :class="statusColor(bucket.status)"
-                    :title="t('ui.valueValueValueValueSamples', { value: dateTime(bucket.from), value2: dateTime(bucket.to), value3: statusLabel(bucket.status), value4: bucket.service_availability.denominator })"
+                    :title="bucketTooltip(bucket)"
                   /><span
                     v-if="object.timeline.length === 0"
                     class="flex-1 rounded-sm bg-muted"
@@ -296,31 +326,43 @@
           <div>
             <dt class="text-muted-foreground">
               {{ t('ui.serviceAvailability') }}
-            </dt><dd class="mt-1 font-medium">
+            </dt><dd class="mt-1 font-medium tabular-nums">
               {{ percentage(detail.service_availability.value) }}
             </dd>
           </div><div>
             <dt class="text-muted-foreground">
               {{ t('ui.finalRequestSuccessRate') }}
-            </dt><dd class="mt-1 font-medium">
+            </dt><dd class="mt-1 font-medium tabular-nums">
               {{ percentage(detail.request_success.value) }}
             </dd>
           </div><div>
             <dt class="text-muted-foreground">
+              {{ t('ui.averageDuration') }}
+            </dt><dd class="mt-1 tabular-nums">
+              {{ durationMs(detail.average_latency_ms) }}
+            </dd>
+          </div><div>
+            <dt class="text-muted-foreground">
+              {{ t('health.averageTtfb') }}
+            </dt><dd class="mt-1 tabular-nums">
+              {{ durationMs(detail.average_first_byte_ms) }}
+            </dd>
+          </div><div>
+            <dt class="text-muted-foreground">
               {{ t('ui.validServiceSamples') }}
-            </dt><dd class="mt-1">
+            </dt><dd class="mt-1 tabular-nums">
               {{ detail.service_availability.denominator.toLocaleString() }}
             </dd>
           </div><div>
             <dt class="text-muted-foreground">
               {{ t('ui.excludedRequests') }}
-            </dt><dd class="mt-1">
+            </dt><dd class="mt-1 tabular-nums">
               {{ detail.coverage.excluded_count.toLocaleString() }}
             </dd>
           </div><div>
             <dt class="text-muted-foreground">
               {{ t('ui.unclassifiedFailures') }}
-            </dt><dd class="mt-1">
+            </dt><dd class="mt-1 tabular-nums">
               {{ detail.coverage.unknown_failure_count.toLocaleString() }}
             </dd>
           </div><div>
@@ -333,13 +375,13 @@
             <div>
               <dt class="text-muted-foreground">
                 {{ t('ui.channelAttemptSuccessRate') }}
-              </dt><dd class="mt-1">
+              </dt><dd class="mt-1 tabular-nums">
                 {{ percentage(adminDetail.attempts.success.value) }}
               </dd>
             </div><div>
               <dt class="text-muted-foreground">
                 {{ t('ui.channelAttemptsInProgress') }}
-              </dt><dd class="mt-1">
+              </dt><dd class="mt-1 tabular-nums">
                 {{ adminDetail.attempts.in_progress_count }}
               </dd>
             </div>
@@ -351,7 +393,11 @@
             :key="index"
             class="min-w-1 flex-1 rounded-sm"
             :class="statusColor(bucket.status)"
-            :title="`${dateTime(bucket.from)}: ${percentage(bucket.service_availability.value)}`"
+            :title="bucketTooltip(bucket)"
+          /><span
+            v-if="detail.timeline.length === 0"
+            class="flex-1 rounded-sm bg-muted"
+            :title="t('ui.noSample')"
           />
         </div>
         <RouterLink
@@ -383,6 +429,32 @@
           type="checkbox"
           class="h-4 w-4 accent-primary"
         >{{ t('ui.enableTheStatusPage') }}</label>
+        <div
+          v-if="availablePublicationCandidates.length > 0"
+          class="flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/20 p-3"
+        >
+          <label
+            for="health-publication-quick-add"
+            class="text-xs font-medium text-muted-foreground"
+          >{{ t('health.quickAddFromCatalog') }}</label>
+          <select
+            id="health-publication-quick-add"
+            v-model="selectedCandidateKey"
+            class="h-8 min-w-52 flex-1 rounded-md border border-input bg-background px-2 text-xs"
+            @change="addSelectedCandidate"
+          >
+            <option value="">
+              {{ t('health.selectTargetPlaceholder') }}
+            </option>
+            <option
+              v-for="candidate in availablePublicationCandidates"
+              :key="candidate.key"
+              :value="candidate.key"
+            >
+              [{{ candidate.kind === 'api_format' ? t('ui.apiFormat') : t('ui.model') }}] {{ candidate.name }} ({{ candidate.value }})
+            </option>
+          </select>
+        </div>
         <div class="overflow-x-auto">
           <table class="w-full min-w-[560px] text-left text-xs">
             <thead>
@@ -493,13 +565,21 @@
 
 <script setup lang="ts">
 import { useI18n } from '@/i18n'
-const props = withDefaults(defineProps<{ isAdmin?: boolean; publicPage?: boolean }>(), { isAdmin: false, publicPage: false })
+const props = withDefaults(defineProps<{
+  isAdmin?: boolean
+  canManagePublication?: boolean
+  publicPage?: boolean
+}>(), {
+  isAdmin: false,
+  canManagePublication: undefined,
+  publicPage: false,
+})
 
 const { t, locale } = useI18n()
 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AlertTriangle, ArrowUpRight, ChevronLeft, ChevronRight, Globe, LoaderCircle, Plus, RefreshCw, Save, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, ArrowUpRight, ChevronLeft, ChevronRight, Globe, LoaderCircle, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-vue-next'
 import Dialog from '@/components/ui/dialog/Dialog.vue'
 import {
   getAdminHealthObject, getAdminHealthObjects, getAdminHealthSummary, getHealthPublication,
@@ -507,11 +587,19 @@ import {
   getUserHealthObject, getUserHealthObjects, getUserHealthSummary,
   type AdminHealthObject, type HealthMeta, type HealthObjectKind, type HealthObjectsPage,
   type HealthPublication, type HealthQuery, type HealthSummaryV2, type HealthWindow,
-  type PublicHealthObject, type PublicHealthQuery, type ServiceHealthStatus,
+  type PublicHealthObject, type PublicHealthObjectKind, type PublicHealthQuery, type ServiceHealthStatus,
 } from '@/api/endpoints/health-v2'
+
+interface PublicationCandidate {
+  key: string
+  kind: PublicHealthObjectKind
+  value: string
+  name: string
+}
 
 const route = useRoute()
 const router = useRouter()
+const showPublicationButton = computed(() => props.isAdmin && (props.canManagePublication ?? true))
 const tabs = computed(() => [
   { kind: 'api_format' as const, get label() { return t('ui.apiFormat') } },
   { kind: 'model' as const, get label() { return t('ui.model') } },
@@ -520,6 +608,8 @@ const tabs = computed(() => [
 const kind = computed<HealthObjectKind>(() => tabs.value.find(tab => tab.kind === route.query.kind)?.kind ?? 'api_format')
 const window = computed<HealthWindow>(() => ['1h', '6h', '24h', '72h'].includes(String(route.query.window)) ? route.query.window as HealthWindow : '6h')
 const offset = computed(() => { const value = Number(route.query.offset); return Number.isInteger(value) && value >= 0 && value <= 10_000 ? value : 0 })
+const search = computed(() => typeof route.query.search === 'string' ? route.query.search.trim().slice(0, 128) : '')
+const searchInput = ref(search.value)
 const selectedId = computed(() => typeof route.query.object === 'string' ? route.query.object : '')
 const activeLabel = computed(() => tabs.value.find(tab => tab.kind === kind.value)?.label)
 const summary = ref<HealthSummaryV2 | null>(null)
@@ -536,15 +626,60 @@ let detailController: AbortController | null = null
 let loadVersion = 0
 let detailVersion = 0
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
-const query = computed<HealthQuery>(() => ({ kind: kind.value, window: window.value, limit: 25, offset: offset.value }))
-function setQuery(patch: Record<string, string | undefined>, push = false) { void router[push ? 'push' : 'replace']({ query: { ...route.query, ...patch } }) }
-function changeWindow(event: Event) { setQuery({ window: (event.target as HTMLSelectElement).value, offset: undefined, object: undefined }) }
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
+const summaryQuery = computed<HealthQuery>(() => ({ kind: kind.value, window: window.value, limit: 25, offset: offset.value }))
+const objectsQuery = computed<HealthQuery>(() => ({
+  ...summaryQuery.value,
+  ...(search.value ? { search: search.value } : {}),
+}))
+
+function setQuery(patch: Record<string, string | undefined>, push = false) {
+  void router[push ? 'push' : 'replace']({ query: { ...route.query, ...patch } })
+}
+function selectTab(nextKind: HealthObjectKind) {
+  clearTimeout(searchTimer)
+  searchInput.value = ''
+  setQuery({ kind: nextKind, offset: undefined, object: undefined, search: undefined }, true)
+}
+function changeWindow(event: Event) {
+  setQuery({ window: (event.target as HTMLSelectElement).value, offset: undefined, object: undefined })
+}
+function clearSearch() {
+  clearTimeout(searchTimer)
+  searchInput.value = ''
+  if (search.value) setQuery({ search: undefined, offset: undefined })
+}
 function selectObject(id: string) { setQuery({ object: id }, true) }
 function closeDetail(open: boolean) { if (!open) setQuery({ object: undefined }) }
 function percentage(value: number | null) { return value == null ? t('chart.unknown') : `${(value * 100).toFixed(2)}%` }
-function dateTime(value: string) { return new Date(value).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }
-function statusLabel(status: ServiceHealthStatus) { return { healthy: t('health.status.healthy'), degraded: t('health.status.degraded'), unavailable: t('health.status.unavailable'), unknown: t('chart.unknown') }[status] }
-function statusColor(status: ServiceHealthStatus) { return { healthy: 'bg-emerald-500', degraded: 'bg-amber-500', unavailable: 'bg-red-500', unknown: 'bg-muted-foreground/25' }[status] }
+function durationMs(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return t('chart.unknown')
+  if (Math.abs(value) < 1000) return `${Math.round(value).toLocaleString()} ms`
+  return `${(value / 1000).toFixed(Math.abs(value) < 10_000 ? 2 : 1)} s`
+}
+function dateTime(value: string) {
+  return new Date(value).toLocaleString(locale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+function statusLabel(status: ServiceHealthStatus) {
+  return { healthy: t('health.status.healthy'), degraded: t('health.status.degraded'), unavailable: t('health.status.unavailable'), unknown: t('chart.unknown') }[status]
+}
+function statusColor(status: ServiceHealthStatus) {
+  return { healthy: 'bg-emerald-500', degraded: 'bg-amber-500', unavailable: 'bg-red-500', unknown: 'bg-muted-foreground/25' }[status]
+}
+function bucketTooltip(bucket: PublicHealthObject['timeline'][number]) {
+  return t('ui.valueValueValueValueSamples', {
+    value: dateTime(bucket.from),
+    value2: dateTime(bucket.to),
+    value3: statusLabel(bucket.status),
+    value4: bucket.service_availability.denominator,
+  })
+}
+function objectSubtitle(object: PublicHealthObject | AdminHealthObject): string | null {
+  if (!props.isAdmin || kind.value === 'provider' || !('source_value' in object)) return null
+  return object.source_value && object.source_value !== object.name ? object.source_value : null
+}
+
 async function load() {
   const version = ++loadVersion
   controller?.abort()
@@ -554,10 +689,10 @@ async function load() {
   error.value = ''
   try {
     const [nextSummary, nextPage] = props.isAdmin
-      ? await Promise.all([getAdminHealthSummary(query.value, controller.signal), getAdminHealthObjects(query.value, controller.signal)])
+      ? await Promise.all([getAdminHealthSummary(summaryQuery.value, controller.signal), getAdminHealthObjects(objectsQuery.value, controller.signal)])
       : props.publicPage
-        ? await Promise.all([getPublicHealthSummaryV2(query.value as PublicHealthQuery, controller.signal), getPublicHealthObjects(query.value as PublicHealthQuery, controller.signal)])
-        : await Promise.all([getUserHealthSummary(query.value as PublicHealthQuery, controller.signal), getUserHealthObjects(query.value as PublicHealthQuery, controller.signal)])
+        ? await Promise.all([getPublicHealthSummaryV2(summaryQuery.value as PublicHealthQuery, controller.signal), getPublicHealthObjects(objectsQuery.value as PublicHealthQuery, controller.signal)])
+        : await Promise.all([getUserHealthSummary(summaryQuery.value as PublicHealthQuery, controller.signal), getUserHealthObjects(objectsQuery.value as PublicHealthQuery, controller.signal)])
     if (version !== loadVersion) return
     summary.value = nextSummary.data
     page.value = nextPage.data
@@ -566,8 +701,14 @@ async function load() {
     if (version !== loadVersion || controller.signal.aborted) return
     const status = (cause as { response?: { status?: number } }).response?.status
     error.value = status === 404 && props.publicPage ? t('health.publicDisabled') : t('health.dataUnavailable')
-  } finally { if (version === loadVersion) { loading.value = false; refreshTimer = setTimeout(load, 60_000) } }
+  } finally {
+    if (version === loadVersion) {
+      loading.value = false
+      refreshTimer = setTimeout(load, 60_000)
+    }
+  }
 }
+
 async function loadDetail() {
   const version = ++detailVersion
   detailController?.abort()
@@ -578,40 +719,149 @@ async function loadDetail() {
   detailLoading.value = true
   try {
     const result = props.isAdmin
-      ? await getAdminHealthObject(selectedId.value, query.value, detailController.signal)
+      ? await getAdminHealthObject(selectedId.value, summaryQuery.value, detailController.signal)
       : props.publicPage
-        ? await getPublicHealthObject(selectedId.value, query.value as PublicHealthQuery, detailController.signal)
-        : await getUserHealthObject(selectedId.value, query.value as PublicHealthQuery, detailController.signal)
+        ? await getPublicHealthObject(selectedId.value, summaryQuery.value as PublicHealthQuery, detailController.signal)
+        : await getUserHealthObject(selectedId.value, summaryQuery.value as PublicHealthQuery, detailController.signal)
     if (version === detailVersion) detail.value = result.data
-  } catch { if (version === detailVersion && !detailController.signal.aborted) detailError.value = t('health.detailUnavailable') }
-  finally { if (version === detailVersion) detailLoading.value = false }
+  } catch {
+    if (version === detailVersion && !detailController.signal.aborted) detailError.value = t('health.detailUnavailable')
+  } finally {
+    if (version === detailVersion) detailLoading.value = false
+  }
 }
-const usageLink = computed(() => ({ path: '/admin/usage', query: {
-  from: meta.value?.range.from, to: meta.value?.range.to, timezone: 'UTC',
-  [kind.value === 'model' ? 'model' : kind.value === 'provider' ? 'provider_id' : 'api_format']: adminDetail.value?.source_value,
-} }))
+
+const usageLink = computed(() => ({
+  path: '/admin/usage',
+  query: {
+    from: meta.value?.range.from,
+    to: meta.value?.range.to,
+    timezone: 'UTC',
+    [kind.value === 'model' ? 'model' : kind.value === 'provider' ? 'provider_id' : 'api_format']: adminDetail.value?.source_value,
+  },
+}))
+
 const publicationOpen = ref(false)
 const publicationLoading = ref(false)
 const publication = ref<HealthPublication | null>(null)
 const publicationError = ref('')
 const savingPublication = ref(false)
-async function openPublication() {
-  publicationOpen.value = true; publicationLoading.value = true; publicationError.value = ''
-  try { publication.value = await getHealthPublication() }
-  catch { publicationError.value = t('health.publicationUnavailable') }
-  finally { publicationLoading.value = false }
+const publicationCandidates = ref<PublicationCandidate[]>([])
+const selectedCandidateKey = ref('')
+
+const availablePublicationCandidates = computed(() => {
+  const existing = new Set(
+    (publication.value?.objects ?? []).map(item => `${item.kind}:${item.value}`),
+  )
+  return publicationCandidates.value.filter(candidate => !existing.has(candidate.key))
+})
+
+function buildPublicIdSlug(value: string, usedIds: Set<string>): string {
+  const base = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72) || 'service'
+  if (!usedIds.has(base)) return base
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${base.slice(0, 76)}-${suffix}`
+    if (!usedIds.has(candidate)) return candidate
+  }
+  return `${base.slice(0, 70)}-${Date.now().toString(36)}`
 }
+
+function addSelectedCandidate() {
+  if (!publication.value || !selectedCandidateKey.value) return
+  const candidate = publicationCandidates.value.find(item => item.key === selectedCandidateKey.value)
+  selectedCandidateKey.value = ''
+  if (!candidate) return
+  const usedIds = new Set(publication.value.objects.map(item => item.public_id))
+  publication.value.objects.push({
+    kind: candidate.kind,
+    value: candidate.value,
+    public_id: buildPublicIdSlug(candidate.value, usedIds),
+    display_name: candidate.name.slice(0, 120),
+  })
+}
+
+async function loadPublicationCandidates() {
+  const [formatsResult, modelsResult] = await Promise.allSettled([
+    getAdminHealthObjects({ kind: 'api_format', window: '24h', limit: 100, offset: 0 }),
+    getAdminHealthObjects({ kind: 'model', window: '24h', limit: 100, offset: 0 }),
+  ])
+  const candidates: PublicationCandidate[] = []
+  const seen = new Set<string>()
+  const collect = (kindValue: PublicHealthObjectKind, result: PromiseSettledResult<Awaited<ReturnType<typeof getAdminHealthObjects>>>) => {
+    if (result.status !== 'fulfilled') return
+    for (const item of result.value.data.items) {
+      if (typeof item.source_value !== 'string' || !item.source_value.trim()) continue
+      const key = `${kindValue}:${item.source_value}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      candidates.push({ kind: kindValue, value: item.source_value, name: item.name || item.source_value, key })
+    }
+  }
+  collect('api_format', formatsResult)
+  collect('model', modelsResult)
+  publicationCandidates.value = candidates
+}
+
+async function openPublication() {
+  publicationOpen.value = true
+  publicationLoading.value = true
+  publication.value = null
+  publicationError.value = ''
+  selectedCandidateKey.value = ''
+  try {
+    const [config] = await Promise.all([getHealthPublication(), loadPublicationCandidates()])
+    publication.value = config
+  } catch {
+    publicationError.value = t('health.publicationUnavailable')
+  } finally {
+    publicationLoading.value = false
+  }
+}
+
 async function savePublication() {
   if (!publication.value) return
-  savingPublication.value = true; publicationError.value = ''
-  try { publication.value = await saveHealthPublication(publication.value); publicationOpen.value = false }
-  catch (cause) { publicationError.value = (cause as { response?: { data?: { detail?: string } } }).response?.data?.detail || t('health.saveFailed') }
-  finally { savingPublication.value = false }
+  savingPublication.value = true
+  publicationError.value = ''
+  try {
+    publication.value = await saveHealthPublication(publication.value)
+    publicationOpen.value = false
+  } catch (cause) {
+    publicationError.value = (cause as { response?: { data?: { detail?: string } } }).response?.data?.detail || t('health.saveFailed')
+  } finally {
+    savingPublication.value = false
+  }
 }
-watch([kind, window, offset, () => props.isAdmin, () => props.publicPage], () => { summary.value = null; page.value = null; void load() }, { immediate: true })
-watch([selectedId, kind, window], loadDetail, { immediate: true })
-onBeforeUnmount(() => { ++loadVersion; ++detailVersion; controller?.abort(); detailController?.abort(); clearTimeout(refreshTimer) })
 
+watch(search, next => {
+  if (searchInput.value.trim() !== next) searchInput.value = next
+})
+watch(searchInput, next => {
+  const trimmed = next.trim().slice(0, 128)
+  if (trimmed === search.value) return
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    setQuery({ search: trimmed || undefined, offset: undefined })
+  }, 250)
+})
+watch([kind, window, offset, search, () => props.isAdmin, () => props.publicPage], () => {
+  summary.value = null
+  page.value = null
+  void load()
+}, { immediate: true })
+watch([selectedId, kind, window], loadDetail, { immediate: true })
+onBeforeUnmount(() => {
+  ++loadVersion
+  ++detailVersion
+  controller?.abort()
+  detailController?.abort()
+  clearTimeout(refreshTimer)
+  clearTimeout(searchTimer)
+})
 </script>
 
 <style scoped>

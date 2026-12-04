@@ -2,26 +2,6 @@ use super::AdminAppState;
 use crate::GatewayError;
 
 impl<'a> AdminAppState<'a> {
-    pub(crate) async fn aggregate_finalized_request_candidate_timeline_by_endpoint_ids_since(
-        &self,
-        endpoint_ids: &[String],
-        since_unix_secs: u64,
-        until_unix_secs: u64,
-        segments: u32,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::candidates::PublicHealthTimelineBucket>,
-        GatewayError,
-    > {
-        self.app
-            .aggregate_finalized_request_candidate_timeline_by_endpoint_ids_since(
-                endpoint_ids,
-                since_unix_secs,
-                until_unix_secs,
-                segments,
-            )
-            .await
-    }
-
     pub(crate) async fn read_recent_request_candidates(
         &self,
         limit: usize,
@@ -256,75 +236,6 @@ impl<'a> AdminAppState<'a> {
             .read_request_usage_body_payload(body_ref)
             .await
             .map_err(|error| GatewayError::Internal(error.to_string()))
-    }
-
-    pub(crate) async fn build_api_format_health_monitor_payload(
-        &self,
-        lookback_hours: u64,
-        per_format_limit: usize,
-        options: crate::handlers::public::ApiFormatHealthMonitorOptions,
-    ) -> Option<serde_json::Value> {
-        crate::handlers::public::build_api_format_health_monitor_payload(
-            self.app,
-            lookback_hours,
-            per_format_limit,
-            options,
-        )
-        .await
-    }
-
-    pub(crate) async fn build_model_health_monitor_payload(
-        &self,
-        lookback_hours: u64,
-        model_limit: usize,
-        per_model_limit: usize,
-        options: crate::handlers::public::ModelHealthMonitorOptions,
-    ) -> Option<serde_json::Value> {
-        crate::handlers::public::build_model_health_monitor_payload(
-            self.app,
-            lookback_hours,
-            model_limit,
-            per_model_limit,
-            options,
-        )
-        .await
-    }
-
-    pub(crate) async fn build_provider_health_monitor_payload(
-        &self,
-        lookback_hours: u64,
-        provider_limit: usize,
-        per_provider_model_limit: usize,
-        per_model_event_limit: usize,
-    ) -> Option<serde_json::Value> {
-        crate::handlers::public::build_provider_health_monitor_payload(
-            self.app,
-            lookback_hours,
-            provider_limit,
-            per_provider_model_limit,
-            per_model_event_limit,
-        )
-        .await
-    }
-
-    pub(crate) async fn build_related_health_monitor_payload(
-        &self,
-        lookback_hours: u64,
-        dimension: crate::handlers::public::HealthMonitorRelationDimension,
-        value: &str,
-        related_limit: usize,
-        per_item_limit: usize,
-    ) -> Option<serde_json::Value> {
-        crate::handlers::public::build_related_health_monitor_payload(
-            self.app,
-            lookback_hours,
-            dimension,
-            value,
-            related_limit,
-            per_item_limit,
-            true,
-        )
-        .await
     }
 
     pub(crate) async fn execute_execution_runtime_sync_plan(

@@ -1,7 +1,6 @@
 use super::responses::build_admin_providers_data_unavailable_response;
 use crate::handlers::admin::provider::shared::paths::{
-    admin_provider_id_for_health_monitor, admin_provider_id_for_mapping_preview,
-    admin_provider_id_for_summary, is_admin_providers_root,
+    admin_provider_id_for_mapping_preview, admin_provider_id_for_summary, is_admin_providers_root,
 };
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::{query_param_optional_bool, query_param_value};
@@ -108,41 +107,6 @@ pub(crate) async fn maybe_build_local_admin_provider_reads_response(
                     "Provider {provider_id} 不存在"
                 )),
                 Err(_) => build_admin_providers_data_unavailable_response(),
-            },
-        ));
-    }
-
-    if route_kind == Some("health_monitor")
-        && request_context.path().starts_with("/api/admin/providers/")
-        && request_context.path().ends_with("/health-monitor")
-    {
-        let Some(provider_id) = admin_provider_id_for_health_monitor(request_context.path()) else {
-            return Ok(Some(build_admin_provider_not_found_response(
-                "Provider 不存在",
-            )));
-        };
-        let lookback_hours = query_param_value(request_context.query_string(), "lookback_hours")
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| (1..=72).contains(value))
-            .unwrap_or(6);
-        let per_endpoint_limit =
-            query_param_value(request_context.query_string(), "per_endpoint_limit")
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|value| (10..=200).contains(value))
-                .unwrap_or(48);
-        return Ok(Some(
-            match state
-                .build_admin_provider_health_monitor_payload(
-                    &provider_id,
-                    lookback_hours,
-                    per_endpoint_limit,
-                )
-                .await
-            {
-                Some(payload) => Json(payload).into_response(),
-                None => build_admin_provider_not_found_response(format!(
-                    "Provider {provider_id} 不存在"
-                )),
             },
         ));
     }

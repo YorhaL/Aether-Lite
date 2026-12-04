@@ -84,79 +84,60 @@ fn classifies_admin_endpoint_recover_all_keys_health_as_admin_proxy_route() {
 }
 
 #[test]
-fn classifies_admin_endpoint_health_status_as_admin_proxy_route() {
+fn classifies_admin_endpoint_health_v2_routes_as_admin_proxy_route() {
     let headers = headers(&[]);
-    let uri: Uri = "/api/admin/endpoints/health/status?lookback_hours=12"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
+    for path in [
+        "/api/admin/endpoints/health/v2/summary?kind=model&window=6h",
+        "/api/admin/endpoints/health/v2/objects?kind=provider&window=24h",
+        "/api/admin/endpoints/health/v2/objects/b3BlbmFpOmNoYXQ?kind=api_format&window=6h",
+    ] {
+        let uri: Uri = path.parse().expect("uri should parse");
+        let decision = classify_control_route(&http::Method::GET, &uri, &headers)
+            .expect("route should classify");
 
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_status"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:endpoints_health")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
+        assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
+        assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
+        assert_eq!(decision.route_kind.as_deref(), Some("health_v2"));
+        assert_eq!(
+            decision.auth_endpoint_signature.as_deref(),
+            Some("admin:endpoints_health")
+        );
+        assert!(!decision.is_execution_runtime_candidate());
+    }
 }
 
 #[test]
-fn classifies_admin_endpoint_health_models_as_admin_proxy_route() {
+fn classifies_admin_endpoint_health_v2_publication_routes_as_admin_proxy_route() {
     let headers = headers(&[]);
-    let uri: Uri = "/api/admin/endpoints/health/models?lookback_hours=12"
+    let uri: Uri = "/api/admin/endpoints/health/v2/publication"
         .parse()
         .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
+    for method in [http::Method::GET, http::Method::PUT] {
+        let decision =
+            classify_control_route(&method, &uri, &headers).expect("route should classify");
 
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_models"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:endpoints_health")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_endpoint_health_providers_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/endpoints/health/providers?lookback_hours=12"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_providers"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:endpoints_health")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_endpoint_health_related_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/endpoints/health/related?dimension=model&value=gpt-5"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_related"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:endpoints_health")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
+        assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
+        assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
+        assert_eq!(
+            decision.route_kind.as_deref(),
+            Some("health_v2_publication")
+        );
+        assert_eq!(
+            decision.auth_endpoint_signature.as_deref(),
+            Some("admin:endpoints_health")
+        );
+        let request_context = GatewayPublicRequestContext::from_parts(
+            method.clone(),
+            &uri,
+            &headers,
+            None,
+            Some(decision),
+        );
+        assert_eq!(
+            local_proxy_route_requires_buffered_body(&request_context),
+            method == http::Method::PUT
+        );
+    }
 }
 
 #[test]

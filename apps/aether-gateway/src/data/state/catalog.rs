@@ -2,10 +2,10 @@ use super::{
     ApiKeyLastUsedDelta, DataLayerError, GatewayDataState, ProviderCatalogKeyAdaptiveStateUpdate,
     ProviderCatalogKeyHealthStateUpdate, ProviderCatalogKeyListQuery,
     ProviderCatalogKeyRuntimeMetadataUpdate, ProviderCatalogKeyStatusSnapshotUpdate,
-    PublicHealthStatusCount, PublicHealthTimelineBucket, StoredProviderCatalogEndpoint,
-    StoredProviderCatalogKey, StoredProviderCatalogKeyMaintenanceSummary,
-    StoredProviderCatalogKeyPage, StoredProviderCatalogKeyStats, StoredProviderCatalogProvider,
-    StoredRequestCandidate, UpsertRequestCandidateRecord,
+    StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
+    StoredProviderCatalogKeyMaintenanceSummary, StoredProviderCatalogKeyPage,
+    StoredProviderCatalogKeyStats, StoredProviderCatalogProvider, StoredRequestCandidate,
+    UpsertRequestCandidateRecord,
 };
 use aether_data_contracts::repository::provider_catalog::{
     ProviderCatalogKeyCredentialsCasUpdate, ProviderCatalogProviderConfigCasUpdate,
@@ -104,58 +104,6 @@ impl GatewayDataState {
                     .await
             }
             None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn list_finalized_request_candidates_by_endpoint_ids_since(
-        &self,
-        endpoint_ids: &[String],
-        since_unix_secs: u64,
-        limit: usize,
-    ) -> Result<Vec<StoredRequestCandidate>, DataLayerError> {
-        match &self.request_candidate_reader {
-            Some(repository) => repository
-                .list_finalized_by_endpoint_ids_since(endpoint_ids, since_unix_secs, limit)
-                .await
-                .map(sanitize_request_candidate_rows),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn count_finalized_request_candidate_statuses_by_endpoint_ids_since(
-        &self,
-        endpoint_ids: &[String],
-        since_unix_secs: u64,
-    ) -> Result<Vec<PublicHealthStatusCount>, DataLayerError> {
-        match &self.request_candidate_reader {
-            Some(repository) => {
-                repository
-                    .count_finalized_statuses_by_endpoint_ids_since(endpoint_ids, since_unix_secs)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn aggregate_finalized_request_candidate_timeline_by_endpoint_ids_since(
-        &self,
-        endpoint_ids: &[String],
-        since_unix_secs: u64,
-        until_unix_secs: u64,
-        segments: u32,
-    ) -> Result<Vec<PublicHealthTimelineBucket>, DataLayerError> {
-        match &self.request_candidate_reader {
-            Some(repository) => {
-                repository
-                    .aggregate_finalized_timeline_by_endpoint_ids_since(
-                        endpoint_ids,
-                        since_unix_secs,
-                        until_unix_secs,
-                        segments,
-                    )
-                    .await
-            }
-            None => Ok(Vec::new()),
         }
     }
 

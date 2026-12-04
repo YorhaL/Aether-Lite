@@ -1,17 +1,19 @@
 use super::policy::{overall_status, HealthPolicy, HealthRatio, HealthStatus};
 use super::publication::{HealthPublication, PUBLICATION_KEY};
+use crate::handlers::public::api_format_display_name;
 use crate::handlers::shared::unix_ms_to_rfc3339;
 use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::global_models::AdminGlobalModelListQuery;
 use aether_data_contracts::repository::usage::{
     HealthObservationMetrics, HealthObservationObjectKind, HealthObservationQuery,
+    HealthObservationSummary,
 };
 use axum::{body::Body, http::StatusCode, response::IntoResponse, response::Response, Json};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HealthAudience {
@@ -27,13 +29,17 @@ pub(super) struct HealthRequest {
     pub to_unix_ms: u64,
     pub limit: usize,
     pub offset: usize,
+    pub search: Option<String>,
 }
 
 impl HealthRequest {
     pub fn parse(query: Option<&str>, public: bool, now_ms: u64) -> Result<Self, &'static str> {
         let mut params = BTreeMap::new();
         for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-            if !matches!(key.as_ref(), "kind" | "window" | "limit" | "offset") {
+            if !matches!(
+                key.as_ref(),
+                "kind" | "window" | "limit" | "offset" | "search"
+            ) {
                 return Err("Unsupported health query parameter");
             }
             if params
@@ -71,12 +77,20 @@ impl HealthRequest {
         if !(1..=100).contains(&limit) || offset > 10_000 {
             return Err("Health pagination exceeds the supported range");
         }
+        let search = match params.get("search").map(|value| value.trim()) {
+            Some("") | None => None,
+            Some(value) if value.chars().count() > 128 => {
+                return Err("Health search query exceeds the supported length");
+            }
+            Some(value) => Some(value.to_lowercase()),
+        };
         Ok(Self {
             kind,
             from_unix_ms: now_ms.saturating_sub(hours * 3_600_000),
             to_unix_ms: now_ms,
             limit,
             offset,
+            search,
         })
     }
 }
@@ -103,6 +117,8 @@ pub(super) struct PublicHealthObject {
     pub coverage: HealthCoverage,
     pub average_latency_ms: Option<f64>,
     pub latency_sample_count: u64,
+    pub average_first_byte_ms: Option<f64>,
+    pub first_byte_sample_count: u64,
     pub last_request_at: Option<String>,
     pub timeline: Vec<PublicHealthBucket>,
 }
@@ -182,6 +198,9 @@ pub(super) fn public_projection(
         average_latency_ms: (metrics.latency_sample_count > 0)
             .then(|| metrics.latency_sum_ms / metrics.latency_sample_count as f64),
         latency_sample_count: metrics.latency_sample_count,
+        average_first_byte_ms: (metrics.first_byte_sample_count > 0)
+            .then(|| metrics.first_byte_sum_ms / metrics.first_byte_sample_count as f64),
+        first_byte_sample_count: metrics.first_byte_sample_count,
         last_request_at: metrics.last_request_at_unix_ms.and_then(unix_ms_to_rfc3339),
         timeline: Vec::new(),
     }
@@ -298,11 +317,27 @@ pub(crate) async fn build_health_v2_response(
     }
 }
 
-async fn admin_objects(
+#[derive(Default)]
+struct CatalogObjects {
+    baseline: BTreeMap<String, String>,
+    all_names: BTreeMap<String, String>,
+    hidden_for_non_admin: BTreeSet<String>,
+}
+
+fn default_object_display_name(kind: HealthObservationObjectKind, value: &str) -> String {
+    match kind {
+        HealthObservationObjectKind::ApiFormat => api_format_display_name(value),
+        HealthObservationObjectKind::Model | HealthObservationObjectKind::Provider => {
+            value.to_string()
+        }
+    }
+}
+
+async fn load_catalog_objects(
     state: &AppState,
     kind: HealthObservationObjectKind,
-) -> Result<BTreeMap<String, String>, GatewayError> {
-    let mut objects = BTreeMap::new();
+) -> Result<CatalogObjects, GatewayError> {
+    let mut catalog = CatalogObjects::default();
     match kind {
         HealthObservationObjectKind::ApiFormat => {
             let providers = state.list_provider_catalog_providers(true).await?;
@@ -314,14 +349,25 @@ async fn admin_objects(
                 .list_provider_catalog_endpoints_by_provider_ids(&ids)
                 .await?
             {
+                let label = api_format_display_name(&endpoint.api_format);
+                catalog
+                    .all_names
+                    .insert(endpoint.api_format.clone(), label.clone());
                 if endpoint.is_active {
-                    objects.insert(endpoint.api_format.clone(), endpoint.api_format);
+                    catalog.baseline.insert(endpoint.api_format, label);
                 }
             }
         }
         HealthObservationObjectKind::Provider => {
             for provider in state.list_provider_catalog_providers(false).await? {
-                objects.insert(provider.id, provider.name);
+                catalog
+                    .all_names
+                    .insert(provider.id.clone(), provider.name.clone());
+                if provider.is_active {
+                    catalog.baseline.insert(provider.id, provider.name);
+                } else {
+                    catalog.hidden_for_non_admin.insert(provider.id);
+                }
             }
         }
         HealthObservationObjectKind::Model => {
@@ -335,7 +381,17 @@ async fn admin_objects(
                     })
                     .await?;
                 for model in &page.items {
-                    objects.insert(model.name.clone(), model.display_name.clone());
+                    let label = if model.display_name.trim().is_empty() {
+                        model.name.clone()
+                    } else {
+                        model.display_name.clone()
+                    };
+                    catalog.all_names.insert(model.name.clone(), label.clone());
+                    if model.is_active {
+                        catalog.baseline.insert(model.name.clone(), label);
+                    } else {
+                        catalog.hidden_for_non_admin.insert(model.name.clone());
+                    }
                 }
                 offset += page.items.len();
                 if offset >= page.total || page.items.is_empty() {
@@ -349,7 +405,24 @@ async fn admin_objects(
             }
         }
     }
-    Ok(objects)
+    Ok(catalog)
+}
+
+fn object_sort_rank(object: &AdminHealthObject) -> u8 {
+    match object.service.status {
+        HealthStatus::Unavailable => 0,
+        HealthStatus::Degraded => 1,
+        HealthStatus::Unknown
+            if object.service.coverage.unknown_failure_count > 0
+                || object.service.service_availability.denominator
+                    > object.service.service_availability.numerator =>
+        {
+            2
+        }
+        HealthStatus::Healthy => 3,
+        HealthStatus::Unknown if object.service.request_count > 0 => 4,
+        HealthStatus::Unknown => 5,
+    }
 }
 
 async fn build_health_payload(
@@ -370,27 +443,30 @@ async fn build_health_payload(
     if publication.as_ref().is_some_and(|config| !config.enabled) {
         return Ok(None);
     }
-    let published: BTreeMap<_, _> = publication
+    let published_list: Vec<_> = publication
         .as_ref()
         .map(|config| {
             config
                 .objects
                 .iter()
                 .filter(|object| object.kind == request.kind)
-                .map(|object| (object.value.clone(), object))
                 .collect()
         })
         .unwrap_or_default();
-    let mut names = if public {
-        published
-            .iter()
-            .map(|(value, object)| (value.clone(), object.display_name.clone()))
-            .collect()
+    let published: BTreeMap<_, _> = published_list
+        .iter()
+        .map(|object| (object.value.clone(), *object))
+        .collect();
+    let catalog = if public {
+        CatalogObjects::default()
     } else {
-        admin_objects(state, request.kind).await?
+        load_catalog_objects(state, request.kind).await?
     };
     let observation = if public && published.is_empty() {
-        Default::default()
+        HealthObservationSummary {
+            data_through_unix_ms: Some(request.to_unix_ms),
+            ..Default::default()
+        }
     } else {
         state
             .data
@@ -406,17 +482,51 @@ async fn build_health_payload(
     };
     let mut metrics_by_value = BTreeMap::new();
     let mut timeline_by_value = BTreeMap::new();
+    let mut ordered_entries: Vec<(String, String)> = if public {
+        published_list
+            .iter()
+            .map(|object| (object.value.clone(), object.display_name.clone()))
+            .collect()
+    } else {
+        catalog.baseline.into_iter().collect()
+    };
+    let mut seen_values: BTreeSet<String> = ordered_entries
+        .iter()
+        .map(|(value, _)| value.clone())
+        .collect();
     for object in observation.objects {
-        if !public || published.contains_key(&object.object_value) {
-            names
-                .entry(object.object_value.clone())
-                .or_insert_with(|| object.object_value.clone());
-            timeline_by_value.insert(object.object_value.clone(), object.timeline);
-            metrics_by_value.insert(object.object_value, object.metrics);
+        if public && !published.contains_key(&object.object_value) {
+            continue;
         }
+        if audience == HealthAudience::Authenticated
+            && catalog.hidden_for_non_admin.contains(&object.object_value)
+        {
+            continue;
+        }
+        if !public && seen_values.insert(object.object_value.clone()) {
+            let label = catalog
+                .all_names
+                .get(&object.object_value)
+                .cloned()
+                .unwrap_or_else(|| default_object_display_name(request.kind, &object.object_value));
+            ordered_entries.push((object.object_value.clone(), label));
+        }
+        timeline_by_value.insert(object.object_value.clone(), object.timeline);
+        metrics_by_value.insert(object.object_value, object.metrics);
     }
-    let mut objects = Vec::new();
-    for (value, name) in names {
+    let empty_timeline: Vec<PublicHealthBucket> = observation
+        .timeline
+        .iter()
+        .map(|bucket| PublicHealthBucket {
+            from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
+            to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
+            status: HealthStatus::Unknown,
+            service_availability: HealthRatio::new(0, 0),
+            unknown_failure_count: 0,
+        })
+        .collect();
+    let mut objects = Vec::with_capacity(ordered_entries.len());
+    for (value, name) in ordered_entries {
         let metrics = metrics_by_value.remove(&value).unwrap_or_default();
         let id = if public {
             published[&value].public_id.clone()
@@ -424,28 +534,29 @@ async fn build_health_payload(
             URL_SAFE_NO_PAD.encode(value.as_bytes())
         };
         let mut service = public_projection(id, request.kind, name, &metrics, &policy);
-        service.timeline = timeline_by_value
-            .remove(&value)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|bucket| PublicHealthBucket {
-                from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
-                to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
-                status: policy.status(
-                    bucket.metrics.service_succeeded_count,
-                    bucket.metrics.service_failed_count,
-                    bucket.metrics.unknown_failure_count,
-                ),
-                service_availability: HealthRatio::new(
-                    bucket.metrics.service_succeeded_count,
-                    bucket
-                        .metrics
-                        .service_succeeded_count
-                        .saturating_add(bucket.metrics.service_failed_count),
-                ),
-                unknown_failure_count: bucket.metrics.unknown_failure_count,
-            })
-            .collect();
+        service.timeline = match timeline_by_value.remove(&value) {
+            Some(buckets) => buckets
+                .into_iter()
+                .map(|bucket| PublicHealthBucket {
+                    from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
+                    to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
+                    status: policy.status(
+                        bucket.metrics.service_succeeded_count,
+                        bucket.metrics.service_failed_count,
+                        bucket.metrics.unknown_failure_count,
+                    ),
+                    service_availability: HealthRatio::new(
+                        bucket.metrics.service_succeeded_count,
+                        bucket
+                            .metrics
+                            .service_succeeded_count
+                            .saturating_add(bucket.metrics.service_failed_count),
+                    ),
+                    unknown_failure_count: bucket.metrics.unknown_failure_count,
+                })
+                .collect(),
+            None => empty_timeline.clone(),
+        };
         objects.push(AdminHealthObject {
             service,
             source_value: value,
@@ -461,6 +572,20 @@ async fn build_health_payload(
                         .saturating_add(metrics.attempt_failed_count),
                 ),
             },
+        });
+    }
+    if !public {
+        objects.sort_by(|left, right| {
+            object_sort_rank(left)
+                .cmp(&object_sort_rank(right))
+                .then_with(|| right.service.request_count.cmp(&left.service.request_count))
+                .then_with(|| {
+                    left.service
+                        .name
+                        .to_ascii_lowercase()
+                        .cmp(&right.service.name.to_ascii_lowercase())
+                })
+                .then_with(|| left.source_value.cmp(&right.source_value))
         });
     }
     let status = overall_status(objects.iter().map(|object| object.service.status));
@@ -492,8 +617,23 @@ async fn build_health_payload(
         }
         .map_err(|error| GatewayError::Internal(error.to_string()))?
     } else {
-        let items: Vec<serde_json::Value> = objects
+        let filtered: Vec<&AdminHealthObject> = objects
             .iter()
+            .filter(|object| {
+                let Some(needle) = request.search.as_deref() else {
+                    return true;
+                };
+                let matches_name = object.service.name.to_lowercase().contains(needle);
+                if redact_internal {
+                    matches_name || object.service.id.to_lowercase().contains(needle)
+                } else {
+                    matches_name || object.source_value.to_lowercase().contains(needle)
+                }
+            })
+            .collect();
+        let total = filtered.len();
+        let items: Vec<serde_json::Value> = filtered
+            .into_iter()
             .skip(request.offset)
             .take(request.limit)
             .map(|object| {
@@ -505,7 +645,7 @@ async fn build_health_payload(
             })
             .collect::<Result<_, _>>()
             .map_err(|error| GatewayError::Internal(error.to_string()))?;
-        json!({ "items": items, "total": objects.len(), "limit": request.limit, "offset": request.offset })
+        json!({ "items": items, "total": total, "limit": request.limit, "offset": request.offset })
     };
     Ok(Some(json!({ "meta": meta, "data": data })))
 }

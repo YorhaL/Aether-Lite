@@ -30,11 +30,11 @@ impl SqlxUsageReadRepository {
             r#"
 WITH observations AS (
  SELECT {request_object}::text AS object_value, u.created_at AS event_at, 'request' AS kind,
-   u.status, u.failure_origin, u.failure_stage, u.failure_reason, u.response_time_ms
+   u.status, u.failure_origin, u.failure_stage, u.failure_reason, u.response_time_ms, u.first_byte_time_ms
  FROM usage_analytics_facts_v1 u WHERE u.created_at >= $1 AND u.created_at < $2 AND u.record_kind <> 'session'
  UNION ALL
  SELECT {attempt_object}::text AS object_value, c.created_at AS event_at, 'attempt' AS kind,
-   c.status::text, NULL, NULL, NULL, NULL::bigint
+   c.status::text, NULL, NULL, NULL, NULL::bigint, NULL::bigint
  FROM request_candidates c LEFT JOIN usage_analytics_facts_v1 u ON u.request_id = c.request_id
  WHERE c.created_at >= $1 AND c.created_at < $2
    AND (c.status IN ('streaming','success','failed','cancelled') OR (c.status = 'pending' AND c.started_at IS NOT NULL))
@@ -60,6 +60,8 @@ WITH observations AS (
  count(*) FILTER (WHERE kind = 'attempt' AND status = 'cancelled')::bigint AS attempt_cancelled_count,
  COALESCE(sum(response_time_ms) FILTER (WHERE kind = 'request'),0)::double precision AS latency_sum_ms,
  count(response_time_ms) FILTER (WHERE kind = 'request')::bigint AS latency_sample_count,
+ COALESCE(sum(first_byte_time_ms) FILTER (WHERE kind = 'request'),0)::double precision AS first_byte_sum_ms,
+ count(first_byte_time_ms) FILTER (WHERE kind = 'request')::bigint AS first_byte_sample_count,
  (EXTRACT(EPOCH FROM max(event_at) FILTER (WHERE kind = 'request')) * 1000)::bigint AS last_request_at_unix_ms
  FROM scoped GROUP BY GROUPING SETS ((object_value,segment),(object_value),(segment),())
 ) SELECT object_value, segment, all_objects, all_segments,
@@ -105,6 +107,7 @@ WITH observations AS (
         };
         let mut result = HealthObservationSummary {
             timeline: make_timeline(),
+            data_through_unix_ms: Some(query.to_unix_ms),
             ..Default::default()
         };
         let mut objects: BTreeMap<String, HealthObservationObject> = BTreeMap::new();
