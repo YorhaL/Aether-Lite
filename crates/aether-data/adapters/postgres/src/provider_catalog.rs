@@ -2832,9 +2832,6 @@ fn map_key_row(row: &PgRow) -> Result<StoredProviderCatalogKey, DataLayerError> 
             })
         })
         .transpose()?;
-    let _auth_type_by_format: Option<serde_json::Value> = row_get(row, "auth_type_by_format")?;
-    let _allow_auth_channel_mismatch_formats: Option<serde_json::Value> =
-        row_get(row, "allow_auth_channel_mismatch_formats")?;
 
     StoredProviderCatalogKey::new(
         row_get(row, "id")?,

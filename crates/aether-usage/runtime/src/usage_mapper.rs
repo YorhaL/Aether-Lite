@@ -200,6 +200,10 @@ fn base_mapping(api_format: &str) -> BTreeMap<String, String> {
                 "cache_read_tokens".to_string(),
             );
             mapping.insert(
+                "thoughtsTokenCount".to_string(),
+                "reasoning_tokens".to_string(),
+            );
+            mapping.insert(
                 "usageMetadata.promptTokenCount".to_string(),
                 "input_tokens".to_string(),
             );
@@ -210,6 +214,10 @@ fn base_mapping(api_format: &str) -> BTreeMap<String, String> {
             mapping.insert(
                 "usageMetadata.cachedContentTokenCount".to_string(),
                 "cache_read_tokens".to_string(),
+            );
+            mapping.insert(
+                "usageMetadata.thoughtsTokenCount".to_string(),
+                "reasoning_tokens".to_string(),
             );
         }
         "claude" | "anthropic" => {

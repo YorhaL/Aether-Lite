@@ -28,6 +28,8 @@ pub(crate) fn responses_websocket_enabled(provider_config: Option<&Value>) -> bo
 pub(crate) struct LocalFailoverPolicy {
     pub(crate) routing_rules: RoutingFailoverRules,
     pub(crate) max_retries: Option<u64>,
+    pub(crate) max_transfer_count: u64,
+    pub(crate) max_transfer_timeout_seconds: u64,
     pub(crate) stop_status_codes: BTreeSet<u16>,
     pub(crate) continue_status_codes: BTreeSet<u16>,
     pub(crate) stop_on_transport_errors: bool,
@@ -42,6 +44,8 @@ impl Default for LocalFailoverPolicy {
         Self {
             routing_rules: RoutingFailoverRules::default(),
             max_retries: None,
+            max_transfer_count: 0,
+            max_transfer_timeout_seconds: 0,
             stop_status_codes: BTreeSet::new(),
             continue_status_codes: BTreeSet::new(),
             stop_on_transport_errors: false,
@@ -110,10 +114,8 @@ pub(crate) fn routing_execution_policy_from_report_context(
 pub(crate) fn local_failover_policy_from_transport(
     transport: &GatewayProviderTransportSnapshot,
 ) -> LocalFailoverPolicy {
-    let rules = transport
-        .provider
-        .config
-        .as_ref()
+    let provider_config = transport.provider.config.as_ref();
+    let rules = provider_config
         .and_then(|config| config.get("failover_rules"))
         .and_then(Value::as_object);
     let max_retries = rules
@@ -135,6 +137,14 @@ pub(crate) fn local_failover_policy_from_transport(
     LocalFailoverPolicy {
         routing_rules: RoutingFailoverRules::default(),
         max_retries,
+        max_transfer_count: provider_config
+            .and_then(|value| value.get("max_transfer_count"))
+            .and_then(parse_u64_value)
+            .unwrap_or(0),
+        max_transfer_timeout_seconds: provider_config
+            .and_then(|value| value.get("max_transfer_timeout_seconds"))
+            .and_then(parse_u64_value)
+            .unwrap_or(0),
         retry_client_errors_by_default:
             crate::ai_serving::api_format_defaults_to_client_error_failover(
                 &transport.endpoint.api_format,
@@ -193,6 +203,14 @@ pub(crate) fn local_failover_policy_from_report_context(
             .and_then(|value| serde_json::from_value(value.clone()).ok())
             .unwrap_or_default(),
         max_retries: object.get("max_retries").and_then(parse_u64_value),
+        max_transfer_count: object
+            .get("max_transfer_count")
+            .and_then(parse_u64_value)
+            .unwrap_or(0),
+        max_transfer_timeout_seconds: object
+            .get("max_transfer_timeout_seconds")
+            .and_then(parse_u64_value)
+            .unwrap_or(0),
         stop_status_codes: object
             .get("stop_status_codes")
             .map(parse_status_code_list)
@@ -245,6 +263,8 @@ fn local_failover_policy_to_value(policy: &LocalFailoverPolicy) -> Value {
     json!({
         "routing_rules": policy.routing_rules,
         "max_retries": policy.max_retries,
+        "max_transfer_count": policy.max_transfer_count,
+        "max_transfer_timeout_seconds": policy.max_transfer_timeout_seconds,
         "stop_status_codes": policy.stop_status_codes.iter().copied().collect::<Vec<_>>(),
         "continue_status_codes": policy.continue_status_codes.iter().copied().collect::<Vec<_>>(),
         "stop_on_transport_errors": policy.stop_on_transport_errors,

@@ -91,6 +91,9 @@ describe('useSystemConfig', () => {
     expect(state.systemConfig.value.request_record_max_body_size_kb).toBe(0)
     expect(state.systemConfig.value).not.toHaveProperty('max_request_body_size')
     expect(state.systemConfig.value).not.toHaveProperty('max_response_body_size')
+    expect(state.systemConfig.value).not.toHaveProperty('enable_openai_image_sync_heartbeat')
+    expect(state.systemConfig.value).not.toHaveProperty('enable_standard_text_sync_heartbeat')
+    expect(state.systemConfig.value).not.toHaveProperty('cyber_continue_failover')
   })
 
 

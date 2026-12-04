@@ -10,6 +10,8 @@ pub struct StreamingStandardTerminalObserver {
     latest_summary: Option<ExecutionStreamTerminalSummary>,
     pending_event: Option<String>,
     observation_error: Option<String>,
+    claude_usage: serde_json::Map<String, Value>,
+    claude_usage_observed: bool,
 }
 
 impl Default for StreamingStandardTerminalObserver {
@@ -19,6 +21,8 @@ impl Default for StreamingStandardTerminalObserver {
             latest_summary: None,
             pending_event: None,
             observation_error: None,
+            claude_usage: serde_json::Map::new(),
+            claude_usage_observed: false,
         }
     }
 }
@@ -130,6 +134,36 @@ impl StreamingStandardTerminalObserver {
 
     fn observe_payload(&mut self, payload: &Value) {
         let response = payload.get("response").unwrap_or(payload);
+        let event_type = payload
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let claude_usage_update = match event_type {
+            "message_start" => {
+                self.claude_usage.clear();
+                self.claude_usage_observed = false;
+                payload
+                    .pointer("/message/usage")
+                    .and_then(Value::as_object)
+                    .map(|incoming| {
+                        self.claude_usage_observed |= !incoming.is_empty();
+                        merge_claude_usage(&mut self.claude_usage, incoming);
+                        build_standardized_usage(&self.claude_usage)
+                    })
+            }
+            "message_delta" => payload
+                .get("usage")
+                .and_then(Value::as_object)
+                .map(|incoming| {
+                    self.claude_usage_observed |= !incoming.is_empty();
+                    merge_claude_usage(&mut self.claude_usage, incoming);
+                    build_standardized_usage(&self.claude_usage)
+                }),
+            _ => None,
+        };
+
+        let claude_usage_observed = self.claude_usage_observed;
         let summary = self.summary_mut();
 
         if summary.response_id.is_none() {
@@ -146,21 +180,20 @@ impl StreamingStandardTerminalObserver {
                     .or_else(|| string_field(payload, &["service_tier", "serviceTier"]));
         }
 
-        if let Some(usage) = extract_usage(payload) {
-            summary.standardized_usage = StandardizedUsage::choose_more_complete(
-                summary.standardized_usage.take(),
-                Some(usage),
-            );
+        if let Some(usage) = claude_usage_update {
+            if usage.has_token_signal() || claude_usage_observed {
+                summary.standardized_usage = Some(usage);
+            }
+        } else if let Some(usage) = extract_usage(payload) {
+            if should_update_stream_usage(summary.standardized_usage.as_ref(), &usage) {
+                summary.standardized_usage = Some(usage);
+            }
         }
         if let Some(reason) = extract_finish_reason(payload) {
             summary.finish_reason = Some(reason);
             summary.observed_finish = true;
         }
 
-        let event_type = payload
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         if matches!(
             event_type,
             "response.completed"
@@ -197,14 +230,76 @@ fn string_field(value: &Value, fields: &[&str]) -> Option<String> {
     })
 }
 
+fn merge_claude_usage(
+    target: &mut serde_json::Map<String, Value>,
+    incoming: &serde_json::Map<String, Value>,
+) {
+    for key in [
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "total_tokens",
+    ] {
+        if let Some(value) = incoming.get(key) {
+            target.insert(
+                key.to_string(),
+                value.as_i64().map(Value::from).unwrap_or(Value::Null),
+            );
+        }
+    }
+    if let Some(value) = incoming.get("cache_creation") {
+        let projected = value.as_object().map(|object| {
+            ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"]
+                .into_iter()
+                .filter_map(|key| {
+                    object.get(key).map(|v| {
+                        (
+                            key.to_string(),
+                            v.as_i64().map(Value::from).unwrap_or(Value::Null),
+                        )
+                    })
+                })
+                .collect::<serde_json::Map<_, _>>()
+        });
+        target.insert(
+            "cache_creation".to_string(),
+            projected.map(Value::Object).unwrap_or(Value::Null),
+        );
+    }
+}
+
+fn should_update_stream_usage(
+    current: Option<&StandardizedUsage>,
+    incoming: &StandardizedUsage,
+) -> bool {
+    let Some(current) = current else {
+        return true;
+    };
+    if incoming.signal_score() >= current.signal_score() {
+        return true;
+    }
+    incoming.input_tokens > current.input_tokens
+        || incoming.output_tokens > current.output_tokens
+        || incoming.cache_read_tokens > current.cache_read_tokens
+        || incoming.cache_creation_tokens > current.cache_creation_tokens
+        || incoming.reasoning_tokens > current.reasoning_tokens
+}
+
 fn extract_usage(payload: &Value) -> Option<StandardizedUsage> {
     let usage = payload
         .get("usage")
         .or_else(|| payload.pointer("/response/usage"))
         .or_else(|| payload.pointer("/message/usage"))
-        .or_else(|| payload.get("usageMetadata"))?
+        .or_else(|| payload.get("usageMetadata"))
+        .or_else(|| payload.pointer("/candidates/0/usageMetadata"))?
         .as_object()?;
 
+    let standardized = build_standardized_usage(usage);
+    standardized.has_token_signal().then_some(standardized)
+}
+
+fn build_standardized_usage(usage: &serde_json::Map<String, Value>) -> StandardizedUsage {
     let mut standardized = StandardizedUsage::new();
     standardized.input_tokens = integer_field(
         usage,
@@ -224,21 +319,74 @@ fn extract_usage(payload: &Value) -> Option<StandardizedUsage> {
             "outputTokens",
         ],
     );
+    let ephemeral_5m = nested_integer_field(usage, "cache_creation", "ephemeral_5m_input_tokens");
+    let ephemeral_1h = nested_integer_field(usage, "cache_creation", "ephemeral_1h_input_tokens");
+    if ephemeral_5m > 0 {
+        standardized.dimensions.insert(
+            "cache_creation_ephemeral_5m_tokens".to_string(),
+            Value::from(ephemeral_5m),
+        );
+    }
+    if ephemeral_1h > 0 {
+        standardized.dimensions.insert(
+            "cache_creation_ephemeral_1h_tokens".to_string(),
+            Value::from(ephemeral_1h),
+        );
+    }
     standardized.cache_creation_tokens = integer_field(
         usage,
         &["cache_creation_input_tokens", "cache_creation_tokens"],
     );
-    standardized.cache_read_tokens =
-        integer_field(usage, &["cache_read_input_tokens", "cached_tokens"]);
-    standardized.reasoning_tokens =
-        integer_field(usage, &["reasoning_tokens", "thoughtsTokenCount"]);
+    if standardized.cache_creation_tokens == 0 {
+        standardized.cache_creation_tokens = first_positive(&[
+            nested_integer_field(usage, "prompt_tokens_details", "cached_creation_tokens"),
+            nested_integer_field(usage, "prompt_tokens_details", "cache_write_tokens"),
+            nested_integer_field(usage, "input_tokens_details", "cached_creation_tokens"),
+            nested_integer_field(usage, "input_tokens_details", "cache_write_tokens"),
+            ephemeral_5m.saturating_add(ephemeral_1h),
+        ]);
+    }
+    standardized.cache_read_tokens = first_positive(&[
+        integer_field(
+            usage,
+            &[
+                "cache_read_input_tokens",
+                "cached_tokens",
+                "cachedContentTokenCount",
+            ],
+        ),
+        nested_integer_field(usage, "prompt_tokens_details", "cached_tokens"),
+        nested_integer_field(usage, "input_tokens_details", "cached_tokens"),
+    ]);
+    standardized.reasoning_tokens = first_positive(&[
+        integer_field(usage, &["reasoning_tokens", "thoughtsTokenCount"]),
+        nested_integer_field(usage, "completion_tokens_details", "reasoning_tokens"),
+        nested_integer_field(usage, "output_tokens_details", "reasoning_tokens"),
+    ]);
     let total_tokens = integer_field(usage, &["total_tokens", "totalTokenCount", "totalTokens"]);
     if total_tokens > 0 {
         standardized
             .dimensions
             .insert("total_tokens".to_string(), Value::from(total_tokens));
     }
-    standardized.has_token_signal().then_some(standardized)
+    standardized
+}
+
+fn first_positive(values: &[i64]) -> i64 {
+    values.iter().copied().find(|value| *value > 0).unwrap_or(0)
+}
+
+fn nested_integer_field(object: &serde_json::Map<String, Value>, parent: &str, field: &str) -> i64 {
+    object
+        .get(parent)
+        .and_then(Value::as_object)
+        .and_then(|nested| nested.get(field))
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_u64().and_then(|v| i64::try_from(v).ok()))
+        })
+        .unwrap_or(0)
 }
 
 fn integer_field(object: &serde_json::Map<String, Value>, fields: &[&str]) -> i64 {
@@ -337,5 +485,68 @@ mod tests {
             failed_summary.parser_error.as_deref(),
             Some("generation failed")
         );
+    }
+
+    #[test]
+    fn claude_stream_merges_message_start_and_message_delta_usage() {
+        let context = json!({"provider_api_format": "claude:messages"});
+        let wire = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":1,\"cache_creation_input_tokens\":250,\"cache_read_input_tokens\":120,\"cache_creation\":{\"ephemeral_5m_input_tokens\":200,\"ephemeral_1h_input_tokens\":50}}}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":400}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let mut observer = StreamingStandardTerminalObserver::default();
+        observer.push_bytes(&context, wire.as_bytes());
+        let summary = observer.finish(&context).unwrap();
+        let usage = summary.standardized_usage.expect("usage should exist");
+        assert_eq!(usage.input_tokens, 1000);
+        assert_eq!(usage.output_tokens, 400);
+        assert_eq!(usage.cache_creation_tokens, 250);
+        assert_eq!(usage.cache_read_tokens, 120);
+        assert_eq!(
+            usage.dimensions.get("cache_creation_ephemeral_5m_tokens"),
+            Some(&json!(200))
+        );
+        assert_eq!(
+            usage.dimensions.get("cache_creation_ephemeral_1h_tokens"),
+            Some(&json!(50))
+        );
+    }
+
+    #[test]
+    fn gemini_stream_updates_cumulative_usage_across_chunks_with_thoughts_and_cache() {
+        let context = json!({"provider_api_format": "gemini:generate_content"});
+        let wire = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":5,\"totalTokenCount\":105}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" there\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":500,\"cachedContentTokenCount\":40,\"thoughtsTokenCount\":80,\"totalTokenCount\":680}}\n\n"
+        );
+        let mut observer = StreamingStandardTerminalObserver::default();
+        observer.push_bytes(&context, wire.as_bytes());
+        let summary = observer.finish(&context).unwrap();
+        let usage = summary.standardized_usage.expect("usage should exist");
+        assert_eq!(usage.input_tokens, 100);
+        assert_eq!(usage.output_tokens, 500);
+        assert_eq!(usage.cache_read_tokens, 40);
+        assert_eq!(usage.reasoning_tokens, 80);
+        assert_eq!(usage.dimensions.get("total_tokens"), Some(&json!(680)));
+    }
+
+    #[test]
+    fn openai_responses_stream_extracts_nested_cache_and_reasoning_details() {
+        let context = json!({"provider_api_format": "openai:responses"});
+        let wire = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\",\"status\":\"completed\",\"usage\":{\"input_tokens\":300,\"input_tokens_details\":{\"cached_tokens\":120,\"cached_creation_tokens\":30},\"output_tokens\":90,\"output_tokens_details\":{\"reasoning_tokens\":25},\"total_tokens\":390}}}\n\n";
+        let mut observer = StreamingStandardTerminalObserver::default();
+        observer.push_bytes(&context, wire.as_bytes());
+        let summary = observer.finish(&context).unwrap();
+        let usage = summary.standardized_usage.expect("usage should exist");
+        assert_eq!(usage.input_tokens, 300);
+        assert_eq!(usage.output_tokens, 90);
+        assert_eq!(usage.cache_read_tokens, 120);
+        assert_eq!(usage.cache_creation_tokens, 30);
+        assert_eq!(usage.reasoning_tokens, 25);
+        assert_eq!(usage.dimensions.get("total_tokens"), Some(&json!(390)));
     }
 }

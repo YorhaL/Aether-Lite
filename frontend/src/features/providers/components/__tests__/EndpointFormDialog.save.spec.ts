@@ -143,4 +143,50 @@ describe('endpoint rule saving', () => {
     expect(state.endpointEditStates).toEqual({})
     expect(state.localEndpoints).toEqual([])
   })
+
+  it('allows saving an endpoint when an existing regex_replace rule retains its redacted pattern', async () => {
+    const regexEndpoint: ProviderEndpoint = {
+      ...structuredClone(endpoint),
+      id: 'endpoint-regex',
+      header_rules: [],
+      body_rules: [
+        {
+          action: 'regex_replace',
+          path: 'messages.0.content',
+          pattern: '***',
+          has_pattern: true,
+          replacement: '***',
+          has_replacement: true,
+        },
+      ],
+    }
+    api.updateEndpoint.mockResolvedValueOnce(structuredClone(regexEndpoint))
+    const props = reactive({
+      modelValue: true,
+      provider: { id: 'provider-1', name: 'Custom' } as ProviderWithEndpointsSummary,
+      endpoints: [regexEndpoint],
+    })
+    const component = ref<ComponentPublicInstance>()
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
+    app.mount(root)
+    mounted.push({ app, root })
+    await settle()
+    const { setupState: state } = component.value!.$ as unknown as {
+      setupState: DialogState & {
+        endpointEditStates: Record<string, { url: string }>
+        getBodyValidationErrorForEndpoint: (endpointId: string) => string | null
+      }
+    }
+
+    expect(state.getBodyValidationErrorForEndpoint(regexEndpoint.id)).toBeNull()
+    state.endpointEditStates[regexEndpoint.id].url = 'https://updated.example.test'
+    await state.saveEndpoint(state.localEndpoints[0])
+    await settle()
+
+    expect(api.updateEndpoint).toHaveBeenCalledWith(regexEndpoint.id, {
+      base_url: 'https://updated.example.test',
+    })
+  })
 })

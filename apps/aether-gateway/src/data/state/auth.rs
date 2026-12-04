@@ -2205,14 +2205,24 @@ impl GatewayDataState {
         user_id: &str,
         api_key_id: &str,
     ) -> Result<bool, DataLayerError> {
-        match &self.auth_api_key_writer {
+        let deleted = match &self.auth_api_key_writer {
             Some(repository) => {
                 repository
                     .delete_user_api_key_if_unlocked(user_id, api_key_id)
                     .await
             }
             None => Ok(false),
+        }?;
+        if deleted {
+            self.delete_admission_policy(
+                &aether_data::repository::admission::AdmissionPolicyScope {
+                    kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                    subject_id: api_key_id.to_string(),
+                },
+            )
+            .await?;
         }
+        Ok(deleted)
     }
 }
 

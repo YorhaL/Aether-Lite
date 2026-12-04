@@ -662,7 +662,7 @@ impl AppState {
                 uuid::Uuid::new_v4().to_string(),
                 Some(user_id.to_string()),
                 None,
-                0.0,
+                gift_balance,
                 if unlimited {
                     "unlimited".to_string()
                 } else {
@@ -736,7 +736,7 @@ impl AppState {
                 uuid::Uuid::new_v4().to_string(),
                 None,
                 Some(api_key_id.to_string()),
-                0.0,
+                gift_balance,
                 if unlimited {
                     "unlimited".to_string()
                 } else {

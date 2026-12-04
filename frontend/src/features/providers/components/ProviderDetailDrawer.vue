@@ -143,7 +143,7 @@
                 :loading="loadingProviderModels"
                 @edit-model="handleEditModel"
                 @batch-assign="batchAssignDialogOpen = true"
-                @refresh="loadAllProviderData"
+                @refresh="handleDataChanged"
               />
 
               <ModelMappingTab
@@ -466,69 +466,114 @@ async function confirmDeleteKey() {
   }
 }
 
+let drawerLoadRequestId = 0
+let providerLoadRequestId = 0
+let keysLoadRequestId = 0
+let endpointsLoadRequestId = 0
+let modelsLoadRequestId = 0
+let mappingPreviewLoadRequestId = 0
+
 async function loadProvider() {
   if (!props.providerId) return
+  const providerId = props.providerId
+  const requestId = ++providerLoadRequestId
   try {
-    provider.value = await getProvider(props.providerId)
+    const loaded = await getProvider(providerId)
+    if (requestId !== providerLoadRequestId || props.providerId !== providerId) return
+    provider.value = loaded
   } catch (error: unknown) {
-    showError(localizedApiError(error, '加载提供商失败'), t('lite.textb859c7be'))
+    if (requestId !== providerLoadRequestId || props.providerId !== providerId) return
+    showError(localizedApiError(error, t('ui.failedToLoad')), t('lite.textb859c7be'))
   }
 }
 
 async function loadProviderKeysPage(page = currentKeyPage.value) {
   if (!props.providerId) return
+  const providerId = props.providerId
+  const requestId = ++keysLoadRequestId
   loadingProviderKeys.value = true
   try {
-    const result = await getProviderKeysPage(props.providerId, { page, page_size: keyPageSize })
+    const result = await getProviderKeysPage(providerId, { page, page_size: keyPageSize })
+    if (requestId !== keysLoadRequestId || props.providerId !== providerId) return
+    const nextTotalPages = Math.max(1, Math.ceil(result.total / result.page_size))
+    if (result.keys.length === 0 && result.total > 0 && result.page > nextTotalPages) {
+      await loadProviderKeysPage(nextTotalPages)
+      return
+    }
     providerKeys.value = result.keys
     providerKeysTotal.value = result.total
-    currentKeyPage.value = result.page
+    currentKeyPage.value = Math.min(result.page, nextTotalPages)
   } catch (error: unknown) {
+    if (requestId !== keysLoadRequestId || props.providerId !== providerId) return
     providerKeys.value = []
     providerKeysTotal.value = 0
-    showError(localizedApiError(error, '加载密钥失败'), t('lite.textb859c7be'))
+    showError(localizedApiError(error, t('ui.failedToLoadKeys')), t('lite.textb859c7be'))
   } finally {
-    loadingProviderKeys.value = false
+    if (requestId === keysLoadRequestId) {
+      loadingProviderKeys.value = false
+    }
   }
 }
 
 async function loadEndpoints() {
   if (!props.providerId) return
+  const providerId = props.providerId
+  const requestId = ++endpointsLoadRequestId
   loadingProviderEndpoints.value = true
   try {
-    const items = await getProviderEndpoints(props.providerId)
+    const items = await getProviderEndpoints(providerId)
+    if (requestId !== endpointsLoadRequestId || props.providerId !== providerId) return
     endpoints.value = [...items].sort((a, b) => {
       const left = API_FORMAT_ORDER.indexOf(a.api_format)
       const right = API_FORMAT_ORDER.indexOf(b.api_format)
       return (left < 0 ? Number.MAX_SAFE_INTEGER : left) - (right < 0 ? Number.MAX_SAFE_INTEGER : right)
     })
   } catch (error: unknown) {
+    if (requestId !== endpointsLoadRequestId || props.providerId !== providerId) return
     endpoints.value = []
-    showError(localizedApiError(error, '加载端点失败'), t('lite.textb859c7be'))
+    showError(localizedApiError(error, t('ui.failedToLoadEndpoints')), t('lite.textb859c7be'))
   } finally {
-    loadingProviderEndpoints.value = false
+    if (requestId === endpointsLoadRequestId) {
+      loadingProviderEndpoints.value = false
+    }
   }
 }
 
 async function loadModels() {
   if (!props.providerId) return
+  const providerId = props.providerId
+  const requestId = ++modelsLoadRequestId
   loadingProviderModels.value = true
   try {
-    providerModels.value = await getProviderModels(props.providerId)
+    const models = await getProviderModels(providerId)
+    if (requestId !== modelsLoadRequestId || props.providerId !== providerId) return
+    providerModels.value = models
+  } catch {
+    if (requestId !== modelsLoadRequestId || props.providerId !== providerId) return
+    providerModels.value = []
   } finally {
-    loadingProviderModels.value = false
+    if (requestId === modelsLoadRequestId) {
+      loadingProviderModels.value = false
+    }
   }
 }
 
 async function loadMappingPreview() {
   if (!props.providerId) return
+  const providerId = props.providerId
+  const requestId = ++mappingPreviewLoadRequestId
   loadingProviderMappingPreview.value = true
   try {
-    providerMappingPreview.value = await getProviderMappingPreview(props.providerId)
+    const preview = await getProviderMappingPreview(providerId)
+    if (requestId !== mappingPreviewLoadRequestId || props.providerId !== providerId) return
+    providerMappingPreview.value = preview
   } catch {
+    if (requestId !== mappingPreviewLoadRequestId || props.providerId !== providerId) return
     providerMappingPreview.value = null
   } finally {
-    loadingProviderMappingPreview.value = false
+    if (requestId === mappingPreviewLoadRequestId) {
+      loadingProviderMappingPreview.value = false
+    }
   }
 }
 
@@ -549,15 +594,36 @@ async function handleModelSaved() {
 watch(
   [() => props.providerId, () => props.open],
   async ([providerId, open]) => {
+    const requestId = ++drawerLoadRequestId
+    revealedKeys.clear()
     if (!open || !providerId) {
-      revealedKeys.clear()
+      providerLoadRequestId++
+      keysLoadRequestId++
+      endpointsLoadRequestId++
+      modelsLoadRequestId++
+      mappingPreviewLoadRequestId++
+      loading.value = false
+      loadingProviderEndpoints.value = false
+      loadingProviderKeys.value = false
+      loadingProviderModels.value = false
+      loadingProviderMappingPreview.value = false
       return
     }
     loading.value = true
     currentKeyPage.value = 1
-    if (props.initialProvider?.id === providerId) provider.value = props.initialProvider
-    await loadAllProviderData()
-    loading.value = false
+    provider.value = props.initialProvider?.id === providerId ? props.initialProvider : null
+    endpoints.value = []
+    providerKeys.value = []
+    providerKeysTotal.value = 0
+    providerModels.value = []
+    providerMappingPreview.value = null
+    try {
+      await loadAllProviderData()
+    } finally {
+      if (requestId === drawerLoadRequestId) {
+        loading.value = false
+      }
+    }
   },
   { immediate: true },
 )

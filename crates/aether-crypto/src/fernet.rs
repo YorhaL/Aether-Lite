@@ -114,10 +114,20 @@ pub enum FernetError {
     CiphertextTooLarge,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FernetCodec {
     signing_key: [u8; SIGNING_KEY_SIZE],
     encryption_key: [u8; ENCRYPTION_KEY_SIZE],
+}
+
+impl std::fmt::Debug for FernetCodec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FernetCodec")
+            .field("signing_key", &"[REDACTED]")
+            .field("encryption_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl FernetCodec {

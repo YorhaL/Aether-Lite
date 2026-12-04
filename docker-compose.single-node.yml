@@ -81,3 +81,6 @@ services:
         max-file: "5"
     restart: unless-stopped
     stop_grace_period: 30s
+
+volumes:
+  postgres_data:

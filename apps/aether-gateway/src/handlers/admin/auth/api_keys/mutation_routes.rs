@@ -291,31 +291,33 @@ pub(super) async fn build_admin_create_api_key_response(
         created
     };
 
-    Ok(attach_admin_audit_response(
-        Json(json!({
-            "id": created.api_key_id,
-            "key": plaintext_key,
-            "name": created.name,
-            "key_display": masked_user_api_key_display(state, &created),
-            "is_standalone": true,
-            "is_active": created.is_active,
-            "rate_limit": created.rate_limit,
-            "daily_usage_limit_usd": created.daily_usage_limit_usd,
-            "concurrent_limit": created.concurrent_limit,
-            "allowed_providers": created.allowed_providers,
-            "allowed_api_formats": created.allowed_api_formats,
-            "allowed_models": created.allowed_models,
-            "expires_at": format_optional_unix_secs_iso8601(created.expires_at_unix_secs),
-            "auto_delete_on_expiry": created.auto_delete_on_expiry,
-            "feature_settings": created.feature_settings,
-            "wallet": serialize_admin_system_users_export_wallet(Some(&wallet)),
-            "message": "独立余额Key创建成功，请妥善保存完整密钥，后续将无法查看",
-        }))
-        .into_response(),
-        "admin_standalone_api_key_created",
-        "create_standalone_api_key",
-        "api_key",
-        &created.api_key_id,
+    Ok(mark_sensitive_admin_response_no_store(
+        attach_admin_audit_response(
+            Json(json!({
+                "id": created.api_key_id,
+                "key": plaintext_key,
+                "name": created.name,
+                "key_display": masked_user_api_key_display(state, &created),
+                "is_standalone": true,
+                "is_active": created.is_active,
+                "rate_limit": created.rate_limit,
+                "daily_usage_limit_usd": created.daily_usage_limit_usd,
+                "concurrent_limit": created.concurrent_limit,
+                "allowed_providers": created.allowed_providers,
+                "allowed_api_formats": created.allowed_api_formats,
+                "allowed_models": created.allowed_models,
+                "expires_at": format_optional_unix_secs_iso8601(created.expires_at_unix_secs),
+                "auto_delete_on_expiry": created.auto_delete_on_expiry,
+                "feature_settings": created.feature_settings,
+                "wallet": serialize_admin_system_users_export_wallet(Some(&wallet)),
+                "message": "独立余额Key创建成功，请妥善保存完整密钥，后续将无法查看",
+            }))
+            .into_response(),
+            "admin_standalone_api_key_created",
+            "create_standalone_api_key",
+            "api_key",
+            &created.api_key_id,
+        ),
     ))
 }
 

@@ -755,4 +755,76 @@ describe('useUsageData', () => {
     })
     expect(availableProviders.value).toEqual(['OpenAI'])
   })
+
+  it('forwards status and api_format filters for non-admin user usage queries and preserves websocket/audio metadata on merge', async () => {
+    const isAdminPage = ref(false)
+    const { loadRecords, currentRecords } = useUsageData({ isAdminPage })
+    const dateRange = { preset: 'last7days', tz_offset_minutes: 0 }
+
+    meGetUsageMock.mockResolvedValueOnce({
+      records: [
+        buildUsageRecord({
+          id: 'ws-1',
+          status: 'streaming',
+          is_stream: true,
+          is_websocket: true,
+          websocket_transport: 'realtime',
+          usage_available: true,
+          usage_pricing_available: false,
+          input_audio_tokens: 120,
+          output_audio_tokens: 45,
+        }),
+      ],
+      pagination: { total: 1 },
+    })
+
+    await loadRecords(
+      { page: 1, pageSize: 20 },
+      { status: 'websocket', api_format: 'openai:realtime' },
+      dateRange,
+    )
+
+    expect(meGetUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'websocket',
+        api_format: 'openai:realtime',
+      }),
+    )
+    expect(currentRecords.value[0]).toMatchObject({
+      id: 'ws-1',
+      is_websocket: true,
+      websocket_transport: 'realtime',
+      usage_pricing_available: false,
+      input_audio_tokens: 120,
+      output_audio_tokens: 45,
+    })
+
+    meGetUsageMock.mockResolvedValueOnce({
+      records: [
+        buildUsageRecord({
+          id: 'ws-1',
+          status: 'completed',
+          is_stream: true,
+          is_websocket: false,
+          usage_available: false,
+          input_audio_tokens: 0,
+          output_audio_tokens: 80,
+        }),
+      ],
+      pagination: { total: 1 },
+    })
+
+    await loadRecords({ page: 1, pageSize: 20 }, { status: 'websocket' }, dateRange)
+
+    expect(currentRecords.value[0]).toMatchObject({
+      id: 'ws-1',
+      status: 'completed',
+      is_websocket: true,
+      websocket_transport: 'realtime',
+      usage_available: false,
+      usage_pricing_available: false,
+      input_audio_tokens: 120,
+      output_audio_tokens: 80,
+    })
+  })
 })

@@ -18,7 +18,7 @@ pub(crate) use self::adaptive::{
 };
 pub(crate) use self::attempt::{
     attempt_identity_from_report_context, local_execution_candidate_metadata_from_report_context,
-    ExecutionAttemptIdentity, LocalExecutionCandidateMetadata,
+    next_same_key_retry_attempt, ExecutionAttemptIdentity, LocalExecutionCandidateMetadata,
     SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD,
 };
 pub(crate) use self::classifier::{
@@ -40,8 +40,8 @@ pub(crate) use self::health::{
 pub(crate) use self::policy::{
     append_local_failover_policy_to_value, local_failover_policy_from_report_context,
     local_failover_policy_from_transport, resolve_local_failover_policy,
-    responses_websocket_enabled, LocalFailoverPolicy, LocalFailoverRegexRule,
-    RESPONSES_WEBSOCKET_CONFIG_KEY,
+    responses_websocket_enabled, routing_execution_policy_from_report_context, LocalFailoverPolicy,
+    LocalFailoverRegexRule, RESPONSES_WEBSOCKET_CONFIG_KEY,
 };
 pub(crate) use self::recovery::{
     analyze_local_failover, analyze_local_transport_error, apply_provider_failure_disposition,

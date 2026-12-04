@@ -512,6 +512,23 @@ WHERE provider_id IS NOT NULL
 
             pg_execute_if_table(
                 tx,
+                "video_tasks",
+                "video_task_provider_refs_cleared",
+                r#"
+UPDATE public.video_tasks
+SET provider_id = NULL,
+    endpoint_id = NULL,
+    key_id = NULL
+WHERE provider_id IS NOT NULL
+   OR endpoint_id IS NOT NULL
+   OR key_id IS NOT NULL
+"#,
+                summary,
+            )
+            .await?;
+
+            pg_execute_if_table(
+                tx,
                 "user_preferences",
                 "user_default_provider_refs_cleared",
                 "UPDATE public.user_preferences SET default_provider_id = NULL WHERE default_provider_id IS NOT NULL",

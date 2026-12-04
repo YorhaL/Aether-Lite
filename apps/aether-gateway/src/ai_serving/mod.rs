@@ -17,7 +17,7 @@ pub(crate) use self::planner::{
     record_local_runtime_candidate_skip_reason, CandidateFailureDiagnostic,
     CandidateFailureDiagnosticKind, EligibleLocalExecutionCandidate, GatewayAuthApiKeySnapshot,
     GatewayProviderTransportSnapshot, LocalExecutionAttemptSource, PlannerAppState,
-    SkippedLocalExecutionCandidate,
+    ResolvedGatewayTraceId, SkippedLocalExecutionCandidate,
 };
 pub(crate) use self::pure::*;
 pub(crate) use self::transport::{

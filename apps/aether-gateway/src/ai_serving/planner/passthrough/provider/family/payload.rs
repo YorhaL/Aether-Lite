@@ -94,6 +94,16 @@ pub(crate) async fn maybe_build_local_same_format_provider_decision_payload_for_
     );
     let provider_api_format = resolved.provider_api_format.clone();
     let effective_headers = input.effective_headers(&parts.headers);
+    if !extra_fields.contains_key("trace_id") {
+        if let Some(resolved_trace_id) = parts
+            .extensions
+            .get::<crate::ai_serving::planner::ResolvedGatewayTraceId>(
+        ) {
+            if !resolved_trace_id.0.trim().is_empty() {
+                extra_fields.insert("trace_id".to_string(), json!(resolved_trace_id.0));
+            }
+        }
+    }
     mark_chat_pii_redaction(&mut extra_fields, parts, request_redacted);
     let report_context = append_local_failover_policy_to_value(
         build_local_execution_report_context(LocalExecutionReportContextParts {

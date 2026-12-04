@@ -1588,9 +1588,9 @@ INSERT INTO users (
   is_active, is_deleted, created_at, updated_at, last_login_at
 )
 VALUES (
-  $1, $2, TRUE, $3, NULL, 'user'::userrole, 'oauth'::authsource,
+  $1, $2, $3, $4, NULL, 'user'::userrole, 'oauth'::authsource,
   'inherit', 'inherit', 'inherit',
-  TRUE, FALSE, $4, $4, $4
+  TRUE, FALSE, $5, $5, $5
 )
 "#,
         )
@@ -2472,7 +2472,7 @@ SET role = CASE
         WHEN $13::BOOLEAN AND $14 IS NOT NULL THEN $14
         ELSE is_active
     END,
-    security_version = security_version + CASE WHEN $18::BOOLEAN THEN 1 ELSE 0 END,
+    security_version = security_version + CASE WHEN $15::BOOLEAN THEN 1 ELSE 0 END,
     updated_at = NOW()
 WHERE id = $1
 "#,

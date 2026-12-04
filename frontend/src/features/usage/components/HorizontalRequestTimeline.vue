@@ -188,7 +188,7 @@ const emit = defineEmits<{
     errorMessage?: string | null
   }]
 }>()
-const TIMELINE_STATUS: CandidateRecord['status'][] = ['success', 'failed', 'skipped', 'cancelled', 'pending', 'streaming', 'available', 'unused']
+const TIMELINE_STATUS: CandidateRecord['status'][] = ['success', 'failed', 'skipped', 'cancelled', 'pending', 'streaming', 'stream_interrupted', 'available', 'unused']
 const timeline = computed(() => rawTimeline.value)
 const groupedTimeline = computed<TraceNodeGroup[]>(() => buildProviderGroups(timeline.value.filter(isParticipatedCandidate)))
 import { useI18n } from '@/i18n'

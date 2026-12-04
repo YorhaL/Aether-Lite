@@ -117,8 +117,12 @@ pub(crate) fn build_admin_provider_summary_value(
         "max_retries": provider.max_retries,
         "stream_first_byte_timeout": provider.stream_first_byte_timeout_secs,
         "request_timeout": provider.request_timeout_secs,
-        "failover_rules": config.and_then(|cfg| cfg.get("failover_rules")).cloned(),
-        "chat_pii_redaction": config.and_then(|cfg| cfg.get("chat_pii_redaction")).cloned(),
+        "failover_rules": config
+            .and_then(|cfg| cfg.get("failover_rules"))
+            .map(|value| admin_secret_safe_json(Some(value))),
+        "chat_pii_redaction": config
+            .and_then(|cfg| cfg.get("chat_pii_redaction"))
+            .map(|value| admin_secret_safe_json(Some(value))),
         "responses_websocket_enabled": crate::orchestration::responses_websocket_enabled(provider.config.as_ref()),
         "total_endpoints": total_endpoints,
         "active_endpoints": active_endpoints,

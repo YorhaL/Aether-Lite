@@ -25,6 +25,9 @@ use crate::client_session_affinity::{
 use crate::orchestration::{ExecutionAttemptIdentity, SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD};
 use crate::scheduler::affinity::insert_scheduler_affinity_policy_report_context_field;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedGatewayTraceId(pub(crate) String);
+
 pub(crate) struct LocalExecutionReportContextParts<'a> {
     pub(crate) auth_context: &'a ExecutionRuntimeAuthContext,
     pub(crate) request_id: &'a str,

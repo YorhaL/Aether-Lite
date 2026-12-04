@@ -113,7 +113,7 @@
         show-member-count
         selectable
         @update:metric="metric = $event"
-        @select="selectLeaderboardItem"
+        @select-item="selectLeaderboardItem"
       >
         <template #pagination>
           <div class="flex items-center justify-between border-t px-4 py-3 text-xs text-muted-foreground">
@@ -149,7 +149,7 @@
       :loading="memberLeaderboardLoading"
       :show-metric-select="false"
       selectable
-      @select="selectMember"
+      @select-item="selectMember"
     />
 
     <Card class="space-y-4 p-4">

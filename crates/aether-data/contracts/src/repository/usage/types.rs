@@ -724,6 +724,12 @@ impl StoredRequestUsageAudit {
             })
     }
 
+    fn request_metadata_bool(&self, key: &str) -> Option<bool> {
+        self.request_metadata_object()
+            .and_then(|metadata| metadata.get(key))
+            .and_then(Value::as_bool)
+    }
+
     fn request_metadata_string(&self, key: &str) -> Option<&str> {
         self.request_metadata_object()
             .and_then(|metadata| metadata.get(key))
@@ -734,6 +740,45 @@ impl StoredRequestUsageAudit {
 
     pub fn request_metadata_client_family(&self) -> Option<&str> {
         usage_request_metadata_client_family(self.request_metadata.as_ref())
+    }
+
+    pub fn is_websocket(&self) -> bool {
+        self.request_metadata_bool(WEBSOCKET_MODE_METADATA_KEY)
+            .unwrap_or(false)
+    }
+
+    pub fn websocket_transport(&self) -> Option<&str> {
+        self.request_metadata_string(WEBSOCKET_TRANSPORT_METADATA_KEY)
+    }
+
+    /// Returns whether this row may participate in token/cost accounting.
+    /// Missing metadata is treated as available for backward compatibility.
+    pub fn usage_available(&self) -> bool {
+        self.request_metadata_bool(USAGE_AVAILABLE_METADATA_KEY)
+            .unwrap_or(true)
+    }
+
+    /// Returns whether token usage can be safely converted into cost. Missing
+    /// metadata remains eligible for backward compatibility.
+    pub fn usage_pricing_available(&self) -> bool {
+        self.request_metadata_bool(USAGE_PRICING_AVAILABLE_METADATA_KEY)
+            .unwrap_or(true)
+    }
+
+    pub fn realtime_input_audio_tokens(&self) -> Option<u64> {
+        self.request_metadata_object()
+            .and_then(|metadata| metadata.get(REALTIME_SESSION_METADATA_KEY))
+            .and_then(Value::as_object)
+            .and_then(|session| session.get("input_audio_tokens"))
+            .and_then(Value::as_u64)
+    }
+
+    pub fn realtime_output_audio_tokens(&self) -> Option<u64> {
+        self.request_metadata_object()
+            .and_then(|metadata| metadata.get(REALTIME_SESSION_METADATA_KEY))
+            .and_then(Value::as_object)
+            .and_then(|session| session.get("output_audio_tokens"))
+            .and_then(Value::as_u64)
     }
 
     fn billing_snapshot_resolved_number(&self, key: &str) -> Option<f64> {
@@ -1162,6 +1207,8 @@ pub struct UsageAuditListQuery {
     pub statuses: Option<Vec<String>>,
     pub exclude_status_codes: Vec<u16>,
     pub is_stream: Option<bool>,
+    #[serde(default)]
+    pub is_websocket: Option<bool>,
     pub error_only: bool,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
@@ -1199,6 +1246,8 @@ pub struct UsageAuditKeywordSearchQuery {
     pub statuses: Option<Vec<String>>,
     pub exclude_status_codes: Vec<u16>,
     pub is_stream: Option<bool>,
+    #[serde(default)]
+    pub is_websocket: Option<bool>,
     pub error_only: bool,
     pub keywords: Vec<String>,
     pub matched_user_ids_by_keyword: Vec<Vec<String>>,

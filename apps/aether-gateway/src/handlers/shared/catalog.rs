@@ -8,9 +8,11 @@ use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKe
 use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
 use serde_json::{json, Value};
 
-use crate::handlers::shared::{json_string_list, unix_secs_to_rfc3339};
+use crate::handlers::shared::{json_string_list, masked_secret_display, unix_secs_to_rfc3339};
+use crate::model_fetch::safe_model_fetch_error;
 use crate::provider_key_auth::provider_key_configured_api_formats;
 use crate::AppState;
+use aether_admin::provider::redaction::admin_secret_safe_json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StoredCatalogSecret {
@@ -22,12 +24,11 @@ pub(crate) fn provider_catalog_key_supports_format(
     key: &StoredProviderCatalogKey,
     api_format: &str,
 ) -> bool {
-    let expected = aether_ai_formats::normalize_api_format_alias(api_format);
     let formats = provider_key_configured_api_formats(key);
     formats.is_empty()
         || formats
             .iter()
-            .any(|candidate| aether_ai_formats::normalize_api_format_alias(candidate) == expected)
+            .any(|candidate| aether_ai_formats::api_format_permission_covers(candidate, api_format))
 }
 
 pub(crate) fn decrypt_catalog_secret_with_fallbacks(
@@ -135,27 +136,20 @@ pub(crate) fn take_secret_suffix(value: &str, suffix_chars: usize) -> &str {
 }
 
 pub(crate) fn masked_catalog_api_key(state: &AppState, key: &StoredProviderCatalogKey) -> String {
-    let Some(ciphertext) = key
+    if key
         .encrypted_api_key
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    else {
+        .is_none()
+    {
         return "[未设置]".to_string();
-    };
-    decrypt_catalog_secret_with_fallbacks(state.encryption_key(), ciphertext)
-        .map(|value| {
-            if value.chars().count() <= 12 {
-                format!("{value}***")
-            } else {
-                format!(
-                    "{}***{}",
-                    take_secret_prefix(&value, 8),
-                    take_secret_suffix(&value, 4)
-                )
-            }
-        })
-        .unwrap_or_else(|| "***ERROR***".to_string())
+    }
+    match state.decrypt_provider_catalog_key_api_key(key) {
+        Ok(Some(value)) => masked_secret_display(&value, 8, 4, "***"),
+        Ok(None) => "[未设置]".to_string(),
+        Err(_) => "***ERROR***".to_string(),
+    }
 }
 
 pub(crate) fn masked_catalog_api_key_for_provider(
@@ -323,8 +317,11 @@ pub(crate) fn build_admin_provider_key_response(
         "rpm_limit": key.rpm_limit,
         "concurrent_limit": key.concurrent_limit,
         "allowed_models": json_string_list(key.allowed_models.as_ref()),
-        "capabilities": key.capabilities,
-        "status_snapshot": provider_key_status_snapshot_payload(key),
+        "capabilities": key
+            .capabilities
+            .as_ref()
+            .map(|value| admin_secret_safe_json(Some(value))),
+        "status_snapshot": admin_secret_safe_json(Some(&provider_key_status_snapshot_payload(key))),
         "cache_ttl_minutes": key.cache_ttl_minutes,
         "max_probe_interval_minutes": key.max_probe_interval_minutes,
         "health_by_format": key.health_by_format,
@@ -354,7 +351,10 @@ pub(crate) fn build_admin_provider_key_response(
         "note": key.note,
         "auto_fetch_models": key.auto_fetch_models,
         "last_models_fetch_at": key.last_models_fetch_at_unix_secs.and_then(unix_secs_to_rfc3339),
-        "last_models_fetch_error": key.last_models_fetch_error,
+        "last_models_fetch_error": key
+            .last_models_fetch_error
+            .as_deref()
+            .map(safe_model_fetch_error),
         "locked_models": key.locked_models,
         "model_include_patterns": key.model_include_patterns,
         "model_exclude_patterns": key.model_exclude_patterns,

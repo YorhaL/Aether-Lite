@@ -84,8 +84,14 @@
               name="name"
               :item="item"
             >
-              {{ item.name }}
+              {{ showMemberCount && item.id === '__ungrouped__' ? t('userStats.ungrouped') : item.name }}
             </slot>
+          </TableCell>
+          <TableCell
+            v-if="showMemberCount"
+            class="text-right"
+          >
+            {{ item.active_member_count ?? 0 }} / {{ item.member_count ?? 0 }}
           </TableCell>
           <TableCell class="text-right">
             {{ item.requests }}

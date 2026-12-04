@@ -100,7 +100,9 @@ pub struct GatewayProviderTransportKey {
     pub rate_multipliers: Option<serde_json::Value>,
     pub global_priority_by_format: Option<serde_json::Value>,
     pub expires_at_unix_secs: Option<u64>,
+    #[serde(skip_serializing)]
     pub fingerprint: Option<serde_json::Value>,
+    #[serde(skip_serializing)]
     pub decrypted_api_key: String,
 }
 

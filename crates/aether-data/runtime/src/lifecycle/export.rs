@@ -320,6 +320,10 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
         name: "stats_user_daily_cost_savings_model_provider",
         primary_key: &["id"],
     },
+    AuxiliaryTable {
+        name: "aether_lite.admission_policies",
+        primary_key: &["scope_kind", "subject_id"],
+    },
 ];
 
 fn auxiliary_table(table_name: &str) -> Result<AuxiliaryTable, DataLayerError> {

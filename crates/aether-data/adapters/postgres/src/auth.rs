@@ -576,6 +576,7 @@ SET key_encrypted = CASE WHEN $2 THEN $3 ELSE key_encrypted END,
     ip_rules = CASE WHEN $12 THEN $13::jsonb ELSE ip_rules END,
     expires_at = CASE WHEN $14 THEN $15::timestamptz ELSE expires_at END,
     auto_delete_on_expiry = CASE WHEN $16 THEN $17 ELSE auto_delete_on_expiry END,
+    force_capabilities = CASE WHEN $18 THEN $19::json ELSE force_capabilities END,
     updated_at = NOW()
 WHERE id=$1 AND is_standalone=TRUE
 RETURNING
@@ -769,6 +770,7 @@ RETURNING
   allowed_providers,
   allowed_api_formats,
   allowed_models,
+  ip_rules,
   NULL::INTEGER AS rate_limit,
   NULL::INTEGER AS concurrent_limit,
   force_capabilities,
@@ -1191,8 +1193,12 @@ impl AuthApiKeyWriteRepository for SqlxAuthApiKeySnapshotReadRepository {
             .map(|value| datetime_from_unix_secs(value, "api_keys.expires_at"))
             .transpose()?;
         let mut tx = self.pool.begin().await.map_postgres_err()?;
-        let owner = sqlx::query("SELECT id FROM users WHERE id = $1 AND is_deleted = FALSE AND is_active = TRUE FOR UPDATE")
-            .bind(&record.user_id).fetch_optional(&mut *tx).await.map_postgres_err()?;
+        let owner =
+            sqlx::query("SELECT id FROM users WHERE id = $1 AND is_deleted = FALSE FOR UPDATE")
+                .bind(&record.user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_postgres_err()?;
         if owner.is_none() {
             return Ok(None);
         }
@@ -1257,6 +1263,15 @@ impl AuthApiKeyWriteRepository for SqlxAuthApiKeySnapshotReadRepository {
             .map(|value| datetime_from_unix_secs(value, "api_keys.expires_at"))
             .transpose()?;
         let mut tx = self.pool.begin().await.map_postgres_err()?;
+        let owner =
+            sqlx::query("SELECT id FROM users WHERE id = $1 AND is_deleted = FALSE FOR UPDATE")
+                .bind(&record.user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        if owner.is_none() {
+            return Ok(None);
+        }
         let row = sqlx::query(CREATE_STANDALONE_API_KEY_SQL)
             .bind(record.api_key_id)
             .bind(record.user_id)
@@ -1346,6 +1361,8 @@ impl AuthApiKeyWriteRepository for SqlxAuthApiKeySnapshotReadRepository {
             .map(|value| datetime_from_unix_secs(value, "api_keys.expires_at"))
             .transpose()?;
         let mut tx = self.pool.begin().await.map_postgres_err()?;
+        let force_capabilities_present = record.force_capabilities.is_some();
+        let force_capabilities = record.force_capabilities.flatten();
         let row = sqlx::query(UPDATE_STANDALONE_API_KEY_BASIC_SQL)
             .bind(record.api_key_id)
             .bind(record.key_encrypted_present)
@@ -1364,6 +1381,8 @@ impl AuthApiKeyWriteRepository for SqlxAuthApiKeySnapshotReadRepository {
             .bind(expires_at)
             .bind(record.auto_delete_on_expiry_present)
             .bind(record.auto_delete_on_expiry)
+            .bind(force_capabilities_present)
+            .bind(force_capabilities)
             .fetch_optional(&mut *tx)
             .await
             .map_postgres_err()?;

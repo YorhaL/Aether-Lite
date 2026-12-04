@@ -130,7 +130,7 @@ pub(crate) async fn build_admin_update_user_api_key_response(
                 name_present,
                 rate_limit_present,
                 concurrent_limit_present,
-                feature_settings: None,
+                feature_settings,
                 routing_group_selection: None,
                 user_id: user_id.clone(),
                 api_key_id: api_key_id.clone(),

@@ -14,7 +14,7 @@
           <div class="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-border bg-background px-5 py-4">
             <div>
               <h3 class="text-lg font-semibold">
-                {{ contextLabel }}
+                {{ contextLabel || t('ui.quotaDetails') }}
               </h3>
               <p class="text-xs text-muted-foreground">
                 {{ ownerName || '-' }} <span v-if="ownerSubtitle">· {{ ownerSubtitle }}</span>
@@ -36,7 +36,7 @@
                 {{ t('lite.text42ee6819') }}
               </div>
               <div class="mt-2 text-3xl font-bold tabular-nums">
-                {{ localWallet.unlimited ? '无限制' : formatWalletCurrency(localWallet.balance) }}
+                {{ localWallet.unlimited ? t('ui.unlimited9ee3c07') : formatWalletCurrency(localWallet.balance) }}
               </div>
               <Badge
                 :variant="walletStatusBadge(localWallet.status)"
@@ -88,7 +88,7 @@
                   :disabled="submitting || !amount"
                   @click="submitAdjustment"
                 >
-                  {{ submitting ? '处理中...' : '确认调整' }}
+                  {{ submitting ? t('ui.processingc1fd812') : t('ui.confirmAdjustment') }}
                 </Button>
               </div>
             </Card>
@@ -110,7 +110,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   ownerName: '',
   ownerSubtitle: '',
-  contextLabel: '额度详情',
+  contextLabel: '',
 })
 
 const emit = defineEmits<{
@@ -161,10 +161,10 @@ async function submitAdjustment() {
     localWallet.value = response.wallet
     amount.value = undefined
     description.value = ''
-    success('额度已调整')
+    success(t('ui.quotaAdjusted'))
     emit('changed')
   } catch (error: unknown) {
-    showError(parseApiError(error, '调整额度失败'))
+    showError(parseApiError(error, t('ui.failedToAdjustQuota')))
   } finally {
     submitting.value = false
   }

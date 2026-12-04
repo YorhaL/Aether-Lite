@@ -4437,8 +4437,10 @@ impl<'a> AdminAppState<'a> {
                             self.build_admin_update_provider_record(&existing, patch)
                                 .await
                         );
-                        updated.config = invalid!(normalize_imported_provider_config(
+                        updated.config = invalid!(prepare_lite_imported_provider_config(
+                            existing.config.as_ref(),
                             imported_provider.config.clone(),
+                            credentials_not_exported,
                         ));
                         let Some(persisted) =
                             self.update_provider_catalog_provider(&updated).await?
@@ -4465,8 +4467,10 @@ impl<'a> AdminAppState<'a> {
                 };
                 let (mut record, shift_existing_priorities_from) =
                     invalid!(self.build_admin_create_provider_record(payload).await);
-                record.config = invalid!(normalize_imported_provider_config(
+                record.config = invalid!(prepare_lite_imported_provider_config(
+                    None,
                     imported_provider.config.clone(),
+                    credentials_not_exported,
                 ));
                 let Some(created) = self
                     .create_provider_catalog_provider(&record, shift_existing_priorities_from)
@@ -4678,47 +4682,35 @@ impl<'a> AdminAppState<'a> {
                     stats.keys.skipped += 1;
                     continue;
                 }
+                let key_credentials_not_exported = invalid!(
+                    validate_imported_provider_key_credential_state(&imported_key)
+                );
                 let normalized_raw_key = normalize_import_key_raw_payload(
                     &raw_key,
-                    "api_key",
+                    &auth_type,
                     &normalized_api_formats,
-                    imported_provider_key_credentials_not_exported(&imported_key),
+                    key_credentials_not_exported,
                 );
-                let target_key = imported_key
-                    .api_key
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
-                let existing_key_index = target_key
-                    .and_then(|target_key| {
+                let existing_key_index = if key_credentials_not_exported {
+                    build_import_key_match_name(&imported_key).and_then(|target_name| {
                         existing_keys.iter().position(|existing_key| {
                             existing_key
                                 .auth_type
                                 .trim()
                                 .eq_ignore_ascii_case(&auth_type)
-                                && existing_key
-                                    .encrypted_api_key
-                                    .as_deref()
-                                    .and_then(|ciphertext| {
-                                        self.decrypt_catalog_secret_with_fallbacks(ciphertext)
-                                    })
-                                    .as_deref()
-                                    == Some(target_key)
+                                && existing_key.name == target_name
                         })
                     })
-                    .or_else(|| {
-                        build_import_key_match_name(&imported_key).and_then(|target_name| {
-                            existing_keys.iter().position(|existing_key| {
-                                existing_key
-                                    .auth_type
-                                    .trim()
-                                    .eq_ignore_ascii_case(&auth_type)
-                                    && existing_key.name == target_name
-                            })
-                        })
-                    });
+                } else {
+                    invalid!(find_imported_provider_key_index(
+                        self,
+                        &imported_key,
+                        &auth_type,
+                        &existing_keys,
+                    ))
+                };
 
-                if credentials_not_exported && existing_key_index.is_none() {
+                if key_credentials_not_exported && existing_key_index.is_none() {
                     stats.keys.skipped += 1;
                     continue;
                 }
@@ -4755,7 +4747,7 @@ impl<'a> AdminAppState<'a> {
                                 prepare_imported_secret_safe_json(
                                     existing_key.fingerprint.as_ref(),
                                     imported_key.fingerprint.clone(),
-                                    credentials_not_exported,
+                                    credentials_not_exported || key_credentials_not_exported,
                                 ),
                                 "fingerprint",
                             ));
@@ -4813,7 +4805,7 @@ impl<'a> AdminAppState<'a> {
                     prepare_imported_secret_safe_json(
                         None,
                         imported_key.fingerprint.clone(),
-                        credentials_not_exported,
+                        credentials_not_exported || key_credentials_not_exported,
                     ),
                     "fingerprint",
                 ));
@@ -4822,6 +4814,11 @@ impl<'a> AdminAppState<'a> {
                         "创建 Provider '{provider_name}' 的 Key 失败"
                     ))));
                 };
+                if let Some(journal) = mutation_journal.as_deref_mut() {
+                    journal
+                        .provider_key_ids
+                        .insert((provider.id.clone(), created.id.clone()));
+                }
                 existing_keys.push(created);
                 stats.keys.created += 1;
             }
@@ -6209,9 +6206,9 @@ impl<'a> AdminAppState<'a> {
                 let created = self
                     .create_user_api_key(
                         aether_data::repository::auth::CreateUserApiKeyRecord {
-                            feature_settings: None,
+                            feature_settings: feature_settings.clone(),
                             user_id: user_id.clone(),
-                            api_key_id: Uuid::new_v4().to_string(),
+                            api_key_id,
                             key_hash: key_hash.clone(),
                             key_encrypted,
                             name,
@@ -6222,7 +6219,7 @@ impl<'a> AdminAppState<'a> {
                             rate_limit,
                             concurrent_limit,
                             force_capabilities,
-                            is_active,
+                            is_active: mode.preserves_active_state() && is_active,
                             expires_at_unix_secs,
                             auto_delete_on_expiry,
                             total_requests,

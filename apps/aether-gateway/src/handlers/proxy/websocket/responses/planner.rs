@@ -175,6 +175,11 @@ fn responses_planning_parts_with_redaction_slot(
             &context.remote_addr,
         ));
     request.extensions_mut().insert(redaction_slot);
+    request
+        .extensions_mut()
+        .insert(crate::ai_serving::ResolvedGatewayTraceId(
+            context.trace_id.clone(),
+        ));
     request.into_parts().0
 }
 

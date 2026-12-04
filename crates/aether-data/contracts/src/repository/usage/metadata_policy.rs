@@ -900,6 +900,12 @@ fn project_settlement_snapshot(value: &Value) -> Option<Value> {
         target.insert("billing_plan_snapshot".to_string(), value);
     }
     if let Some(value) = source
+        .get("billing_rule_snapshot")
+        .and_then(project_billing_plan_snapshot)
+    {
+        target.insert("billing_rule_snapshot".to_string(), value);
+    }
+    if let Some(value) = source
         .get("resolved_dimensions")
         .and_then(project_dimensions)
     {

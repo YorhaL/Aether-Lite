@@ -4,10 +4,7 @@ use crate::handlers::admin::provider::write::normalize::{
     normalize_max_probe_interval_minutes, normalize_rate_multipliers,
 };
 use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::admin::shared::{
-    decrypt_catalog_secret_with_fallbacks, encrypt_catalog_secret_with_fallbacks,
-    normalize_json_object, normalize_string_list,
-};
+use crate::handlers::admin::shared::{normalize_json_object, normalize_string_list};
 use crate::handlers::shared::normalize_optional_api_key_concurrent_limit;
 use aether_admin::provider::redaction::admin_restore_secret_safe_json;
 use aether_data_contracts::repository::provider_catalog::{
@@ -82,13 +79,10 @@ pub(crate) fn build_admin_update_provider_key_record_with_existing_keys(
             .iter()
             .filter(|key| key.id != existing.id && raw_secret_auth_type(&key.auth_type))
         {
-            let Some(decrypted) =
-                existing_key
-                    .encrypted_api_key
-                    .as_deref()
-                    .and_then(|ciphertext| {
-                        decrypt_catalog_secret_with_fallbacks(state.encryption_key(), ciphertext)
-                    })
+            let Some(decrypted) = state
+                .decrypt_provider_catalog_key_api_key(existing_key)
+                .ok()
+                .flatten()
             else {
                 continue;
             };
@@ -100,8 +94,9 @@ pub(crate) fn build_admin_update_provider_key_record_with_existing_keys(
             }
         }
         updated.encrypted_api_key = Some(
-            encrypt_catalog_secret_with_fallbacks(state, api_key)
-                .ok_or_else(|| "gateway 未配置 provider key 加密密钥".to_string())?,
+            state
+                .seal_provider_catalog_key_api_key(&provider.id, &existing.id, api_key)
+                .map_err(|_| "gateway 未配置 provider key 加密密钥".to_string())?,
         );
     } else if api_key_present {
         updated.encrypted_api_key = None;

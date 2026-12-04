@@ -17,6 +17,8 @@ mod pool;
 mod provider_catalog;
 mod routing_profiles;
 mod settlement;
+#[cfg(test)]
+mod sql_contract_tests;
 mod tx;
 mod types;
 mod usage;

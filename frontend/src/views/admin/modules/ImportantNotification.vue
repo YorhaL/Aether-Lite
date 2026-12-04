@@ -16,7 +16,7 @@
             :disabled="saving"
             @click="saveConfig"
           >
-            {{ saving ? '保存中...' : '保存' }}
+            {{ saving ? t('ui.saving') : t('ui.save') }}
           </Button>
         </template>
 
@@ -25,7 +25,7 @@
             <div>
               <Label class="text-sm font-medium"> {{ t('lite.textca088b4b') }} </Label>
               <p class="mt-1 text-xs text-muted-foreground">
-                {{ canEnableService ? '邮件投递已就绪' : '请先完成邮件配置' }}
+                {{ canEnableService ? t('ui.emailDeliveryReady') : t('ui.completeEmailConfigFirst') }}
               </p>
             </div>
             <Switch
@@ -41,7 +41,7 @@
                   <div class="flex items-center gap-2">
                     <Label class="text-sm font-medium"> {{ t('lite.text19d12783') }} </Label>
                     <Badge :variant="emailReady ? 'success' : 'outline'">
-                      {{ emailReady ? '可用' : '未就绪' }}
+                      {{ emailReady ? t('ui.available4d99c97') : t('ui.notReady') }}
                     </Badge>
                   </div>
                   <p class="mt-1 text-xs text-muted-foreground">
@@ -101,7 +101,7 @@
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <Label class="text-sm font-semibold">
-                    {{ item.name || item.key || '未命名通知项' }}
+                    {{ item.name || item.key || t('ui.unnamedNotificationItem') }}
                   </Label>
                   <Badge
                     v-if="item.system"
@@ -110,7 +110,7 @@
                     {{ t('lite.text09ceea76') }}
                   </Badge>
                   <Badge :variant="isItemReady(item) ? 'success' : 'outline'">
-                    {{ isItemReady(item) ? '可投递' : '未就绪' }}
+                    {{ isItemReady(item) ? t('ui.deliverable') : t('ui.notReady') }}
                   </Badge>
                 </div>
                 <p class="mt-1 truncate text-xs text-muted-foreground">
@@ -250,7 +250,7 @@
             @click="handleTest"
           >
             <Send class="mr-1.5 h-4 w-4" />
-            {{ testing ? '发送中...' : '发送测试' }}
+            {{ testing ? t('ui.sending') : t('ui.sendTest') }}
           </Button>
         </div>
 
@@ -398,7 +398,7 @@ async function loadConfig() {
       testItemKey.value = config.value.items[0]?.key || ''
     }
   } catch (err) {
-    error(parseApiError(err, '加载通知服务配置失败'))
+    error(parseApiError(err, t('ui.failedToLoadNotificationConfig')))
     log.error('加载通知服务配置失败:', err)
   }
 }
@@ -416,9 +416,9 @@ async function saveConfig() {
       adminApi.updateSystemConfig(CONFIG_KEYS.items, serializeItems(), '通知服务通知项和模板'),
     ])
     await adminApi.updateSystemConfig(CONFIG_KEYS.enabled, config.value.enabled, '通知服务总开关')
-    success('通知服务配置已保存')
+    success(t('ui.notificationConfigSaved'))
   } catch (err) {
-    error(parseApiError(err, '保存通知服务配置失败'))
+    error(parseApiError(err, t('ui.failedToSaveNotificationConfig')))
     log.error('保存通知服务配置失败:', err)
   } finally {
     saving.value = false
@@ -434,12 +434,12 @@ async function handleTest() {
     })
     lastTestResult.value = result.channels || []
     if (result.success) {
-      success(result.message || '测试通知已发送')
+      success(result.message || t('ui.testNotificationSent'))
     } else {
-      error(result.message || '测试通知发送失败')
+      error(result.message || t('ui.failedToSendTestNotification'))
     }
   } catch (err) {
-    error(parseApiError(err, '测试通知发送失败'))
+    error(parseApiError(err, t('ui.failedToSendTestNotification')))
     log.error('测试通知服务失败:', err)
   } finally {
     testing.value = false
@@ -452,7 +452,7 @@ function addItem() {
   config.value.items.push({
     local_id: key,
     key,
-    name: '自定义通知',
+    name: t('ui.customNotification'),
     enabled: true,
     channel: 'global',
     title_template: '',
@@ -558,11 +558,11 @@ function normalizeRecipients(value: unknown): string {
 }
 
 function formatChannel(channel: string): string {
-  if (channel === 'email') return '邮件'
-  if (channel === 'user_email') return '用户邮件'
-  if (channel === 'module') return '模块'
-  if (channel === 'item') return '通知项'
-  if (channel === 'none') return '无可用服务'
+  if (channel === 'email') return t('ui.notificationChannelEmail')
+  if (channel === 'user_email') return t('ui.notificationChannelUserEmail')
+  if (channel === 'module') return t('ui.notificationChannelModule')
+  if (channel === 'item') return t('ui.notificationChannelItem')
+  if (channel === 'none') return t('ui.notificationChannelNone')
   return channel
 }
 </script>

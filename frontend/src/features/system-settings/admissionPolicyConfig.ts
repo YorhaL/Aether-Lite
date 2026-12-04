@@ -1,3 +1,5 @@
+import type { MessageKey } from '@/i18n/messages'
+
 export interface SystemAdmissionPolicyConfig {
   rate_limit_per_minute: number
   daily_usage_limit_usd: number
@@ -9,7 +11,9 @@ export type SystemAdmissionPolicyConfigKey = keyof SystemAdmissionPolicyConfig
 export interface SystemAdmissionPolicyField {
   key: SystemAdmissionPolicyConfigKey
   label: string
+  labelKey: MessageKey
   unit: string
+  unitKey: MessageKey
   description: string
   step: number
   integer: boolean
@@ -20,7 +24,9 @@ export const SYSTEM_ADMISSION_POLICY_FIELDS: readonly SystemAdmissionPolicyField
   {
     key: 'rate_limit_per_minute',
     label: 'RPM 限制',
+    labelKey: 'ui.rpmLimit50b7143',
     unit: '请求/分钟',
+    unitKey: 'ui.admissionUnitRequestsPerMinute',
     description: '系统每分钟请求限制（0 表示不限制）',
     step: 1,
     integer: true,
@@ -29,7 +35,9 @@ export const SYSTEM_ADMISSION_POLICY_FIELDS: readonly SystemAdmissionPolicyField
   {
     key: 'daily_usage_limit_usd',
     label: '每日额度限制',
+    labelKey: 'ui.admissionDailySpendLimitLabel',
     unit: '美元/日',
+    unitKey: 'ui.admissionUnitUsdPerDay',
     description: '系统每日额度限制（美元/日，0 表示不限制）',
     step: 0.01,
     integer: false,
@@ -37,7 +45,9 @@ export const SYSTEM_ADMISSION_POLICY_FIELDS: readonly SystemAdmissionPolicyField
   {
     key: 'concurrent_limit',
     label: '并发限制',
+    labelKey: 'ui.concurrencyLimit',
     unit: '请求',
+    unitKey: 'ui.admissionUnitRequests',
     description: '系统并发请求限制（0 表示不限制）',
     step: 1,
     integer: true,

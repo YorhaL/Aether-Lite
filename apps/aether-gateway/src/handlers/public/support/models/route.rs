@@ -155,6 +155,9 @@ pub(super) async fn maybe_build_local_models_route_response(
     }
 
     let auth_context = decision.auth_context.as_ref()?;
+    if !auth_context.access_allowed || auth_context.local_rejection.is_some() {
+        return Some(build_models_auth_error_response(api_format));
+    }
     let now_unix_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -177,7 +180,19 @@ pub(super) async fn maybe_build_local_models_route_response(
             ))
         }
     };
-    let auth_snapshot = auth_snapshot.as_ref();
+    let Some(auth_snapshot) = auth_snapshot.as_ref() else {
+        warn!(
+            event_name = "models_route_auth_snapshot_missing",
+            user_id = %auth_context.user_id,
+            api_key_id = %auth_context.api_key_id,
+            "gateway models route rejected a request whose authenticated API key snapshot disappeared"
+        );
+        return Some(build_models_auth_error_response(api_format));
+    };
+    if !auth_snapshot.currently_usable {
+        return Some(build_models_auth_error_response(api_format));
+    }
+    let auth_snapshot = Some(auth_snapshot);
 
     match decision.route_kind.as_deref() {
         Some("codex_catalog") => Some(build_static_codex_models_list_response()),

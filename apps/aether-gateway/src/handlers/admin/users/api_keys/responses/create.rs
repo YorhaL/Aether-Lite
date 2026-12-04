@@ -173,10 +173,10 @@ pub(crate) async fn build_admin_create_user_api_key_response(
     let Some(created) = state
         .create_user_api_key(
             aether_data::repository::auth::CreateUserApiKeyRecord {
-                feature_settings: None,
+                feature_settings: feature_settings.clone(),
                 user_id: target_user_id.clone(),
-                api_key_id: uuid::Uuid::new_v4().to_string(),
-                key_hash: hash_admin_user_api_key(&plaintext_key),
+                api_key_id,
+                key_hash,
                 key_encrypted: Some(key_encrypted),
                 name: Some(name.clone()),
                 allowed_providers: None,
@@ -231,26 +231,28 @@ pub(crate) async fn build_admin_create_user_api_key_response(
         created
     };
 
-    Ok(attach_audit_response(
-        Json(json!({
-            "id": created.api_key_id,
-            "key": plaintext_key,
-            "name": created.name,
-            "key_display": masked_user_api_key_display(state, &created),
-            "rate_limit": created.rate_limit,
-            "daily_usage_limit_usd": created.daily_usage_limit_usd,
-            "concurrent_limit": created.concurrent_limit,
-            "ip_rules": created.ip_rules,
-            "expires_at": format_optional_unix_secs_iso8601(created.expires_at_unix_secs),
-            "last_used_at": format_optional_unix_secs_iso8601(created.last_used_at_unix_secs),
-            "created_at": format_optional_unix_secs_iso8601(created.created_at_unix_secs),
-            "feature_settings": created.feature_settings,
-            "message": "API Key创建成功，请妥善保存完整密钥",
-        }))
-        .into_response(),
-        "admin_user_api_key_created",
-        "create_user_api_key",
-        "user_api_key",
-        &created.api_key_id,
+    Ok(mark_sensitive_admin_response_no_store(
+        attach_audit_response(
+            Json(json!({
+                "id": created.api_key_id,
+                "key": plaintext_key,
+                "name": created.name,
+                "key_display": masked_user_api_key_display(state, &created),
+                "rate_limit": created.rate_limit,
+                "daily_usage_limit_usd": created.daily_usage_limit_usd,
+                "concurrent_limit": created.concurrent_limit,
+                "ip_rules": created.ip_rules,
+                "expires_at": format_optional_unix_secs_iso8601(created.expires_at_unix_secs),
+                "last_used_at": format_optional_unix_secs_iso8601(created.last_used_at_unix_secs),
+                "created_at": format_optional_unix_secs_iso8601(created.created_at_unix_secs),
+                "feature_settings": created.feature_settings,
+                "message": "API Key创建成功，请妥善保存完整密钥",
+            }))
+            .into_response(),
+            "admin_user_api_key_created",
+            "create_user_api_key",
+            "user_api_key",
+            &created.api_key_id,
+        ),
     ))
 }

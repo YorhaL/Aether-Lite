@@ -102,63 +102,6 @@
         </div>
       </div>
 
-      <div class="flex items-center h-full">
-        <div class="flex items-center space-x-2">
-          <Checkbox
-            id="enable-openai-image-sync-heartbeat"
-            :checked="enableOpenaiImageSyncHeartbeat"
-            @update:checked="$emit('update:enableOpenaiImageSyncHeartbeat', $event)"
-          />
-          <div>
-            <Label
-              for="enable-openai-image-sync-heartbeat"
-              class="cursor-pointer"
-            > {{ t('lite.text8027fcb7') }} </Label>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.textef71a322') }}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex items-center h-full">
-        <div class="flex items-center space-x-2">
-          <Checkbox
-            id="enable-standard-text-sync-heartbeat"
-            :checked="enableStandardTextSyncHeartbeat"
-            @update:checked="$emit('update:enableStandardTextSyncHeartbeat', $event)"
-          />
-          <div>
-            <Label
-              for="enable-standard-text-sync-heartbeat"
-              class="cursor-pointer"
-            > {{ t('lite.textd31d0dbf') }} </Label>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.text8829260e') }}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex items-center h-full">
-        <div class="flex items-center space-x-2">
-          <Checkbox
-            id="cyber-continue-failover"
-            :checked="cyberContinueFailover"
-            @update:checked="$emit('update:cyberContinueFailover', $event)"
-          />
-          <div>
-            <Label
-              for="cyber-continue-failover"
-              class="cursor-pointer"
-            > {{ t('lite.text31937de5') }} </Label>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.textb4c88c24') }}
-            </p>
-          </div>
-        </div>
-      </div>
-
       <div class="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 border-t pt-5">
         <div class="flex items-center h-full">
           <div class="flex items-center space-x-2">
@@ -247,9 +190,6 @@ defineProps<{
   registrationPrivacyPolicyContent: string
   registrationPrivacyPolicyVersion: string
   autoDeleteExpiredKeys: boolean
-  enableOpenaiImageSyncHeartbeat: boolean
-  enableStandardTextSyncHeartbeat: boolean
-  cyberContinueFailover: boolean
   loading: boolean
   hasChanges: boolean
 }>()
@@ -264,9 +204,6 @@ defineEmits<{
   'update:registrationPrivacyPolicyContent': [value: string]
   'update:registrationPrivacyPolicyVersion': [value: string]
   'update:autoDeleteExpiredKeys': [value: boolean]
-  'update:enableOpenaiImageSyncHeartbeat': [value: boolean]
-  'update:enableStandardTextSyncHeartbeat': [value: boolean]
-  'update:cyberContinueFailover': [value: boolean]
 }>()
 
 const { t } = useI18n()

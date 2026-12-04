@@ -666,7 +666,16 @@ fn should_replace_stream_usage(
         return true;
     };
 
-    observed.is_more_complete_than(current)
+    if observed.is_more_complete_than(current) {
+        return true;
+    }
+    observed.signal_score() == current.signal_score()
+        && (observed.input_tokens > current.input_tokens
+            || observed.output_tokens > current.output_tokens
+            || observed.cache_read_tokens > current.cache_read_tokens
+            || observed.cache_creation_tokens > current.cache_creation_tokens
+            || observed.reasoning_tokens > current.reasoning_tokens
+            || observed.request_count > current.request_count)
 }
 
 fn stream_terminal_summary_missing_observed_finish(

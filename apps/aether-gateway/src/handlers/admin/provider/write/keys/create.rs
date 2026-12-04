@@ -4,10 +4,7 @@ use crate::handlers::admin::provider::write::normalize::{
     normalize_rate_multipliers,
 };
 use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::admin::shared::{
-    decrypt_catalog_secret_with_fallbacks, encrypt_catalog_secret_with_fallbacks,
-    normalize_json_object, normalize_string_list,
-};
+use crate::handlers::admin::shared::{normalize_json_object, normalize_string_list};
 use crate::handlers::shared::normalize_optional_api_key_concurrent_limit;
 use aether_data_contracts::repository::provider_catalog::{
     StoredProviderCatalogKey, StoredProviderCatalogProvider,
@@ -66,8 +63,9 @@ pub(crate) async fn build_admin_create_provider_key_record(
         None
     } else {
         Some(
-            encrypt_catalog_secret_with_fallbacks(state, &api_key)
-                .ok_or_else(|| "gateway 未配置 provider key 加密密钥".to_string())?,
+            state
+                .seal_provider_catalog_key_api_key(&provider.id, &key_id, &api_key)
+                .map_err(|_| "gateway 未配置 provider key 加密密钥".to_string())?,
         )
     };
 

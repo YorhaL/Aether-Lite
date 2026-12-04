@@ -126,11 +126,11 @@ fn classifies_admin_endpoint_health_v2_publication_routes_as_admin_proxy_route()
             decision.auth_endpoint_signature.as_deref(),
             Some("admin:endpoints_health")
         );
-        let request_context = GatewayPublicRequestContext::from_parts(
-            method.clone(),
+        let request_context = GatewayPublicRequestContext::from_request_parts(
+            "trace-health-v2",
+            &method,
             &uri,
             &headers,
-            None,
             Some(decision),
         );
         assert_eq!(

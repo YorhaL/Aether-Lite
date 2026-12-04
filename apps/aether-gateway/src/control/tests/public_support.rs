@@ -339,8 +339,8 @@ fn classifies_announcement_read_all_as_public_support_route() {
 fn classifies_wallet_routes_as_public_support_route() {
     let headers = headers(&[]);
     let uri: Uri = "/api/wallet/balance".parse().expect("uri should parse");
-    let decision = classify_control_route(&http::Method::GET, &uri, &headers)
-        .expect("route should classify");
+    let decision =
+        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
 
     assert_eq!(decision.route_class.as_deref(), Some("public_support"));
     assert_eq!(decision.route_family.as_deref(), Some("wallet"));
@@ -421,26 +421,6 @@ fn classifies_users_me_routes_as_public_support_route() {
             "routing_groups",
         ),
         (
-            http::Method::GET,
-            "/api/users/me/vscodex/devices",
-            "vscodex_devices_list",
-        ),
-        (
-            http::Method::POST,
-            "/api/users/me/vscodex/pairings",
-            "vscodex_pairing_create",
-        ),
-        (
-            http::Method::DELETE,
-            "/api/users/me/vscodex/devices/device-1",
-            "vscodex_device_delete",
-        ),
-        (
-            http::Method::POST,
-            "/api/users/me/vscodex/ws-tickets",
-            "vscodex_ws_ticket_create",
-        ),
-        (
             http::Method::PUT,
             "/api/users/me/model-capabilities",
             "model_capabilities_update",
@@ -497,46 +477,24 @@ fn classifies_users_me_routes_as_public_support_route() {
 }
 
 #[test]
-fn vscodex_post_routes_buffer_request_body() {
+fn removed_lite_vscodex_routes_do_not_classify() {
     let headers = headers(&[]);
-    for path in [
-        "/api/vscodex/pair",
-        "/api/users/me/vscodex/pairings",
-        "/api/users/me/vscodex/ws-tickets",
+    for (method, path) in [
+        (http::Method::POST, "/api/vscodex/pair"),
+        (http::Method::GET, "/api/users/me/vscodex/devices"),
+        (http::Method::POST, "/api/users/me/vscodex/pairings"),
+        (
+            http::Method::DELETE,
+            "/api/users/me/vscodex/devices/device-1",
+        ),
+        (http::Method::POST, "/api/users/me/vscodex/ws-tickets"),
     ] {
         let uri: Uri = path.parse().expect("uri should parse");
-        let decision = classify_control_route(&http::Method::POST, &uri, &headers)
-            .expect("route should classify");
-        let context = GatewayPublicRequestContext::from_request_parts(
-            "trace-vscodex",
-            &http::Method::POST,
-            &uri,
-            &headers,
-            Some(decision),
-        );
-
         assert!(
-            local_proxy_route_requires_buffered_body(&context),
-            "{path} should buffer its JSON body"
+            classify_control_route(&method, &uri, &headers).is_none(),
+            "removed Lite vscodex route {method} {path} should not classify"
         );
     }
-}
-
-#[test]
-fn classifies_public_vscodex_pairing_exchange() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/vscodex/pair".parse().expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::POST, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("public_support"));
-    assert_eq!(decision.route_family.as_deref(), Some("vscodex"));
-    assert_eq!(decision.route_kind.as_deref(), Some("pairing_exchange"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("public:vscodex")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
 }
 
 #[test]

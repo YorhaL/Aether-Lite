@@ -43,22 +43,12 @@ fn overview_routes_require_the_admin_stats_principal_and_get_method() {
 }
 
 #[test]
-fn classifies_admin_stats_provider_quota_usage_as_admin_proxy_route() {
+fn removed_lite_admin_stats_provider_quota_usage_does_not_classify() {
     let headers = headers(&[]);
     let uri: Uri = "/api/admin/stats/providers/quota-usage"
         .parse()
         .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("stats_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("provider_quota_usage"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:stats")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
+    assert!(classify_control_route(&http::Method::GET, &uri, &headers).is_none());
 }
 
 #[test]

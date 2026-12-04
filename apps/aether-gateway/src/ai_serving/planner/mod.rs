@@ -33,6 +33,7 @@ pub(crate) use self::passthrough::{
 };
 pub(crate) use self::plan_builders::build_passthrough_stream_plan_from_decision;
 pub(crate) use self::plan_builders::{AiStreamAttempt, AiSyncAttempt};
+pub(crate) use self::report_context::ResolvedGatewayTraceId;
 pub(crate) use self::request_gzip::resolve_transport_request_encoding_policy;
 pub(crate) use self::route::is_matching_stream_request as planner_is_matching_stream_request;
 pub(crate) use self::runtime_miss::{

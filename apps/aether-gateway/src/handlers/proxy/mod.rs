@@ -625,7 +625,9 @@ async fn proxy_request_inner(
         request_origin_from_headers_and_remote_addr(&parts.headers, &remote_addr);
     request_origin.client_ip = Some(client_ip.to_string());
     parts.extensions.insert(request_origin);
-    let trace_id = extract_or_generate_trace_id(&parts.headers);
+    parts
+        .extensions
+        .insert(crate::ai_serving::ResolvedGatewayTraceId(trace_id.clone()));
     if request_hits_execution_loop_guard(&parts) {
         warn!(
             event_name = "frontdoor_execution_loop_detected",

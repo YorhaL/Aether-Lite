@@ -139,16 +139,13 @@ const LEGACY_FULL_PERMISSION_SCOPES: &[&str] = &[
     "adaptive",
     "announcements",
     "api_keys",
-    "billing",
     "endpoints_health",
     "endpoints_manage",
     "endpoints_rpm",
     "models",
-    "modules",
     "monitoring",
     "oauth",
     "provider_query",
-    "provider_strategy",
     "providers",
     "security",
     "stats",
@@ -641,6 +638,10 @@ mod tests {
             (
                 "route/admin/operations_families.rs",
                 include_str!("route/admin/operations_families.rs"),
+            ),
+            (
+                "route/admin/routing_families.rs",
+                include_str!("route/admin/routing_families.rs"),
             ),
             (
                 "route/admin/system_families.rs",

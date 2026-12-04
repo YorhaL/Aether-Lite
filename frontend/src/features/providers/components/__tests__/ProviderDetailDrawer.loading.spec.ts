@@ -49,4 +49,12 @@ describe('ProviderDetailDrawer loading priorities', () => {
   it('marks a transport-error stop policy as a configured failover rule', () => {
     expect(source).toContain('Object.values(rules).some')
   })
+
+  it('guards against stale provider switches, handles model load errors, and propagates model refreshes', () => {
+    expect(source).toContain('let drawerLoadRequestId = 0')
+    expect(source).toContain('let modelsLoadRequestId = 0')
+    expect(source).toContain('@refresh="handleDataChanged"')
+    expect(source).not.toContain('@refresh="loadAllProviderData"')
+    expect(source).toContain('providerModels.value = []')
+  })
 })

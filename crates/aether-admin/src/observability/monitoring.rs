@@ -225,16 +225,29 @@ pub fn build_admin_monitoring_trace_request_payload_response(
 
 pub fn build_admin_monitoring_trace_request_candidate_payload(
     item: &DecisionTraceCandidate,
-    _usage: Option<&StoredRequestUsageAudit>,
+    usage: Option<&StoredRequestUsageAudit>,
 ) -> Value {
+    let mut item = item.clone();
+    item.sanitize_for_admin();
     let candidate = &item.candidate;
+    let sanitized_extra_data = build_admin_monitoring_trace_candidate_extra_data(
+        &candidate.id,
+        candidate.extra_data.as_ref(),
+        candidate.status_code,
+        usage,
+    );
+    let sanitized_extra_data_ref =
+        (!sanitized_extra_data.is_null()).then_some(&sanitized_extra_data);
     let sanitized_key_api_formats =
         sanitize_request_candidate_api_formats(item.provider_key_api_formats.clone());
-    let sanitized_extra_data =
-        aether_data_contracts::repository::candidates::sanitize_request_candidate_extra_data(
-            candidate.extra_data.clone(),
+    let sanitized_key_capabilities =
+        aether_data_contracts::repository::candidates::sanitize_request_candidate_required_capabilities(
+            item.provider_key_capabilities.clone(),
         );
-    let sanitized_extra_data_ref = sanitized_extra_data.as_ref();
+    let sanitized_required_capabilities =
+        aether_data_contracts::repository::candidates::sanitize_request_candidate_required_capabilities(
+            candidate.required_capabilities.clone(),
+        );
     json!({
         "id": candidate.id,
         "request_id": candidate.request_id,
@@ -255,8 +268,8 @@ pub fn build_admin_monitoring_trace_request_candidate_payload(
         "key_api_formats": sanitized_key_api_formats,
         "key_internal_priority": item.provider_key_internal_priority,
         "key_global_priority_by_format": item.provider_key_global_priority_by_format,
-        "key_capabilities": item.provider_key_capabilities,
-        "required_capabilities": candidate.required_capabilities,
+        "key_capabilities": sanitized_key_capabilities,
+        "required_capabilities": sanitized_required_capabilities,
         "status": candidate.status,
         "skip_reason": sanitize_request_candidate_skip_reason(candidate.skip_reason.clone()),
         "is_cached": candidate.is_cached,
@@ -275,6 +288,144 @@ pub fn build_admin_monitoring_trace_request_candidate_payload(
         "started_at": candidate.started_at_unix_ms.and_then(unix_ms_to_rfc3339),
         "finished_at": candidate.finished_at_unix_ms.and_then(unix_ms_to_rfc3339),
     })
+}
+
+fn build_admin_monitoring_trace_candidate_extra_data(
+    candidate_id: &str,
+    existing: Option<&Value>,
+    candidate_status_code: Option<u16>,
+    usage: Option<&StoredRequestUsageAudit>,
+) -> Value {
+    let mut extra_data = aether_data_contracts::repository::candidates::sanitize_request_candidate_extra_data_for_persistence(
+        existing.cloned(),
+    )
+    .and_then(|value| value.as_object().cloned());
+
+    if let Some(usage) = usage {
+        let extra_object = extra_data.get_or_insert_with(serde_json::Map::new);
+        if usage.routing_candidate_id() == Some(candidate_id) {
+            extra_object.insert(
+                "diagnostic_context".to_string(),
+                json!({
+                    "usage_id": usage.id,
+                    "model": usage.model,
+                    "target_model": usage.target_model,
+                    "body_states": {
+                        "request_body": usage.request_body_state.map(|state| state.as_str()),
+                        "provider_request_body": usage.provider_request_body_state.map(|state| state.as_str()),
+                        "response_body": usage.response_body_state.map(|state| state.as_str()),
+                        "client_response_body": usage.client_response_body_state.map(|state| state.as_str()),
+                    }
+                }),
+            );
+        }
+        if let Some(first_byte_time_ms) = usage.first_byte_time_ms {
+            extra_object
+                .entry("first_byte_time_ms".to_string())
+                .or_insert_with(|| json!(first_byte_time_ms));
+        }
+        if let Some(request_path) = admin_monitoring_usage_request_path(usage) {
+            extra_object
+                .entry("request_path".to_string())
+                .or_insert_with(|| json!(request_path));
+        }
+        if let Some(request_query_string) = admin_monitoring_usage_request_query_string(usage) {
+            extra_object
+                .entry("request_query_string".to_string())
+                .or_insert_with(|| json!(request_query_string));
+        }
+        if let Some(request_path_and_query) = admin_monitoring_usage_request_path_and_query(usage) {
+            extra_object
+                .entry("request_path_and_query".to_string())
+                .or_insert_with(|| json!(request_path_and_query));
+        }
+        if admin_monitoring_usage_is_error_node(usage) {
+            if let Some(response) = admin_monitoring_trace_response_data(
+                "upstream_response",
+                candidate_status_code,
+                usage.response_body_state,
+            ) {
+                merge_admin_monitoring_trace_response(extra_object, "upstream_response", response);
+            }
+        }
+    }
+
+    let diagnostic_context = extra_data
+        .as_mut()
+        .and_then(|extra| extra.remove("diagnostic_context"));
+    let mut sanitized =
+        aether_data_contracts::repository::candidates::sanitize_request_candidate_extra_data_for_persistence(
+            extra_data.map(Value::Object),
+        )
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(context) = diagnostic_context {
+        sanitized.insert("diagnostic_context".to_string(), context);
+    }
+    if sanitized.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(sanitized)
+    }
+}
+
+fn admin_monitoring_trace_response_data(
+    source: &str,
+    status_code: Option<u16>,
+    body_state: Option<aether_data_contracts::repository::usage::UsageBodyCaptureState>,
+) -> Option<Value> {
+    if status_code.is_none() && body_state.is_none() {
+        return None;
+    }
+
+    Some(json!({
+        "source": source,
+        "status_code": status_code,
+        "body_state": body_state.map(|state| state.as_str()),
+    }))
+}
+
+fn merge_admin_monitoring_trace_response(
+    extra_object: &mut serde_json::Map<String, Value>,
+    key: &str,
+    response: Value,
+) {
+    let Some(response_object) = response.as_object() else {
+        extra_object.insert(key.to_string(), response);
+        return;
+    };
+    let Some(existing_object) = extra_object.get_mut(key).and_then(Value::as_object_mut) else {
+        extra_object.insert(key.to_string(), Value::Object(response_object.clone()));
+        return;
+    };
+
+    for (field, value) in response_object {
+        if field == "status_code" && existing_object.get(field).is_some_and(Value::is_number) {
+            continue;
+        }
+        if admin_monitoring_trace_response_value_empty(value)
+            && existing_object
+                .get(field)
+                .is_some_and(|existing| !admin_monitoring_trace_response_value_empty(existing))
+        {
+            continue;
+        }
+        existing_object.insert(field.clone(), value.clone());
+    }
+}
+
+fn admin_monitoring_trace_response_value_empty(value: &Value) -> bool {
+    value.is_null()
+        || value.as_str().is_some_and(str::is_empty)
+        || value.as_array().is_some_and(Vec::is_empty)
+        || value.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
+fn admin_monitoring_usage_is_error_node(usage: &StoredRequestUsageAudit) -> bool {
+    !usage.status.eq_ignore_ascii_case("completed")
+        || usage
+            .status_code
+            .is_some_and(|status| !(200..300).contains(&status))
 }
 
 fn resolve_admin_monitoring_usage_candidate_id(

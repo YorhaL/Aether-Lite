@@ -852,7 +852,7 @@
 
 <script setup lang="ts">
 import { useI18n } from '@/i18n'
-const { t: kt } = useI18n()
+const { t: kt, locale } = useI18n()
 
 import { getI18nLocale } from '@/i18n'
 import { formatRelativeTime } from '@/utils/format'
@@ -1068,11 +1068,11 @@ const hasCacheData = computed(
 function getAdmissionRuleLabel(kind: AccountAdmissionRuleKind): string {
   switch (kind) {
     case "request_count":
-      return "每分钟请求";
+      return kt("ui.admissionRuleRequestsPerMinute");
     case "concurrent_requests":
-      return "当前并发";
+      return kt("ui.admissionRuleConcurrentRequests");
     case "usage_cost_usd":
-      return "今日额度";
+      return kt("ui.admissionRuleDailySpendLimit");
   }
 }
 
@@ -1099,7 +1099,7 @@ function formatAdmissionAmount(
 function formatAdmissionRuleValue(rule: AccountAdmissionRule): string {
   const limit = rule.limit > 0
     ? formatAdmissionAmount(rule, rule.limit)
-    : "不限";
+    : keyedT("lite.text09c4fc25");
   if (rule.used === null) {
     return rule.limit > 0 ? `-- / ${limit}` : limit;
   }
@@ -1125,7 +1125,7 @@ function formatAdmissionResetAt(rule: AccountAdmissionRule): string {
         second: "2-digit",
         hour12: false,
       };
-  return new Intl.DateTimeFormat("zh-CN", options).format(resetAt);
+  return new Intl.DateTimeFormat(locale.value || "zh-CN", options).format(resetAt);
 }
 
 function getAdmissionRuleMeta(rule: AccountAdmissionRule): string {
@@ -1133,9 +1133,9 @@ function getAdmissionRuleMeta(rule: AccountAdmissionRule): string {
   const resetAt = formatAdmissionResetAt(rule);
   if (!resetAt) return rule.timezone || "";
   if (rule.kind === "usage_cost_usd" && rule.timezone) {
-    return `${rule.timezone} · ${resetAt} 重置`;
+    return kt("ui.admissionTimezoneResetsAt", { timezone: rule.timezone, time: resetAt });
   }
-  return `${resetAt} 重置`;
+  return kt("ui.admissionResetsAt", { time: resetAt });
 }
 
 function getAdmissionRuleProgress(rule: AccountAdmissionRule): number | null {

@@ -9,7 +9,7 @@
         :disabled="loading || !hasChanges"
         @click="$emit('save')"
       >
-        {{ loading ? '保存中...' : '保存' }}
+        {{ loading ? t('ui.saving') : t('ui.save') }}
       </Button>
     </template>
 
@@ -22,7 +22,7 @@
           :for="`system-admission-${field.key}`"
           class="block text-sm font-medium"
         >
-          {{ field.label }}（{{ field.unit }}）
+          {{ t(field.labelKey) }} ({{ t(field.unitKey) }})
         </Label>
         <Input
           :id="`system-admission-${field.key}`"

@@ -412,7 +412,7 @@ fn requested_model_selection_sql() -> String {
               OR EXISTS (
                 SELECT 1
                 FROM jsonb_array_elements_text(mapping.value -> 'api_formats') AS fmt(value)
-                WHERE __AETHER_PROVIDER_MODEL_MAPPING_API_FORMAT_MATCH__
+                WHERE LOWER(BTRIM(fmt.value)) = ANY($3::text[])
               )
             )
             AND (

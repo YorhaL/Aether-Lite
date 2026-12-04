@@ -61,20 +61,28 @@ fn apply_admin_usage_status_filter(query: &mut UsageAuditListQuery, status: Opti
     let Some(status) = status
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty())
+        .map(str::to_ascii_lowercase)
     else {
         return;
     };
 
-    match status {
-        "stream" => query.is_stream = Some(true),
-        "standard" => query.is_stream = Some(false),
+    match status.as_str() {
+        "stream" => {
+            query.is_stream = Some(true);
+            query.is_websocket = Some(false);
+        }
+        "standard" => {
+            query.is_stream = Some(false);
+            query.is_websocket = Some(false);
+        }
+        "websocket" | "ws" => query.is_websocket = Some(true),
         "error" | "failed" => query.error_only = true,
         "success" => query.statuses = Some(vec!["completed".to_string()]),
         "active" => {
             query.statuses = Some(vec!["pending".to_string(), "streaming".to_string()]);
         }
         "pending" | "streaming" | "completed" | "cancelled" => {
-            query.statuses = Some(vec![status.to_string()]);
+            query.statuses = Some(vec![status]);
         }
         "has_fallback" | "has_retry" | "has_skipped_candidate" => {}
         _ => {}
@@ -747,6 +755,7 @@ fn build_admin_usage_keyword_search_query(
         statuses: base_query.statuses.clone(),
         exclude_status_codes: base_query.exclude_status_codes.clone(),
         is_stream: base_query.is_stream,
+        is_websocket: base_query.is_websocket,
         error_only: base_query.error_only,
         keywords,
         matched_user_ids_by_keyword: search_context.matched_user_ids_by_keyword,
@@ -1444,5 +1453,58 @@ mod tests {
         let payload = admin_usage_terminal_candidate_state_override(&[failed]);
 
         assert!(payload.is_none());
+    }
+
+    #[test]
+    fn admin_usage_websocket_stream_and_standard_filters_are_disjoint() {
+        for status in ["websocket", "ws", "WS"] {
+            let query = format!("status={status}");
+            let list_query = super::build_admin_usage_records_query(
+                0,
+                100,
+                Some(query.as_str()),
+                Some(20),
+                Some(0),
+            )
+            .expect("ws status query should parse");
+            assert_eq!(list_query.is_websocket, Some(true));
+            assert_eq!(list_query.is_stream, None);
+            let keyword_query = super::build_admin_usage_keyword_search_query(
+                &list_query,
+                vec!["gpt".to_string()],
+                None,
+                super::AdminUsageSearchContext::default(),
+                false,
+                false,
+                Some(20),
+                Some(0),
+            );
+            assert_eq!(keyword_query.is_websocket, Some(true));
+        }
+
+        for (status, expected_stream) in [("stream", true), ("standard", false)] {
+            let query = format!("status={status}");
+            let list_query = super::build_admin_usage_records_query(
+                0,
+                100,
+                Some(query.as_str()),
+                Some(20),
+                Some(0),
+            )
+            .expect("stream/standard status query should parse");
+            assert_eq!(list_query.is_stream, Some(expected_stream));
+            assert_eq!(list_query.is_websocket, Some(false));
+            let keyword_query = super::build_admin_usage_keyword_search_query(
+                &list_query,
+                vec!["gpt".to_string()],
+                None,
+                super::AdminUsageSearchContext::default(),
+                false,
+                false,
+                Some(20),
+                Some(0),
+            );
+            assert_eq!(keyword_query.is_websocket, Some(false));
+        }
     }
 }

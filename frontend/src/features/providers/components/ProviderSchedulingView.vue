@@ -152,12 +152,7 @@
                     />
                   </label>
                 </div>
-                <div class="flex min-w-0 items-center justify-between gap-3">
-                  <label class="flex min-w-0 items-center gap-2 text-xs">
-                    <span class="shrink-0">{{ t('ui.groupMultiplier') }}</span>
-
-                    <span class="shrink-0 text-muted-foreground">{{ t('ui.multiplierSuffix') }}</span>
-                  </label>
+                <div class="flex min-w-0 items-center justify-end gap-3">
                   <label class="flex shrink-0 items-center gap-1 text-xs">
                     <span>{{ t('ui.visibleToUsers') }}</span>
                     <Switch
@@ -224,19 +219,6 @@
                         </h3>
                       </div>
                       <div class="grid min-w-0 grid-cols-1 gap-2">
-                        <div
-                          class="order-1 flex min-w-0 min-h-10 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
-                          data-testid="keep-priority-on-conversion"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <span class="font-medium">{{ t('ui.keepPriorityOnFormatConversion') }}</span>
-                            <HelpHint
-                              portal
-                              :label="t('ui.keepPriorityOnFormatConversion')"
-                              :text="t('ui.whenEnabledCandidatesRequiringApiFormatConversionAreNotRanked')"
-                            />
-                          </div>
-                        </div>
                         <div
                           class="order-3 flex min-w-0 min-h-10 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
                           data-testid="cf-heartbeat"

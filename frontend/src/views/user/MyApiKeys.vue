@@ -1001,7 +1001,7 @@ const unavailableRoutingGroup = computed(() => {
 const selectedRoutingGroupLabel = computed(() => {
   if (newKeyRoutingGroup.value === DEFAULT_ROUTING_GROUP) return t('ui.useDefaulta44f9f9')
   const group = routingGroups.value.find(group => group.id === newKeyRoutingGroup.value)
-  return group ? group.name : unavailableRoutingGroup.value?.name ?? '已选择分组'
+  return group ? group.name : unavailableRoutingGroup.value?.name ?? t('ui.selectedRoutingGroup')
 })
 const selectedInstallApiKey = ref<ApiKey | null>(null)
 const pendingFirstInstallApiKey = ref<ApiKey | null>(null)
@@ -1054,8 +1054,8 @@ const ccSwitchModelFields = computed<CcSwitchModelField[]>(() => {
 })
 const ccSwitchModelHelpText = computed(() =>
   ccSwitchTargetApp.value === 'claude'
-    ? 'Claude Code 会分别写入 Haiku、Sonnet、Opus，Sonnet 同时作为默认模型；模型多时可在下拉中搜索并滚动选择。'
-    : '从 Aether Lite 可用模型中选择，模型多时可在下拉中搜索并滚动选择。',
+    ? t('ui.ccSwitchClaudeModelsHelp')
+    : t('ui.ccSwitchGeneralModelsHelp'),
 )
 
 onMounted(() => {
@@ -1088,7 +1088,7 @@ async function loadApiKeys() {
 }
 
 function apiKeyRoutingGroupName(apiKey: ApiKey): string {
-  return apiKey.routing_group_id ? apiKey.routing_group_name || '已绑定分组' : '跟随默认'
+  return apiKey.routing_group_id ? apiKey.routing_group_name || t('ui.boundRoutingGroup') : t('ui.useDefaulta44f9f9')
 }
 
 async function loadRoutingGroups() {
@@ -1099,7 +1099,7 @@ async function loadRoutingGroups() {
     const response = await meApi.getRoutingGroups()
     if (request === routingGroupsRequest) routingGroups.value = response.items
   } catch (error) {
-    if (request === routingGroupsRequest) routingGroupsError.value = '策略分组加载失败'
+    if (request === routingGroupsRequest) routingGroupsError.value = t('ui.failedToLoadRoutingGroups')
     log.error('加载用户策略分组失败:', error)
   } finally {
     if (request === routingGroupsRequest) routingGroupsLoading.value = false
@@ -1305,7 +1305,7 @@ async function confirmCcSwitchImport() {
 
   const missingModelField = ccSwitchModelFields.value.find(field => !ccSwitchModelIds[field.key].trim())
   if (missingModelField) {
-    showError(`请填写${missingModelField.label}`)
+    showError(t('ui.pleaseFillInField', { label: missingModelField.label }))
     return
   }
 
@@ -1384,7 +1384,7 @@ async function saveApiKey() {
   if (routingGroupChanged && routingGroupId && (
     routingGroupsLoading.value || routingGroupsError.value || !routingGroups.value.some(group => group.id === routingGroupId)
   )) {
-    showError('请重新加载并选择可用策略分组')
+    showError(t('ui.reloadAndSelectValidRoutingGroup'))
     return
   }
 
@@ -1498,15 +1498,17 @@ function formatConcurrentLimitSimple(concurrentLimit?: number | null): string {
   if (concurrentLimit == null || concurrentLimit === 0) {
     return t('ui.unlimitedConcurrency')
   }
-  return `${concurrentLimit} 并发`
+  return t('ui.concurrentLimitValue', { count: concurrentLimit })
 }
 
 function formatDailyUsageLimitSimple(limit?: number | null): string {
-  return limit == null || limit === 0 ? '无日上限' : `$${limit.toFixed(2)}/日`
+  return limit == null || limit === 0
+    ? t('ui.noDailyLimit')
+    : t('ui.usdPerDayValue', { amount: limit.toFixed(2) })
 }
 
 function formatIpRules(ipRules?: string[] | null): string {
-  return ipRules && ipRules.length > 0 ? ipRules.join(', ') : '不限制'
+  return ipRules && ipRules.length > 0 ? ipRules.join(', ') : t('ui.noRestriction')
 }
 
 function parseIpRulesInput(value: string): string[] | null {

@@ -109,7 +109,10 @@ pub(crate) async fn build_admin_system_export_providers_payload(
                                 None
                             };
                             Ok(AdminSystemConfigProviderKey {
-                                fingerprint: None,
+                                fingerprint: project_admin_system_export_json(
+                                    mode,
+                                    key.fingerprint.as_ref(),
+                                ),
                                 api_key,
                                 auth_type: Some(key.auth_type.clone()),
 

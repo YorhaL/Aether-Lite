@@ -33,12 +33,16 @@ pub fn build_transport_diagnostics(
         "provider_is_active": transport.provider.is_active,
         "endpoint_is_active": transport.endpoint.is_active,
         "key_is_active": transport.key.is_active,
-        "endpoint_custom_path": transport.endpoint.custom_path,
-        "header_rules": transport.endpoint.header_rules,
+        "endpoint_has_custom_path": transport
+            .endpoint
+            .custom_path
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        "header_rules_count": rules_count(transport.endpoint.header_rules.as_ref()),
         "header_rules_supported": header_rules_are_locally_supported(
             transport.endpoint.header_rules.as_ref(),
         ),
-        "body_rules": transport.endpoint.body_rules,
+        "body_rules_count": rules_count(transport.endpoint.body_rules.as_ref()),
         "body_rules_supported": body_rules_are_locally_supported(
             transport.endpoint.body_rules.as_ref(),
         ),
@@ -50,4 +54,12 @@ pub fn build_transport_diagnostics(
             provider_api_format,
         ),
     })
+}
+
+fn rules_count(value: Option<&Value>) -> usize {
+    match value {
+        Some(Value::Array(items)) => items.len(),
+        Some(Value::Object(map)) => map.len(),
+        _ => 0,
+    }
 }

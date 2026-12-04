@@ -101,7 +101,12 @@ fn normalize_optional_json(value: Option<serde_json::Value>) -> Option<serde_jso
 
 fn normalize_provider_config(value: Option<serde_json::Value>) -> Option<serde_json::Value> {
     let mut config = normalize_optional_json(value)?.as_object()?.clone();
-    config.retain(|key, _| matches!(key.as_str(), "chat_pii_redaction" | "failover_rules"));
+    config.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "chat_pii_redaction" | "failover_rules" | "responses_websocket"
+        )
+    });
     (!config.is_empty()).then_some(serde_json::Value::Object(config))
 }
 
@@ -274,12 +279,54 @@ fn decrypt_fernet_with_fallbacks(
 #[cfg(test)]
 mod tests {
     use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
-    use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+    use aether_data_contracts::repository::provider_catalog::{
+        StoredProviderCatalogKey, StoredProviderCatalogProvider,
+    };
+    use serde_json::json;
 
     use super::{
-        map_key, provider_catalog_credential_purpose, PROVIDER_CATALOG_CREDENTIAL_ENVELOPE_V2,
-        RUNTIME_SECRET_ENVELOPE_PREFIX,
+        map_key, map_provider, provider_catalog_credential_purpose,
+        PROVIDER_CATALOG_CREDENTIAL_ENVELOPE_V2, RUNTIME_SECRET_ENVELOPE_PREFIX,
     };
+
+    #[test]
+    fn map_provider_preserves_responses_websocket_config() {
+        let provider = StoredProviderCatalogProvider::new(
+            "provider-ws".to_string(),
+            "WS Provider".to_string(),
+            None,
+        )
+        .expect("provider should build")
+        .with_transport_fields(
+            true,
+            None,
+            None,
+            None,
+            None,
+            Some(json!({
+                "responses_websocket": { "enabled": true },
+                "failover_rules": { "enabled": true },
+                "chat_pii_redaction": { "enabled": false },
+                "unexpected_key": true
+            })),
+        );
+
+        let mapped = map_provider(provider);
+        let config = mapped.config.expect("provider config should be retained");
+        assert_eq!(
+            config.get("responses_websocket"),
+            Some(&json!({ "enabled": true }))
+        );
+        assert_eq!(
+            config.get("failover_rules"),
+            Some(&json!({ "enabled": true }))
+        );
+        assert_eq!(
+            config.get("chat_pii_redaction"),
+            Some(&json!({ "enabled": false }))
+        );
+        assert!(config.get("unexpected_key").is_none());
+    }
 
     #[test]
     fn map_key_decrypts_bound_v2_api_key_envelope() {

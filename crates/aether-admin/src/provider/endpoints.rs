@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::redaction::{
     admin_restore_secret_safe_body_rules, admin_restore_secret_safe_header_rules,
     admin_restore_secret_safe_json, admin_restore_secret_safe_url, admin_secret_safe_body_rules,
-    admin_secret_safe_header_rules, admin_secret_safe_url,
+    admin_secret_safe_header_rules, admin_secret_safe_json, admin_secret_safe_url,
     admin_validate_retained_body_rule_secrets, admin_validate_retained_header_rule_secrets,
 };
 
@@ -207,7 +207,10 @@ pub fn build_admin_provider_endpoint_response(
         "body_rules": admin_secret_safe_body_rules(endpoint.body_rules.as_ref()),
         "max_retries": endpoint.max_retries.unwrap_or(2),
         "is_active": endpoint.is_active,
-        "config": endpoint.config,
+        "config": endpoint
+            .config
+            .as_ref()
+            .map(|value| admin_secret_safe_json(Some(value))),
         "total_keys": total_keys,
         "active_keys": active_keys,
         "created_at": endpoint_timestamp_or_now(endpoint.created_at_unix_ms, now_unix_secs),

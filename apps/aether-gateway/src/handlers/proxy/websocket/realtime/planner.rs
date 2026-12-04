@@ -110,5 +110,10 @@ fn realtime_planning_parts(
     request
         .extensions_mut()
         .insert(RedactionSessionSlot::default());
+    request
+        .extensions_mut()
+        .insert(crate::ai_serving::ResolvedGatewayTraceId(
+            context.trace_id.clone(),
+        ));
     request.into_parts().0
 }

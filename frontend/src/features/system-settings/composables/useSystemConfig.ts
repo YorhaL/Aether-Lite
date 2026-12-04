@@ -26,12 +26,6 @@ export interface SystemConfig extends SystemAdmissionPolicyConfig {
   registration_privacy_policy_version: string
   // 独立余额 Key 过期管理
   auto_delete_expired_keys: boolean
-  // 同步生图心跳
-  enable_openai_image_sync_heartbeat: boolean
-  // 标准文本非流式心跳
-  enable_standard_text_sync_heartbeat: boolean
-  // Cyber Policy 错误继续故障转移
-  cyber_continue_failover: boolean
   // 请求记录
   request_record_level: string
   sensitive_headers: string[]
@@ -63,12 +57,6 @@ const CONFIG_KEYS = [
   'registration_privacy_policy_version',
   // 独立余额 Key 过期管理
   'auto_delete_expired_keys',
-  // 同步生图心跳
-  'enable_openai_image_sync_heartbeat',
-  // 标准文本非流式心跳
-  'enable_standard_text_sync_heartbeat',
-  // Cyber Policy 错误继续故障转移
-  'cyber_continue_failover',
   // 请求记录
   'request_record_level',
   'sensitive_headers',
@@ -101,12 +89,6 @@ function createDefaultConfig(): SystemConfig {
     registration_privacy_policy_version: '1',
     // 独立余额 Key 过期管理
     auto_delete_expired_keys: false,
-    // 同步生图心跳
-    enable_openai_image_sync_heartbeat: false,
-    // 标准文本非流式心跳
-    enable_standard_text_sync_heartbeat: false,
-    // Cyber Policy 错误继续故障转移
-    cyber_continue_failover: false,
     // 请求记录
     request_record_level: 'basic',
     sensitive_headers: ['authorization', 'x-api-key', 'api-key', 'cookie', 'set-cookie'],
@@ -166,13 +148,7 @@ export function useSystemConfig() {
       originalConfig.value.registration_privacy_policy_content ||
       systemConfig.value.registration_privacy_policy_version !==
       originalConfig.value.registration_privacy_policy_version ||
-      systemConfig.value.auto_delete_expired_keys !== originalConfig.value.auto_delete_expired_keys ||
-      systemConfig.value.enable_openai_image_sync_heartbeat !==
-      originalConfig.value.enable_openai_image_sync_heartbeat ||
-      systemConfig.value.enable_standard_text_sync_heartbeat !==
-      originalConfig.value.enable_standard_text_sync_heartbeat ||
-      systemConfig.value.cyber_continue_failover !==
-      originalConfig.value.cyber_continue_failover
+      systemConfig.value.auto_delete_expired_keys !== originalConfig.value.auto_delete_expired_keys
     )
   })
 
@@ -364,21 +340,6 @@ export function useSystemConfig() {
           value: systemConfig.value.auto_delete_expired_keys,
           description: '是否自动删除过期的API Key',
         },
-        {
-          key: 'enable_openai_image_sync_heartbeat',
-          value: systemConfig.value.enable_openai_image_sync_heartbeat,
-          description: '同步生图心跳开关：开启后外层 HTTP 状态固定为 200，上游失败写入响应体',
-        },
-        {
-          key: 'enable_standard_text_sync_heartbeat',
-          value: systemConfig.value.enable_standard_text_sync_heartbeat,
-          description: '标准文本非流式心跳开关：开启后外层 HTTP 状态固定为 200，上游失败写入响应体',
-        },
-        {
-          key: 'cyber_continue_failover',
-          value: systemConfig.value.cyber_continue_failover,
-          description: 'Cyber继续转移开关：开启后在响应内容开始前将Cyber Policy错误按普通错误继续故障转移，可能增加首字等待时间',
-        },
       ]
 
       await Promise.all(
@@ -400,12 +361,6 @@ export function useSystemConfig() {
           systemConfig.value.registration_privacy_policy_version
         originalConfig.value.auto_delete_expired_keys =
           systemConfig.value.auto_delete_expired_keys
-        originalConfig.value.enable_openai_image_sync_heartbeat =
-          systemConfig.value.enable_openai_image_sync_heartbeat
-        originalConfig.value.enable_standard_text_sync_heartbeat =
-          systemConfig.value.enable_standard_text_sync_heartbeat
-        originalConfig.value.cyber_continue_failover =
-          systemConfig.value.cyber_continue_failover
       }
       success(translate('ui.basicConfigurationSaved'))
     } catch (err) {

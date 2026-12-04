@@ -406,6 +406,11 @@ fn usage_matches_list_query(
             return false;
         }
     }
+    if let Some(is_websocket) = query.is_websocket {
+        if item.is_websocket() != is_websocket {
+            return false;
+        }
+    }
     if query.error_only
         && item.status != "failed"
         && item.status_code.unwrap_or_default() < 400
@@ -519,6 +524,11 @@ fn usage_matches_keyword_search_query(
     }
     if let Some(is_stream) = query.is_stream {
         if item.is_stream != is_stream {
+            return false;
+        }
+    }
+    if let Some(is_websocket) = query.is_websocket {
+        if item.is_websocket() != is_websocket {
             return false;
         }
     }

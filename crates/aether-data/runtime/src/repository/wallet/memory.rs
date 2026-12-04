@@ -264,6 +264,12 @@ impl WalletReadRepository for InMemoryWalletRepository {
             .values()
             .filter(|wallet| {
                 query
+                    .user_id
+                    .as_deref()
+                    .is_none_or(|value| wallet.user_id.as_deref() == Some(value))
+            })
+            .filter(|wallet| {
+                query
                     .status
                     .as_deref()
                     .is_none_or(|value| wallet.status == value)

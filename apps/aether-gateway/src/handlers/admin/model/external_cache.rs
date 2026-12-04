@@ -227,10 +227,13 @@ async fn clear_admin_external_models_cache_entries(
 }
 
 async fn fetch_admin_external_models_from_source(
-    state: &AdminAppState<'_>,
+    _state: &AdminAppState<'_>,
 ) -> Result<serde_json::Value, GatewayError> {
     let url = admin_external_models_source_url();
-    let response = state.http_client().get(&url).send().await.map_err(|err| {
+    let allow_insecure_test_target = cfg!(test);
+    let source = resolve_admin_external_models_source(&url, allow_insecure_test_target).await?;
+    let client = build_admin_external_models_direct_client(&source)?;
+    let response = client.get(source.url).send().await.map_err(|err| {
         let error_message = err.to_string();
         let transport_error_kind = classify_admin_external_models_transport_error(&error_message);
         warn!(
@@ -261,21 +264,29 @@ async fn fetch_admin_external_models_from_source(
 
 pub(crate) async fn read_admin_external_models_cache(
     state: &AdminAppState<'_>,
-    request_id: &str,
+    _request_id: &str,
 ) -> Result<Option<serde_json::Value>, GatewayError> {
     if let Some(raw) = state
         .as_ref()
         .runtime_kv_get(ADMIN_EXTERNAL_MODELS_CACHE_KEY)
         .await?
     {
-        match serde_json::from_str::<AdminExternalModelsCacheEnvelope>(&raw) {
-            Ok(envelope) if envelope.schema_version == ADMIN_EXTERNAL_MODELS_CACHE_VERSION => {
-                return Ok(Some(normalize_admin_external_models_payload(
-                    envelope.payload,
-                )));
+        if raw.len() > ADMIN_EXTERNAL_MODELS_CACHE_MAX_BYTES {
+            warn!(
+                cached_bytes = raw.len(),
+                max_bytes = ADMIN_EXTERNAL_MODELS_CACHE_MAX_BYTES,
+                "discarding oversized cached external models payload"
+            );
+        } else {
+            match serde_json::from_str::<AdminExternalModelsCacheEnvelope>(&raw) {
+                Ok(envelope) if envelope.schema_version == ADMIN_EXTERNAL_MODELS_CACHE_VERSION => {
+                    return Ok(Some(normalize_admin_external_models_payload(
+                        envelope.payload,
+                    )));
+                }
+                Ok(_) => {}
+                Err(_) => warn!("failed to parse cached external models payload"),
             }
-            Ok(_) => {}
-            Err(_) => warn!("failed to parse cached external models payload"),
         }
     }
 

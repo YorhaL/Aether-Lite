@@ -2,7 +2,7 @@
   <Dialog
     :model-value="internalOpen"
     :title="t('lite.textc13c568e')"
-    :description="`管理 ${provider?.name} 的 API 端点`"
+    :description="t('ui.manageApiEndpointsForValue', { name: provider?.name ?? '' })"
     :icon="Settings"
     size="2xl"
     @update:model-value="handleDialogUpdate"
@@ -151,6 +151,17 @@
                   > {{ t('lite.text2b7222ec') }} </span>
                   <div class="flex-1" />
                   <div class="flex items-center gap-1 shrink-0">
+                    <Button
+                      v-if="getTotalRulesCount(endpoint) > 0"
+                      variant="ghost"
+                      size="sm"
+                      class="h-7 text-xs px-2"
+                      :title="t('ui.viewTheOriginalValuesOfSavedRules')"
+                      @click="revealRulesEndpointId = endpoint.id"
+                    >
+                      <Eye class="w-3 h-3 mr-1" />
+                      {{ t('ui.revealValues') }}
+                    </Button>
                     <Button
                       v-if="hasRulePanelChanges(endpoint)"
                       variant="ghost"
@@ -909,6 +920,12 @@
     </template>
   </Dialog>
 
+  <EndpointRulesRevealDialog
+    :model-value="modelValue && revealRulesEndpointId !== null"
+    :endpoint-id="revealRulesEndpointId"
+    @update:model-value="revealRulesEndpointId = null"
+  />
+
   <!-- 删除端点确认弹窗 -->
   <AlertDialog
     :model-value="deleteConfirmOpen"
@@ -948,13 +965,14 @@ import {
   PopoverTrigger,
   PopoverContent,
 } from '@/components/ui'
-import { Settings, Trash2, Check, X, Power, ChevronRight, Plus, RotateCcw, CheckCircle, Save, Filter, HelpCircle, GripVertical, Code2, AlignLeft } from 'lucide-vue-next'
+import { Settings, Trash2, Check, X, Power, ChevronRight, Plus, RotateCcw, CheckCircle, Save, Filter, HelpCircle, GripVertical, Code2, AlignLeft, Eye } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { parseApiError } from '@/utils/errorParser'
 import { log } from '@/utils/logger'
 import { useI18n } from '@/i18n'
 import AlertDialog from '@/components/common/AlertDialog.vue'
 import EndpointConditionEditor from './EndpointConditionEditor.vue'
+import EndpointRulesRevealDialog from './EndpointRulesRevealDialog.vue'
 import { getDefaultEndpointBaseUrl, getDefaultEndpointPath } from './endpoint-default-paths'
 import {
   createEndpoint,
@@ -1281,6 +1299,7 @@ function handleBodyRuleDragEnd(endpointId: string) {
 // 状态
 const addingEndpoint = ref(false)
 const savingEndpointId = ref<string | null>(null)
+const revealRulesEndpointId = ref<string | null>(null)
 const deletingEndpointId = ref<string | null>(null)
 const togglingEndpointId = ref<string | null>(null)
 const formatSelectOpen = ref(false)
@@ -2546,14 +2565,16 @@ function getBodyValidationErrorForEndpoint(endpointId: string): string | null {
     } else if (rule.action === 'regex_replace') {
       const pathErr = validateBodyRulePathForEndpoint(endpointId, rule.path, i)
       if (pathErr) return `${prefix}${pathErr}`
-      if (!rule.pattern.trim()) return `${prefix}${t('lite.textf42f4f12')}`
-      try {
-        new RegExp(rule.pattern.trim())
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        return locale.value === 'en-US'
-          ? `${prefix}Invalid regular expression: ${message}`
-          : `${prefix}正则表达式无效：${message}`
+      if (!rule.retainPattern) {
+        if (!rule.pattern.trim()) return `${prefix}${t('lite.textf42f4f12')}`
+        try {
+          new RegExp(rule.pattern.trim())
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err)
+          return locale.value === 'en-US'
+            ? `${prefix}Invalid regular expression: ${message}`
+            : `${prefix}正则表达式无效：${message}`
+        }
       }
       const flags = rule.flags.trim()
       if (flags) {
@@ -2722,6 +2743,7 @@ onMounted(() => {
 
 // 监听 props 变化
 watch(() => [props.modelValue, props.provider?.id] as const, ([open]) => {
+  revealRulesEndpointId.value = null
   bodyRuleHelpOpenEndpointId.value = null
   ruleSelectOpen.value = {}
   responseRuleSelectOpen.value = {}

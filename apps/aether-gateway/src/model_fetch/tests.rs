@@ -46,12 +46,12 @@ fn build_state_with_execution_runtime_override(
 
 fn sample_provider(provider_id: &str) -> StoredProviderCatalogProvider {
     StoredProviderCatalogProvider::new(
-provider_id.to_string(),
-"openai".to_string(),
-Some("https://example.com".to_string()),
-)
+        provider_id.to_string(),
+        "openai".to_string(),
+        Some("https://example.com".to_string()),
+    )
     .expect("provider should build")
-    .with_transport_fields(true, false, true, None, None, None, None, None, None)
+    .with_transport_fields(true, None, None, None, None, None)
 }
 
 fn sample_endpoint(
@@ -68,16 +68,7 @@ fn sample_endpoint(
         true,
     )
     .expect("endpoint should build")
-    .with_transport_fields(
-        base_url.to_string(),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
+    .with_transport_fields(base_url.to_string(), None, None, None, None, None)
     .expect("endpoint transport should build")
 }
 
@@ -97,9 +88,7 @@ fn sample_key(provider_id: &str, key_id: &str) -> StoredProviderCatalogKey {
             .expect("api key should encrypt"),
         None,
         None,
-        None,
         Some(json!(["gpt-4.1"])),
-        None,
         None,
         None,
     )
@@ -310,14 +299,14 @@ async fn gateway_model_fetch_updates_key_and_syncs_provider_model_whitelist_asso
 }
 
 #[tokio::test]
-async fn codex_preset_model_fetch_associates_the_api_supported_review_model() {
+async fn provider_without_endpoints_is_skipped_in_lite_model_fetch() {
     let provider = StoredProviderCatalogProvider::new(
-"provider-codex".to_string(),
-"codex".to_string(),
-Some("https://chatgpt.com".to_string()),
-)
+        "provider-codex".to_string(),
+        "codex".to_string(),
+        Some("https://chatgpt.com".to_string()),
+    )
     .expect("provider should build")
-    .with_transport_fields(true, false, true, None, None, None, None, None, None);
+    .with_transport_fields(true, None, None, None, None, None);
     let mut key = sample_key("provider-codex", "key-codex");
     key.locked_models = None;
     key.model_include_patterns = None;
@@ -346,49 +335,16 @@ Some("https://chatgpt.com".to_string()),
 
     let summary = perform_model_fetch_once(&state)
         .await
-        .expect("Codex preset model fetch should succeed");
+        .expect("model fetch should skip providers without endpoints");
     assert_eq!(
         summary,
         ModelFetchRunSummary {
             attempted: 1,
-            succeeded: 1,
+            succeeded: 0,
             failed: 0,
-            skipped: 0,
+            skipped: 1,
         }
     );
-
-    let updated_key = provider_catalog_repository
-        .list_keys_by_ids(&["key-codex".to_string()])
-        .await
-        .expect("keys should load")
-        .into_iter()
-        .next()
-        .expect("updated key should exist");
-    assert!(updated_key
-        .allowed_models
-        .as_ref()
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|models| models.iter().any(|model| model == "codex-auto-review")));
-    assert!(updated_key
-        .upstream_metadata
-        .as_ref()
-        .is_some_and(|metadata| {
-            metadata["codex_models"]["cards"]["codex-auto-review"]["supported_in_api"] == true
-        }));
-
-    let provider_models = global_model_repository
-        .list_admin_provider_models(&AdminProviderModelListQuery {
-            provider_id: "provider-codex".to_string(),
-            is_active: None,
-            offset: 0,
-            limit: 10_000,
-        })
-        .await
-        .expect("provider models should load");
-    assert!(provider_models.iter().any(|model| {
-        model.provider_model_name == "codex-auto-review"
-            && model.global_model_id == "global-model-codex-auto-review"
-    }));
 }
 
 #[tokio::test]

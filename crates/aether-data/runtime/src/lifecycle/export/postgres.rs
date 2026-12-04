@@ -353,6 +353,34 @@ LIMIT 1
     Ok(())
 }
 
+fn postgres_auxiliary_relation(table_name: &str) -> Result<(String, String), DataLayerError> {
+    if let Some((schema_name, relation_name)) = table_name.split_once('.') {
+        let schema_sql = postgres_quote_identifier(schema_name)?;
+        let relation_sql = postgres_quote_identifier(relation_name)?;
+        Ok((
+            format!("{schema_name}.{relation_name}"),
+            format!("{schema_sql}.{relation_sql}"),
+        ))
+    } else {
+        let relation_sql = postgres_quote_identifier(table_name)?;
+        Ok((
+            format!("public.{table_name}"),
+            format!("public.{relation_sql}"),
+        ))
+    }
+}
+
+async fn postgres_relation_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    relation_name: &str,
+) -> Result<bool, DataLayerError> {
+    sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+        .bind(relation_name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_sql_err()
+}
+
 async fn reset_postgres_auxiliary_sequences(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(), DataLayerError> {
@@ -360,7 +388,10 @@ async fn reset_postgres_auxiliary_sequences(
         let [primary_key] = table.primary_key else {
             continue;
         };
-        let relation_name = format!("public.{}", table.name);
+        let (relation_name, table_sql) = postgres_auxiliary_relation(table.name)?;
+        if table.name.contains('.') && !postgres_relation_exists(tx, &relation_name).await? {
+            continue;
+        }
         let sequence =
             sqlx::query_scalar::<_, Option<String>>("SELECT pg_get_serial_sequence($1, $2)")
                 .bind(&relation_name)
@@ -372,10 +403,9 @@ async fn reset_postgres_auxiliary_sequences(
             continue;
         };
 
-        let table_sql = postgres_quote_identifier(table.name)?;
         let primary_key_sql = postgres_quote_identifier(primary_key)?;
         let maximum = sqlx::query_scalar::<_, Option<i64>>(&format!(
-            "SELECT MAX({primary_key_sql})::bigint FROM public.{table_sql}"
+            "SELECT MAX({primary_key_sql})::bigint FROM {table_sql}"
         ))
         .fetch_one(&mut **tx)
         .await
@@ -430,7 +460,10 @@ async fn export_postgres_auxiliary_records(
     records: &mut Vec<DataExportRecord>,
 ) -> Result<(), DataLayerError> {
     for table in AUXILIARY_TABLES {
-        let table_sql = postgres_quote_identifier(table.name)?;
+        let (relation_name, table_sql) = postgres_auxiliary_relation(table.name)?;
+        if table.name.contains('.') && !postgres_relation_exists(tx, &relation_name).await? {
+            continue;
+        }
         let order_sql = table
             .primary_key
             .iter()
@@ -438,7 +471,7 @@ async fn export_postgres_auxiliary_records(
             .collect::<Result<Vec<_>, _>>()?
             .join(", ");
         let rows = sqlx::query(&format!(
-            "SELECT to_jsonb(t) AS payload FROM public.{table_sql} AS t ORDER BY {order_sql}"
+            "SELECT to_jsonb(t) AS payload FROM {table_sql} AS t ORDER BY {order_sql}"
         ))
         .fetch_all(&mut **tx)
         .await
@@ -884,7 +917,7 @@ async fn import_postgres_auxiliary_row(
 ) -> Result<(), DataLayerError> {
     let (table_name, payload) = domain_payload_table(row, "auxiliary", None)?;
     let table = auxiliary_table(&table_name)?;
-    let target_table = format!("public.{}", postgres_quote_identifier(table.name)?);
+    let (_, target_table) = postgres_auxiliary_relation(table.name)?;
     let target_columns = postgres_import_columns_cached(tx, column_cache, &target_table).await?;
     import_postgres_row(
         tx,
@@ -957,7 +990,12 @@ fn postgres_wallet_table_name(
 
 #[cfg(test)]
 mod billing_table_tests {
-    use super::postgres_billing_table_name;
+    use serde_json::json;
+
+    use super::{
+        auxiliary_row_id, auxiliary_table, postgres_auxiliary_relation,
+        postgres_billing_table_name, postgres_table_parts,
+    };
 
     #[test]
     fn settlement_snapshot_import_uses_request_id_conflict_key() {
@@ -966,5 +1004,38 @@ mod billing_table_tests {
                 .expect("settlement snapshot table should be supported"),
             ("public.usage_settlement_snapshots", "request_id")
         );
+    }
+
+    #[test]
+    fn lite_admission_policies_auxiliary_table_supports_schema_qualified_export_and_import() {
+        let table = auxiliary_table("aether_lite.admission_policies")
+            .expect("lite admission policies should be exported as an auxiliary table");
+        assert_eq!(table.primary_key, &["scope_kind", "subject_id"]);
+
+        let (relation_name, quoted_sql) = postgres_auxiliary_relation(table.name)
+            .expect("schema-qualified auxiliary relation should quote cleanly");
+        assert_eq!(relation_name, "aether_lite.admission_policies");
+        assert_eq!(quoted_sql, r#""aether_lite"."admission_policies""#);
+        assert_eq!(
+            postgres_table_parts(&quoted_sql).expect("quoted relation should split schema/table"),
+            ("aether_lite", "admission_policies")
+        );
+
+        let id = auxiliary_row_id(
+            table,
+            &json!({
+                "scope_kind": "user",
+                "subject_id": "user-123",
+                "schema_version": 1,
+                "document": {}
+            }),
+        )
+        .expect("composite primary key id should encode");
+        assert_eq!(id, r#"aether_lite.admission_policies:["user","user-123"]"#);
+
+        let (public_name, public_sql) =
+            postgres_auxiliary_relation("audit_logs").expect("default public table should quote");
+        assert_eq!(public_name, "public.audit_logs");
+        assert_eq!(public_sql, r#"public."audit_logs""#);
     }
 }

@@ -57,9 +57,6 @@
             :registration-privacy-policy-content="systemConfig.registration_privacy_policy_content"
             :registration-privacy-policy-version="systemConfig.registration_privacy_policy_version"
             :auto-delete-expired-keys="systemConfig.auto_delete_expired_keys"
-            :enable-openai-image-sync-heartbeat="systemConfig.enable_openai_image_sync_heartbeat"
-            :enable-standard-text-sync-heartbeat="systemConfig.enable_standard_text_sync_heartbeat"
-            :cyber-continue-failover="systemConfig.cyber_continue_failover"
             :loading="systemConfigLoading || basicConfigLoading"
             :has-changes="hasBasicConfigChanges"
             @save="saveBasicConfig"
@@ -71,9 +68,6 @@
             @update:registration-privacy-policy-content="systemConfig.registration_privacy_policy_content = $event"
             @update:registration-privacy-policy-version="systemConfig.registration_privacy_policy_version = $event"
             @update:auto-delete-expired-keys="systemConfig.auto_delete_expired_keys = $event"
-            @update:enable-openai-image-sync-heartbeat="systemConfig.enable_openai_image_sync_heartbeat = $event"
-            @update:enable-standard-text-sync-heartbeat="systemConfig.enable_standard_text_sync_heartbeat = $event"
-            @update:cyber-continue-failover="systemConfig.cyber_continue_failover = $event"
           />
 
           <!-- 流控策略 -->
@@ -222,7 +216,7 @@
 import { useI18n } from '@/i18n'
 const { t } = useI18n()
 
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { PageHeader, PageContainer } from '@/components/layout'
 
 // Composables
@@ -245,17 +239,17 @@ import UsersImportDialog from '@/features/system-settings/UsersImportDialog.vue'
 import AggregateImportDialog from '@/features/system-settings/AggregateImportDialog.vue'
 
 // TOC 目录导航
-const tocItems = [
-  { id: 'section-site-info', label: '站点信息' },
-  { id: 'section-data-mgmt', label: '数据管理' },
-  { id: 'section-basic', label: '基础配置' },
-  { id: 'section-admission-policy', label: '流控策略' },
-  { id: 'section-request-log', label: '请求记录' },
-  { id: 'section-cleanup', label: '记录清理策略' },
-  { id: 'section-sysinfo', label: '系统信息' },
-]
+const tocItems = computed(() => [
+  { id: 'section-site-info', label: t('ui.siteInformation') },
+  { id: 'section-data-mgmt', label: t('ui.dataManagement') },
+  { id: 'section-basic', label: t('ui.basicConfiguration') },
+  { id: 'section-admission-policy', label: t('lite.textd36ec292') },
+  { id: 'section-request-log', label: t('ui.requestRecords') },
+  { id: 'section-cleanup', label: t('ui.requestLogCleanupPolicy') },
+  { id: 'section-sysinfo', label: t('ui.systemInformation') },
+])
 
-const activeSection = ref(tocItems[0].id)
+const activeSection = ref('section-site-info')
 let observer: IntersectionObserver | null = null
 
 function getScrollContainer(): HTMLElement | null {
@@ -273,7 +267,7 @@ function scrollToSection(id: string) {
 }
 
 function setupScrollSpy() {
-  const sectionIds = tocItems.map(item => item.id)
+  const sectionIds = tocItems.value.map(item => item.id)
   const container = getScrollContainer()
   if (!container) return
 
