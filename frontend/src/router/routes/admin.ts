@@ -115,11 +115,6 @@ export const adminRoutes: RouteRecordRaw[] = [
         component: view(() => import('@/views/admin/modules/ChatPiiRedaction.vue'))
       },
       {
-        path: 'notification-service',
-        name: 'ImportantNotification',
-        component: view(() => import('@/views/admin/modules/ImportantNotification.vue'))
-      },
-      {
         path: 'email',
         name: 'EmailSettings',
         component: view(() => import('@/views/admin/EmailSettings.vue'))

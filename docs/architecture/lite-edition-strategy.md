@@ -11,9 +11,9 @@ Aether Lite 是自托管的内部 AI API 分发网关，重点保留以下能力
 - 用户、用户组、API Key、独立余额 Key、管理令牌与权限管理；支持后台建号、可选自助注册（含邮箱验证与版本化隐私协议）以及第三方 OAuth / OIDC 登录（如 LinuxDo、GitLab）。
 - 自定义 Provider、Endpoint、凭据及模型路由。
 - 客户端与上游格式一致时的请求和响应透传（涵盖 OpenAI Chat/Responses/Compact/Realtime WS/Responses WS/Images/Embeddings/Search/Rerank、Claude Messages、Gemini GenerateContent/Interactions/Embedding），以及可选模型指令（Model Directives）与官方 `/codex/models` 快照。
-- 负载均衡、熔断冷却、健康监控、公开 `/status` 状态页、用量记录、阶梯计价与内部额度控制。
+- 负载均衡、熔断冷却、健康监控（含只读 Health V2 `/probe` 探针，供 Uptime Kuma 等外部监控轮询）、公开 `/status` 状态页、用量记录、阶梯计价与内部额度控制。
 - 基于 Lite 独立 Admission Policy 的客户端准入与流控，配合 IP 安全规则与对话 PII 敏感信息脱敏。
-- 站内公告、SMTP 邮件投递与重要通知框架（`important_notification`）、交互式 JSON 配置导出/导入。
+- 站内公告、SMTP 邮件投递与模板（注册验证、密码重置）、交互式 JSON 配置导出/导入。
 - PostgreSQL，以及单节点内存或 Redis 多实例部署所需的运行时协调能力。
 
 Lite 不面向公开商业运营，不承担套餐销售、充值支付、返利增长、第三方账号托管、逆向客户端伪装、跨协议 API 适配或重型外围运维组件（S3 自动备份、LDAP、二进制自更新、人机验证等）。设计优先级依次是边界清晰、依赖轻量、运行稳定、易于审计和维护成本可控，而不是保持主版本的功能数量或源代码形状。
@@ -40,11 +40,11 @@ Aether Lite 是本仓库的主产品和对外品牌，不再把 Lite 作为 Aeth
 | 客户端流控 | 核心用户、用户组和 API Key 字段承载 RPM、并发及每日限额 | 使用 Lite 独立 Admission Policy；不读取、写入、迁移或回退到核心流控字段，可在版本化策略文档中扩展新规则 |
 | 增长与支付模块 | 邀请返利、支付配置及相关运营能力 | 删除 |
 | 认证与人机验证 | LDAP 登录、Cloudflare Turnstile、第三方 OAuth、自助注册 | 删除 LDAP（`ldap3`）与 Cloudflare Turnstile；保留本地账号、可选自助注册（含邮箱验证与隐私协议）及第三方 OAuth / OIDC 登录（支持对接 GitLab 等标准 OIDC） |
-| 通知与邮件 | Server 酱、Bark 等外部推送，以及 SMTP 邮件与重要通知 | 删除 Server 酱、Bark 等外部商业渠道；保留 SMTP 邮件系统与 `important_notification` 重要通知框架，用于告警、状态推送与注册验证 |
+| 通知与邮件 | Server 酱、Bark 等外部推送，以及 SMTP 邮件与重要通知 | 删除 Server 酱、Bark 等外部商业渠道以及未接线的 `important_notification` 通知服务；告警推送交给外部监控系统（如 Uptime Kuma 对接 Health V2 `/probe`），仅保留 SMTP 邮件系统与邮件模板用于注册验证和密码重置 |
 | 备份与升级 | S3 对象存储自动备份/恢复（`object_store`）、裸机二进制自更新（`tar`/`semver`） | 删除 S3 自动备份与二进制自更新；仅保留后台交互式 JSON 配置/用户导出导入，数据库灾备使用 `pg_dump` / 托管快照，升级统一走容器镜像与 `./update.sh` |
 | 宿主监控与拆面桥接 | 宿主机进程监控（`sysinfo`）、`/api/internal/gateway/*` 拆面内部桥接、`/v1internal:*` 路由 | 删除。单镜像一体运行，不保留拆面内部桥接与宿主进程采集 |
 | 前端 Demo / Mock | 前端离线演示模式与 `src/mocks` 模拟服务端 | 删除，避免维护两套接口契约与冗余前端代码 |
-| 模块管理抽象层 | `/api/admin/modules/status*`、`/api/modules/*-status`、“模块管理”卡片页及 `*_AVAILABLE` 环境变量开关 | 删除伪插件外壳；保留的 OAuth 登录、访问令牌、IP 安全、敏感信息保护、模型后缀参数、邮件配置与通知服务直接作为后台一级导航入口，由各自配置页直接控制启用状态 |
+| 模块管理抽象层 | `/api/admin/modules/status*`、`/api/modules/*-status`、“模块管理”卡片页及 `*_AVAILABLE` 环境变量开关 | 删除伪插件外壳；保留的 OAuth 登录、访问令牌、IP 安全、敏感信息保护、模型后缀参数与邮件配置直接作为后台一级导航入口，由各自配置页直接控制启用状态 |
 | 数据库 | PostgreSQL（早期含 SQLite、MySQL/MariaDB） | 只支持 PostgreSQL；不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或兼容逻辑 |
 | 版本迁移 | 可能包含旧 Python/Alembic 升级和过渡路径 | 只支持从当前 Rust 主版本切换；不保留 Python 运行时、过渡模式、兼容层或 wrapper |
 

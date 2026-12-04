@@ -51,7 +51,6 @@ mod handlers;
 mod headers;
 mod hooks;
 mod image_capabilities;
-mod important_notification;
 mod maintenance;
 mod management_token_auth;
 pub(crate) mod middleware;

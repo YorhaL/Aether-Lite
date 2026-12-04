@@ -128,10 +128,6 @@ fn classifies_admin_system_maintenance_write_routes_as_admin_proxy_route() {
         ("/api/admin/system/data/import", "data_import"),
         ("/api/admin/system/smtp/test", "smtp_test"),
         (
-            "/api/admin/system/important-notification/test",
-            "important_notification_test",
-        ),
-        (
             "/api/admin/system/cleanup/usage/manual",
             "cleanup_usage_manual",
         ),
@@ -166,12 +162,7 @@ fn classifies_admin_system_maintenance_write_routes_as_admin_proxy_route() {
 
         if matches!(
             expected_kind,
-            "config_import"
-                | "users_import"
-                | "data_import"
-                | "smtp_test"
-                | "important_notification_test"
-                | "cleanup_usage_manual"
+            "config_import" | "users_import" | "data_import" | "smtp_test" | "cleanup_usage_manual"
         ) {
             let context = GatewayPublicRequestContext::from_request_parts(
                 "trace-system-maintenance-write",
@@ -186,6 +177,14 @@ fn classifies_admin_system_maintenance_write_routes_as_admin_proxy_route() {
             );
         }
     }
+
+    let removed_uri: Uri = "/api/admin/system/important-notification/test"
+        .parse()
+        .expect("uri should parse");
+    assert!(
+        classify_control_route(&http::Method::POST, &removed_uri, &headers).is_none(),
+        "removed important-notification route must not classify in Lite"
+    );
 }
 
 #[test]

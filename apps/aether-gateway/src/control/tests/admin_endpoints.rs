@@ -90,6 +90,7 @@ fn classifies_admin_endpoint_health_v2_routes_as_admin_proxy_route() {
         "/api/admin/endpoints/health/v2/summary?kind=model&window=6h",
         "/api/admin/endpoints/health/v2/objects?kind=provider&window=24h",
         "/api/admin/endpoints/health/v2/objects/b3BlbmFpOmNoYXQ?kind=api_format&window=6h",
+        "/api/admin/endpoints/health/v2/probe?kind=provider&window=1h&fail_on=unavailable",
     ] {
         let uri: Uri = path.parse().expect("uri should parse");
         let decision = classify_control_route(&http::Method::GET, &uri, &headers)
@@ -101,6 +102,11 @@ fn classifies_admin_endpoint_health_v2_routes_as_admin_proxy_route() {
         assert_eq!(
             decision.auth_endpoint_signature.as_deref(),
             Some("admin:endpoints_health")
+        );
+        assert_eq!(
+            crate::control::management_token_required_permission(&http::Method::GET, &decision)
+                .as_deref(),
+            Some("admin:endpoints_health:read")
         );
         assert!(!decision.is_execution_runtime_candidate());
     }

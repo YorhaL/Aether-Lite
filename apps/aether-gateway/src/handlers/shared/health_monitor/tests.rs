@@ -428,3 +428,420 @@ async fn health_v2_public_preserves_publication_order_and_blocks_internal_search
     let probe_json = read_json_body(probe_resp).await;
     assert_eq!(probe_json["data"]["total"], 0);
 }
+
+#[test]
+fn health_probe_query_validates_target_fail_on_and_mode_boundaries() {
+    assert!(
+        HealthRequest::parse_with_mode(Some("target=openai"), false, false, 30_000_000).is_err()
+    );
+    assert!(
+        HealthRequest::parse_with_mode(Some("fail_on=degraded"), false, false, 30_000_000).is_err()
+    );
+    assert!(HealthRequest::parse_with_mode(Some("limit=10"), false, true, 30_000_000).is_err());
+    assert!(HealthRequest::parse_with_mode(Some("search=gpt"), false, true, 30_000_000).is_err());
+    assert!(
+        HealthRequest::parse_with_mode(Some("fail_on=invalid"), false, true, 30_000_000).is_err()
+    );
+    assert!(HealthRequest::parse_with_mode(Some("kind=provider"), true, true, 30_000_000).is_err());
+    let oversized_target = format!("target={}", "a".repeat(257));
+    assert!(
+        HealthRequest::parse_with_mode(Some(&oversized_target), false, true, 30_000_000).is_err()
+    );
+
+    let parsed = HealthRequest::parse_with_mode(
+        Some("kind=provider&window=1h&target=%20prov-a%20&fail_on=degraded"),
+        false,
+        true,
+        30_000_000,
+    )
+    .unwrap();
+    assert_eq!(parsed.kind, HealthObservationObjectKind::Provider);
+    assert_eq!(parsed.window_label, "1h");
+    assert_eq!(parsed.target.as_deref(), Some("prov-a"));
+}
+
+#[tokio::test]
+async fn health_v2_admin_probe_evaluates_global_and_targeted_thresholds() {
+    let now_secs = chrono::Utc::now().timestamp();
+    let mut records = Vec::new();
+    // Healthy provider & model: 25/25 succeeded (100%)
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("h-{i}"),
+            "gpt-healthy",
+            "openai:chat",
+            "prov-healthy",
+            "completed",
+            None,
+            Some(300),
+            Some(90),
+            now_secs - 60,
+        ));
+    }
+    // Degraded provider: 24/25 succeeded (96%, between 95% and 99%)
+    for i in 0..24 {
+        records.push(sample_usage(
+            &format!("d-ok-{i}"),
+            "gpt-degraded",
+            "openai:chat",
+            "prov-degraded",
+            "completed",
+            None,
+            Some(400),
+            Some(100),
+            now_secs - 50,
+        ));
+    }
+    records.push(sample_usage(
+        "d-bad-0",
+        "gpt-degraded",
+        "openai:chat",
+        "prov-degraded",
+        "failed",
+        Some("upstream"),
+        Some(900),
+        Some(200),
+        now_secs - 45,
+    ));
+    // Unavailable provider: 0/25 succeeded (0%)
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("u-{i}"),
+            "claude-down",
+            "claude:messages",
+            "prov-down",
+            "failed",
+            Some("upstream"),
+            Some(800),
+            Some(250),
+            now_secs - 30,
+        ));
+    }
+
+    let providers = vec![
+        StoredProviderCatalogProvider::new(
+            "prov-healthy".to_string(),
+            "Provider Healthy".to_string(),
+            Some("https://healthy.example".to_string()),
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+        StoredProviderCatalogProvider::new(
+            "prov-degraded".to_string(),
+            "Provider Degraded".to_string(),
+            Some("https://degraded.example".to_string()),
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+        StoredProviderCatalogProvider::new(
+            "prov-down".to_string(),
+            "Provider Down".to_string(),
+            Some("https://down.example".to_string()),
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+        StoredProviderCatalogProvider::new(
+            "prov-idle".to_string(),
+            "Provider Idle".to_string(),
+            Some("https://idle.example".to_string()),
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+    ];
+
+    let data = GatewayDataState::with_usage_reader_for_tests(Arc::new(
+        InMemoryUsageReadRepository::seed(records),
+    ))
+    .with_provider_catalog_reader(Arc::new(InMemoryProviderCatalogReadRepository::seed(
+        providers,
+        vec![],
+        vec![],
+    )))
+    .with_global_model_reader(Arc::new(
+        InMemoryGlobalModelReadRepository::seed(Vec::new()).with_admin_global_models(vec![
+            sample_global_model("gm-1", "gpt-healthy", "GPT Healthy", true),
+            sample_global_model("gm-2", "gpt-degraded", "GPT Degraded", true),
+            sample_global_model("gm-3", "claude-down", "Claude Down", true),
+            sample_global_model("gm-4", "model-hidden", "Hidden Model", false),
+        ]),
+    ));
+    let state = AppState::new()
+        .expect("state should build")
+        .with_data_state_for_tests(data);
+
+    // 1. Global provider probe (default fail_on=unavailable) -> 503 listing only prov-down.
+    let global_unavail = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(global_unavail.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        global_unavail
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    let body = read_json_body(global_unavail).await;
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["status"], "unavailable");
+    assert_eq!(body["fail_on"], "unavailable");
+    assert_eq!(body["window"], "1h");
+    assert_eq!(body["counts"]["total"], 4);
+    assert_eq!(body["counts"]["healthy"], 1);
+    assert_eq!(body["counts"]["degraded"], 1);
+    assert_eq!(body["counts"]["unavailable"], 1);
+    assert_eq!(body["counts"]["unknown"], 1);
+    let failing = body["failing"].as_array().unwrap();
+    assert_eq!(failing.len(), 1);
+    assert_eq!(failing[0]["source_value"], "prov-down");
+    assert!(body["summary"].as_str().unwrap().contains("Provider Down"));
+
+    // 2. Global provider probe with fail_on=degraded -> 503 listing down + degraded.
+    let global_degraded = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&fail_on=degraded"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(global_degraded.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let degraded_body = read_json_body(global_degraded).await;
+    assert_eq!(degraded_body["failing"].as_array().unwrap().len(), 2);
+
+    // 3. Global provider probe with fail_on=non_healthy -> 503 listing down + degraded + idle.
+    let global_non_healthy = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&fail_on=non_healthy"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(global_non_healthy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let non_healthy_body = read_json_body(global_non_healthy).await;
+    assert_eq!(non_healthy_body["failing"].as_array().unwrap().len(), 3);
+
+    // 4. Targeted healthy provider by source_value -> 200 OK with object payload.
+    let healthy_target = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=prov-healthy"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(healthy_target.status(), StatusCode::OK);
+    let healthy_body = read_json_body(healthy_target).await;
+    assert_eq!(healthy_body["ok"], true);
+    assert_eq!(healthy_body["status"], "healthy");
+    assert_eq!(healthy_body["object"]["source_value"], "prov-healthy");
+    assert!(healthy_body["object"]["attempts"].is_object());
+
+    // 5. Targeted degraded provider by case-insensitive display name:
+    //    200 under fail_on=unavailable, 503 under fail_on=degraded.
+    let degraded_ok = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=provider%20degraded"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(degraded_ok.status(), StatusCode::OK);
+    let degraded_ok_body = read_json_body(degraded_ok).await;
+    assert_eq!(degraded_ok_body["ok"], true);
+    assert_eq!(degraded_ok_body["status"], "degraded");
+
+    let degraded_fail = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=provider%20degraded&fail_on=degraded"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(degraded_fail.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 6. Targeted idle (unknown) provider: 200 under default, 503 under fail_on=non_healthy.
+    let idle_ok = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=prov-idle"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(idle_ok.status(), StatusCode::OK);
+    let idle_fail = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=prov-idle&fail_on=non_healthy"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(idle_fail.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // 7. Missing target -> 404 Not Found with Cache-Control: no-store.
+    let missing_target = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/probe",
+        Some("kind=provider&window=1h&target=does-not-exist"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(missing_target.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing_target
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    // 8. Authenticated user probe hides disabled models and redacts source_value.
+    let hidden_model = build_health_v2_response(
+        &state,
+        "/api/users/me/health/v2/probe",
+        Some("kind=model&window=1h&target=Hidden%20Model"),
+        HealthAudience::Authenticated,
+    )
+    .await;
+    assert_eq!(hidden_model.status(), StatusCode::NOT_FOUND);
+
+    let user_down = build_health_v2_response(
+        &state,
+        "/api/users/me/health/v2/probe",
+        Some("kind=model&window=1h&target=Claude%20Down"),
+        HealthAudience::Authenticated,
+    )
+    .await;
+    assert_eq!(user_down.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let user_down_body = read_json_body(user_down).await;
+    assert!(!user_down_body.to_string().contains("source_value"));
+    assert!(!user_down_body.to_string().contains("attempts"));
+}
+
+#[tokio::test]
+async fn health_v2_public_probe_enforces_publication_and_redaction() {
+    let now_secs = chrono::Utc::now().timestamp();
+    let mut records = Vec::new();
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("pub-down-{i}"),
+            "internal-secret-model",
+            "openai:chat",
+            "prov-a",
+            "failed",
+            Some("upstream"),
+            Some(500),
+            Some(120),
+            now_secs - 30,
+        ));
+    }
+
+    let data = GatewayDataState::with_usage_reader_for_tests(Arc::new(
+        InMemoryUsageReadRepository::seed(records),
+    ))
+    .with_system_config_values_for_tests(vec![(
+        "health_publication_v1".to_string(),
+        json!({ "enabled": false, "objects": [] }),
+    )]);
+    let state = AppState::new()
+        .expect("state should build")
+        .with_data_state_for_tests(data);
+
+    // Disabled publication -> 404.
+    let disabled = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=model&window=1h"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+
+    // Provider kind is forbidden on public probe -> 400 with Cache-Control: no-store.
+    let forbidden_kind = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=provider&window=1h"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(forbidden_kind.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        forbidden_kind
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Publish empty list -> 200 under default fail_on, 503 under fail_on=non_healthy.
+    let empty_pub = serde_json::to_vec(&json!({ "enabled": true, "objects": [] })).unwrap();
+    assert_eq!(
+        build_publication_response(&state, Some(&empty_pub))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let empty_default = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=model&window=1h"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(empty_default.status(), StatusCode::OK);
+    let empty_strict = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=model&window=1h&fail_on=non_healthy"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(empty_strict.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Publish model under public_id -> probing by internal source_value must fail with 404.
+    let pub_bytes = serde_json::to_vec(&json!({
+        "enabled": true,
+        "objects": [
+            {
+                "public_id": "flagship-chat",
+                "kind": "model",
+                "value": "internal-secret-model",
+                "display_name": "Flagship Chat"
+            }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        build_publication_response(&state, Some(&pub_bytes))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let secret_probe = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=model&window=1h&target=internal-secret-model"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(secret_probe.status(), StatusCode::NOT_FOUND);
+
+    // Probing by public_id works, returns 503, and never leaks internal source_value.
+    let public_probe = build_health_v2_response(
+        &state,
+        "/api/public/health/v2/probe",
+        Some("kind=model&window=1h&target=flagship-chat"),
+        HealthAudience::Public,
+    )
+    .await;
+    assert_eq!(public_probe.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let public_body = read_json_body(public_probe).await;
+    assert_eq!(public_body["ok"], false);
+    assert_eq!(public_body["failing"][0]["id"], "flagship-chat");
+    assert!(!public_body.to_string().contains("internal-secret-model"));
+    assert!(!public_body.to_string().contains("source_value"));
+}

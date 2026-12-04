@@ -932,23 +932,6 @@ export const adminApi = {
     return response.data
   },
 
-  async testImportantNotification(options: 'all' | 'email' | {
-    channel?: 'all' | 'email'
-    item_key?: string
-  } = 'all'): Promise<{
-    success: boolean
-    message: string
-    channels: Array<{ channel: string; success: boolean; message: string }>
-  }> {
-    const payload = typeof options === 'string' ? { channel: options } : options
-    const response = await apiClient.post<{
-      success: boolean
-      message: string
-      channels: Array<{ channel: string; success: boolean; message: string }>
-    }>('/api/admin/system/important-notification/test', payload)
-    return response.data
-  },
-
   // 邮件模板相关
   // 获取所有邮件模板
   async getEmailTemplates(): Promise<EmailTemplatesResponse> {

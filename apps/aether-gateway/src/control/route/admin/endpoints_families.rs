@@ -20,7 +20,9 @@ pub(super) fn classify_admin_endpoints_family_route(
     if method == http::Method::GET
         && (matches!(
             normalized_path,
-            "/api/admin/endpoints/health/v2/summary" | "/api/admin/endpoints/health/v2/objects"
+            "/api/admin/endpoints/health/v2/summary"
+                | "/api/admin/endpoints/health/v2/objects"
+                | "/api/admin/endpoints/health/v2/probe"
         ) || normalized_path
             .strip_prefix("/api/admin/endpoints/health/v2/objects/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/')))

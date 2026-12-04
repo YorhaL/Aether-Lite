@@ -408,7 +408,6 @@ fn access_for_route(method: &http::Method, decision: &GatewayControlDecision) ->
                     | "users_import"
                     | "data_import"
                     | "smtp_test"
-                    | "important_notification_test"
                     | "cleanup"
                     | "cleanup_usage_manual"
                     | "purge_config"
@@ -1136,22 +1135,13 @@ mod tests {
 
     #[test]
     fn connection_tests_that_transmit_stored_secrets_require_admin_permission() {
-        for (signature, route_kind, read_permission, write_permission, admin_permission) in [
-            (
-                "admin:system",
-                "smtp_test",
-                "admin:system:read",
-                "admin:system:write",
-                "admin:system:admin",
-            ),
-            (
-                "admin:system",
-                "important_notification_test",
-                "admin:system:read",
-                "admin:system:write",
-                "admin:system:admin",
-            ),
-        ] {
+        for (signature, route_kind, read_permission, write_permission, admin_permission) in [(
+            "admin:system",
+            "smtp_test",
+            "admin:system:read",
+            "admin:system:write",
+            "admin:system:admin",
+        )] {
             let decision = GatewayControlDecision::synthetic(
                 "/api/admin/security-sensitive-test".to_string(),
                 Some("admin_proxy".to_string()),

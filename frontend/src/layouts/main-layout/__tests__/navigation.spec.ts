@@ -45,6 +45,7 @@ describe('main layout navigation builder', () => {
       const hrefs = navigation.flatMap(group => group.items.map(item => item.href))
       expect(hrefs.some(href => href.includes('vscodex'))).toBe(false)
       expect(hrefs).not.toContain('/admin/modules')
+      expect(hrefs).not.toContain('/admin/notification-service')
     }
   })
 
@@ -77,7 +78,6 @@ describe('main layout navigation builder', () => {
       '/admin/chat-pii-redaction',
       '/admin/model-directives',
       '/admin/email',
-      '/admin/notification-service',
     ])
   })
 

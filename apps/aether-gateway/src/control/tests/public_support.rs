@@ -633,6 +633,7 @@ fn classifies_public_and_user_health_v2_routes_as_public_support_route() {
         "/api/public/health/v2/summary?kind=api_format&window=6h",
         "/api/public/health/v2/objects?kind=model&window=24h",
         "/api/public/health/v2/objects/chat?kind=api_format&window=6h",
+        "/api/public/health/v2/probe?kind=model&window=1h&target=chat",
     ] {
         let uri: Uri = path.parse().expect("uri should parse");
         let decision = classify_control_route(&http::Method::GET, &uri, &headers)
@@ -652,6 +653,7 @@ fn classifies_public_and_user_health_v2_routes_as_public_support_route() {
         "/api/users/me/health/v2/summary?kind=api_format&window=6h",
         "/api/users/me/health/v2/objects?kind=model&window=24h",
         "/api/users/me/health/v2/objects/b3BlbmFpOmNoYXQ?kind=api_format&window=6h",
+        "/api/users/me/health/v2/probe?kind=model&window=1h&fail_on=degraded",
     ] {
         let uri: Uri = path.parse().expect("uri should parse");
         let decision = classify_control_route(&http::Method::GET, &uri, &headers)

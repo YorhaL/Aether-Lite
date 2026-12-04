@@ -166,22 +166,6 @@ fn chat_pii_redaction_default_rules() -> serde_json::Value {
     ])
 }
 
-fn notification_service_default_items() -> serde_json::Value {
-    json!([
-        {
-            "key": "user_balance_low",
-            "name": "用户余额不足",
-            "enabled": true,
-            "channel": "email",
-            "title_template": "余额不足提醒",
-            "markdown_template": "你的账户余额已低于提醒阈值，请及时处理。",
-            "text_template": "你的账户余额已低于提醒阈值，请及时处理。",
-            "user_email_enabled": true,
-            "system": true
-        }
-    ])
-}
-
 fn normalize_chat_pii_redaction_placeholder_prefix(raw: &str) -> Option<String> {
     let value = raw.trim();
     if value.is_empty() || value.len() > 32 {
@@ -1227,8 +1211,6 @@ pub fn normalize_admin_system_config_key(requested_key: &str) -> String {
     let trimmed = requested_key.trim();
     if trimmed.eq_ignore_ascii_case(LEGACY_REQUEST_LOG_LEVEL_KEY) {
         REQUEST_RECORD_LEVEL_KEY.to_string()
-    } else if trimmed.eq_ignore_ascii_case("module.notification_email.enabled") {
-        "module.important_notification.enabled".to_string()
     } else {
         trimmed.to_string()
     }
@@ -1240,11 +1222,6 @@ pub fn admin_system_config_delete_keys(requested_key: &str) -> Vec<String> {
         vec![
             REQUEST_RECORD_LEVEL_KEY.to_string(),
             LEGACY_REQUEST_LOG_LEVEL_KEY.to_string(),
-        ]
-    } else if normalized == "module.important_notification.enabled" {
-        vec![
-            "module.important_notification.enabled".to_string(),
-            "module.notification_email.enabled".to_string(),
         ]
     } else {
         vec![normalized]
@@ -1306,11 +1283,6 @@ pub fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value>
         "smtp_use_ssl" => Some(json!(false)),
         "smtp_from_email" => Some(serde_json::Value::Null),
         "smtp_from_name" => Some(json!("Aether Lite")),
-        "module.important_notification.enabled" => Some(json!(false)),
-        "module.important_notification.email_enabled" => Some(json!(false)),
-        "module.important_notification.email_recipients" => Some(json!("")),
-        "module.important_notification.default_channel" => Some(json!("all")),
-        "module.important_notification.items" => Some(notification_service_default_items()),
         "module.chat_pii_redaction.enabled" => Some(json!(false)),
         "module.chat_pii_redaction.rules" => Some(chat_pii_redaction_default_rules()),
         "module.chat_pii_redaction.cache_ttl_seconds" => Some(json!(300)),
@@ -1465,145 +1437,6 @@ fn normalize_chat_pii_redaction_rule_features(
     Ok(Value::Object(features))
 }
 
-fn normalize_string_list_config_value(value: serde_json::Value) -> Result<serde_json::Value, ()> {
-    match value {
-        Value::Null => Ok(json!("")),
-        Value::String(raw) => Ok(json!(raw.trim())),
-        Value::Array(items) => {
-            let mut normalized = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(raw) = item.as_str() else {
-                    return Err(());
-                };
-                let raw = raw.trim();
-                if !raw.is_empty() {
-                    normalized.push(raw.to_string());
-                }
-            }
-            Ok(json!(normalized))
-        }
-        _ => Err(()),
-    }
-}
-
-fn normalize_notification_channel_value(value: serde_json::Value) -> Result<serde_json::Value, ()> {
-    match value {
-        Value::Null => Ok(json!("all")),
-        Value::String(raw) => {
-            let normalized = normalize_notification_channel(raw.trim(), false)?;
-            Ok(json!(normalized))
-        }
-        _ => Err(()),
-    }
-}
-
-fn normalize_notification_channel(raw: &str, allow_global: bool) -> Result<&'static str, ()> {
-    match raw.to_ascii_lowercase().as_str() {
-        "all" => Ok("all"),
-        "email" => Ok("email"),
-        "global" | "" if allow_global => Ok("global"),
-        _ => Err(()),
-    }
-}
-
-fn normalize_notification_service_items_value(
-    value: serde_json::Value,
-) -> Result<serde_json::Value, ()> {
-    let Value::Array(items) = value else {
-        return Err(());
-    };
-    let mut normalized_items = Vec::with_capacity(items.len());
-    let mut keys = BTreeSet::new();
-    for item in items {
-        let Value::Object(raw_item) = item else {
-            return Err(());
-        };
-        let key = normalize_notification_item_key(raw_item.get("key"))?;
-        if !keys.insert(key.clone()) {
-            return Err(());
-        }
-        let name = normalize_optional_bounded_string(raw_item.get("name"), 80)?
-            .unwrap_or_else(|| key.clone());
-        let enabled = raw_item
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let channel = raw_item
-            .get("channel")
-            .and_then(Value::as_str)
-            .map(|raw| normalize_notification_channel(raw.trim(), true))
-            .transpose()?
-            .unwrap_or("global");
-        let title_template =
-            normalize_optional_bounded_string(raw_item.get("title_template"), 256)?
-                .unwrap_or_default();
-        let markdown_template =
-            normalize_optional_bounded_string(raw_item.get("markdown_template"), 8_000)?
-                .unwrap_or_default();
-        let text_template =
-            normalize_optional_bounded_string(raw_item.get("text_template"), 8_000)?
-                .unwrap_or_default();
-        let user_email_enabled = raw_item
-            .get("user_email_enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let system = raw_item
-            .get("system")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        normalized_items.push(json!({
-            "key": key,
-            "name": name,
-            "enabled": enabled,
-            "channel": channel,
-            "title_template": title_template,
-            "markdown_template": markdown_template,
-            "text_template": text_template,
-            "user_email_enabled": user_email_enabled,
-            "system": system,
-        }));
-    }
-    Ok(Value::Array(normalized_items))
-}
-
-fn normalize_notification_item_key(value: Option<&Value>) -> Result<String, ()> {
-    let Some(raw) = value.and_then(Value::as_str).map(str::trim) else {
-        return Err(());
-    };
-    if raw.is_empty() || raw.len() > 64 {
-        return Err(());
-    }
-    if !raw
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
-    {
-        return Err(());
-    }
-    Ok(raw.to_string())
-}
-
-fn normalize_optional_bounded_string(
-    value: Option<&Value>,
-    max_len: usize,
-) -> Result<Option<String>, ()> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(raw)) => {
-            let trimmed = raw.trim();
-            if trimmed.len() > max_len {
-                return Err(());
-            }
-            if trimmed.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(trimmed.to_string()))
-            }
-        }
-        Some(_) => Err(()),
-    }
-}
-
 fn validate_model_directives_config_value(value: &Value) -> Result<(), ()> {
     let root = value.as_object().ok_or(())?;
     let reasoning = root
@@ -1728,9 +1561,7 @@ pub fn parse_admin_system_config_update(
     match normalized_key.as_str() {
         "enable_model_directives"
         | "cyber_continue_failover"
-        | REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY
-        | "module.important_notification.enabled"
-        | "module.important_notification.email_enabled" => match value.as_bool() {
+        | REQUEST_RECORD_COMPACT_BASE64_IMAGES_KEY => match value.as_bool() {
             Some(enabled) => value = json!(enabled),
             None if value.is_null() => {
                 value = admin_system_config_default_value(&normalized_key).unwrap_or(json!(false));
@@ -1756,34 +1587,6 @@ pub fn parse_admin_system_config_update(
                 ));
             }
         },
-        "module.important_notification.email_recipients" => {
-            value = normalize_string_list_config_value(value).map_err(|_| {
-                (
-                    http::StatusCode::BAD_REQUEST,
-                    json!({ "detail": "请求数据验证失败" }),
-                )
-            })?;
-        }
-        "module.important_notification.default_channel" => {
-            value = normalize_notification_channel_value(value).map_err(|_| {
-                (
-                    http::StatusCode::BAD_REQUEST,
-                    json!({ "detail": "请求数据验证失败" }),
-                )
-            })?;
-        }
-        "module.important_notification.items" => {
-            if value.is_null() {
-                value = notification_service_default_items();
-            } else {
-                value = normalize_notification_service_items_value(value).map_err(|_| {
-                    (
-                        http::StatusCode::BAD_REQUEST,
-                        json!({ "detail": "请求数据验证失败" }),
-                    )
-                })?;
-            }
-        }
         "model_directives" => {
             if value.is_null() {
                 value = aether_ai_formats::default_model_directives_config();

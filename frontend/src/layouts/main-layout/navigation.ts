@@ -2,7 +2,6 @@ import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   Activity,
   BarChart3,
-  BellRing,
   Box,
   Cog,
   FolderTree,
@@ -96,7 +95,6 @@ export function buildNavigation(options: {
         { name: t('nav.chatPiiRedaction'), href: '/admin/chat-pii-redaction', icon: ShieldCheck },
         { name: t('nav.modelDirectives'), href: '/admin/model-directives', icon: SlidersHorizontal },
         { name: t('nav.emailSettings'), href: '/admin/email', icon: Mail },
-        { name: t('nav.notificationService'), href: '/admin/notification-service', icon: BellRing },
       ]
     },
     {

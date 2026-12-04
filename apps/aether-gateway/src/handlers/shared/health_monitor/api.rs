@@ -8,7 +8,13 @@ use aether_data_contracts::repository::usage::{
     HealthObservationMetrics, HealthObservationObjectKind, HealthObservationQuery,
     HealthObservationSummary,
 };
-use axum::{body::Body, http::StatusCode, response::IntoResponse, response::Response, Json};
+use axum::{
+    body::Body,
+    http::{header, HeaderValue, StatusCode},
+    response::IntoResponse,
+    response::Response,
+    Json,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use serde::Serialize;
@@ -22,24 +28,68 @@ pub(crate) enum HealthAudience {
     Public,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProbeFailOn {
+    Unavailable,
+    Degraded,
+    NonHealthy,
+}
+
+impl ProbeFailOn {
+    fn parse(raw: &str) -> Result<Self, &'static str> {
+        match raw {
+            "unavailable" => Ok(Self::Unavailable),
+            "degraded" => Ok(Self::Degraded),
+            "non_healthy" => Ok(Self::NonHealthy),
+            _ => Err("Health probe fail_on must be unavailable, degraded or non_healthy"),
+        }
+    }
+
+    fn matches(self, status: HealthStatus) -> bool {
+        match self {
+            Self::Unavailable => status == HealthStatus::Unavailable,
+            Self::Degraded => matches!(status, HealthStatus::Degraded | HealthStatus::Unavailable),
+            Self::NonHealthy => status != HealthStatus::Healthy,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct HealthRequest {
     pub kind: HealthObservationObjectKind,
+    pub window_label: &'static str,
     pub from_unix_ms: u64,
     pub to_unix_ms: u64,
     pub limit: usize,
     pub offset: usize,
     pub search: Option<String>,
+    pub target: Option<String>,
+    pub fail_on: ProbeFailOn,
 }
 
 impl HealthRequest {
     pub fn parse(query: Option<&str>, public: bool, now_ms: u64) -> Result<Self, &'static str> {
+        Self::parse_with_mode(query, public, false, now_ms)
+    }
+
+    pub fn parse_with_mode(
+        query: Option<&str>,
+        public: bool,
+        is_probe: bool,
+        now_ms: u64,
+    ) -> Result<Self, &'static str> {
         let mut params = BTreeMap::new();
         for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-            if !matches!(
-                key.as_ref(),
-                "kind" | "window" | "limit" | "offset" | "search"
-            ) {
+            let supported = if is_probe {
+                matches!(key.as_ref(), "kind" | "window" | "target" | "fail_on")
+            } else {
+                matches!(
+                    key.as_ref(),
+                    "kind" | "window" | "limit" | "offset" | "search"
+                )
+            };
+            if !supported {
                 return Err("Unsupported health query parameter");
             }
             if params
@@ -59,11 +109,11 @@ impl HealthRequest {
             "provider" if !public => HealthObservationObjectKind::Provider,
             _ => return Err("Unsupported health object kind"),
         };
-        let hours = match params.get("window").map(String::as_str).unwrap_or("6h") {
-            "1h" => 1,
-            "6h" => 6,
-            "24h" => 24,
-            "72h" => 72,
+        let (window_label, hours) = match params.get("window").map(String::as_str).unwrap_or("6h") {
+            "1h" => ("1h", 1),
+            "6h" => ("6h", 6),
+            "24h" => ("24h", 24),
+            "72h" => ("72h", 72),
             _ => return Err("Health window must be 1h, 6h, 24h or 72h"),
         };
         let parse_size = |name: &str, default: usize| -> Result<usize, &'static str> {
@@ -84,13 +134,27 @@ impl HealthRequest {
             }
             Some(value) => Some(value.to_lowercase()),
         };
+        let target = match params.get("target").map(|value| value.trim()) {
+            Some("") | None => None,
+            Some(value) if value.chars().count() > 256 => {
+                return Err("Health probe target exceeds the supported length");
+            }
+            Some(value) => Some(value.to_string()),
+        };
+        let fail_on = match params.get("fail_on").map(|value| value.trim()) {
+            Some("") | None => ProbeFailOn::Unavailable,
+            Some(value) => ProbeFailOn::parse(value)?,
+        };
         Ok(Self {
             kind,
+            window_label,
             from_unix_ms: now_ms.saturating_sub(hours * 3_600_000),
             to_unix_ms: now_ms,
             limit,
             offset,
             search,
+            target,
+            fail_on,
         })
     }
 }
@@ -276,6 +340,15 @@ pub(crate) async fn build_publication_response(
     }
 }
 
+fn finalize_health_response(mut response: Response<Body>, is_probe: bool) -> Response<Body> {
+    if is_probe {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
 pub(crate) async fn build_health_v2_response(
     state: &AppState,
     path: &str,
@@ -283,30 +356,47 @@ pub(crate) async fn build_health_v2_response(
     audience: HealthAudience,
 ) -> Response<Body> {
     let now_ms = Utc::now().timestamp_millis().max(0) as u64;
-    let request = match HealthRequest::parse(query, audience != HealthAudience::Admin, now_ms) {
-        Ok(request) => request,
-        Err(detail) => return response_error(StatusCode::BAD_REQUEST, detail),
-    };
     let prefix = match audience {
         HealthAudience::Public => "/api/public/health/v2/",
         HealthAudience::Authenticated => "/api/users/me/health/v2/",
         HealthAudience::Admin => "/api/admin/endpoints/health/v2/",
     };
     let tail = path.strip_prefix(prefix).unwrap_or_default();
+    let is_probe = tail == "probe";
     if tail != "summary"
         && tail != "objects"
+        && !is_probe
         && !tail
             .strip_prefix("objects/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         return response_error(StatusCode::NOT_FOUND, "Health resource not found");
     }
-    match build_health_payload(state, &request, tail, audience, now_ms).await {
-        Ok(Some(payload)) => Json(payload).into_response(),
-        Ok(None) => response_error(
-            StatusCode::NOT_FOUND,
-            "Health object is not published or does not exist",
-        ),
+    let request = match HealthRequest::parse_with_mode(
+        query,
+        audience != HealthAudience::Admin,
+        is_probe,
+        now_ms,
+    ) {
+        Ok(request) => request,
+        Err(detail) => {
+            return finalize_health_response(
+                response_error(StatusCode::BAD_REQUEST, detail),
+                is_probe,
+            );
+        }
+    };
+    let response = match build_health_payload(state, &request, tail, audience, now_ms).await {
+        Ok(Some((status, payload))) => (status, Json(payload)).into_response(),
+        Ok(None) => {
+            let detail =
+                if is_probe && request.target.is_some() && audience != HealthAudience::Public {
+                    "Health probe target was not found"
+                } else {
+                    "Health object is not published or does not exist"
+                };
+            response_error(StatusCode::NOT_FOUND, detail)
+        }
         Err(error) => {
             tracing::warn!(error = %crate::error::redact_error_detail(&format!("{error:?}")), "health observation query failed");
             response_error(
@@ -314,7 +404,8 @@ pub(crate) async fn build_health_v2_response(
                 "Health observations are temporarily unavailable",
             )
         }
-    }
+    };
+    finalize_health_response(response, is_probe)
 }
 
 #[derive(Default)]
@@ -431,7 +522,7 @@ async fn build_health_payload(
     tail: &str,
     audience: HealthAudience,
     now_ms: u64,
-) -> Result<Option<serde_json::Value>, GatewayError> {
+) -> Result<Option<(StatusCode, serde_json::Value)>, GatewayError> {
     let policy = HealthPolicy::default();
     let public = audience == HealthAudience::Public;
     let redact_internal = audience != HealthAudience::Admin;
@@ -598,6 +689,9 @@ async fn build_health_payload(
         "freshness": if observation.data_through_unix_ms.is_some_and(|time| now_ms.saturating_sub(time) > 120_000) { "stale" } else if observation.data_through_unix_ms.is_some() { "current" } else { "unknown" },
         "policy": policy,
     });
+    if tail == "probe" {
+        return build_probe_payload(request, &objects, redact_internal, meta);
+    }
     let data = if tail == "summary" {
         json!({ "status": status, "object_count": objects.len(),
             "healthy_count": objects.iter().filter(|object| object.service.status == HealthStatus::Healthy).count(),
@@ -647,5 +741,221 @@ async fn build_health_payload(
             .map_err(|error| GatewayError::Internal(error.to_string()))?;
         json!({ "items": items, "total": total, "limit": request.limit, "offset": request.offset })
     };
-    Ok(Some(json!({ "meta": meta, "data": data })))
+    Ok(Some((
+        StatusCode::OK,
+        json!({ "meta": meta, "data": data }),
+    )))
+}
+
+fn find_probe_target<'a>(
+    objects: &'a [AdminHealthObject],
+    target: &str,
+    redact_internal: bool,
+) -> Option<&'a AdminHealthObject> {
+    if let Some(found) = objects.iter().find(|object| object.service.id == target) {
+        return Some(found);
+    }
+    if !redact_internal {
+        if let Some(found) = objects.iter().find(|object| object.source_value == target) {
+            return Some(found);
+        }
+    }
+    let target_lower = target.to_lowercase();
+    if let Some(found) = objects
+        .iter()
+        .find(|object| object.service.name.to_lowercase() == target_lower)
+    {
+        return Some(found);
+    }
+    if !redact_internal {
+        return objects
+            .iter()
+            .find(|object| object.source_value.to_lowercase() == target_lower);
+    }
+    None
+}
+
+fn health_status_label(status: HealthStatus) -> &'static str {
+    match status {
+        HealthStatus::Healthy => "healthy",
+        HealthStatus::Degraded => "degraded",
+        HealthStatus::Unavailable => "unavailable",
+        HealthStatus::Unknown => "unknown",
+    }
+}
+
+fn probe_kind_label(kind: HealthObservationObjectKind, count: usize) -> &'static str {
+    match (kind, count == 1) {
+        (HealthObservationObjectKind::ApiFormat, true) => "api_format",
+        (HealthObservationObjectKind::ApiFormat, false) => "api_formats",
+        (HealthObservationObjectKind::Model, true) => "model",
+        (HealthObservationObjectKind::Model, false) => "models",
+        (HealthObservationObjectKind::Provider, true) => "provider",
+        (HealthObservationObjectKind::Provider, false) => "providers",
+    }
+}
+
+fn format_probe_object_brief(object: &AdminHealthObject) -> String {
+    let ratio = &object.service.service_availability;
+    let status = health_status_label(object.service.status);
+    match ratio.value {
+        Some(value) => format!(
+            "{} ({}, {:.1}% {}/{})",
+            object.service.name,
+            status,
+            value * 100.0,
+            ratio.numerator,
+            ratio.denominator
+        ),
+        None => format!("{} ({}, 0/0 samples)", object.service.name, status),
+    }
+}
+
+fn build_probe_failing_item(
+    object: &AdminHealthObject,
+    redact_internal: bool,
+) -> serde_json::Value {
+    let mut item = serde_json::Map::new();
+    item.insert("id".into(), json!(object.service.id));
+    item.insert("name".into(), json!(object.service.name));
+    if !redact_internal {
+        item.insert("source_value".into(), json!(object.source_value));
+    }
+    item.insert("status".into(), json!(object.service.status));
+    item.insert(
+        "availability".into(),
+        json!(object.service.service_availability.value),
+    );
+    item.insert(
+        "classified_count".into(),
+        json!(object.service.coverage.classified_count),
+    );
+    item.insert(
+        "unknown_failure_count".into(),
+        json!(object.service.coverage.unknown_failure_count),
+    );
+    serde_json::Value::Object(item)
+}
+
+fn build_probe_payload(
+    request: &HealthRequest,
+    objects: &[AdminHealthObject],
+    redact_internal: bool,
+    meta: serde_json::Value,
+) -> Result<Option<(StatusCode, serde_json::Value)>, GatewayError> {
+    let (targeted, evaluated): (Option<&AdminHealthObject>, Vec<&AdminHealthObject>) =
+        if let Some(target) = request.target.as_deref() {
+            let Some(found) = find_probe_target(objects, target, redact_internal) else {
+                return Ok(None);
+            };
+            (Some(found), vec![found])
+        } else {
+            (None, objects.iter().collect())
+        };
+
+    let evaluated_status = overall_status(evaluated.iter().map(|object| object.service.status));
+    let healthy = evaluated
+        .iter()
+        .filter(|object| object.service.status == HealthStatus::Healthy)
+        .count();
+    let degraded = evaluated
+        .iter()
+        .filter(|object| object.service.status == HealthStatus::Degraded)
+        .count();
+    let unavailable = evaluated
+        .iter()
+        .filter(|object| object.service.status == HealthStatus::Unavailable)
+        .count();
+    let unknown = evaluated
+        .iter()
+        .filter(|object| object.service.status == HealthStatus::Unknown)
+        .count();
+
+    let failing: Vec<&AdminHealthObject> = evaluated
+        .iter()
+        .copied()
+        .filter(|object| request.fail_on.matches(object.service.status))
+        .collect();
+    let ok = failing.is_empty() && !request.fail_on.matches(evaluated_status);
+    let http_status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    let summary = if ok {
+        if let Some(object) = targeted {
+            format!("{} ok", format_probe_object_brief(object))
+        } else {
+            format!(
+                "all {} {} ok (healthy={}, degraded={}, unavailable={}, unknown={})",
+                evaluated.len(),
+                probe_kind_label(request.kind, evaluated.len()),
+                healthy,
+                degraded,
+                unavailable,
+                unknown
+            )
+        }
+    } else if failing.is_empty() {
+        format!(
+            "no {} available (status={})",
+            probe_kind_label(request.kind, 0),
+            health_status_label(evaluated_status)
+        )
+    } else {
+        const MAX_LISTED: usize = 5;
+        let mut preview = failing
+            .iter()
+            .take(MAX_LISTED)
+            .map(|object| format_probe_object_brief(object))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if failing.len() > MAX_LISTED {
+            preview.push_str(&format!(", +{} more", failing.len() - MAX_LISTED));
+        }
+        format!(
+            "{} {} failing: {}",
+            failing.len(),
+            probe_kind_label(request.kind, failing.len()),
+            preview
+        )
+    };
+
+    let failing_items: Vec<serde_json::Value> = failing
+        .iter()
+        .map(|object| build_probe_failing_item(object, redact_internal))
+        .collect();
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("ok".into(), json!(ok));
+    payload.insert("status".into(), json!(evaluated_status));
+    payload.insert("fail_on".into(), json!(request.fail_on));
+    payload.insert("kind".into(), json!(request.kind));
+    payload.insert("window".into(), json!(request.window_label));
+    payload.insert("target".into(), json!(request.target));
+    payload.insert("summary".into(), json!(summary));
+    payload.insert(
+        "counts".into(),
+        json!({
+            "total": evaluated.len(),
+            "healthy": healthy,
+            "degraded": degraded,
+            "unavailable": unavailable,
+            "unknown": unknown,
+        }),
+    );
+    payload.insert("failing".into(), json!(failing_items));
+    if let Some(target_object) = targeted {
+        let serialized = if redact_internal {
+            serde_json::to_value(&target_object.service)
+        } else {
+            serde_json::to_value(target_object)
+        }
+        .map_err(|error| GatewayError::Internal(error.to_string()))?;
+        payload.insert("object".into(), serialized);
+    }
+    payload.insert("meta".into(), meta);
+
+    Ok(Some((http_status, serde_json::Value::Object(payload))))
 }

@@ -158,7 +158,9 @@ pub(super) fn classify_public_support_route(
     } else if method == http::Method::GET
         && (matches!(
             normalized_path,
-            "/api/users/me/health/v2/summary" | "/api/users/me/health/v2/objects"
+            "/api/users/me/health/v2/summary"
+                | "/api/users/me/health/v2/objects"
+                | "/api/users/me/health/v2/probe"
         ) || normalized_path
             .strip_prefix("/api/users/me/health/v2/objects/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/')))
@@ -173,7 +175,9 @@ pub(super) fn classify_public_support_route(
     } else if method == http::Method::GET
         && (matches!(
             normalized_path,
-            "/api/public/health/v2/summary" | "/api/public/health/v2/objects"
+            "/api/public/health/v2/summary"
+                | "/api/public/health/v2/objects"
+                | "/api/public/health/v2/probe"
         ) || normalized_path
             .strip_prefix("/api/public/health/v2/objects/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/')))
