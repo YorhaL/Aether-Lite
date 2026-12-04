@@ -62,7 +62,7 @@ pub(super) fn map_key(
                 ciphertext,
                 &key.provider_id,
                 &key.id,
-                "api_key",
+                "api-key",
                 "provider_api_keys.api_key",
             )
         })
@@ -268,5 +268,72 @@ fn decrypt_fernet_with_fallbacks(
                 "failed to decrypt {field_name}: {error}"
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
+    use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+
+    use super::{
+        map_key, provider_catalog_credential_purpose, PROVIDER_CATALOG_CREDENTIAL_ENVELOPE_V2,
+        RUNTIME_SECRET_ENVELOPE_PREFIX,
+    };
+
+    #[test]
+    fn map_key_decrypts_bound_v2_api_key_envelope() {
+        let provider_id = "provider-cmc";
+        let key_id = "key-cmc-jp";
+        let purpose = provider_catalog_credential_purpose(provider_id, key_id, "api-key");
+        let ciphertext =
+            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, &format!("{purpose}\0sk-secret"))
+                .expect("v2 payload should encrypt");
+        let sealed = format!(
+            "{PROVIDER_CATALOG_CREDENTIAL_ENVELOPE_V2}{RUNTIME_SECRET_ENVELOPE_PREFIX}{ciphertext}"
+        );
+        let stored = StoredProviderCatalogKey::new(
+            key_id.to_string(),
+            provider_id.to_string(),
+            "JP".to_string(),
+            "api_key".to_string(),
+            None,
+            true,
+        )
+        .expect("key should build")
+        .with_transport_fields(None, sealed, None, None, None, None, None)
+        .expect("key transport should build");
+
+        let mapped = map_key(stored, DEVELOPMENT_ENCRYPTION_KEY, &[])
+            .expect("bound v2 api-key envelope must decrypt");
+        assert_eq!(mapped.decrypted_api_key, "sk-secret");
+    }
+
+    #[test]
+    fn map_key_rejects_bound_v2_envelope_for_different_key_id() {
+        let purpose = provider_catalog_credential_purpose("provider-cmc", "key-other", "api-key");
+        let ciphertext =
+            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, &format!("{purpose}\0sk-secret"))
+                .expect("v2 payload should encrypt");
+        let sealed = format!(
+            "{PROVIDER_CATALOG_CREDENTIAL_ENVELOPE_V2}{RUNTIME_SECRET_ENVELOPE_PREFIX}{ciphertext}"
+        );
+        let stored = StoredProviderCatalogKey::new(
+            "key-cmc-jp".to_string(),
+            "provider-cmc".to_string(),
+            "JP".to_string(),
+            "api_key".to_string(),
+            None,
+            true,
+        )
+        .expect("key should build")
+        .with_transport_fields(None, sealed, None, None, None, None, None)
+        .expect("key transport should build");
+
+        let err = map_key(stored, DEVELOPMENT_ENCRYPTION_KEY, &[])
+            .expect_err("rebound v2 envelope must fail authentication");
+        assert!(err
+            .to_string()
+            .contains("provider catalog credential authentication failed"));
     }
 }
