@@ -11,7 +11,6 @@ aether-api-metadata.workspace = true
 aether-contracts.workspace = true
 base64.workspace = true
 http.workspace = true
-os_info = { version = "=3.12.0", default-features = false }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

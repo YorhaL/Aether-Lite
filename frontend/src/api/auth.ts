@@ -4,7 +4,6 @@ import { log } from '@/utils/logger'
 export interface LoginRequest {
   email: string
   password: string
-  auth_type?: 'local' | 'ldap'
 }
 
 export interface LoginResponse {
@@ -34,7 +33,6 @@ export interface UserStats {
 
 export interface SendVerificationCodeRequest {
   email: string
-  turnstile_token?: string
 }
 
 export interface SendVerificationCodeResponse {
@@ -72,7 +70,6 @@ export interface RegisterRequest {
   email?: string
   username: string
   password: string
-  turnstile_token?: string
   privacy_policy_accepted?: boolean
   privacy_policy_version?: string
   email_verification_token?: string
@@ -90,9 +87,6 @@ export interface RegistrationSettingsResponse {
   require_email_verification: boolean
   email_configured: boolean
   password_policy_level: string
-  turnstile_enabled?: boolean
-  turnstile_site_key?: string | null
-  turnstile_required_actions?: string[]
   privacy_policy?: RegistrationPrivacyPolicySettings
 }
 
@@ -105,8 +99,6 @@ export interface RegistrationPrivacyPolicySettings {
 
 export interface AuthSettingsResponse {
   local_enabled: boolean
-  ldap_enabled: boolean
-  ldap_exclusive: boolean
 }
 
 export interface BillingSummary {
@@ -167,14 +159,8 @@ export const authApi = {
     return response.data
   },
 
-  async sendVerificationCode(
-    email: string,
-    turnstileToken?: string
-  ): Promise<SendVerificationCodeResponse> {
+  async sendVerificationCode(email: string): Promise<SendVerificationCodeResponse> {
     const payload: SendVerificationCodeRequest = { email }
-    if (turnstileToken) {
-      payload.turnstile_token = turnstileToken
-    }
     const response = await apiClient.post<SendVerificationCodeResponse>(
       '/api/auth/send-verification-code',
       payload

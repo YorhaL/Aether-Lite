@@ -55,21 +55,6 @@
           />
         </div>
 
-        <div
-          v-if="turnstileRequired"
-          class="space-y-2"
-        >
-          <Label>{{ registerUi.turnstile }} <span class="text-destructive">*</span></Label>
-          <TurnstileWidget
-            ref="turnstileWidgetRef"
-            v-model="turnstileToken"
-            :site-key="turnstileSiteKey"
-            :action="currentTurnstileAction"
-            :disabled="isLoading || isSendingCode"
-            @error="handleTurnstileError"
-          />
-        </div>
-
         <!-- Verification Code Section (仅当需要邮箱验证时显示) -->
         <div
           v-if="emailConfigured && requireEmailVerification"
@@ -324,15 +309,12 @@ import Button from '@/components/ui/button.vue'
 import Checkbox from '@/components/ui/checkbox.vue'
 import Input from '@/components/ui/input.vue'
 import Label from '@/components/ui/label.vue'
-import TurnstileWidget from './TurnstileWidget.vue'
 
 const props = withDefaults(defineProps<Props>(), {
   open: false,
   requireEmailVerification: false,
   emailConfigured: true,
   passwordPolicyLevel: 'weak',
-  turnstileEnabled: false,
-  turnstileSiteKey: null,
   privacyPolicy: () => ({
     enabled: false,
     format: 'markdown',
@@ -348,8 +330,6 @@ interface Props {
   requireEmailVerification?: boolean
   emailConfigured?: boolean
   passwordPolicyLevel?: PasswordPolicyLevel
-  turnstileEnabled?: boolean
-  turnstileSiteKey?: string | null
   privacyPolicy?: RegistrationPrivacyPolicySettings
 }
 
@@ -368,7 +348,6 @@ const registerUi = computed(() => ({
   fillBasicInfo: t('auth.register.fillBasicInfo'),
   email: t('auth.register.email'),
   optional: t('auth.register.optional'),
-  turnstile: t('auth.register.turnstile'),
   verificationCode: t('auth.register.verificationCode'),
   username: t('auth.register.username'),
   usernamePlaceholder: t('auth.register.usernamePlaceholder'),
@@ -499,26 +478,6 @@ const codeSentAt = ref<number | null>(null)
 const cooldownSeconds = ref(0)
 const expireMinutes = ref(5)
 const cooldownTimer = ref<number | null>(null)
-type TurnstileAction = 'send_verification_code' | 'register'
-const turnstileToken = ref('')
-const turnstileWidgetRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
-
-const turnstileSiteKey = computed(() => props.turnstileSiteKey || '')
-const turnstileRequired = computed(() => !!props.turnstileEnabled && !!turnstileSiteKey.value)
-const currentTurnstileAction = computed<TurnstileAction>(() =>
-  props.requireEmailVerification && !emailVerified.value
-    ? 'send_verification_code'
-    : 'register'
-)
-
-const resetTurnstile = () => {
-  turnstileToken.value = ''
-  turnstileWidgetRef.value?.reset()
-}
-
-const handleTurnstileError = (message: string) => {
-  showError(message, t('auth.register.turnstile'))
-}
 
 const privacyAccepted = ref(false)
 const privacyDialogOpen = ref(false)
@@ -538,11 +497,6 @@ const renderedPrivacyPolicy = computed(() => {
 const canSendCode = computed(() => {
   if (!formData.value.email) return false
   if (cooldownSeconds.value > 0) return false
-  if (
-    turnstileRequired.value &&
-    currentTurnstileAction.value === 'send_verification_code' &&
-    !turnstileToken.value
-  ) return false
   return true
 })
 
@@ -550,11 +504,6 @@ const sendCodeButtonText = computed(() => {
   if (isSendingCode.value) return t('auth.register.sendingCode')
   if (emailVerified.value) return t('auth.register.verified')
   if (cooldownSeconds.value > 0) return t('auth.register.retryAfterSeconds', { seconds: cooldownSeconds.value })
-  if (
-    turnstileRequired.value &&
-    currentTurnstileAction.value === 'send_verification_code' &&
-    !turnstileToken.value
-  ) return t('auth.register.completeTurnstile')
   if (codeSentAt.value) return t('auth.register.resendCode')
   return t('auth.register.sendCode')
 })
@@ -594,14 +543,6 @@ const canSubmit = computed(() => {
     if (!formData.value.email || !emailVerified.value) {
       return false
     }
-  }
-
-  if (
-    turnstileRequired.value &&
-    currentTurnstileAction.value === 'register' &&
-    !turnstileToken.value
-  ) {
-    return false
   }
 
   // Check password match
@@ -663,7 +604,6 @@ watch(
         cooldownTimer.value = null
       }
       codeDigits.value = ['', '', '', '', '', '']
-      // Turnstile validates the action, not the email value. Keep its challenge stable while typing.
     }
 
     // 清除之前的定时器
@@ -681,10 +621,6 @@ watch(
     }, 500)
   }
 )
-
-watch(currentTurnstileAction, () => {
-  resetTurnstile()
-})
 
 // Reset form when dialog opens
 watch(isOpen, (newValue) => {
@@ -750,7 +686,6 @@ const resetForm = () => {
 
   // Clear verification code inputs
   codeDigits.value = ['', '', '', '', '', '']
-  resetTurnstile()
 }
 
 const handleSendCode = async () => {
@@ -769,14 +704,10 @@ const handleSendCode = async () => {
   isSendingCode.value = true
 
   try {
-    const response = await authApi.sendVerificationCode(
-      formData.value.email,
-      turnstileRequired.value ? turnstileToken.value : undefined
-    )
+    const response = await authApi.sendVerificationCode(formData.value.email)
 
     if (response.success) {
       emailVerificationToken.value = response.verification_token
-      resetTurnstile()
       codeSentAt.value = Date.now()
       if (response.expire_minutes) {
         expireMinutes.value = response.expire_minutes
@@ -792,15 +723,12 @@ const handleSendCode = async () => {
         codeInputRefs.value[0]?.focus()
       })
     } else {
-      resetTurnstile()
       showError(response.message || t('auth.register.tryAgainLater'), t('auth.register.sendFailed'))
     }
   } catch (error: unknown) {
-    resetTurnstile()
     showError(parseApiError(error, t('auth.register.networkRetry')), t('auth.register.sendFailed'))
   } finally {
     isSendingCode.value = false
-    resetTurnstile()
   }
 }
 
@@ -862,14 +790,6 @@ const handleSubmit = async () => {
     showError(t('auth.register.completeEmailVerification'))
     return
   }
-  if (
-    turnstileRequired.value &&
-    currentTurnstileAction.value === 'register' &&
-    !turnstileToken.value
-  ) {
-    showError(t('auth.register.completeTurnstile'))
-    return
-  }
 
   if (privacyPolicyEnabled.value && !privacyAccepted.value) {
     showError(t('auth.register.agreePrivacy'))
@@ -892,9 +812,6 @@ const handleSubmit = async () => {
     if (props.requireEmailVerification && emailVerificationToken.value) {
       registerData.email_verification_token = emailVerificationToken.value
     }
-    if (turnstileRequired.value && currentTurnstileAction.value === 'register') {
-      registerData.turnstile_token = turnstileToken.value
-    }
     if (privacyPolicyEnabled.value) {
       registerData.privacy_policy_accepted = privacyAccepted.value
       registerData.privacy_policy_version = privacyPolicyVersion.value
@@ -907,11 +824,9 @@ const handleSubmit = async () => {
     emit('success')
     isOpen.value = false
   } catch (error: unknown) {
-    resetTurnstile()
     showError(parseApiError(error, t('auth.register.submitRetry')), t('auth.register.submitFailed'))
   } finally {
     isLoading.value = false
-    resetTurnstile()
   }
 }
 

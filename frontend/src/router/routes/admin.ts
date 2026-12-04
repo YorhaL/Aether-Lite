@@ -123,12 +123,6 @@ export const adminRoutes: RouteRecordRaw[] = [
         meta: { module: 'chat_pii_redaction' }
       },
       {
-        path: 'modules/s3-backup',
-        name: 'S3BackupSettings',
-        component: view(() => import('@/views/admin/modules/S3BackupSettings.vue')),
-        meta: { module: 's3_backup' }
-      },
-      {
         path: 'modules/important-notification',
         redirect: '/admin/notification-service'
       },
@@ -142,12 +136,6 @@ export const adminRoutes: RouteRecordRaw[] = [
         path: 'email',
         name: 'EmailSettings',
         component: view(() => import('@/views/admin/EmailSettings.vue'))
-      },
-      {
-        path: 'ldap',
-        name: 'LdapSettings',
-        component: view(() => import('@/views/admin/LdapSettings.vue')),
-        meta: { module: 'ldap' }
       },
       {
         path: 'oauth',

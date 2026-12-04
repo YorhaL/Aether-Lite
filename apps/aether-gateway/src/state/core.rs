@@ -271,14 +271,6 @@ impl AppState {
             ..HttpClientConfig::default()
         })?;
         let frontdoor_runtime_guards = Arc::new(FrontdoorRuntimeGuardConfig::from_env());
-        let internal_gateway_auth =
-            Arc::new(crate::internal_gateway_auth::InternalGatewayAuthConfig::for_process());
-        if internal_gateway_auth.status() == "misconfigured" {
-            warn!(
-                environment_variable = crate::internal_gateway_auth::INTERNAL_GATEWAY_AUTH_SECRET_ENV,
-                "internal gateway control plane is fail-closed because its authentication secret is invalid"
-            );
-        }
         Ok(Self {
             #[cfg(test)]
             execution_runtime_override_base_url: execution_runtime_override_base_url
@@ -290,7 +282,6 @@ impl AppState {
             background_data: Arc::clone(&data),
             background_data_isolated: false,
             runtime_state: runtime_state.clone(),
-            internal_gateway_auth,
             request_activity: Arc::new(crate::request_activity::RequestActivity::default()),
             execution_activity: Arc::new(crate::execution_activity::ExecutionActivity::default()),
             usage_runtime: Arc::new(usage::UsageRuntime::disabled()),
@@ -351,9 +342,6 @@ impl AppState {
                 crate::maintenance::UsageCounterFlushRuntimeMetrics::default(),
             ),
             task_supervisor_metrics: crate::task_runtime::TaskSupervisorMetrics::default(),
-            process_resource_monitor: Arc::new(
-                crate::process_metrics::GatewayProcessResourceMonitor::new(),
-            ),
             metric_snapshot: Arc::new(TokioRwLock::new(None)),
             metric_snapshot_refresh: Arc::new(TokioMutex::new(())),
             usage_counter_exact_health_metric_snapshot: Arc::new(TokioRwLock::new(None)),
@@ -376,10 +364,6 @@ impl AppState {
             admin_monitoring_error_stats_reset_at: Arc::new(StdMutex::new(None)),
             provider_delete_tasks: Arc::new(StdMutex::new(HashMap::new())),
 
-            #[cfg(test)]
-            turnstile_siteverify_url_override: None,
-            #[cfg(test)]
-            turnstile_siteverify_timeout_override: None,
             #[cfg(test)]
             auth_session_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
             #[cfg(test)]
@@ -407,10 +391,6 @@ impl AppState {
 
     pub const fn execution_runtime_configured(&self) -> bool {
         true
-    }
-
-    pub(crate) fn internal_gateway_auth_status(&self) -> &'static str {
-        self.internal_gateway_auth.status()
     }
 
     #[cfg(test)]
@@ -1520,7 +1500,6 @@ impl AppState {
         samples.extend(crate::cache::candidate_page_cache_metric_samples());
         samples.extend(crate::stage_metrics::gateway_stage_metric_samples());
         samples.extend(self.fallback_metrics.metric_samples());
-        samples.extend(self.process_resource_monitor.metric_samples());
         samples.extend(crate::allocator_metrics::gateway_allocator_metric_samples());
         samples
     }
@@ -1887,11 +1866,6 @@ impl AppState {
         supervise_worker(
             crate::task_runtime::TASK_KEY_MODEL_FETCH_WORKER,
             spawn_model_fetch_worker(background_state.clone()),
-        );
-
-        supervise_worker(
-            crate::backup::worker::S3_BACKUP_WORKER_TASK_KEY,
-            crate::backup::worker::spawn_s3_backup_worker(background_state.clone()),
         );
 
         supervisor

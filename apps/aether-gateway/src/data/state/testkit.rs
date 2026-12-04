@@ -81,7 +81,6 @@ impl GatewayDataState {
             auth_api_key_reader: Some(auth_api_key_repository),
             auth_api_key_writer: None,
             auth_module_reader: None,
-            auth_module_writer: None,
             announcement_reader: None,
             announcement_writer: None,
             management_token_reader: None,

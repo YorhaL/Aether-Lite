@@ -163,93 +163,6 @@
         <div class="flex items-center h-full">
           <div class="flex items-center space-x-2">
             <Checkbox
-              id="turnstile-enabled"
-              :checked="turnstileEnabled"
-              @update:checked="$emit('update:turnstileEnabled', $event)"
-            />
-            <div>
-              <Label
-                for="turnstile-enabled"
-                class="cursor-pointer"
-              > {{ t('ui.registrationHumanVerification') }} </Label>
-              <p class="text-xs text-muted-foreground">
-                {{ t('ui.whenEnabledRegistrationAndEmailVerificationCodeSendingRequireCloudflare') }}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <Label
-            for="turnstile-site-key"
-            class="block text-sm font-medium"
-          >
-            Turnstile Site Key
-          </Label>
-          <Input
-            id="turnstile-site-key"
-            :model-value="turnstileSiteKey || ''"
-            type="text"
-            placeholder="0x4AAAA..."
-            class="mt-1"
-            @update:model-value="$emit('update:turnstileSiteKey', String($event || '').trim() || null)"
-          />
-        </div>
-
-        <div>
-          <div class="flex items-center justify-between">
-            <Label
-              for="turnstile-secret-key"
-              class="block text-sm font-medium"
-            >
-              Turnstile Secret Key
-            </Label>
-            <Button
-              v-if="turnstileSecretConfigured"
-              type="button"
-              variant="link"
-              size="sm"
-              class="h-auto p-0 text-xs"
-              :disabled="loading"
-              @click="$emit('clearTurnstileSecret')"
-            >
-              {{ t('ui.clear1ef3de0') }}
-            </Button>
-          </div>
-          <Input
-            id="turnstile-secret-key"
-            :model-value="turnstileSecretKey"
-            type="password"
-            :placeholder="turnstileSecretConfigured ? t('ui.configuredLeaveEmptyToKeepUnchanged') : t('ui.enterSecretKey')"
-            class="mt-1"
-            autocomplete="new-password"
-            @update:model-value="$emit('update:turnstileSecretKey', String($event || ''))"
-          />
-        </div>
-
-        <div>
-          <Label
-            for="turnstile-hostnames"
-            class="block text-sm font-medium"
-          > {{ t('ui.allowedHostnames') }} </Label>
-          <Input
-            id="turnstile-hostnames"
-            :model-value="turnstileAllowedHostnamesStr"
-            type="text"
-            placeholder="example.com, app.example.com"
-            class="mt-1"
-            @update:model-value="$emit('update:turnstileAllowedHostnamesStr', String($event || ''))"
-          />
-          <p class="mt-1 text-xs text-muted-foreground">
-            {{ t('ui.leaveEmptyToSkipExtraValidationOfTheHostnameReturned') }}
-          </p>
-        </div>
-      </div>
-
-      <div class="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4 border-t pt-5">
-        <div class="flex items-center h-full">
-          <div class="flex items-center space-x-2">
-            <Checkbox
               id="privacy-policy-enabled"
               :checked="registrationPrivacyPolicyEnabled"
               @update:checked="$emit('update:registrationPrivacyPolicyEnabled', $event)"
@@ -329,11 +242,6 @@ defineProps<{
   defaultUserInitialBalanceUsd: number
   enableRegistration: boolean
   passwordPolicyLevel: string
-  turnstileEnabled: boolean
-  turnstileSiteKey: string | null
-  turnstileSecretKey: string
-  turnstileSecretConfigured: boolean
-  turnstileAllowedHostnamesStr: string
   registrationPrivacyPolicyEnabled: boolean
   registrationPrivacyPolicyFormat: string
   registrationPrivacyPolicyContent: string
@@ -351,11 +259,6 @@ defineEmits<{
   'update:defaultUserInitialBalanceUsd': [value: number]
   'update:enableRegistration': [value: boolean]
   'update:passwordPolicyLevel': [value: string]
-  'update:turnstileEnabled': [value: boolean]
-  'update:turnstileSiteKey': [value: string | null]
-  'update:turnstileSecretKey': [value: string]
-  'update:turnstileAllowedHostnamesStr': [value: string]
-  clearTurnstileSecret: []
   'update:registrationPrivacyPolicyEnabled': [value: boolean]
   'update:registrationPrivacyPolicyFormat': [value: string]
   'update:registrationPrivacyPolicyContent': [value: string]

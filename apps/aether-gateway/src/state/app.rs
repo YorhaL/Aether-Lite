@@ -391,7 +391,6 @@ pub struct AppState {
     pub(crate) background_data: Arc<GatewayDataState>,
     pub(crate) background_data_isolated: bool,
     pub(crate) runtime_state: Arc<RuntimeState>,
-    pub(crate) internal_gateway_auth: Arc<crate::internal_gateway_auth::InternalGatewayAuthConfig>,
     pub(crate) usage_runtime: Arc<usage::UsageRuntime>,
     pub(crate) frontdoor_runtime_guards: Arc<FrontdoorRuntimeGuardConfig>,
     pub(crate) request_body_buffer_budget: Arc<Semaphore>,
@@ -436,7 +435,6 @@ pub struct AppState {
     pub(crate) fallback_metrics: Arc<fallback_metrics::GatewayFallbackMetrics>,
     pub(crate) usage_counter_flush_metrics: Arc<UsageCounterFlushRuntimeMetrics>,
     pub(crate) task_supervisor_metrics: TaskSupervisorMetrics,
-    pub(crate) process_resource_monitor: Arc<crate::process_metrics::GatewayProcessResourceMonitor>,
     pub(crate) metric_snapshot:
         Arc<TokioRwLock<Option<(Instant, Vec<aether_runtime::MetricSample>)>>>,
     pub(crate) metric_snapshot_refresh: Arc<TokioMutex<()>>,
@@ -459,10 +457,6 @@ pub struct AppState {
     pub(crate) admin_monitoring_error_stats_reset_at: Arc<StdMutex<Option<u64>>>,
     pub(crate) provider_delete_tasks: Arc<StdMutex<HashMap<String, LocalProviderDeleteTaskState>>>,
 
-    #[cfg(test)]
-    pub(crate) turnstile_siteverify_url_override: Option<String>,
-    #[cfg(test)]
-    pub(crate) turnstile_siteverify_timeout_override: Option<Duration>,
     #[cfg(test)]
     pub(crate) auth_session_store:
         Option<Arc<StdMutex<HashMap<String, crate::data::state::StoredUserSessionRecord>>>>,

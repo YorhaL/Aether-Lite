@@ -6,10 +6,10 @@ mod email_templates;
 mod external_models;
 pub(crate) mod health_monitor;
 mod identity_oauth_provider_secret;
+mod management_tokens;
 mod module_status;
 mod multipart;
 mod normalize;
-mod payloads;
 mod request_utils;
 mod runtime_secret;
 mod system_config_values;
@@ -45,9 +45,8 @@ pub(crate) use self::identity_oauth_provider_secret::{
     decrypt_or_migrate_identity_oauth_provider_client_secret,
     identity_oauth_provider_secret_binding_matches, seal_identity_oauth_provider_client_secret,
 };
-pub(crate) use self::module_status::{
-    module_enabled_config_key, read_module_enabled, REFERRAL_ENABLED_CONFIG_KEY,
-};
+pub(crate) use self::management_tokens::build_management_token_payload;
+pub(crate) use self::module_status::{module_enabled_config_key, read_module_enabled};
 pub(crate) use self::multipart::{
     find_multipart_boundary, find_multipart_boundary_after_crlf, parse_multipart_boundary,
     MAX_MULTIPART_PARTS, MAX_MULTIPART_PART_HEADER_BYTES,
@@ -58,20 +57,16 @@ pub(crate) use self::normalize::{
     json_ip_rules_allow, normalize_feature_settings, normalize_ip_rules, normalize_json_array,
     normalize_json_object, normalize_string_list, parse_json_ip_rules,
 };
-pub(crate) use self::payloads::{
-    InternalGatewayAuthContextRequest, InternalGatewayExecuteRequest, InternalGatewayResolveRequest,
-};
 pub(crate) use self::provider_catalog_credential::{
     open_provider_catalog_credential, seal_provider_catalog_credential,
     ProviderCatalogCredentialField, ProviderCatalogCredentialProjection,
 };
 
 pub(crate) use self::request_utils::{
-    admin_proxy_local_requires_buffered_body, internal_proxy_local_requires_buffered_body,
-    json_string_list, local_proxy_route_requires_buffered_body,
-    mark_external_models_official_providers, public_support_local_requires_buffered_body,
-    query_param_bool, query_param_optional_bool, query_param_value,
-    request_enables_control_execute, rust_auth_terminates_provider_credentials,
+    admin_proxy_local_requires_buffered_body, json_string_list,
+    local_proxy_route_requires_buffered_body, mark_external_models_official_providers,
+    public_support_local_requires_buffered_body, query_param_bool, query_param_optional_bool,
+    query_param_value, request_enables_control_execute, rust_auth_terminates_provider_credentials,
     sanitize_upstream_path_and_query, security_log_url_origin,
     should_strip_forwarded_provider_credential_header, should_strip_forwarded_trusted_admin_header,
     strip_query_param, unix_ms_to_rfc3339, unix_secs_to_rfc3339,
@@ -82,13 +77,10 @@ pub(crate) use self::runtime_secret::{
     seal_runtime_secret_payload_with_encryption_key,
 };
 pub(crate) use self::system_config_values::{
-    decrypt_or_migrate_ldap_bind_password, decrypt_or_migrate_smtp_password,
-    decrypt_or_migrate_system_config_secret, decrypt_system_config_secret,
-    encrypt_ldap_bind_password, encrypt_smtp_password, encrypt_system_config_secret,
-    ldap_attribute_description_is_valid, ldap_bind_password_binding_matches,
-    ldap_distinguished_name_is_valid, ldap_module_config_is_valid, ldap_search_filter_is_valid,
-    module_available_from_env, normalize_ldap_transport_server_url, smtp_password_binding,
-    system_config_bool, system_config_string, SmtpPasswordBinding,
+    decrypt_or_migrate_smtp_password, decrypt_or_migrate_system_config_secret,
+    decrypt_system_config_secret, encrypt_smtp_password, encrypt_system_config_secret,
+    module_available_from_env, smtp_password_binding, system_config_bool, system_config_string,
+    SmtpPasswordBinding,
 };
 pub(crate) use self::usage_stats::{
     admin_stats_bad_request_response, parse_bounded_u32, round_to, sample_interval_timeline,

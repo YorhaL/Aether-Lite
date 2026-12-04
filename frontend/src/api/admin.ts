@@ -34,22 +34,6 @@ function extractConflictPayload(error: unknown): ManualUsageCleanupConflict | nu
   return data
 }
 
-// LDAP 配置导出结构
-export interface LDAPConfigExport {
-  server_url: string
-  bind_dn: string
-  bind_password?: string
-  base_dn: string
-  user_search_filter?: string
-  username_attr?: string
-  email_attr?: string
-  display_name_attr?: string
-  is_enabled?: boolean
-  is_exclusive?: boolean
-  use_starttls?: boolean
-  connect_timeout?: number
-}
-
 // OAuth Provider 导出结构
 export interface OAuthProviderExport {
   provider_type: string
@@ -79,7 +63,6 @@ export interface ConfigExportData {
   exported_at: string
   global_models: GlobalModelExport[]
   providers: ProviderExport[]
-  ldap_config?: LDAPConfigExport | null
   oauth_providers?: OAuthProviderExport[]
   system_configs?: SystemConfigExport[]
 }
@@ -99,18 +82,6 @@ export interface AggregateExportData {
   exported_at: string
   config_data: ConfigExportData
   user_data: UsersExportData
-}
-
-export type S3BackupScope = 'config' | 'users' | 'data'
-
-export interface S3BackupRunResponse {
-  message: string
-  task: {
-    id: string
-    task_key: string
-    status: string
-    progress_message?: string
-  }
 }
 
 export interface UserGroupExport {
@@ -437,123 +408,6 @@ export interface ManualUsageCleanupConflict {
   message: string
 }
 
-// 检查更新响应
-export interface CheckUpdateResponse {
-  current_version: string
-  latest_version: string | null
-  has_update: boolean
-  updatable: boolean
-  update_blocker: string | null
-  release_url: string | null
-  release_notes: string | null
-  published_at: string | null
-  error: string | null
-}
-
-export interface SystemUpdateCapabilityResponse {
-  supported: boolean
-  build_type: string
-  update_strategy?: 'self' | 'docker' | 'manual' | string
-  strategy?: 'self' | 'docker' | 'manual' | string
-  deployment_topology?: 'single-node' | 'multi-node' | string
-  topology?: 'single-node' | 'multi-node' | string
-  enabled: boolean
-  rollback_available: boolean
-  task_status: string
-  task_error: string | null
-  install_root?: string
-  base_dir?: string
-  data_dir?: string
-  logs_dir?: string
-  docker_update_command?: string | null
-  message: string
-}
-
-export interface UpdateTaskStatusResponse {
-  phase: string
-  error: string | null
-  output: string | null
-  progress_label?: string | null
-  downloaded_bytes?: number | null
-  total_bytes?: number | null
-  progress_percent?: number | null
-}
-
-export interface UpdateHistoryEntry {
-  timestamp: string
-  operation: string
-  success: boolean
-  error: string | null
-  output_tail: string | null
-}
-
-export interface UpdateHistoryResponse {
-  entries: UpdateHistoryEntry[]
-}
-
-export interface ApplySystemUpdateResponse {
-  message: string
-  started: boolean
-  need_restart: boolean
-}
-
-export interface ReleaseEntry {
-  version: string
-  release_url: string | null
-  release_notes: string | null
-  published_at: string | null
-  tarball_url?: string | null
-  sha256sums_url?: string | null
-  is_current: boolean
-  is_newer: boolean
-  updatable: boolean
-  update_blocker: string | null
-}
-
-export interface ReleasesListResponse {
-  current_version: string
-  releases: ReleaseEntry[]
-  error: string | null
-}
-
-// LDAP 配置响应
-export interface LdapConfigResponse {
-  server_url: string | null
-  bind_dn: string | null
-  base_dn: string | null
-  has_bind_password: boolean
-  user_search_filter: string
-  username_attr: string
-  email_attr: string
-  display_name_attr: string
-  is_enabled: boolean
-  is_exclusive: boolean
-  use_starttls: boolean
-  connect_timeout: number
-}
-
-// LDAP 配置更新请求
-export interface LdapConfigUpdateRequest {
-  server_url: string
-  bind_dn: string
-  bind_password?: string
-  base_dn: string
-  user_search_filter?: string
-  username_attr?: string
-  email_attr?: string
-  display_name_attr?: string
-  is_enabled?: boolean
-  is_exclusive?: boolean
-  use_starttls?: boolean
-  connect_timeout?: number
-}
-
-// LDAP 连接测试响应
-export interface LdapTestResponse {
-  success: boolean
-  message: string
-}
-
 // Provider 模型查询响应
 export interface ProviderModelsQueryResponse {
   success: boolean
@@ -616,7 +470,6 @@ export interface ConfigImportResponse {
     endpoints: { created: number; updated: number; skipped: number }
     keys: { created: number; updated: number; skipped: number }
     models: { created: number; updated: number; skipped: number }
-    ldap?: { created: number; updated: number; skipped: number }
     oauth?: { created: number; updated: number; skipped: number }
     system_configs?: { created: number; updated: number; skipped: number }
     errors: string[]
@@ -1053,14 +906,6 @@ export const adminApi = {
     return response.data
   },
 
-  // 立即执行 S3 备份
-  async runS3Backup(): Promise<S3BackupRunResponse> {
-    const response = await apiClient.post<S3BackupRunResponse>(
-      '/api/admin/system/backups/s3/run'
-    )
-    return response.data
-  },
-
   // 查询 Provider 可用模型（从上游 API 获取）
   async queryProviderModels(providerId: string, apiKeyId?: string, forceRefresh = false): Promise<ProviderModelsQueryResponse> {
     const response = await apiClient.post<ProviderModelsQueryResponse>(
@@ -1156,94 +1001,6 @@ export const adminApi = {
     const response = await apiClient.get<{ version: string }>(
       '/api/admin/system/version'
     )
-    return response.data
-  },
-
-  // 检查系统更新
-  async checkUpdate(force = false): Promise<CheckUpdateResponse> {
-    const response = await apiClient.get<CheckUpdateResponse>(
-      '/api/admin/system/check-update',
-      force ? { params: { force: 'true' } } : undefined
-    )
-    return response.data
-  },
-
-  async getSystemReleases(force = false): Promise<ReleasesListResponse> {
-    const response = await apiClient.get<ReleasesListResponse>(
-      '/api/admin/system/releases',
-      force ? { params: { force: 'true' } } : undefined
-    )
-    return response.data
-  },
-
-  // 获取一键更新能力
-  async getSystemUpdateCapability(): Promise<SystemUpdateCapabilityResponse> {
-    const response = await apiClient.get<SystemUpdateCapabilityResponse>(
-      '/api/admin/system/update-capability'
-    )
-    return response.data
-  },
-
-  // 准备系统一键更新（下载并校验 release 包）
-  async prepareSystemUpdate(version?: string | null): Promise<ApplySystemUpdateResponse> {
-    const response = await apiClient.post<ApplySystemUpdateResponse>(
-      '/api/admin/system/prepare-update',
-      version ? { version } : undefined
-    )
-    return response.data
-  },
-
-  // 触发系统一键重启（切换 release 并退出等待进程管理器拉起）
-  async applySystemUpdate(version?: string | null): Promise<ApplySystemUpdateResponse> {
-    const response = await apiClient.post<ApplySystemUpdateResponse>(
-      '/api/admin/system/apply-update',
-      version ? { version } : undefined
-    )
-    return response.data
-  },
-
-  // 回滚到上一个版本
-  async rollbackSystemUpdate(): Promise<ApplySystemUpdateResponse> {
-    const response = await apiClient.post<ApplySystemUpdateResponse>(
-      '/api/admin/system/rollback'
-    )
-    return response.data
-  },
-
-  // 查询更新任务状态
-  async getUpdateStatus(): Promise<UpdateTaskStatusResponse> {
-    const response = await apiClient.get<UpdateTaskStatusResponse>(
-      '/api/admin/system/update-status'
-    )
-    return response.data
-  },
-
-  async getUpdateHistory(): Promise<UpdateHistoryResponse> {
-    const response = await apiClient.get<UpdateHistoryResponse>(
-      '/api/admin/system/update-history'
-    )
-    return response.data
-  },
-
-  // LDAP 配置相关
-  // 获取 LDAP 配置
-  async getLdapConfig(): Promise<LdapConfigResponse> {
-    const response = await apiClient.get<LdapConfigResponse>('/api/admin/ldap/config')
-    return response.data
-  },
-
-  // 更新 LDAP 配置
-  async updateLdapConfig(config: LdapConfigUpdateRequest): Promise<{ message: string }> {
-    const response = await apiClient.put<{ message: string }>(
-      '/api/admin/ldap/config',
-      config
-    )
-    return response.data
-  },
-
-  // 测试 LDAP 连接
-  async testLdapConnection(config: LdapConfigUpdateRequest): Promise<LdapTestResponse> {
-    const response = await apiClient.post<LdapTestResponse>('/api/admin/ldap/test', config)
     return response.data
   },
 

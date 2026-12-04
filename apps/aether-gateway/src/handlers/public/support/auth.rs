@@ -1,8 +1,7 @@
 pub(super) use super::{
-    build_public_support_route_not_found_response, decrypt_catalog_secret_with_fallbacks,
-    escape_admin_email_template_html, ldap_module_config_is_valid, module_available_from_env,
-    read_admin_email_template_payload, render_admin_email_template_html, system_config_bool,
-    system_config_string, AppState, GatewayError, GatewayPublicRequestContext,
+    build_public_support_route_not_found_response, escape_admin_email_template_html,
+    module_available_from_env, read_admin_email_template_payload, render_admin_email_template_html,
+    system_config_bool, system_config_string, AppState, GatewayError, GatewayPublicRequestContext,
 };
 pub(super) use axum::{
     body::Body,
@@ -25,27 +24,12 @@ pub(crate) use auth_helpers::*;
 mod auth_rate_limit;
 use auth_rate_limit::*;
 
-#[path = "auth_turnstile.rs"]
-mod auth_turnstile;
-use auth_turnstile::*;
-
 #[path = "auth_email.rs"]
 mod auth_email;
 use auth_email::*;
 pub(in crate::handlers::public::support) use auth_email::{
     auth_email_is_verified, consume_auth_email_registration_proof,
 };
-
-#[path = "auth_ldap.rs"]
-mod auth_ldap;
-use auth_ldap::*;
-
-pub(super) async fn local_password_login_allowed_for_user(
-    state: &AppState,
-    user: Option<&aether_data::repository::users::StoredUserAuthRecord>,
-) -> Result<bool, GatewayError> {
-    auth_ldap::auth_local_login_allowed_for_user(state, user).await
-}
 
 #[path = "auth_session.rs"]
 pub(super) mod auth_session;
@@ -187,7 +171,7 @@ async fn handle_auth_login(
                     )
                 }
             };
-            let basic_user_is_eligible = user.as_ref().is_some_and(|user| {
+            let user_is_eligible = user.as_ref().is_some_and(|user| {
                 !user.is_deleted
                     && user.is_active
                     && user.auth_source.eq_ignore_ascii_case("local")
@@ -196,18 +180,6 @@ async fn handle_auth_login(
                         .as_deref()
                         .is_some_and(|hash| !hash.is_empty())
             });
-            let local_login_is_allowed =
-                match auth_local_login_allowed_for_user(state, user.as_ref()).await {
-                    Ok(allowed) => allowed,
-                    Err(err) => {
-                        return build_auth_internal_error_response(
-                            "auth_login_settings_lookup_failed",
-                            err,
-                            false,
-                        )
-                    }
-                };
-            let user_is_eligible = basic_user_is_eligible && local_login_is_allowed;
             let password_hash = user
                 .as_ref()
                 .filter(|_| user_is_eligible)
@@ -236,66 +208,6 @@ async fn handle_auth_login(
                 user.expect("eligible authenticated local user should exist"),
                 Some(password_hash),
             )
-        }
-        "ldap" => {
-            let ldap_user = match authenticate_auth_ldap_user(state, &identifier, &payload.password)
-                .await
-            {
-                Ok(Some(user)) => user,
-                Ok(None) => {
-                    return build_auth_error_response(
-                        http::StatusCode::UNAUTHORIZED,
-                        "邮箱或密码错误",
-                        false,
-                    )
-                }
-                Err(err) => {
-                    return build_auth_internal_error_response("auth_ldap_login_failed", err, false)
-                }
-            };
-            let _ = &ldap_user.display_name;
-            let initial_balance = match state
-                .read_system_config_json_value("default_user_initial_balance_usd")
-                .await
-            {
-                Ok(value) => system_config_f64(value.as_ref(), 10.0),
-                Err(err) => {
-                    return build_auth_internal_error_response(
-                        "auth_ldap_settings_lookup_failed",
-                        err,
-                        false,
-                    )
-                }
-            };
-            let user = match state
-                .get_or_create_ldap_auth_user(
-                    ldap_user.email,
-                    ldap_user.username,
-                    Some(ldap_user.ldap_dn),
-                    Some(ldap_user.ldap_username),
-                    auth_now(),
-                    initial_balance,
-                    false,
-                )
-                .await
-            {
-                Ok(Some(user)) => user,
-                Ok(None) => {
-                    return build_auth_error_response(
-                        http::StatusCode::UNAUTHORIZED,
-                        "邮箱或密码错误",
-                        false,
-                    )
-                }
-                Err(err) => {
-                    return build_auth_internal_error_response(
-                        "auth_ldap_user_sync_failed",
-                        err,
-                        false,
-                    )
-                }
-            };
-            (user, None)
         }
         _ => {
             return build_auth_error_response(

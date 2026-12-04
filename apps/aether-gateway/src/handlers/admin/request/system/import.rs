@@ -21,10 +21,7 @@ use crate::handlers::admin::users::{
     normalize_admin_user_ip_rules, normalize_admin_user_string_list,
 };
 use crate::handlers::public::normalize_admin_base_url;
-use crate::handlers::shared::{
-    ldap_attribute_description_is_valid, ldap_distinguished_name_is_valid,
-    ldap_search_filter_is_valid, normalize_ldap_transport_server_url, seal_auth_api_key_secret,
-};
+use crate::handlers::shared::seal_auth_api_key_secret;
 use crate::GatewayError;
 use aether_admin::provider::endpoints as admin_provider_endpoints_pure;
 use aether_admin::provider::models_write as admin_provider_models_write_pure;
@@ -35,12 +32,10 @@ use aether_admin::provider::redaction::{
 use aether_admin::system::{
     normalize_admin_system_config_key, parse_admin_system_config_array,
     parse_admin_system_config_import_request, parse_admin_system_config_nested_array,
-    parse_admin_system_config_optional_object, parse_admin_system_config_update,
-    AdminImportMergeMode, AdminSystemConfigEndpoint as ImportedEndpoint,
-    AdminSystemConfigEntry as ImportedSystemConfig,
+    parse_admin_system_config_update, AdminImportMergeMode,
+    AdminSystemConfigEndpoint as ImportedEndpoint, AdminSystemConfigEntry as ImportedSystemConfig,
     AdminSystemConfigGlobalModel as ImportedGlobalModel, AdminSystemConfigImportCounter,
-    AdminSystemConfigImportStats, AdminSystemConfigLdap as ImportedLdapConfig,
-    AdminSystemConfigOAuthProvider as ImportedOAuthProvider,
+    AdminSystemConfigImportStats, AdminSystemConfigOAuthProvider as ImportedOAuthProvider,
     AdminSystemConfigProvider as ImportedProvider,
     AdminSystemConfigProviderKey as ImportedProviderKey,
     AdminSystemConfigProviderModel as ImportedProviderModel, ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS,
@@ -56,9 +51,6 @@ use aether_data::repository::system::{
     AdminSystemUsageAggregateImportSummary, AdminSystemUsageAggregateSnapshot,
 };
 use aether_data::repository::wallet::{StoredWalletSnapshot, WalletLookupKey};
-use aether_data_contracts::repository::auth_modules::{
-    CompareAndSwapLdapConfigResult, LdapBindPasswordUpdate, StoredLdapModuleConfig,
-};
 use aether_data_contracts::repository::global_models::{
     CreateAdminGlobalModelRecord, UpdateAdminGlobalModelRecord, UpsertAdminProviderModelRecord,
 };
@@ -208,7 +200,6 @@ struct AggregateMutationJournal {
     provider_model_ids: BTreeSet<(String, String)>,
     oauth_provider_types: BTreeSet<String>,
     system_config_keys: BTreeSet<String>,
-    created_ldap_config: Option<StoredLdapModuleConfig>,
     user_group_ids: BTreeSet<String>,
     user_ids: BTreeSet<String>,
     user_wallet_snapshots: BTreeMap<(String, String), StoredWalletSnapshot>,
@@ -221,14 +212,6 @@ struct AggregateMutationJournal {
     existing_standalone_api_keys: BTreeMap<String, ExistingApiKeyMutation>,
     user_api_key_ids: BTreeSet<(String, String)>,
     standalone_api_key_ids: BTreeSet<String>,
-}
-
-/// Result of compensating config rows created by one aggregate import.  LDAP is tracked
-/// separately because its checkpoint restore can overwrite a configuration written by another
-/// admin while the import was running.
-struct ConfigCleanupOutcome {
-    result: Result<(), GatewayError>,
-    skip_ldap_restore: bool,
 }
 
 fn invalid_request(detail: impl Into<String>) -> (http::StatusCode, Value) {
@@ -266,7 +249,7 @@ fn build_aggregate_rollback_body(
     checkpoint: &Value,
     is_config: bool,
 ) -> Result<Bytes, GatewayError> {
-    build_aggregate_rollback_body_with_options(checkpoint, is_config, false)
+    build_aggregate_rollback_body_with_options(checkpoint, is_config)
 }
 
 /// Build the user half of an aggregate rollback without carrying wallet data.
@@ -350,21 +333,12 @@ fn build_aggregate_users_rollback_body(checkpoint: &Value) -> Result<Bytes, Gate
 
 fn build_aggregate_rollback_body_with_options(
     checkpoint: &Value,
-    is_config: bool,
-    skip_ldap_config: bool,
+    _is_config: bool,
 ) -> Result<Bytes, GatewayError> {
     let mut object = checkpoint.as_object().cloned().ok_or_else(|| {
         GatewayError::Internal("aggregate rollback checkpoint must be a JSON object".to_string())
     })?;
     object.insert("merge_mode".to_string(), json!("overwrite"));
-    if is_config {
-        if skip_ldap_config {
-            // A failed owner-checked LDAP delete means another writer may have changed or
-            // recreated the row. Missing the field makes the config importer leave that row
-            // untouched while still restoring every unrelated config section.
-            object.remove("ldap_config");
-        }
-    }
     serde_json::to_vec(&Value::Object(object))
         .map(Bytes::from)
         .map_err(|err| {
@@ -1808,9 +1782,6 @@ impl<'a> AdminAppState<'a> {
             "providers",
         ));
 
-        let imported_ldap = routed!(parse_admin_system_config_optional_object::<
-            ImportedLdapConfig,
-        >(&root, "ldap_config"));
         let imported_oauth_providers = routed!(parse_admin_system_config_array::<
             ImportedOAuthProvider,
         >(&root, "oauth_providers"));
@@ -2290,161 +2261,6 @@ impl<'a> AdminAppState<'a> {
             endpoints_by_provider.insert(provider_name.clone(), existing_endpoints_by_format);
             keys_by_provider.insert(provider_name.clone(), existing_keys);
             models_by_provider.insert(provider_name, existing_models_by_name);
-        }
-
-        if let Some(imported_ldap) = imported_ldap.filter(|_| self.has_auth_module_writer()) {
-            let ldap_config = imported_ldap.value;
-            let existing = self.get_ldap_module_config().await?;
-            let server_url = invalid!(trim_required(&ldap_config.server_url, "LDAP 服务器地址"));
-            let server_url = invalid!(normalize_ldap_transport_server_url(
-                &server_url,
-                ldap_config.use_starttls,
-            )
-            .ok_or_else(|| {
-                "LDAP 服务器地址必须使用 ldaps://，或在启用 StartTLS 时使用 ldap://；不得包含凭据、查询参数或片段"
-                    .to_string()
-            }));
-            let bind_dn = invalid!(trim_required(&ldap_config.bind_dn, "绑定 DN"));
-            let base_dn = invalid!(trim_required(&ldap_config.base_dn, "Base DN"));
-            if !ldap_distinguished_name_is_valid(&bind_dn)
-                || !ldap_distinguished_name_is_valid(&base_dn)
-            {
-                return Ok(Err(invalid_request(
-                    "LDAP 绑定 DN 或 Base DN 格式无效或过长",
-                )));
-            }
-            let user_search_filter = invalid!(trim_required(
-                ldap_config
-                    .user_search_filter
-                    .as_deref()
-                    .unwrap_or("(uid={username})"),
-                "搜索过滤器",
-            ));
-            if !ldap_search_filter_is_valid(&user_search_filter) {
-                return Ok(Err(invalid_request(
-                    "LDAP 搜索过滤器格式无效，必须包含 {username} 且使用有限的括号结构",
-                )));
-            }
-            let username_attr = invalid!(trim_required(
-                ldap_config.username_attr.as_deref().unwrap_or("uid"),
-                "用户名属性",
-            ));
-            let email_attr = invalid!(trim_required(
-                ldap_config.email_attr.as_deref().unwrap_or("mail"),
-                "邮箱属性",
-            ));
-            let display_name_attr = invalid!(trim_required(
-                ldap_config.display_name_attr.as_deref().unwrap_or("cn"),
-                "显示名称属性",
-            ));
-            if [
-                username_attr.as_str(),
-                email_attr.as_str(),
-                display_name_attr.as_str(),
-            ]
-            .into_iter()
-            .any(|attribute| !ldap_attribute_description_is_valid(attribute))
-            {
-                return Ok(Err(invalid_request(
-                    "LDAP 用户名、邮箱或显示名称属性格式无效",
-                )));
-            }
-            let connect_timeout = ldap_config.connect_timeout.unwrap_or(10);
-            if !(1..=60).contains(&connect_timeout) {
-                return Ok(Err(invalid_request(
-                    "LDAP connect_timeout 必须在 1 到 60 秒之间",
-                )));
-            }
-            let config = StoredLdapModuleConfig {
-                server_url,
-                bind_dn,
-                // Password mutation is explicit and separate from the replacement snapshot.
-                // In particular, Preserve never copies a previously read ciphertext here.
-                bind_password_encrypted: None,
-                base_dn,
-                user_search_filter: Some(user_search_filter),
-                username_attr: Some(username_attr),
-                email_attr: Some(email_attr),
-                display_name_attr: Some(display_name_attr),
-                is_enabled: ldap_config.is_enabled,
-                is_exclusive: ldap_config.is_exclusive,
-                use_starttls: ldap_config.use_starttls,
-                connect_timeout: Some(connect_timeout),
-            };
-            let bind_password = ldap_config
-                .bind_password
-                .as_deref()
-                .map(str::trim)
-                .map(ToOwned::to_owned);
-            if bind_password
-                .as_deref()
-                .is_some_and(is_imported_redacted_secret)
-            {
-                return Ok(Err(invalid_request("LDAP 脱敏占位符不能作为绑定密码导入")));
-            }
-            let bind_password_update = match bind_password {
-                Some(password) if password.is_empty() => LdapBindPasswordUpdate::Clear,
-                Some(password) => LdapBindPasswordUpdate::Set(invalid!(self
-                    .encrypt_ldap_bind_password(&config, &password)
-                    .ok_or_else(|| {
-                        "LDAP 绑定密码加密失败，请检查 Rust 数据加密配置".to_string()
-                    }))),
-                None => LdapBindPasswordUpdate::Preserve,
-            };
-            if matches!(&bind_password_update, LdapBindPasswordUpdate::Preserve) {
-                if let Some(existing) = existing.as_ref() {
-                    if existing
-                        .bind_password_encrypted
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-                    {
-                        let binding_matches =
-                            invalid!(crate::handlers::shared::ldap_bind_password_binding_matches(
-                                existing, &config,
-                            ));
-                        if !binding_matches {
-                            return Ok(Err(invalid_request(
-                                "导入 LDAP 时修改了服务器、StartTLS、bind DN 或 Base DN，必须提供绑定密码",
-                            )));
-                        }
-                    }
-                }
-            }
-            let will_have_password = match &bind_password_update {
-                LdapBindPasswordUpdate::Set(ciphertext) => !ciphertext.trim().is_empty(),
-                LdapBindPasswordUpdate::Clear => false,
-                LdapBindPasswordUpdate::Preserve => existing
-                    .as_ref()
-                    .and_then(|config| config.bind_password_encrypted.as_deref())
-                    .map(str::trim)
-                    .is_some_and(|value| !value.is_empty()),
-            };
-            if existing.is_none()
-                && !matches!(&bind_password_update, LdapBindPasswordUpdate::Set(_))
-            {
-                return Ok(Err(invalid_request("首次配置 LDAP 时必须设置绑定密码")));
-            }
-            if ldap_config.is_exclusive && !ldap_config.is_enabled {
-                return Ok(Err(invalid_request(
-                    "仅允许 LDAP 登录 需要先启用 LDAP 认证",
-                )));
-            }
-            if ldap_config.is_enabled && !will_have_password {
-                return Ok(Err(invalid_request("启用 LDAP 认证 需要先设置绑定密码")));
-            }
-            if ldap_config.is_enabled && ldap_config.is_exclusive {
-                let admin_count = self
-                    .count_active_local_admin_users_with_valid_password()
-                    .await?;
-                if admin_count < 1 {
-                    return Ok(Err(invalid_request(
-                        "启用 LDAP 独占模式前，必须至少保留 1 个有效的本地管理员账户（含有效密码）作为紧急恢复通道",
-                    )));
-                }
-            }
-            if existing.is_some() && merge_mode == AdminImportMergeMode::Error {
-                return Ok(Err(invalid_request("LDAP 配置已存在")));
-            }
         }
 
         let existing_oauth_providers = self.list_oauth_provider_configs().await?;
@@ -3407,20 +3223,6 @@ impl<'a> AdminAppState<'a> {
         .await
     }
 
-    pub(crate) async fn restore_admin_system_data_backup(
-        &self,
-        request_body: &Bytes,
-        operator_id: Option<&str>,
-        _authority: crate::backup::executor::BackupRestoreAuthority,
-    ) -> Result<Result<Value, (http::StatusCode, Value)>, GatewayError> {
-        self.import_admin_system_data_with_mode(
-            request_body,
-            operator_id,
-            SystemImportMode::RecoveryBackup,
-        )
-        .await
-    }
-
     async fn import_admin_system_data_with_mode(
         &self,
         request_body: &Bytes,
@@ -3623,11 +3425,7 @@ impl<'a> AdminAppState<'a> {
         mutation_journal: &AggregateMutationJournal,
     ) -> Result<(), GatewayError> {
         let cleanup_result = self.rollback_created_config(mutation_journal).await;
-        let body = build_aggregate_rollback_body_with_options(
-            checkpoint,
-            true,
-            cleanup_result.skip_ldap_restore,
-        )?;
+        let body = build_aggregate_rollback_body_with_options(checkpoint, true)?;
         let restore_result = match self
             .import_admin_system_config_with_mode(&body, rollback_mode, None)
             .await
@@ -3638,41 +3436,14 @@ impl<'a> AdminAppState<'a> {
             )),
             Err(error) => Err(error),
         };
-        combine_rollback_results(cleanup_result.result, restore_result, "config")
+        combine_rollback_results(cleanup_result, restore_result, "config")
     }
 
     async fn rollback_created_config(
         &self,
         journal: &AggregateMutationJournal,
-    ) -> ConfigCleanupOutcome {
+    ) -> Result<(), GatewayError> {
         let mut failures = Vec::new();
-        let mut skip_ldap_restore = false;
-
-        if let Some(expected) = journal.created_ldap_config.as_ref() {
-            match self.delete_ldap_module_config_if_matches(expected).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    // Even if the follow-up read observes no row, another writer can create one
-                    // between that read and the checkpoint restore. Skip LDAP restoration for
-                    // every non-successful compare/delete result to avoid a TOCTOU overwrite.
-                    skip_ldap_restore = true;
-                    // A missing row means another cleanup attempt already removed it. If a row
-                    // remains, however, it was changed concurrently and must not be deleted by
-                    // an owner-blind rollback.
-                    match self.get_ldap_module_config().await {
-                        Ok(None) => {}
-                        Ok(Some(_)) => failures.push(GatewayError::Internal(
-                            "LDAP configuration changed during aggregate rollback".to_string(),
-                        )),
-                        Err(error) => failures.push(error),
-                    }
-                }
-                Err(error) => {
-                    skip_ldap_restore = true;
-                    failures.push(error);
-                }
-            }
-        }
 
         for (provider_id, model_id) in &journal.provider_model_ids {
             if let Err(error) = self
@@ -3739,17 +3510,13 @@ impl<'a> AdminAppState<'a> {
             }
         }
 
-        let result = if failures.is_empty() {
+        if failures.is_empty() {
             Ok(())
         } else {
             Err(GatewayError::Internal(format!(
                 "aggregate config mutation cleanup failed for {} object(s)",
                 failures.len()
             )))
-        };
-        ConfigCleanupOutcome {
-            result,
-            skip_ldap_restore,
         }
     }
 
@@ -4468,19 +4235,6 @@ impl<'a> AdminAppState<'a> {
         .await
     }
 
-    pub(crate) async fn restore_admin_system_config_backup(
-        &self,
-        request_body: &Bytes,
-        _authority: crate::backup::executor::BackupRestoreAuthority,
-    ) -> Result<Result<Value, (http::StatusCode, Value)>, GatewayError> {
-        self.import_admin_system_config_with_mode(
-            request_body,
-            SystemImportMode::RecoveryBackup,
-            None,
-        )
-        .await
-    }
-
     async fn import_admin_system_config_with_mode(
         &self,
         request_body: &Bytes,
@@ -4534,9 +4288,6 @@ impl<'a> AdminAppState<'a> {
             &root,
             "providers"
         ));
-        let imported_ldap = routed!(parse_admin_system_config_optional_object::<
-            ImportedLdapConfig,
-        >(&root, "ldap_config"));
         let imported_oauth_providers = routed!(parse_admin_system_config_array::<
             ImportedOAuthProvider,
         >(&root, "oauth_providers",));
@@ -5169,220 +4920,6 @@ impl<'a> AdminAppState<'a> {
             }
         }
 
-        if let Some(imported_ldap_item) = imported_ldap {
-            let (_, ldap_config) = imported_ldap_item.into_parts();
-            if !self.has_auth_module_writer() {
-                stats.ldap.skipped += 1;
-                stats
-                    .errors
-                    .push("当前运行环境不支持写入 LDAP 配置，已跳过 ldap_config".to_string());
-            } else {
-                let existing = self.get_ldap_module_config().await?;
-                let server_url =
-                    invalid!(trim_required(&ldap_config.server_url, "LDAP 服务器地址"));
-                let server_url = invalid!(normalize_ldap_transport_server_url(
-                    &server_url,
-                    ldap_config.use_starttls,
-                )
-                .ok_or_else(|| {
-                    "LDAP 服务器地址必须使用 ldaps://，或在启用 StartTLS 时使用 ldap://；不得包含凭据、查询参数或片段"
-                        .to_string()
-                }));
-                let bind_dn = invalid!(trim_required(&ldap_config.bind_dn, "绑定 DN"));
-                let base_dn = invalid!(trim_required(&ldap_config.base_dn, "Base DN"));
-                if !ldap_distinguished_name_is_valid(&bind_dn)
-                    || !ldap_distinguished_name_is_valid(&base_dn)
-                {
-                    return Ok(Err(invalid_request(
-                        "LDAP 绑定 DN 或 Base DN 格式无效或过长",
-                    )));
-                }
-                let user_search_filter = invalid!(trim_required(
-                    ldap_config
-                        .user_search_filter
-                        .as_deref()
-                        .unwrap_or("(uid={username})"),
-                    "搜索过滤器",
-                ));
-                if !ldap_search_filter_is_valid(&user_search_filter) {
-                    return Ok(Err(invalid_request(
-                        "LDAP 搜索过滤器格式无效，必须包含 {username} 且使用有限的括号结构",
-                    )));
-                }
-                let username_attr = invalid!(trim_required(
-                    ldap_config.username_attr.as_deref().unwrap_or("uid"),
-                    "用户名属性",
-                ));
-                let email_attr = invalid!(trim_required(
-                    ldap_config.email_attr.as_deref().unwrap_or("mail"),
-                    "邮箱属性",
-                ));
-                let display_name_attr = invalid!(trim_required(
-                    ldap_config.display_name_attr.as_deref().unwrap_or("cn"),
-                    "显示名称属性",
-                ));
-                if [
-                    username_attr.as_str(),
-                    email_attr.as_str(),
-                    display_name_attr.as_str(),
-                ]
-                .into_iter()
-                .any(|attribute| !ldap_attribute_description_is_valid(attribute))
-                {
-                    return Ok(Err(invalid_request(
-                        "LDAP 用户名、邮箱或显示名称属性格式无效",
-                    )));
-                }
-                let connect_timeout = ldap_config.connect_timeout.unwrap_or(10);
-                if !(1..=60).contains(&connect_timeout) {
-                    return Ok(Err(invalid_request(
-                        "LDAP connect_timeout 必须在 1 到 60 秒之间",
-                    )));
-                }
-                let config = StoredLdapModuleConfig {
-                    server_url,
-                    bind_dn,
-                    // Password mutation is explicit and separate from the replacement snapshot.
-                    // In particular, Preserve never copies a previously read ciphertext here.
-                    bind_password_encrypted: None,
-                    base_dn,
-                    user_search_filter: Some(user_search_filter),
-                    username_attr: Some(username_attr),
-                    email_attr: Some(email_attr),
-                    display_name_attr: Some(display_name_attr),
-                    is_enabled: ldap_config.is_enabled,
-                    is_exclusive: ldap_config.is_exclusive,
-                    use_starttls: ldap_config.use_starttls,
-                    connect_timeout: Some(connect_timeout),
-                };
-                let bind_password = ldap_config
-                    .bind_password
-                    .as_deref()
-                    .map(str::trim)
-                    .map(ToOwned::to_owned);
-                if bind_password
-                    .as_deref()
-                    .is_some_and(is_imported_redacted_secret)
-                {
-                    return Ok(Err(invalid_request("LDAP 脱敏占位符不能作为绑定密码导入")));
-                }
-                let bind_password_update = match bind_password {
-                    Some(password) if password.is_empty() => LdapBindPasswordUpdate::Clear,
-                    Some(password) => LdapBindPasswordUpdate::Set(routed!(self
-                        .encrypt_ldap_bind_password(&config, &password)
-                        .ok_or_else(|| {
-                            invalid_request("LDAP 绑定密码加密失败，请检查 Rust 数据加密配置")
-                        }))),
-                    None => LdapBindPasswordUpdate::Preserve,
-                };
-                if matches!(&bind_password_update, LdapBindPasswordUpdate::Preserve) {
-                    if let Some(existing) = existing.as_ref() {
-                        if existing
-                            .bind_password_encrypted
-                            .as_deref()
-                            .is_some_and(|value| !value.trim().is_empty())
-                        {
-                            let binding_matches = invalid!(
-                                crate::handlers::shared::ldap_bind_password_binding_matches(
-                                    existing, &config,
-                                )
-                            );
-                            if !binding_matches {
-                                return Ok(Err(invalid_request(
-                                    "导入 LDAP 时修改了服务器、StartTLS、bind DN 或 Base DN，必须提供绑定密码",
-                                )));
-                            }
-                        }
-                    }
-                }
-                let will_have_password = match &bind_password_update {
-                    LdapBindPasswordUpdate::Set(ciphertext) => !ciphertext.trim().is_empty(),
-                    LdapBindPasswordUpdate::Clear => false,
-                    LdapBindPasswordUpdate::Preserve => existing
-                        .as_ref()
-                        .and_then(|config| config.bind_password_encrypted.as_deref())
-                        .map(str::trim)
-                        .is_some_and(|value| !value.is_empty()),
-                };
-                if existing.is_none()
-                    && !matches!(&bind_password_update, LdapBindPasswordUpdate::Set(_))
-                {
-                    return Ok(Err(invalid_request("首次配置 LDAP 时必须设置绑定密码")));
-                }
-                if ldap_config.is_exclusive && !ldap_config.is_enabled {
-                    return Ok(Err(invalid_request(
-                        "仅允许 LDAP 登录 需要先启用 LDAP 认证",
-                    )));
-                }
-                if ldap_config.is_enabled && !will_have_password {
-                    return Ok(Err(invalid_request("启用 LDAP 认证 需要先设置绑定密码")));
-                }
-                if ldap_config.is_enabled && ldap_config.is_exclusive {
-                    let admin_count = self
-                        .count_active_local_admin_users_with_valid_password()
-                        .await?;
-                    if admin_count < 1 {
-                        return Ok(Err(invalid_request(
-                            "启用 LDAP 独占模式前，必须至少保留 1 个有效的本地管理员账户（含有效密码）作为紧急恢复通道",
-                        )));
-                    }
-                }
-                match (existing.is_some(), merge_mode) {
-                    (true, AdminImportMergeMode::Skip) => stats.ldap.skipped += 1,
-                    (true, AdminImportMergeMode::Error) => {
-                        return Ok(Err(invalid_request("LDAP 配置已存在")));
-                    }
-                    (true, AdminImportMergeMode::Overwrite) => {
-                        let Some(result) = self
-                            .compare_and_swap_ldap_module_config(
-                                existing.as_ref(),
-                                &config,
-                                &bind_password_update,
-                            )
-                            .await?
-                        else {
-                            return Ok(Err(invalid_request("更新 LDAP 配置失败")));
-                        };
-                        if result == CompareAndSwapLdapConfigResult::Conflict {
-                            return Ok(Err((
-                                http::StatusCode::CONFLICT,
-                                json!({
-                                    "detail": "LDAP 配置已被其他请求更新，请重试"
-                                }),
-                            )));
-                        }
-                        stats.ldap.updated += 1;
-                    }
-                    (false, _) => {
-                        let Some(result) = self
-                            .compare_and_swap_ldap_module_config(
-                                None,
-                                &config,
-                                &bind_password_update,
-                            )
-                            .await?
-                        else {
-                            return Ok(Err(invalid_request("创建 LDAP 配置失败")));
-                        };
-                        let CompareAndSwapLdapConfigResult::Applied(created) = result else {
-                            return Ok(Err((
-                                http::StatusCode::CONFLICT,
-                                json!({
-                                    "detail": "LDAP 配置已被其他请求创建，请重试"
-                                }),
-                            )));
-                        };
-                        // Record the exact persisted snapshot before any later phase can fail.
-                        // Compensation will delete it only if no concurrent write changed it.
-                        if let Some(journal) = mutation_journal.as_deref_mut() {
-                            journal.created_ldap_config = Some(created);
-                        }
-                        stats.ldap.created += 1;
-                    }
-                }
-            }
-        }
-
         if !imported_oauth_providers.is_empty() {
             let imported_oauth_provider_count = imported_oauth_providers.len();
             let mut oauth_by_type = self
@@ -5585,25 +5122,6 @@ impl<'a> AdminAppState<'a> {
                 request_body,
                 operator_id,
                 SystemImportMode::InteractiveUpload,
-                Some(&mut mutation_journal),
-            )
-            .await;
-        self.finish_standalone_users_import(result, &mutation_journal)
-            .await
-    }
-
-    pub(crate) async fn restore_admin_system_users_backup(
-        &self,
-        request_body: &Bytes,
-        operator_id: Option<&str>,
-        _authority: crate::backup::executor::BackupRestoreAuthority,
-    ) -> Result<Result<Value, (http::StatusCode, Value)>, GatewayError> {
-        let mut mutation_journal = AggregateMutationJournal::default();
-        let result = self
-            .import_admin_system_users_with_mode(
-                request_body,
-                operator_id,
-                SystemImportMode::RecoveryBackup,
                 Some(&mut mutation_journal),
             )
             .await;

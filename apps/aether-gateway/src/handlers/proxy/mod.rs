@@ -6,12 +6,9 @@ use self::body_buffer::{
     buffer_and_normalize_request_body, build_request_body_buffer_error_response,
     RequestBodyBufferError, RequestBodyBufferPolicy,
 };
-use self::local::{
-    maybe_build_local_admin_proxy_response, maybe_build_local_internal_proxy_response,
-};
+use self::local::{maybe_build_local_admin_proxy_response, resolve_local_proxy_execution_path};
 pub(crate) use self::websocket::realtime::realtime_websocket;
 pub(crate) use self::websocket::responses::responses_websocket;
-use super::internal::resolve_local_proxy_execution_path;
 pub(crate) use super::public::matches_model_mapping_for_models;
 use crate::api::response::{
     build_client_response, build_client_response_from_parts, build_local_auth_rejection_response,
@@ -770,27 +767,6 @@ async fn proxy_request_inner(
     let request_path_and_query = request_context.request_path_and_query();
     let path_and_query = request_path_and_query.as_str();
     let control_decision = request_context.control_decision.as_ref();
-    if let Some(response) = maybe_build_local_internal_proxy_response(
-        &state,
-        &request_context,
-        &remote_addr,
-        &parts.headers,
-        local_proxy_body.as_ref(),
-    )
-    .await?
-    {
-        let execution_path =
-            resolve_local_proxy_execution_path(&response, EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH);
-        return Ok(finalize_gateway_response_with_context(
-            &state,
-            response,
-            &remote_addr,
-            &request_context,
-            execution_path,
-            &started_at,
-            request_permit.take(),
-        ));
-    }
     if let Some(response) = maybe_build_local_admin_proxy_response(
         &state,
         &request_context,

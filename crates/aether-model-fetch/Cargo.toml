@@ -20,5 +20,4 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-aws-lc-rs.workspace = true
 tokio.workspace = true

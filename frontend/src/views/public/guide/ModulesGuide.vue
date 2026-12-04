@@ -121,34 +121,6 @@ import { panelClasses } from './guide-config'
           {{ t('ui.supportsThirdPartyAuthorizationAndVerificationSignInIncludingLinux') }}
         </p>
       </section>
-
-      <!-- 4. LDAP 认证 -->
-      <section
-        id="ldap-auth"
-        :class="[panelClasses.card]"
-        class="p-6 scroll-mt-24 lg:scroll-mt-20 flex flex-col"
-      >
-        <div class="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-4">
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="24"
-            height="24"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            class="lucide lucide-building-2"
-          ><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z" /><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" /><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2" /><path d="M10 6h4" /><path d="M10 10h4" /><path d="M10 14h4" /><path d="M10 18h4" /></svg>
-        </div>
-        <h3 class="text-xl font-bold text-[#262624] dark:text-[#f1ead8] mb-2 m-0 mt-0 pt-0 border-0">
-          {{ t('ui.4LdapAuthentication') }}
-        </h3>
-        <p class="text-sm text-[#666663] dark:text-[#a3a094] leading-relaxed">
-          {{ t('ui.builtForEnterpriseManagementConnectDirectlyToExistingLdapOr') }}
-        </p>
-      </section>
     </div>
   </div>
 </template>

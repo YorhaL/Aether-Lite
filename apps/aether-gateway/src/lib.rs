@@ -32,7 +32,6 @@ mod api;
 mod app_timezone;
 mod audit;
 mod auth;
-mod backup;
 mod cache;
 mod client_session_affinity;
 mod clock;
@@ -60,7 +59,6 @@ mod model_fetch;
 mod oauth;
 mod orchestration;
 mod privacy;
-mod process_metrics;
 mod provider_key_auth;
 pub(crate) use aether_provider_transport as provider_transport;
 mod rate_limit;
@@ -133,13 +131,7 @@ fn insert_header_if_missing(
     Ok(())
 }
 
-mod internal_gateway_auth;
 mod local_auth_token;
-
-pub use self::backup::{
-    restore_backup_json, BackupDecryptionKey, BackupRestoreError, BackupRestoreLimits,
-    DEFAULT_BACKUP_MAX_ENCRYPTED_BYTES, DEFAULT_BACKUP_MAX_JSON_BYTES,
-};
 
 #[cfg(test)]
 pub(crate) mod test_support;

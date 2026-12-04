@@ -819,10 +819,6 @@ mod tests {
             ("/install/secret-code", "/install/[redacted]"),
             ("/install/secret-code.ps1", "/install/[redacted]"),
             ("/i/secret-code", "/i/[redacted]"),
-            (
-                "/install-tunnel/secret-code.ps1?token=also-secret",
-                "/install-tunnel/[redacted]",
-            ),
         ] {
             assert_eq!(sanitize_request_path(raw).as_deref(), Some(expected));
             assert_eq!(

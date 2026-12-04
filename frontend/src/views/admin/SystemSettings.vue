@@ -52,11 +52,6 @@
             :default-user-initial-balance-usd="systemConfig.default_user_initial_balance_usd"
             :enable-registration="systemConfig.enable_registration"
             :password-policy-level="systemConfig.password_policy_level"
-            :turnstile-enabled="systemConfig.turnstile_enabled"
-            :turnstile-site-key="systemConfig.turnstile_site_key"
-            :turnstile-secret-key="systemConfig.turnstile_secret_key"
-            :turnstile-secret-configured="systemConfig.turnstile_secret_key_is_set"
-            :turnstile-allowed-hostnames-str="turnstileAllowedHostnamesStr"
             :registration-privacy-policy-enabled="systemConfig.registration_privacy_policy_enabled"
             :registration-privacy-policy-format="systemConfig.registration_privacy_policy_format"
             :registration-privacy-policy-content="systemConfig.registration_privacy_policy_content"
@@ -71,11 +66,6 @@
             @update:default-user-initial-balance-usd="systemConfig.default_user_initial_balance_usd = $event"
             @update:enable-registration="systemConfig.enable_registration = $event"
             @update:password-policy-level="systemConfig.password_policy_level = $event"
-            @update:turnstile-enabled="systemConfig.turnstile_enabled = $event"
-            @update:turnstile-site-key="systemConfig.turnstile_site_key = $event"
-            @update:turnstile-secret-key="systemConfig.turnstile_secret_key = $event"
-            @update:turnstile-allowed-hostnames-str="turnstileAllowedHostnamesStr = $event"
-            @clear-turnstile-secret="clearTurnstileSecret"
             @update:registration-privacy-policy-enabled="systemConfig.registration_privacy_policy_enabled = $event"
             @update:registration-privacy-policy-format="systemConfig.registration_privacy_policy_format = $event"
             @update:registration-privacy-policy-content="systemConfig.registration_privacy_policy_content = $event"
@@ -328,13 +318,11 @@ const {
   hasLogConfigChanges,
   hasCleanupConfigChanges,
   sensitiveHeadersStr,
-  turnstileAllowedHostnamesStr,
   loadSystemConfig,
   loadSystemVersion,
   saveSiteInfo,
   saveBasicConfig,
   saveAdmissionPolicy,
-  clearTurnstileSecret,
   saveLogConfig,
   saveCleanupConfig,
   handleAutoCleanupToggle,

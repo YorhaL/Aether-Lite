@@ -17,8 +17,7 @@ use tracing::warn;
 
 use crate::ai_serving::api::StreamingStandardTerminalObserver;
 use crate::execution_runtime::transport::{
-    format_hyper_error_chain, format_wreq_upstream_request_error,
-    stream_first_byte_timeout_message, DirectUpstreamResponse,
+    format_hyper_error_chain, stream_first_byte_timeout_message, DirectUpstreamResponse,
 };
 use crate::execution_runtime::DirectUpstreamStreamExecution;
 use crate::GatewayError;
@@ -30,7 +29,6 @@ fn upstream_stream_error_category(response: &DirectUpstreamResponse) -> &'static
     match response {
         DirectUpstreamResponse::Reqwest(_) => "reqwest_body_read_failed",
         DirectUpstreamResponse::HyperH2c(_) => "hyper_body_read_failed",
-        DirectUpstreamResponse::BrowserWreq(_) => "browser_body_read_failed",
     }
 }
 

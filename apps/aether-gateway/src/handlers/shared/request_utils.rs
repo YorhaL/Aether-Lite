@@ -246,8 +246,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 | (Some("system_manage"), http::Method::POST, Some("data_import"))
                 | (Some("system_manage"), http::Method::POST, Some("cleanup_usage_manual"))
                 | (Some("system_manage"), http::Method::POST, Some("smtp_test"))
-                | (Some("system_manage"), http::Method::POST, Some("prepare_update"))
-                | (Some("system_manage"), http::Method::POST, Some("apply_update"))
                 | (Some("system_manage"), http::Method::PUT, Some("settings_set"))
                 | (Some("system_manage"), http::Method::PUT, Some("config_set"))
                 | (Some("system_manage"), http::Method::PUT, Some("email_template_set"))
@@ -316,8 +314,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 | (Some("users_manage"), http::Method::PATCH, Some("lock_user_api_key"))
                 | (Some("usage_manage"), http::Method::POST, Some("replay"))
                 | (Some("wallets_manage"), http::Method::POST, Some("adjust_balance"))
-                | (Some("ldap_manage"), http::Method::PUT, Some("set_config"))
-                | (Some("ldap_manage"), http::Method::POST, Some("test_connection"))
                 | (Some("global_models_manage"), http::Method::POST, Some("create_global_model"))
                 | (
                     Some("global_models_manage"),
@@ -334,42 +330,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 | (Some("providers_manage"), http::Method::PATCH, Some("update_provider")) => true,
                 _ => false,
             }
-        })
-}
-
-pub(crate) fn internal_proxy_local_requires_buffered_body(
-    request_context: &GatewayPublicRequestContext,
-) -> bool {
-    request_context
-        .control_decision
-        .as_ref()
-        .is_some_and(|decision| {
-            if decision.route_class.as_deref() != Some("internal_proxy")
-                || request_context.request_method != http::Method::POST
-            {
-                return false;
-            }
-            matches!(
-                (
-                    decision.route_family.as_deref(),
-                    decision.route_kind.as_deref()
-                ),
-                (
-                    Some("internal_gateway"),
-                    Some(
-                        "resolve"
-                            | "auth_context"
-                            | "decision_sync"
-                            | "decision_stream"
-                            | "execute_sync"
-                            | "execute_stream"
-                            | "plan_sync"
-                            | "plan_stream"
-                            | "report_sync"
-                            | "report_stream"
-                    )
-                )
-            )
         })
 }
 
@@ -422,9 +382,7 @@ pub(crate) fn public_support_local_requires_buffered_body(
                     Some(
                         "api_keys_create"
                             | "api_key_install_session_create"
-                            | "management_tokens_create"
-                            | "vscodex_pairing_create"
-                            | "vscodex_ws_ticket_create",
+                            | "management_tokens_create",
                     ),
                 )
             )
@@ -435,7 +393,6 @@ pub(crate) fn local_proxy_route_requires_buffered_body(
     request_context: &GatewayPublicRequestContext,
 ) -> bool {
     admin_proxy_local_requires_buffered_body(request_context)
-        || internal_proxy_local_requires_buffered_body(request_context)
         || public_support_local_requires_buffered_body(request_context)
 }
 

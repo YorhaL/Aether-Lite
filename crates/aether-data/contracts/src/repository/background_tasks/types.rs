@@ -7,30 +7,14 @@ const BACKGROUND_TASK_DEFAULT_ERROR_CODE: &str = "background_task_failed";
 const BACKGROUND_TASK_UNCLASSIFIED_EVENT: &str = "unclassified_event";
 const MAX_BACKGROUND_TASK_METADATA_FIELDS: usize = 48;
 const SAFE_BACKGROUND_TASK_METADATA_FIELDS: &[&str] = &[
-    "automatic_deletions",
     "bytes",
-    "compression",
     "created_count",
     "deleted_endpoints",
     "deleted_keys",
-    "encryption",
     "error_code",
-    "export_version",
-    "exported_at",
     "failed",
-    "import_kind",
-    "legacy_encrypted_copies_created",
-    "legacy_encrypted_copies_verified",
-    "legacy_plaintext_objects_deleted",
-    "legacy_plaintext_objects_retained",
-    "object_cleanup_mode",
     "partition",
-    "provider_type",
     "replaced_count",
-    "retention_cleanup_candidates",
-    "scheduled_slot",
-    "scope",
-    "sha256",
     "stage",
     "status",
     "success",
@@ -38,8 +22,6 @@ const SAFE_BACKGROUND_TASK_METADATA_FIELDS: &[&str] = &[
     "total_endpoints",
     "total_keys",
     "trigger",
-    "versioned_storage_cleanup_notice",
-    "versioned_storage_cleanup_required",
 ];
 
 #[derive(
@@ -300,12 +282,7 @@ fn sanitize_background_task_error_code(
     }
     let value = value?.trim().to_ascii_lowercase();
     let code = match value.as_str() {
-        "background_task_failed"
-        | "background_task_panicked"
-        | "provider_delete_failed"
-        | "provider_oauth_batch_import_failed"
-        | "s3_backup_failed"
-        | "s3_backup_slot_record_failed" => value,
+        "background_task_failed" | "background_task_panicked" | "provider_delete_failed" => value,
         _ => BACKGROUND_TASK_DEFAULT_ERROR_CODE.to_string(),
     };
     Some(code)
@@ -345,48 +322,14 @@ fn sanitize_background_task_metadata(value: Option<Value>) -> Option<Value> {
 
 fn sanitize_background_task_metadata_value(key: &str, value: Value) -> Option<Value> {
     match key {
-        "automatic_deletions"
-        | "bytes"
-        | "created_count"
-        | "deleted_endpoints"
-        | "deleted_keys"
-        | "failed"
-        | "legacy_encrypted_copies_created"
-        | "legacy_encrypted_copies_verified"
-        | "legacy_plaintext_objects_deleted"
-        | "legacy_plaintext_objects_retained"
-        | "partition"
-        | "replaced_count"
-        | "retention_cleanup_candidates"
-        | "success"
-        | "total"
-        | "total_endpoints"
+        "bytes" | "created_count" | "deleted_endpoints" | "deleted_keys" | "failed"
+        | "partition" | "replaced_count" | "success" | "total" | "total_endpoints"
         | "total_keys" => value.is_u64().then_some(value),
-        "versioned_storage_cleanup_required" => value.is_boolean().then_some(value),
         "error_code" => value
             .as_str()
             .and_then(sanitize_background_task_metadata_error_code)
             .map(Value::String),
-        "scope" => sanitize_background_task_metadata_enum(value, &["config", "data", "users"]),
-        "compression" => sanitize_background_task_metadata_enum(value, &["zstd"]),
-        "encryption" => sanitize_background_task_metadata_enum(value, &["aes-256-gcm-v2"]),
         "trigger" => sanitize_background_task_metadata_enum(value, &["manual", "scheduled"]),
-        "import_kind" => sanitize_background_task_metadata_enum(
-            value,
-            &["agent_identity", "cookie_authorize", "oauth_batch"],
-        ),
-        "provider_type" => sanitize_background_task_metadata_enum(
-            value,
-            &[
-                "antigravity",
-                "chatgpt_web",
-                "claude_code",
-                "codex",
-                "gemini_cli",
-                "kiro",
-                "windsurf",
-            ],
-        ),
         "status" => sanitize_background_task_metadata_enum(
             value,
             &[
@@ -416,18 +359,6 @@ fn sanitize_background_task_metadata_value(key: &str, value: Value) -> Option<Va
                 "skipped",
             ],
         ),
-        "object_cleanup_mode" => sanitize_background_task_metadata_enum(
-            value,
-            &["legacy_plaintext_deleted_after_verified_encryption"],
-        ),
-        "sha256" => sanitize_background_task_metadata_hex(value, 64, 64),
-        "export_version" => sanitize_background_task_metadata_version(value),
-        "exported_at" => sanitize_background_task_metadata_rfc3339(value),
-        "scheduled_slot" => sanitize_background_task_metadata_scheduled_slot(value),
-        "versioned_storage_cleanup_notice" => sanitize_background_task_metadata_enum(
-            value,
-            &["legacy_plaintext_versions_require_external_cleanup"],
-        ),
         _ => None,
     }
 }
@@ -439,46 +370,10 @@ fn sanitize_background_task_metadata_enum(value: Value, allowed: &[&str]) -> Opt
         .then_some(Value::String(value))
 }
 
-fn sanitize_background_task_metadata_hex(value: Value, min: usize, max: usize) -> Option<Value> {
-    let value = value.as_str()?.trim().to_ascii_lowercase();
-    ((min..=max).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then_some(Value::String(value))
-}
-
-fn sanitize_background_task_metadata_version(value: Value) -> Option<Value> {
-    let value = value.as_str()?.trim();
-    (!value.is_empty()
-        && value.len() <= 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'-' | b'_')))
-    .then_some(Value::String(value.to_string()))
-}
-
-fn sanitize_background_task_metadata_rfc3339(value: Value) -> Option<Value> {
-    let value = value.as_str()?.trim();
-    (value.len() <= 64 && chrono::DateTime::parse_from_rfc3339(value).is_ok())
-        .then_some(Value::String(value.to_string()))
-}
-
-fn sanitize_background_task_metadata_scheduled_slot(value: Value) -> Option<Value> {
-    let value = value.as_str()?.trim();
-    let (unit, timestamp) = value.split_once(':')?;
-    (matches!(unit, "hours" | "days" | "weeks" | "months")
-        && value.len() <= 80
-        && chrono::DateTime::parse_from_rfc3339(timestamp).is_ok())
-    .then_some(Value::String(value.to_string()))
-}
-
 fn sanitize_background_task_metadata_error_code(value: &str) -> Option<String> {
     let value = value.trim().to_ascii_lowercase();
     Some(match value.as_str() {
-        "background_task_failed"
-        | "background_task_panicked"
-        | "provider_delete_failed"
-        | "provider_oauth_batch_import_failed"
-        | "s3_backup_failed"
-        | "s3_backup_slot_record_failed" => value,
+        "background_task_failed" | "background_task_panicked" | "provider_delete_failed" => value,
         _ if value.is_empty() => return None,
         _ => BACKGROUND_TASK_DEFAULT_ERROR_CODE.to_string(),
     })
@@ -660,7 +555,7 @@ mod tests {
         let mut stored = background_task_run(BackgroundTaskStatus::Failed).into_stored();
         stored.progress_message = Some("legacy diagnostic with token".to_string());
         stored.payload_json = Some(json!({
-            "scope": "data",
+            "stage": "preparing",
             "refresh_token": "legacy-secret",
             "nested": {"password": "legacy-password"}
         }));
@@ -669,7 +564,7 @@ mod tests {
         stored.sanitize_persisted_data();
 
         assert_eq!(stored.progress_message, None);
-        assert_eq!(stored.payload_json, Some(json!({"scope": "data"})));
+        assert_eq!(stored.payload_json, Some(json!({"stage": "preparing"})));
         assert_eq!(
             stored.error_message.as_deref(),
             Some(BACKGROUND_TASK_DEFAULT_ERROR_CODE)

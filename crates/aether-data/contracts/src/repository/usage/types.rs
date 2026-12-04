@@ -4,10 +4,8 @@ pub const ROUTING_GROUP_NAME_METADATA_KEY: &str = "routing_group_name";
 pub const CHAT_PII_REDACTION_METADATA_KEY: &str = "chat_pii_redaction";
 pub const WEBSOCKET_MODE_METADATA_KEY: &str = "websocket_mode";
 pub const WEBSOCKET_TRANSPORT_METADATA_KEY: &str = "websocket_transport";
-pub const PLAN_USAGE_RESERVATION_DEFERRED_METADATA_KEY: &str = "plan_usage_reservation_deferred";
 pub const USAGE_AVAILABLE_METADATA_KEY: &str = "usage_available";
 pub const USAGE_PRICING_AVAILABLE_METADATA_KEY: &str = "usage_pricing_available";
-pub const LIVE_SESSION_METADATA_KEY: &str = "live_session";
 pub const REALTIME_SESSION_METADATA_KEY: &str = "realtime_session";
 use aether_api_metadata::normalize_api_format_alias;
 use async_trait::async_trait;
@@ -43,16 +41,7 @@ pub fn extract_provider_reasoning_effort_from_body(value: Option<&Value>) -> Opt
                 .and_then(Value::as_str)
         })
         .and_then(normalize_provider_reasoning_effort)
-        .or_else(|| {
-            // Gemini also nests its payload one level down, so both the flat
-            // `generateContent` body and the `v1internal` envelope that carries it are read.
-            extract_gemini_reasoning_effort_from_body(object).or_else(|| {
-                object
-                    .get("request")
-                    .and_then(Value::as_object)
-                    .and_then(extract_gemini_reasoning_effort_from_body)
-            })
-        })
+        .or_else(|| extract_gemini_reasoning_effort_from_body(object))
 }
 
 /// Gemini `generateContent` states its reasoning depth inside
@@ -3715,67 +3704,6 @@ mod tests {
         usage.provider_request_body = Some(json!({
             "generationConfig": {
                 "thinkingConfig": { "thinkingLevel": "THINKING_LEVEL_UNSPECIFIED" }
-            }
-        }));
-
-        assert_eq!(usage.provider_reasoning_effort(), None);
-    }
-
-    /// The v1internal envelope nests the real `generateContent` payload under `request`. This is
-    /// the shape the Antigravity/Gemini CLI transports actually send upstream, so the extraction
-    /// has to descend into it or every converted `openai:chat -> gemini` request loses its badge.
-    #[test]
-    fn gemini_thinking_config_is_read_from_the_v1internal_envelope() {
-        let mut usage = sample_usage();
-        usage.provider_request_body = Some(json!({
-            "model": "gemini-3.8-flash-tiered",
-            "project": "aicode-consumers",
-            "requestId": "req-1",
-            "requestType": "agent",
-            "userAgent": "vscode/1.X.X (Antigravity/4.3.0)",
-            "request": {
-                "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
-                "generationConfig": {
-                    "maxOutputTokens": 65536,
-                    "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "high" }
-                }
-            }
-        }));
-
-        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("high"));
-
-        usage.provider_request_body = Some(json!({
-            "model": "gemini-3.8-flash-tiered",
-            "request": {
-                "generation_config": {
-                    "thinking_config": { "include_thoughts": true, "thinking_budget": 32768 }
-                }
-            }
-        }));
-
-        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("xhigh"));
-
-        usage.provider_request_body = Some(json!({
-            "model": "gemini-3.8-flash-tiered",
-            "request": {
-                "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
-            }
-        }));
-
-        assert_eq!(usage.provider_reasoning_effort().as_deref(), Some("none"));
-    }
-
-    /// A converted request that carries only `maxOutputTokens` must stay badge-less rather than
-    /// picking up a depth from somewhere else in the envelope.
-    #[test]
-    fn v1internal_envelope_without_thinking_config_yields_no_reasoning_effort() {
-        let mut usage = sample_usage();
-        usage.provider_request_body = Some(json!({
-            "model": "gemini-3.8-flash-tiered",
-            "project": "aicode-consumers",
-            "request": {
-                "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
-                "generationConfig": { "maxOutputTokens": 65536 }
             }
         }));
 

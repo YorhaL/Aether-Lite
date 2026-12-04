@@ -10,10 +10,7 @@ use crate::repository::announcements::{
 use crate::repository::auth::{
     AuthApiKeyReadRepository, AuthApiKeyWriteRepository, SqlxAuthApiKeySnapshotReadRepository,
 };
-use crate::repository::auth_modules::{
-    AuthModuleReadRepository, AuthModuleWriteRepository, SqlxAuthModuleReadRepository,
-    SqlxAuthModuleRepository,
-};
+use crate::repository::auth_modules::{AuthModuleReadRepository, SqlxAuthModuleReadRepository};
 use crate::repository::background_tasks::{
     BackgroundTaskReadRepository, BackgroundTaskWriteRepository, SqlxBackgroundTaskRepository,
 };
@@ -107,10 +104,6 @@ impl PostgresBackend {
 
     pub fn auth_module_read_repository(&self) -> Arc<dyn AuthModuleReadRepository> {
         Arc::new(SqlxAuthModuleReadRepository::new(self.pool_clone()))
-    }
-
-    pub fn auth_module_write_repository(&self) -> Arc<dyn AuthModuleWriteRepository> {
-        Arc::new(SqlxAuthModuleRepository::new(self.pool_clone()))
     }
 
     pub fn billing_read_repository(&self) -> Arc<dyn BillingReadRepository> {

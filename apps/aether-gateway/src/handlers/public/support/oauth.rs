@@ -1,5 +1,4 @@
 use super::support_auth::auth_session::build_auth_login_success_response;
-use super::support_auth::local_password_login_allowed_for_user;
 use super::support_auth::{auth_refresh_cookie_secure, extract_cookie_value};
 use super::{
     build_auth_error_response, build_auth_json_response, extract_client_device_id, http, json,
@@ -206,9 +205,6 @@ async fn handle_oauth_bindable_providers(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if auth.user.auth_source.eq_ignore_ascii_case("ldap") {
-        return mark_sensitive_response_no_store(Json(json!({ "providers": [] })).into_response());
-    }
     match crate::oauth::list_bindable_identity_oauth_providers(state, &auth.user.id).await {
         Ok(providers) => mark_sensitive_response_no_store(
             Json(json!({ "providers": providers })).into_response(),
@@ -289,13 +285,6 @@ async fn handle_oauth_bind_token(
         Ok(value) => value,
         Err(response) => return response,
     };
-    if auth.user.auth_source.eq_ignore_ascii_case("ldap") {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "LDAP 用户不支持 OAuth 绑定",
-            false,
-        );
-    }
     match crate::oauth::get_enabled_identity_oauth_provider_config(state, &provider_type).await {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -507,25 +496,7 @@ async fn handle_oauth_unbind(
         Ok(value) => value,
         Err(response) => return response,
     };
-    let local_password_login_allowed =
-        match local_password_login_allowed_for_user(state, Some(&auth.user)).await {
-            Ok(allowed) => allowed,
-            Err(err) => {
-                return build_auth_error_response(
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("auth login policy lookup failed: {err:?}"),
-                    false,
-                )
-            }
-        };
-    match crate::oauth::unbind_identity_oauth(
-        state,
-        &auth.user,
-        &provider_type,
-        local_password_login_allowed,
-    )
-    .await
-    {
+    match crate::oauth::unbind_identity_oauth(state, &auth.user, &provider_type, true).await {
         Ok(true) => Json(json!({ "message": "解绑成功" })).into_response(),
         Ok(false) => {
             build_auth_error_response(http::StatusCode::NOT_FOUND, "OAuth 绑定不存在", false)

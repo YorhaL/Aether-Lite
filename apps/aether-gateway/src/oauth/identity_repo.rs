@@ -51,7 +51,6 @@ pub(crate) enum IdentityOAuthAccountError {
     ProviderUnavailable,
     RegistrationDisabled,
     EmailExistsLocal,
-    EmailIsLdap,
     EmailIsOauth,
     OAuthAlreadyBound,
     AlreadyBoundProvider,
@@ -67,7 +66,6 @@ impl IdentityOAuthAccountError {
             Self::ProviderUnavailable | Self::Storage(_) => "provider_unavailable",
             Self::RegistrationDisabled => "registration_disabled",
             Self::EmailExistsLocal => "email_exists_local",
-            Self::EmailIsLdap => "email_is_ldap",
             Self::EmailIsOauth => "email_is_oauth",
             Self::OAuthAlreadyBound => "oauth_already_bound",
             Self::AlreadyBoundProvider => "already_bound_provider",
@@ -221,7 +219,6 @@ pub(crate) async fn resolve_identity_oauth_login_user(
         {
             return Err(match existing.auth_source.to_ascii_lowercase().as_str() {
                 "local" => IdentityOAuthAccountError::EmailExistsLocal,
-                "ldap" => IdentityOAuthAccountError::EmailIsLdap,
                 _ => IdentityOAuthAccountError::EmailIsOauth,
             });
         }
@@ -296,9 +293,6 @@ pub(crate) async fn bind_identity_oauth_to_user(
     claims: &IdentityClaims,
     session_expectation: &BindUserOAuthLinkSessionExpectation,
 ) -> Result<(), IdentityOAuthAccountError> {
-    if user.auth_source.eq_ignore_ascii_case("ldap") {
-        return Err(IdentityOAuthAccountError::EmailIsLdap);
-    }
     let now = Utc::now();
     match bind_oauth_link(state, &user.id, claims, now, Some(session_expectation)).await? {
         BindUserOAuthLinkOutcome::Bound => {}
@@ -336,9 +330,6 @@ pub(crate) async fn unbind_identity_oauth(
     provider_type: &str,
     local_password_login_allowed: bool,
 ) -> Result<bool, IdentityOAuthAccountError> {
-    if user.auth_source.eq_ignore_ascii_case("ldap") {
-        return Err(IdentityOAuthAccountError::EmailIsLdap);
-    }
     let _mutation_guard = lock_identity_oauth_mutation().await;
     let enabled_provider_types_snapshot = state
         .list_oauth_provider_configs()

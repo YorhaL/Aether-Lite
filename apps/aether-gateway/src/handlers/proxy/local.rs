@@ -1,6 +1,12 @@
-use super::super::internal;
 use crate::admin_api;
 use crate::audit::attach_admin_audit_event;
+use crate::constants::{
+    EXECUTION_PATH_CONTROL_EXECUTE_STREAM, EXECUTION_PATH_CONTROL_EXECUTE_SYNC,
+    EXECUTION_PATH_DISTRIBUTED_OVERLOADED, EXECUTION_PATH_EXECUTION_RUNTIME_STREAM,
+    EXECUTION_PATH_EXECUTION_RUNTIME_SYNC, EXECUTION_PATH_HEADER, EXECUTION_PATH_LOCAL_AUTH_DENIED,
+    EXECUTION_PATH_LOCAL_OVERLOADED, EXECUTION_PATH_LOCAL_RATE_LIMITED,
+    EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH,
+};
 use crate::control::{
     audit_admin_read_only_management_token_permissions,
     validate_management_token_admin_route_permission, GatewayPublicRequestContext,
@@ -13,21 +19,26 @@ use axum::Json;
 use serde_json::json;
 use tracing::warn;
 
-pub(super) async fn maybe_build_local_internal_proxy_response(
-    state: &AppState,
-    request_context: &GatewayPublicRequestContext,
-    remote_addr: &std::net::SocketAddr,
-    request_headers: &http::HeaderMap,
-    request_body: Option<&Bytes>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    internal::maybe_build_local_internal_proxy_response_impl(
-        state,
-        request_context,
-        remote_addr,
-        request_headers,
-        request_body,
-    )
-    .await
+pub(super) fn resolve_local_proxy_execution_path(
+    response: &Response<Body>,
+    default_execution_path: &'static str,
+) -> &'static str {
+    match response
+        .headers()
+        .get(EXECUTION_PATH_HEADER)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(EXECUTION_PATH_EXECUTION_RUNTIME_SYNC) => EXECUTION_PATH_EXECUTION_RUNTIME_SYNC,
+        Some(EXECUTION_PATH_EXECUTION_RUNTIME_STREAM) => EXECUTION_PATH_EXECUTION_RUNTIME_STREAM,
+        Some(EXECUTION_PATH_CONTROL_EXECUTE_SYNC) => EXECUTION_PATH_CONTROL_EXECUTE_SYNC,
+        Some(EXECUTION_PATH_CONTROL_EXECUTE_STREAM) => EXECUTION_PATH_CONTROL_EXECUTE_STREAM,
+        Some(EXECUTION_PATH_LOCAL_AUTH_DENIED) => EXECUTION_PATH_LOCAL_AUTH_DENIED,
+        Some(EXECUTION_PATH_LOCAL_RATE_LIMITED) => EXECUTION_PATH_LOCAL_RATE_LIMITED,
+        Some(EXECUTION_PATH_LOCAL_OVERLOADED) => EXECUTION_PATH_LOCAL_OVERLOADED,
+        Some(EXECUTION_PATH_DISTRIBUTED_OVERLOADED) => EXECUTION_PATH_DISTRIBUTED_OVERLOADED,
+        Some(EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH) => EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH,
+        _ => default_execution_path,
+    }
 }
 
 pub(super) async fn maybe_build_local_admin_proxy_response(

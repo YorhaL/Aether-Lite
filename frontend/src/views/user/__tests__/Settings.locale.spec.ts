@@ -16,7 +16,12 @@ vi.mock('@/api/me', () => ({ meApi: meApiMock }))
 vi.mock('@/api/auth', () => ({
   authApi: { getRegistrationSettings: vi.fn().mockResolvedValue({ email_configured: false }) },
 }))
-vi.mock('@/api/oauth', () => ({ oauthApi: {} }))
+vi.mock('@/api/oauth', () => ({
+  oauthApi: {
+    getMyLinks: vi.fn().mockResolvedValue([]),
+    getBindableProviders: vi.fn().mockResolvedValue([]),
+  },
+}))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ fetchCurrentUser: vi.fn(), logout: vi.fn() }),
 }))
@@ -142,7 +147,7 @@ beforeEach(() => {
   setI18nLocale('zh-CN')
   meApiMock.getProfile.mockResolvedValue({
     id: 'settings-user', username: 'User', role: 'user', is_active: true,
-    auth_source: 'ldap', feature_settings: {},
+    auth_source: 'local', feature_settings: {},
   })
   meApiMock.listSessions.mockResolvedValue([])
   meApiMock.getPreferences.mockResolvedValue(serverPreferences())

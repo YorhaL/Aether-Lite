@@ -136,7 +136,6 @@ pub fn build_router_with_state(state: AppState) -> Router {
     router = api::mount_ai_routes(router);
     router = api::mount_public_support_routes(router);
     router = api::mount_oauth_routes(router);
-    router = api::mount_internal_routes(router);
     router = api::mount_admin_routes(router);
     let mut router = router
         .route("/{*path}", any(proxy_request))
@@ -192,8 +191,6 @@ fn frontend_path_bypasses_static(path: &str) -> bool {
             | crate::constants::READYZ_PATH
     ) || path.starts_with("/api/")
         || path.starts_with("/v1/")
-        || path == "/openai/v1/videos"
-        || path.starts_with("/openai/v1/videos/")
         || path.starts_with("/v1beta/")
         || path.starts_with("/upload/")
         || path.starts_with("/_gateway/")

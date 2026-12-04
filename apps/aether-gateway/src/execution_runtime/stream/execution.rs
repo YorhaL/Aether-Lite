@@ -82,9 +82,9 @@ use crate::execution_runtime::submission::{
     strip_utf8_bom_and_ws, submit_local_core_error_or_sync_finalize,
 };
 use crate::execution_runtime::transport::{
-    format_hyper_error_chain, format_upstream_request_error, format_wreq_upstream_request_error,
-    stream_first_byte_timeout_message, DirectSyncExecutionRuntime, DirectUpstreamResponse,
-    DirectUpstreamStreamExecution, ExecutionRuntimeTransportError,
+    format_hyper_error_chain, format_upstream_request_error, stream_first_byte_timeout_message,
+    DirectSyncExecutionRuntime, DirectUpstreamResponse, DirectUpstreamStreamExecution,
+    ExecutionRuntimeTransportError,
 };
 use crate::execution_runtime::{
     ai_attempt_retry_scope_from_failure_disposition, apply_endpoint_response_header_rules,
@@ -822,10 +822,6 @@ fn direct_upstream_response_byte_stream(
             .into_body()
             .into_data_stream()
             .map(|item| item.map_err(|err| format_hyper_error_chain(&err)))
-            .boxed(),
-        DirectUpstreamResponse::BrowserWreq(response) => response
-            .bytes_stream()
-            .map(|item| item.map_err(|err| format_wreq_upstream_request_error(&err)))
             .boxed(),
     };
     futures_stream::iter(prefetched_body)

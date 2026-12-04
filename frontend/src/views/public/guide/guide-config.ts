@@ -96,8 +96,7 @@ export const guideNavItems: GuideNavItem[] = [
     subItems: [
       { nameKey: 'guide.nav.modules.managementTokens', hash: '#management-tokens' },
       { nameKey: 'guide.nav.modules.emailConfig', hash: '#email-config' },
-      { nameKey: 'guide.nav.modules.oauthLogin', hash: '#oauth-login' },
-      { nameKey: 'guide.nav.modules.ldapAuth', hash: '#ldap-auth' }
+      { nameKey: 'guide.nav.modules.oauthLogin', hash: '#oauth-login' }
     ]
   },
   {

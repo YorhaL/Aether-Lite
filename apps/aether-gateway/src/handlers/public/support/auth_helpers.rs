@@ -1,7 +1,6 @@
 use super::{
-    http, json, ldap_module_config_is_valid, module_available_from_env, system_config_bool,
-    system_config_string, AppState, Body, GatewayError, GatewayPublicRequestContext, IntoResponse,
-    Json, Response,
+    http, json, system_config_bool, system_config_string, AppState, Body, GatewayError,
+    GatewayPublicRequestContext, IntoResponse, Json, Response,
 };
 
 pub(crate) async fn build_auth_registration_settings_payload(
@@ -19,12 +18,6 @@ pub(crate) async fn build_auth_registration_settings_payload(
         .await?;
     let password_policy_level_config = state
         .read_system_config_json_value("password_policy_level")
-        .await?;
-    let turnstile_enabled_config = state
-        .read_system_config_json_value("turnstile_enabled")
-        .await?;
-    let turnstile_site_key_config = state
-        .read_system_config_json_value("turnstile_site_key")
         .await?;
     let privacy_enabled_config = state
         .read_system_config_json_value("registration_privacy_policy_enabled")
@@ -57,8 +50,6 @@ pub(crate) async fn build_auth_registration_settings_payload(
         Some(value) if matches!(value.as_str(), "weak" | "medium" | "strong") => value,
         _ => "weak".to_string(),
     };
-    let turnstile_enabled = system_config_bool(turnstile_enabled_config.as_ref(), false);
-    let turnstile_site_key = system_config_string(turnstile_site_key_config.as_ref());
     let privacy_policy_enabled = system_config_bool(privacy_enabled_config.as_ref(), false);
     let privacy_policy_format = match system_config_string(privacy_format_config.as_ref()) {
         Some(value) if matches!(value.as_str(), "markdown" | "html") => value,
@@ -74,9 +65,6 @@ pub(crate) async fn build_auth_registration_settings_payload(
         "require_email_verification": require_email_verification,
         "email_configured": email_configured,
         "password_policy_level": password_policy_level,
-        "turnstile_enabled": turnstile_enabled,
-        "turnstile_site_key": turnstile_site_key,
-        "turnstile_required_actions": ["send_verification_code", "register"],
         "privacy_policy": {
             "enabled": privacy_policy_enabled,
             "format": privacy_policy_format,
@@ -87,32 +75,11 @@ pub(crate) async fn build_auth_registration_settings_payload(
 }
 
 pub(crate) async fn build_auth_settings_payload(
-    state: &AppState,
+    _state: &AppState,
 ) -> Result<serde_json::Value, GatewayError> {
-    let ldap_enabled_config = state
-        .read_system_config_json_value("module.ldap.enabled")
-        .await?;
-    let ldap_config = state.get_ldap_module_config().await?;
-    let ldap_enabled = module_available_from_env("LDAP_AVAILABLE", true)
-        && system_config_bool(ldap_enabled_config.as_ref(), false)
-        && ldap_config_is_enabled(ldap_config.as_ref());
-    let ldap_exclusive = ldap_enabled
-        && ldap_config
-            .as_ref()
-            .map(|config| config.is_exclusive)
-            .unwrap_or(false);
-
     Ok(json!({
-        "local_enabled": !ldap_exclusive,
-        "ldap_enabled": ldap_enabled,
-        "ldap_exclusive": ldap_exclusive,
+        "local_enabled": true,
     }))
-}
-
-pub(super) fn ldap_config_is_enabled(
-    config: Option<&aether_data::repository::auth_modules::StoredLdapModuleConfig>,
-) -> bool {
-    config.is_some_and(|config| config.is_enabled) && ldap_module_config_is_valid(config)
 }
 
 const AUTH_ACCESS_TOKEN_DEFAULT_EXPIRATION_HOURS: i64 = 24;

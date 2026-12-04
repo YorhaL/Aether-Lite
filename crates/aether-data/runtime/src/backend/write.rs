@@ -7,7 +7,6 @@ use super::PostgresBackend;
 use crate::repository::admission::AdmissionPolicyWriteRepository;
 use crate::repository::announcements::AnnouncementWriteRepository;
 use crate::repository::auth::AuthApiKeyWriteRepository;
-use crate::repository::auth_modules::AuthModuleWriteRepository;
 use crate::repository::background_tasks::BackgroundTaskWriteRepository;
 use crate::repository::candidates::RequestCandidateWriteRepository;
 use crate::repository::global_models::GlobalModelWriteRepository;
@@ -24,7 +23,6 @@ pub struct DataWriteRepositories {
     admission_policies: Option<Arc<dyn AdmissionPolicyWriteRepository>>,
     announcements: Option<Arc<dyn AnnouncementWriteRepository>>,
     auth_api_keys: Option<Arc<dyn AuthApiKeyWriteRepository>>,
-    auth_modules: Option<Arc<dyn AuthModuleWriteRepository>>,
     background_tasks: Option<Arc<dyn BackgroundTaskWriteRepository>>,
     request_candidates: Option<Arc<dyn RequestCandidateWriteRepository>>,
     global_models: Option<Arc<dyn GlobalModelWriteRepository>>,
@@ -43,7 +41,6 @@ impl fmt::Debug for DataWriteRepositories {
             .field("has_admission_policies", &self.admission_policies.is_some())
             .field("has_announcements", &self.announcements.is_some())
             .field("has_auth_api_keys", &self.auth_api_keys.is_some())
-            .field("has_auth_modules", &self.auth_modules.is_some())
             .field("has_background_tasks", &self.background_tasks.is_some())
             .field("has_request_candidates", &self.request_candidates.is_some())
             .field("has_global_models", &self.global_models.is_some())
@@ -82,9 +79,6 @@ impl DataWriteRepositories {
         }
         if self.auth_api_keys.is_none() {
             self.auth_api_keys = Some(PostgresBackend::auth_api_key_write_repository(backend));
-        }
-        if self.auth_modules.is_none() {
-            self.auth_modules = Some(PostgresBackend::auth_module_write_repository(backend));
         }
         if self.background_tasks.is_none() {
             self.background_tasks =
@@ -134,10 +128,6 @@ impl DataWriteRepositories {
         self.auth_api_keys.clone()
     }
 
-    pub fn auth_modules(&self) -> Option<Arc<dyn AuthModuleWriteRepository>> {
-        self.auth_modules.clone()
-    }
-
     pub fn background_tasks(&self) -> Option<Arc<dyn BackgroundTaskWriteRepository>> {
         self.background_tasks.clone()
     }
@@ -182,7 +172,6 @@ impl DataWriteRepositories {
         self.admission_policies.is_some()
             || self.announcements.is_some()
             || self.auth_api_keys.is_some()
-            || self.auth_modules.is_some()
             || self.background_tasks.is_some()
             || self.request_candidates.is_some()
             || self.global_models.is_some()

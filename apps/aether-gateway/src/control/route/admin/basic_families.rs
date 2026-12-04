@@ -98,45 +98,6 @@ pub(super) fn classify_admin_basic_family_route(
             "admin:management_tokens",
             false,
         ))
-    } else if method == http::Method::GET
-        && matches!(
-            normalized_path,
-            "/api/admin/ldap/config" | "/api/admin/ldap/config/"
-        )
-    {
-        Some(classified(
-            "admin_proxy",
-            "ldap_manage",
-            "get_config",
-            "admin:ldap",
-            false,
-        ))
-    } else if method == http::Method::PUT
-        && matches!(
-            normalized_path,
-            "/api/admin/ldap/config" | "/api/admin/ldap/config/"
-        )
-    {
-        Some(classified(
-            "admin_proxy",
-            "ldap_manage",
-            "set_config",
-            "admin:ldap",
-            false,
-        ))
-    } else if method == http::Method::POST
-        && matches!(
-            normalized_path,
-            "/api/admin/ldap/test" | "/api/admin/ldap/test/"
-        )
-    {
-        Some(classified(
-            "admin_proxy",
-            "ldap_manage",
-            "test_connection",
-            "admin:ldap",
-            false,
-        ))
     } else if method == http::Method::GET && normalized_path == "/api/admin/modules/status" {
         Some(classified(
             "admin_proxy",

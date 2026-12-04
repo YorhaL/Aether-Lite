@@ -40,9 +40,9 @@ use crate::execution_runtime::submission::submit_local_core_error_or_sync_finali
 use crate::execution_runtime::transport::{
     append_upstream_response_body_chunk, build_execution_response_body, build_request_body,
     collect_response_headers, decode_response_body_bytes, execution_response_body_mode,
-    format_hyper_error_chain, format_upstream_request_error, format_wreq_upstream_request_error,
-    response_body_is_json, safe_transport_error_message, send_request, DirectHttpResponse,
-    DirectSyncExecutionRuntime, ExecutionRuntimeTransportError,
+    format_hyper_error_chain, format_upstream_request_error, response_body_is_json,
+    safe_transport_error_message, send_request, DirectHttpResponse, DirectSyncExecutionRuntime,
+    ExecutionRuntimeTransportError,
 };
 use crate::execution_runtime::{
     ai_attempt_retry_scope_from_failure_disposition, analyze_local_candidate_failover_sync,
@@ -1261,24 +1261,6 @@ async fn execute_openai_image_sync_upstream_sse_candidate(
                         ExecutionRuntimeTransportError::UpstreamRequest(format_hyper_error_chain(
                             &err,
                         )),
-                    )
-                })?;
-                append_upstream_response_body_chunk(&mut body_bytes, &chunk)
-                    .map_err(SyncExecutionFailure::from_transport)?;
-                let elapsed_ms = started_at.elapsed().as_millis() as u64;
-                progress
-                    .observe_chunk(&chunk, status_code, elapsed_ms)
-                    .await;
-            }
-        }
-        DirectHttpResponse::BrowserWreq(response) => {
-            let mut upstream_stream = response.bytes_stream();
-            while let Some(chunk) = upstream_stream.next().await {
-                let chunk = chunk.map_err(|err| {
-                    SyncExecutionFailure::from_transport(
-                        ExecutionRuntimeTransportError::UpstreamRequest(
-                            format_wreq_upstream_request_error(&err),
-                        ),
                     )
                 })?;
                 append_upstream_response_body_chunk(&mut body_bytes, &chunk)

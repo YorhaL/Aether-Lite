@@ -2,13 +2,6 @@ use super::AdminAppState;
 use crate::GatewayError;
 
 impl<'a> AdminAppState<'a> {
-    pub(crate) async fn get_ldap_module_config(
-        &self,
-    ) -> Result<Option<aether_data::repository::auth_modules::StoredLdapModuleConfig>, GatewayError>
-    {
-        self.app.get_ldap_module_config().await
-    }
-
     pub(crate) async fn list_oauth_provider_configs(
         &self,
     ) -> Result<
@@ -70,10 +63,9 @@ impl<'a> AdminAppState<'a> {
     pub(crate) async fn count_locked_users_if_oauth_provider_disabled(
         &self,
         provider_type: &str,
-        ldap_exclusive: bool,
     ) -> Result<usize, GatewayError> {
         self.app
-            .count_locked_users_if_oauth_provider_disabled(provider_type, ldap_exclusive)
+            .count_locked_users_if_oauth_provider_disabled(provider_type)
             .await
     }
 
@@ -199,29 +191,6 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn list_admin_security_whitelist(&self) -> Result<Vec<String>, GatewayError> {
         self.app.list_admin_security_whitelist().await
-    }
-
-    pub(crate) async fn compare_and_swap_ldap_module_config(
-        &self,
-        expected: Option<&aether_data::repository::auth_modules::StoredLdapModuleConfig>,
-        replacement: &aether_data::repository::auth_modules::StoredLdapModuleConfig,
-        bind_password_update: &aether_data::repository::auth_modules::LdapBindPasswordUpdate,
-    ) -> Result<
-        Option<aether_data::repository::auth_modules::CompareAndSwapLdapConfigResult>,
-        GatewayError,
-    > {
-        self.app
-            .compare_and_swap_ldap_module_config(expected, replacement, bind_password_update)
-            .await
-    }
-
-    pub(crate) async fn delete_ldap_module_config_if_matches(
-        &self,
-        expected: &aether_data::repository::auth_modules::StoredLdapModuleConfig,
-    ) -> Result<bool, GatewayError> {
-        self.app
-            .delete_ldap_module_config_if_matches(expected)
-            .await
     }
 
     pub(crate) async fn count_active_local_admin_users_with_valid_password(

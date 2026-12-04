@@ -17,34 +17,6 @@
         </h2>
       </div>
 
-      <!-- Demo 模式提示 -->
-      <div
-        v-if="isDemo"
-        class="rounded-lg border border-primary/20 bg-primary/5 p-3 mb-5"
-      >
-        <p class="text-xs font-medium text-foreground mb-2">
-          {{ t('auth.login.demoMode') }}
-        </p>
-        <div class="space-y-1.5">
-          <button
-            type="button"
-            class="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors w-full"
-            @click="fillDemoAccount('admin')"
-          >
-            <span class="inline-flex items-center justify-center w-4 h-4 rounded bg-primary/20 text-primary text-[10px] font-bold">A</span>
-            <span>admin@demo.aether.io / demo123</span>
-          </button>
-          <button
-            type="button"
-            class="flex items-center gap-2 text-xs text-muted-foreground hover:text-foreground transition-colors w-full"
-            @click="fillDemoAccount('user')"
-          >
-            <span class="inline-flex items-center justify-center w-4 h-4 rounded bg-muted text-muted-foreground text-[10px] font-bold">U</span>
-            <span>user@demo.aether.io / demo123</span>
-          </button>
-        </div>
-      </div>
-
       <!-- OAuth 登录按钮 -->
       <div
         v-if="oauthProviders.length > 0"
@@ -106,29 +78,6 @@
         <div class="flex-1 h-px bg-border" />
       </div>
 
-      <!-- 认证方式切换 -->
-      <div
-        v-if="showAuthTypeTabs"
-        class="auth-type-tabs mb-4"
-      >
-        <button
-          type="button"
-          class="auth-tab"
-          :class="[authType === 'local' && 'active']"
-          @click="authType = 'local'"
-        >
-          {{ t('auth.login.local') }}
-        </button>
-        <button
-          type="button"
-          class="auth-tab"
-          :class="[authType === 'ldap' && 'active']"
-          @click="authType = 'ldap'"
-        >
-          {{ t('auth.login.ldap') }}
-        </button>
-      </div>
-
       <!-- 登录表单 -->
       <form
         ref="loginFormEl"
@@ -148,22 +97,6 @@
             >
               {{ emailLabel }}
             </Label>
-            <button
-              v-if="ldapExclusive && authType === 'ldap'"
-              type="button"
-              class="text-xs text-muted-foreground/60 hover:text-muted-foreground transition-colors"
-              @click="authType = 'local'"
-            >
-              {{ t('auth.login.adminLocal') }}
-            </button>
-            <button
-              v-if="ldapExclusive && authType === 'local'"
-              type="button"
-              class="text-xs text-muted-foreground/60 hover:text-muted-foreground transition-colors"
-              @click="authType = 'ldap'"
-            >
-              {{ t('auth.login.backToLdap') }}
-            </button>
           </div>
           <Input
             id="username"
@@ -209,7 +142,7 @@
 
         <!-- 提示信息 -->
         <p
-          v-if="!isDemo && !allowRegistration"
+          v-if="!allowRegistration"
           class="text-xs text-muted-foreground text-center"
         >
           {{ t('auth.login.contactAdmin') }}
@@ -239,8 +172,6 @@
     :require-email-verification="requireEmailVerification"
     :email-configured="emailConfigured"
     :password-policy-level="passwordPolicyLevel"
-    :turnstile-enabled="turnstileEnabled"
-    :turnstile-site-key="turnstileSiteKey"
     :privacy-policy="privacyPolicy"
     @success="handleRegisterSuccess"
     @switch-to-login="handleSwitchToLogin"
@@ -258,7 +189,6 @@ import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/composables/useToast'
 import { useSiteInfo } from '@/composables/useSiteInfo'
 import { normalizePasswordPolicyLevel, type PasswordPolicyLevel } from '@/utils/passwordPolicy'
-import { isDemoMode, DEMO_ACCOUNTS } from '@/config/demo'
 import RegisterDialog from './RegisterDialog.vue'
 import { authApi, type RegistrationPrivacyPolicySettings } from '@/api/auth'
 import { oauthApi, type OAuthProviderInfo } from '@/api/oauth'
@@ -285,13 +215,10 @@ const { siteName } = useSiteInfo()
 const { t } = useI18n()
 
 const isOpen = ref(props.modelValue)
-const isDemo = computed(() => isDemoMode())
 const showRegisterDialog = ref(false)
 const requireEmailVerification = ref(false)
 const emailConfigured = ref(true) // 邮箱服务是否已配置
 const passwordPolicyLevel = ref<PasswordPolicyLevel>('weak')
-const turnstileEnabled = ref(false)
-const turnstileSiteKey = ref<string | null>(null)
 const allowRegistration = ref(false) // 由系统配置控制，默认关闭
 const privacyPolicy = ref<RegistrationPrivacyPolicySettings>({
   enabled: false,
@@ -300,28 +227,8 @@ const privacyPolicy = ref<RegistrationPrivacyPolicySettings>({
   version: ''
 })
 
-// LDAP authentication settings
-const PREFERRED_AUTH_TYPE_KEY = 'aether_preferred_auth_type'
-function getStoredAuthType(): 'local' | 'ldap' {
-  const stored = localStorage.getItem(PREFERRED_AUTH_TYPE_KEY)
-  return (stored === 'ldap' || stored === 'local') ? stored : 'local'
-}
-const authType = ref<'local' | 'ldap'>(getStoredAuthType())
-const localEnabled = ref(true)
-const ldapEnabled = ref(false)
-const ldapExclusive = ref(false)
-
 const oauthProviders = ref<OAuthProviderInfo[]>([])
 const loginFormEl = ref<HTMLFormElement | null>(null)
-
-// 保存用户的认证类型偏好
-watch(authType, (newType) => {
-  localStorage.setItem(PREFERRED_AUTH_TYPE_KEY, newType)
-})
-
-const showAuthTypeTabs = computed(() => {
-  return localEnabled.value && ldapEnabled.value && !ldapExclusive.value
-})
 
 const emailLabel = computed(() => {
   return t('auth.login.usernameEmail')
@@ -347,12 +254,6 @@ const form = ref({
   password: ''
 })
 
-function fillDemoAccount(type: 'admin' | 'user') {
-  const account = DEMO_ACCOUNTS[type]
-  form.value.email = account.email
-  form.value.password = account.password
-}
-
 async function handleLogin(event?: Event) {
   const { email, password } = readCurrentLoginCredentials(event)
 
@@ -361,7 +262,7 @@ async function handleLogin(event?: Event) {
     return
   }
 
-  const success = await authStore.login(email, password, authType.value)
+  const success = await authStore.login(email, password)
   if (success) {
     const targetPath = consumeStoredRedirectPath() ?? (authStore.canAccessAdmin ? '/admin/dashboard' : '/dashboard')
 
@@ -436,9 +337,8 @@ function handleSwitchToLogin() {
 // Load authentication and registration settings on mount
 onMounted(async () => {
   try {
-    const [regSettings, authSettings, providers] = await Promise.all([
+    const [regSettings, providers] = await Promise.all([
       authApi.getRegistrationSettings(),
-      authApi.getAuthSettings(),
       oauthApi.getProviders().catch(() => []),
     ])
 
@@ -446,30 +346,11 @@ onMounted(async () => {
     requireEmailVerification.value = !!regSettings.require_email_verification
     emailConfigured.value = !!regSettings.email_configured
     passwordPolicyLevel.value = normalizePasswordPolicyLevel(regSettings.password_policy_level)
-    turnstileEnabled.value = !!regSettings.turnstile_enabled
-    turnstileSiteKey.value = regSettings.turnstile_site_key || null
     privacyPolicy.value = regSettings.privacy_policy ?? {
       enabled: false,
       format: 'markdown',
       content: '',
       version: ''
-    }
-
-    localEnabled.value = authSettings.local_enabled
-    ldapEnabled.value = authSettings.ldap_enabled
-    ldapExclusive.value = authSettings.ldap_exclusive
-    // 若仅允许 LDAP 登录，则禁用本地注册入口
-    if (ldapExclusive.value) {
-      allowRegistration.value = false
-    }
-
-    // Set default auth type based on settings
-    if (authSettings.ldap_exclusive) {
-      authType.value = 'ldap'
-    } else if (!authSettings.local_enabled && authSettings.ldap_enabled) {
-      authType.value = 'ldap'
-    } else {
-      authType.value = 'local'
     }
 
     oauthProviders.value = providers
@@ -483,18 +364,12 @@ onMounted(async () => {
     requireEmailVerification.value = false
     emailConfigured.value = false
     passwordPolicyLevel.value = 'weak'
-    turnstileEnabled.value = false
-    turnstileSiteKey.value = null
     privacyPolicy.value = {
       enabled: false,
       format: 'markdown',
       content: '',
       version: ''
     }
-    localEnabled.value = true
-    ldapEnabled.value = false
-    ldapExclusive.value = false
-    authType.value = 'local'
     oauthProviders.value = []
   }
 })
@@ -561,47 +436,5 @@ onMounted(async () => {
 .oauth-icon-lg :deep(svg) {
   width: 100%;
   height: 100%;
-}
-
-.auth-type-tabs {
-  display: flex;
-  border-bottom: 1px solid hsl(var(--border));
-}
-
-.auth-tab {
-  flex: 1;
-  padding: 0.5rem 1rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: hsl(var(--muted-foreground));
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: color 0.15s ease;
-  position: relative;
-}
-
-.auth-tab::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: transparent;
-  transition: background 0.15s ease;
-}
-
-.auth-tab:hover:not(.active) {
-  color: hsl(var(--foreground));
-}
-
-.auth-tab.active {
-  color: hsl(var(--primary));
-  font-weight: 600;
-}
-
-.auth-tab.active::after {
-  background: hsl(var(--primary));
 }
 </style>

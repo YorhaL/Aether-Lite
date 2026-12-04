@@ -10,7 +10,6 @@ use crate::repository::candidates::sanitize_request_candidate_skip_reason;
 use super::{
     billing_multiplier_snapshot, normalize_provider_response_model,
     BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, CHAT_PII_REDACTION_METADATA_KEY,
-    LIVE_SESSION_METADATA_KEY, PLAN_USAGE_RESERVATION_DEFERRED_METADATA_KEY,
     PROVIDER_ACTUAL_SERVICE_TIER_METADATA_KEY, PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY,
     PROVIDER_REASONING_EFFORT_METADATA_KEY, PROVIDER_RESPONSE_MODEL_METADATA_KEY,
     PROVIDER_SERVICE_TIER_METADATA_KEY, REALTIME_SESSION_METADATA_KEY,
@@ -110,7 +109,6 @@ pub fn preserve_usage_routing_group_snapshot(
         == Some(true)
     {
         metadata.remove(PLAN_USAGE_RESERVATION_TOKEN_KEY);
-        metadata.remove(PLAN_USAGE_RESERVATION_DEFERRED_METADATA_KEY);
     }
     Some(Value::Object(metadata))
 }
@@ -177,7 +175,6 @@ pub fn sanitize_usage_request_metadata_object(source: &Map<String, Value>) -> Op
         "api_key_is_standalone",
         "plan_wallet_fallback",
         WEBSOCKET_MODE_METADATA_KEY,
-        PLAN_USAGE_RESERVATION_DEFERRED_METADATA_KEY,
         "transport_error",
         "is_free_tier",
         CANCELLED_REQUEST_FEE_METADATA_KEY,
@@ -193,12 +190,6 @@ pub fn sanitize_usage_request_metadata_object(source: &Map<String, Value>) -> Op
         WEBSOCKET_TRANSPORT_METADATA_KEY,
         sanitize_websocket_transport,
     );
-    if let Some(session) = source
-        .get(LIVE_SESSION_METADATA_KEY)
-        .and_then(project_live_session)
-    {
-        target.insert(LIVE_SESSION_METADATA_KEY.to_string(), session);
-    }
     if let Some(session) = source
         .get(REALTIME_SESSION_METADATA_KEY)
         .and_then(project_realtime_session)
@@ -464,16 +455,7 @@ fn infer_client_family_from_user_agent(value: &str) -> Option<String> {
 }
 
 fn sanitize_websocket_transport(value: &str) -> Option<String> {
-    known_lowercase(
-        value,
-        &[
-            "codex_live_direct",
-            "codex_live_sideband",
-            "openai_realtime",
-            "openai_responses",
-            "responses",
-        ],
-    )
+    known_lowercase(value, &["openai_realtime", "openai_responses", "responses"])
 }
 
 fn sanitize_reasoning_effort(value: &str) -> Option<String> {
@@ -507,43 +489,6 @@ fn known_lowercase(value: &str, allowed: &[&str]) -> Option<String> {
     }
     let normalized = value.to_ascii_lowercase();
     allowed.contains(&normalized.as_str()).then_some(normalized)
-}
-
-fn project_live_session(value: &Value) -> Option<Value> {
-    let source = value.as_object()?;
-    let mut target = Map::new();
-    insert_schema_version(source, &mut target, "schema_version");
-    insert_known_string(
-        source,
-        &mut target,
-        "transport",
-        sanitize_live_session_transport,
-    );
-    insert_known_string(source, &mut target, "mode", sanitize_live_session_mode);
-    insert_known_string(source, &mut target, "state", sanitize_session_state);
-    insert_known_string(
-        source,
-        &mut target,
-        "termination",
-        sanitize_session_termination,
-    );
-    for key in [
-        "elapsed_ms",
-        "client_frames",
-        "client_bytes",
-        "upstream_frames",
-        "upstream_bytes",
-        "first_upstream_frame_ms",
-    ] {
-        insert_u64(source, &mut target, key);
-    }
-    insert_known_string(
-        source,
-        &mut target,
-        "usage_state",
-        sanitize_live_usage_state,
-    );
-    (!target.is_empty()).then_some(Value::Object(target))
 }
 
 fn project_realtime_session(value: &Value) -> Option<Value> {
@@ -594,24 +539,12 @@ fn project_realtime_session(value: &Value) -> Option<Value> {
     (!target.is_empty()).then_some(Value::Object(target))
 }
 
-fn sanitize_live_session_transport(value: &str) -> Option<String> {
-    known_lowercase(value, &["sideband", "webrtc", "websocket"])
-}
-
 fn sanitize_realtime_session_transport(value: &str) -> Option<String> {
     known_lowercase(value, &["websocket"])
 }
 
-fn sanitize_live_session_mode(value: &str) -> Option<String> {
-    known_lowercase(value, &["call_create", "direct", "sideband"])
-}
-
 fn sanitize_session_state(value: &str) -> Option<String> {
     known_lowercase(value, &["cancelled", "closed", "failed"])
-}
-
-fn sanitize_live_usage_state(value: &str) -> Option<String> {
-    known_lowercase(value, &["unavailable"])
 }
 
 fn sanitize_realtime_usage_state(value: &str) -> Option<String> {
@@ -660,33 +593,6 @@ fn sanitize_session_termination(value: &str) -> Option<String> {
         "connection_admission_lost",
         "connection_duration_limit",
         "control_unavailable",
-        "codex_live_architecture_invalid",
-        "codex_live_boundary_invalid",
-        "codex_live_body_too_large",
-        "codex_live_call_id_invalid",
-        "codex_live_call_location_invalid",
-        "codex_live_expected_session_update",
-        "codex_live_initial_client_read_failed",
-        "codex_live_initial_event_invalid",
-        "codex_live_initial_event_must_be_text",
-        "codex_live_initial_session_update_timeout",
-        "codex_live_intent_invalid",
-        "codex_live_media_type_unsupported",
-        "codex_live_model_invalid",
-        "codex_live_model_query_invalid",
-        "codex_live_multipart_invalid",
-        "codex_live_multipart_part_duplicate",
-        "codex_live_multipart_part_unexpected",
-        "codex_live_oauth_direct_unsupported",
-        "codex_live_oauth_upstream_unsupported",
-        "codex_live_sdp_invalid",
-        "codex_live_sdp_missing",
-        "codex_live_sdp_too_large",
-        "codex_live_session_invalid",
-        "codex_live_session_missing",
-        "codex_live_session_too_large",
-        "codex_live_upstream_url_invalid",
-        "codex_live_upstream_url_missing",
         "downstream_response_build_failed",
         "explicit_failure",
         "finite_balance_unsupported",
@@ -699,8 +605,6 @@ fn sanitize_session_termination(value: &str) -> Option<String> {
         "model_missing",
         "multipart_parse_failed",
         "planning_failed",
-        "pool_key_lease_lost",
-        "pool_lease_lost",
         "provider_body_build_failed",
         "provider_plan_build_failed",
         "provider_plan_unavailable",
@@ -712,17 +616,6 @@ fn sanitize_session_termination(value: &str) -> Option<String> {
         "response_body_unavailable",
         "route_unavailable",
         "session_close_drain_timeout",
-        "sideband_attachment_conflict",
-        "sideband_attachment_lease_lost",
-        "sideband_attachment_lease_renewal_failed",
-        "sideband_attachment_timeout",
-        "sideband_attachment_unavailable",
-        "sideband_binding_changed",
-        "sideband_binding_disabled",
-        "sideband_binding_expired",
-        "sideband_binding_lookup_timeout",
-        "sideband_binding_missing",
-        "sideband_binding_unavailable",
         "upstream_close_frame",
         "upstream_closed",
         "upstream_connect_failed",
@@ -1783,25 +1676,9 @@ mod tests {
     fn persistence_projection_keeps_bounded_websocket_session_facts() {
         let metadata = sanitize_usage_request_metadata(Some(json!({
             "websocket_mode": true,
-            "websocket_transport": "CODEX_LIVE_DIRECT",
+            "websocket_transport": "OPENAI_REALTIME",
             "usage_available": false,
             "usage_pricing_available": false,
-            "live_session": {
-                "schema_version": "1",
-                "transport": "websocket",
-                "mode": "direct",
-                "state": "cancelled",
-                "termination": "client_close_frame",
-                "elapsed_ms": 1200,
-                "client_frames": 4,
-                "client_bytes": 128,
-                "upstream_frames": 3,
-                "upstream_bytes": 96,
-                "first_upstream_frame_ms": 42,
-                "usage_state": "unavailable",
-                "authorization": "Bearer secret",
-                "nested": {"secret": "drop-me"}
-            },
             "realtime_session": {
                 "schema_version": "1",
                 "transport": "websocket",
@@ -1827,26 +1704,9 @@ mod tests {
         .expect("bounded session metadata should remain");
 
         assert_eq!(metadata["websocket_mode"], true);
-        assert_eq!(metadata["websocket_transport"], "codex_live_direct");
+        assert_eq!(metadata["websocket_transport"], "openai_realtime");
         assert_eq!(metadata["usage_available"], false);
         assert_eq!(metadata["usage_pricing_available"], false);
-        assert_eq!(
-            metadata["live_session"],
-            json!({
-                "schema_version": "1",
-                "transport": "websocket",
-                "mode": "direct",
-                "state": "cancelled",
-                "termination": "client_close_frame",
-                "elapsed_ms": 1200,
-                "client_frames": 4,
-                "client_bytes": 128,
-                "upstream_frames": 3,
-                "upstream_bytes": 96,
-                "first_upstream_frame_ms": 42,
-                "usage_state": "unavailable"
-            })
-        );
         assert_eq!(
             metadata["realtime_session"],
             json!({
@@ -1869,8 +1729,6 @@ mod tests {
                 "output_audio_tokens": 7
             })
         );
-        assert!(metadata.pointer("/live_session/authorization").is_none());
-        assert!(metadata.pointer("/live_session/nested").is_none());
         assert!(metadata
             .pointer("/realtime_session/authorization")
             .is_none());

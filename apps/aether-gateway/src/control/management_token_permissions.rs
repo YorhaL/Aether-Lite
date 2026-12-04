@@ -58,11 +58,6 @@ const PERMISSION_GROUPS: &[PermissionGroup] = &[
         assignable: true,
     },
     PermissionGroup {
-        scope: "ldap",
-        label: "LDAP",
-        assignable: true,
-    },
-    PermissionGroup {
         scope: "management_tokens",
         label: "访问令牌",
         assignable: false,
@@ -153,7 +148,6 @@ const LEGACY_FULL_PERMISSION_SCOPES: &[&str] = &[
     "endpoints_health",
     "endpoints_manage",
     "endpoints_rpm",
-    "ldap",
     "models",
     "modules",
     "monitoring",
@@ -415,13 +409,9 @@ fn access_for_route(method: &http::Method, decision: &GatewayControlDecision) ->
         (
             Some("admin:system"),
             Some(
-                "prepare_update"
-                    | "apply_update"
-                    | "rollback"
-                    | "config_export"
+                "config_export"
                     | "users_export"
                     | "data_export"
-                    | "s3_backup_run"
                     | "config_import"
                     | "users_import"
                     | "data_import"
@@ -464,7 +454,6 @@ fn access_for_route(method: &http::Method, decision: &GatewayControlDecision) ->
                 Some("admin:security"),
                 Some("blacklist_add" | "blacklist_remove" | "whitelist_add" | "whitelist_remove")
             )
-            | (Some("admin:ldap"), Some("set_config" | "test_connection"))
             | (Some("admin:modules"), Some("set_enabled"))
             | (
                 Some("admin:users"),
@@ -528,9 +517,6 @@ fn permission_key(scope: &str, access: &str) -> &'static str {
         ("endpoints_rpm", "read") => "admin:endpoints_rpm:read",
         ("endpoints_rpm", "write") => "admin:endpoints_rpm:write",
         ("endpoints_rpm", "admin") => "admin:endpoints_rpm:admin",
-        ("ldap", "read") => "admin:ldap:read",
-        ("ldap", "write") => "admin:ldap:write",
-        ("ldap", "admin") => "admin:ldap:admin",
         ("management_tokens", "read") => "admin:management_tokens:read",
         ("management_tokens", "write") => "admin:management_tokens:write",
         ("management_tokens", "admin") => "admin:management_tokens:admin",
@@ -603,7 +589,6 @@ mod tests {
             "endpoints_health",
             "endpoints_manage",
             "endpoints_rpm",
-            "ldap",
             "management_tokens",
             "models",
             "modules",
@@ -895,7 +880,6 @@ mod tests {
             (http::Method::GET, "config_export"),
             (http::Method::GET, "users_export"),
             (http::Method::GET, "data_export"),
-            (http::Method::POST, "s3_backup_run"),
             (http::Method::POST, "config_import"),
             (http::Method::POST, "users_import"),
             (http::Method::POST, "data_import"),
@@ -1005,9 +989,6 @@ mod tests {
         let admin_permissions = vec!["admin:system:admin".to_string()];
 
         for (method, route_kind) in [
-            (http::Method::POST, "prepare_update"),
-            (http::Method::POST, "apply_update"),
-            (http::Method::POST, "rollback"),
             (http::Method::POST, "cleanup"),
             (http::Method::POST, "cleanup_usage_manual"),
             (http::Method::POST, "purge_config"),
@@ -1179,13 +1160,6 @@ mod tests {
                 "admin:system:write",
                 "admin:system:admin",
             ),
-            (
-                "admin:ldap",
-                "test_connection",
-                "admin:ldap:read",
-                "admin:ldap:write",
-                "admin:ldap:admin",
-            ),
         ] {
             let decision = GatewayControlDecision::synthetic(
                 "/api/admin/security-sensitive-test".to_string(),
@@ -1230,7 +1204,6 @@ mod tests {
             (http::Method::DELETE, "admin:security", "blacklist_remove"),
             (http::Method::POST, "admin:security", "whitelist_add"),
             (http::Method::DELETE, "admin:security", "whitelist_remove"),
-            (http::Method::PUT, "admin:ldap", "set_config"),
             (http::Method::PUT, "admin:modules", "set_enabled"),
         ] {
             let scope = signature.trim_start_matches("admin:");

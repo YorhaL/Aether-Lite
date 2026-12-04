@@ -24,16 +24,6 @@ const AI_POST_ROUTE_PATTERNS: &[&str] = &[
     "/v1/images/edits",
     "/v1/interactions",
     "/v1beta/interactions",
-    "/v1internal:loadCodeAssist",
-    "/v1internal:fetchAvailableModels",
-    "/v1internal:retrieveUserQuotaSummary",
-    "/v1internal:fetchUserInfo",
-    "/v1internal:fetchAdminControls",
-    "/v1internal:setUserSettings",
-    "/v1internal:listExperiments",
-    "/v1internal:recordCodeAssistMetrics",
-    "/v1internal:writeTrajectoryAcls",
-    "/v1internal:streamGenerateContent",
 ];
 
 const CLAUDE_POST_ROUTE_PATTERNS: &[&str] = &["/v1/messages", "/v1/messages/count_tokens"];

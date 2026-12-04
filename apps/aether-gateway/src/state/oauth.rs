@@ -13,52 +13,6 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn get_ldap_module_config(
-        &self,
-    ) -> Result<Option<aether_data::repository::auth_modules::StoredLdapModuleConfig>, GatewayError>
-    {
-        self.data
-            .get_ldap_module_config()
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn compare_and_swap_ldap_module_config(
-        &self,
-        expected: Option<&aether_data::repository::auth_modules::StoredLdapModuleConfig>,
-        replacement: &aether_data::repository::auth_modules::StoredLdapModuleConfig,
-        bind_password_update: &aether_data::repository::auth_modules::LdapBindPasswordUpdate,
-    ) -> Result<
-        Option<aether_data::repository::auth_modules::CompareAndSwapLdapConfigResult>,
-        GatewayError,
-    > {
-        self.data
-            .compare_and_swap_ldap_module_config(expected, replacement, bind_password_update)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn delete_ldap_module_config_if_matches(
-        &self,
-        expected: &aether_data::repository::auth_modules::StoredLdapModuleConfig,
-    ) -> Result<bool, GatewayError> {
-        self.data
-            .delete_ldap_module_config_if_matches(expected)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn compare_and_swap_ldap_bind_password(
-        &self,
-        expected: &str,
-        replacement: &str,
-    ) -> Result<bool, GatewayError> {
-        self.data
-            .compare_and_swap_ldap_bind_password(expected, replacement)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn count_active_local_admin_users_with_valid_password(
         &self,
     ) -> Result<u64, GatewayError> {
@@ -118,10 +72,9 @@ impl AppState {
     pub(crate) async fn count_locked_users_if_oauth_provider_disabled(
         &self,
         provider_type: &str,
-        ldap_exclusive: bool,
     ) -> Result<usize, GatewayError> {
         self.data
-            .count_locked_users_if_oauth_provider_disabled(provider_type, ldap_exclusive)
+            .count_locked_users_if_oauth_provider_disabled(provider_type)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
@@ -134,27 +87,15 @@ impl AppState {
         GatewayError,
     > {
         let _mutation_guard = crate::oauth::lock_identity_oauth_mutation().await;
-        let ldap_exclusive = self.get_ldap_module_config().await?.is_some_and(|config| {
-            config.is_enabled
-                && config.is_exclusive
-                && config
-                    .bind_password_encrypted
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|value| !value.is_empty())
-        });
         let locked_users_snapshot = if record.is_enabled {
             0
         } else {
-            self.count_locked_users_if_oauth_provider_disabled(
-                &record.provider_type,
-                ldap_exclusive,
-            )
-            .await?
+            self.count_locked_users_if_oauth_provider_disabled(&record.provider_type)
+                .await?
         };
         match self
             .data
-            .upsert_oauth_provider_config(record, ldap_exclusive, false, locked_users_snapshot)
+            .upsert_oauth_provider_config(record, false, locked_users_snapshot)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))?
         {
@@ -187,31 +128,14 @@ impl AppState {
         GatewayError,
     > {
         let _mutation_guard = crate::oauth::lock_identity_oauth_mutation().await;
-        let ldap_exclusive = self.get_ldap_module_config().await?.is_some_and(|config| {
-            config.is_enabled
-                && config.is_exclusive
-                && config
-                    .bind_password_encrypted
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|value| !value.is_empty())
-        });
         let locked_users_snapshot = if record.is_enabled || force_disable {
             0
         } else {
-            self.count_locked_users_if_oauth_provider_disabled(
-                &record.provider_type,
-                ldap_exclusive,
-            )
-            .await?
+            self.count_locked_users_if_oauth_provider_disabled(&record.provider_type)
+                .await?
         };
         self.data
-            .upsert_oauth_provider_config(
-                record,
-                ldap_exclusive,
-                force_disable,
-                locked_users_snapshot,
-            )
+            .upsert_oauth_provider_config(record, force_disable, locked_users_snapshot)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
@@ -228,9 +152,5 @@ impl AppState {
 
     pub(crate) fn encryption_key(&self) -> Option<&str> {
         self.data.encryption_key()
-    }
-
-    pub(crate) fn has_auth_module_writer(&self) -> bool {
-        self.data.has_auth_module_writer()
     }
 }

@@ -96,12 +96,12 @@ export const useAuthStore = defineStore('auth', () => {
   const canAccessAdmin = computed(() => isAdmin.value || isAuditAdmin.value)
   const canOperateAdmin = computed(() => isAdmin.value)
 
-  async function login(email: string, password: string, authType: 'local' | 'ldap' = 'local') {
+  async function login(email: string, password: string) {
     loading.value = true
     error.value = null
 
     try {
-      const response = await authApi.login({ email, password, auth_type: authType })
+      const response = await authApi.login({ email, password })
       token.value = response.access_token
       sessionRestoreAttempted = true
       markAuthStateChanged()

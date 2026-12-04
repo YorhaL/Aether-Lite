@@ -1,16 +1,10 @@
 extern crate self as aether_ai_formats;
 
 pub mod api;
-pub mod client_profile;
-pub mod codex_profile;
 pub mod contracts;
 pub mod formats;
 pub mod provider_compat;
 
-pub use codex_profile::{
-    codex_client_originator, codex_client_profile, codex_client_user_agent, codex_client_version,
-    set_codex_cli_version, set_codex_client_profile, CodexClientKind, CodexClientProfile,
-};
 pub use contracts::{ApiOperation, ClientSurface};
 
 pub use formats::id::{

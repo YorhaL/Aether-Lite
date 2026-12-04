@@ -1,6 +1,5 @@
 use aether_data::repository::{
-    auth_modules::{StoredLdapModuleConfig, StoredOAuthProviderModuleConfig},
-    system::StoredSystemConfigEntry,
+    auth_modules::StoredOAuthProviderModuleConfig, system::StoredSystemConfigEntry,
     wallet::StoredWalletSnapshot,
 };
 use aether_data_contracts::repository::provider_catalog::{
@@ -13,11 +12,9 @@ use axum::{
     Json,
 };
 use regex::Regex;
-use semver::Version;
 use serde::{de, de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use url::Url;
 
 #[derive(Debug, Clone)]
 pub struct AdminSystemSettingsUpdate {
@@ -66,15 +63,6 @@ pub const ADMIN_SYSTEM_CONFIG_SUPPORTED_VERSIONS: &[&str] =
 pub const ADMIN_SYSTEM_USERS_EXPORT_VERSION: &str = "1.6";
 pub const ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS: &[&str] =
     &["1.3", "1.4", ADMIN_SYSTEM_USERS_EXPORT_VERSION];
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdminSystemUpdateRelease {
-    pub version: String,
-    pub release_url: Option<String>,
-    pub release_notes: Option<String>,
-    pub published_at: Option<String>,
-    pub tarball_url: Option<String>,
-    pub sha256sums_url: Option<String>,
-}
 
 fn default_true() -> bool {
     true
@@ -341,7 +329,6 @@ pub struct AdminSystemConfigImportStats {
     pub endpoints: AdminSystemConfigImportCounter,
     pub keys: AdminSystemConfigImportCounter,
     pub models: AdminSystemConfigImportCounter,
-    pub ldap: AdminSystemConfigImportCounter,
     pub oauth: AdminSystemConfigImportCounter,
     pub system_configs: AdminSystemConfigImportCounter,
     pub errors: Vec<String>,
@@ -523,50 +510,6 @@ pub struct AdminSystemConfigProvider {
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct AdminSystemConfigLdap {
-    pub server_url: String,
-    pub bind_dn: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bind_password: Option<String>,
-    pub base_dn: String,
-    #[serde(default)]
-    pub user_search_filter: Option<String>,
-    #[serde(default)]
-    pub username_attr: Option<String>,
-    #[serde(default)]
-    pub email_attr: Option<String>,
-    #[serde(default)]
-    pub display_name_attr: Option<String>,
-    #[serde(default)]
-    pub is_enabled: bool,
-    #[serde(default)]
-    pub is_exclusive: bool,
-    #[serde(default)]
-    pub use_starttls: bool,
-    #[serde(default)]
-    pub connect_timeout: Option<i32>,
-}
-
-impl std::fmt::Debug for AdminSystemConfigLdap {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("AdminSystemConfigLdap")
-            .field("server_url", &self.server_url)
-            .field("bind_dn", &self.bind_dn)
-            .field(
-                "bind_password",
-                &self.bind_password.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("base_dn", &self.base_dn)
-            .field("is_enabled", &self.is_enabled)
-            .field("is_exclusive", &self.is_exclusive)
-            .field("use_starttls", &self.use_starttls)
-            .field("connect_timeout", &self.connect_timeout)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminSystemConfigOAuthProvider {
     pub provider_type: String,
     pub display_name: String,
@@ -643,8 +586,6 @@ pub struct AdminSystemConfigDocument {
     #[serde(default)]
     pub providers: Vec<AdminSystemConfigProvider>,
     #[serde(default)]
-    pub ldap_config: Option<AdminSystemConfigLdap>,
-    #[serde(default)]
     pub oauth_providers: Vec<AdminSystemConfigOAuthProvider>,
     #[serde(default)]
     pub system_configs: Vec<AdminSystemConfigEntry>,
@@ -659,7 +600,6 @@ impl std::fmt::Debug for AdminSystemConfigDocument {
             .field("credential_state", &self.credential_state)
             .field("global_models", &self.global_models.len())
             .field("provider_count", &self.providers.len())
-            .field("ldap_config", &self.ldap_config)
             .field("oauth_providers", &self.oauth_providers)
             .field("system_configs", &self.system_configs)
             .finish()
@@ -782,11 +722,7 @@ struct AdminApiFormatDefinition {
 
 const REQUEST_RECORD_LEVEL_KEY: &str = "request_record_level";
 const LEGACY_REQUEST_LOG_LEVEL_KEY: &str = "request_log_level";
-const SENSITIVE_SYSTEM_CONFIG_KEYS: &[&str] = &[
-    "smtp_password",
-    "turnstile_secret_key",
-    "backup_s3_secret_access_key",
-];
+const SENSITIVE_SYSTEM_CONFIG_KEYS: &[&str] = &["smtp_password"];
 const ADMIN_API_FORMAT_DEFINITIONS: &[AdminApiFormatDefinition] = &[
     AdminApiFormatDefinition {
         value: "openai:chat",
@@ -861,150 +797,6 @@ const ADMIN_API_FORMAT_DEFINITIONS: &[AdminApiFormatDefinition] = &[
         aliases: &["gemini_embedding"],
     },
 ];
-
-pub fn build_admin_system_check_update_payload(current_version: String) -> serde_json::Value {
-    build_admin_system_check_update_payload_with_release(
-        current_version,
-        None,
-        Some("检查更新需要 Rust 管理后端".to_string()),
-    )
-}
-
-pub fn build_admin_system_check_update_payload_with_release(
-    current_version: String,
-    latest_release: Option<AdminSystemUpdateRelease>,
-    error: Option<String>,
-) -> serde_json::Value {
-    let has_update = latest_release
-        .as_ref()
-        .is_some_and(|release| admin_system_update_available(&current_version, &release.version));
-    let update_blocker = latest_release
-        .as_ref()
-        .and_then(admin_system_update_blocker);
-    let updatable = latest_release
-        .as_ref()
-        .is_some_and(|release| admin_system_update_blocker(release).is_none());
-
-    json!({
-        "current_version": current_version,
-        "latest_version": latest_release.as_ref().map(|release| release.version.clone()),
-        "has_update": has_update,
-        "updatable": updatable,
-        "update_blocker": update_blocker,
-        "release_url": latest_release.as_ref().and_then(|release| release.release_url.clone()),
-        "release_notes": latest_release.as_ref().and_then(|release| release.release_notes.clone()),
-        "published_at": latest_release.as_ref().and_then(|release| release.published_at.clone()),
-        "error": error,
-    })
-}
-
-pub fn build_admin_system_releases_payload(
-    current_version: String,
-    releases: Vec<AdminSystemUpdateRelease>,
-    error: Option<String>,
-) -> serde_json::Value {
-    let entries: Vec<serde_json::Value> = releases
-        .iter()
-        .map(|release| {
-            let is_current = {
-                let norm_current = normalized_admin_system_version(&current_version);
-                let norm_release = normalized_admin_system_version(&release.version);
-                norm_current == norm_release
-            };
-            let is_newer = admin_system_update_available(&current_version, &release.version);
-            let update_blocker = admin_system_update_blocker(release);
-            json!({
-                "version": release.version,
-                "release_url": release.release_url,
-                "release_notes": release.release_notes,
-                "published_at": release.published_at,
-                "tarball_url": release.tarball_url,
-                "sha256sums_url": release.sha256sums_url,
-                "is_current": is_current,
-                "is_newer": is_newer,
-                "updatable": update_blocker.is_none(),
-                "update_blocker": update_blocker,
-            })
-        })
-        .collect();
-
-    json!({
-        "current_version": current_version,
-        "releases": entries,
-        "error": error,
-    })
-}
-
-fn admin_system_update_blocker(release: &AdminSystemUpdateRelease) -> Option<&'static str> {
-    if release.tarball_url.is_none() {
-        Some("当前平台暂无安装包")
-    } else if release.sha256sums_url.is_none() {
-        Some("缺少 SHA256SUMS 校验文件")
-    } else {
-        None
-    }
-}
-
-fn normalized_admin_system_version(version: &str) -> String {
-    let trimmed = version.trim();
-    trimmed
-        .strip_prefix('v')
-        .or_else(|| trimmed.strip_prefix('V'))
-        .unwrap_or(trimmed)
-        .to_string()
-}
-
-fn admin_system_update_available(current_version: &str, latest_release_version: &str) -> bool {
-    match (
-        parse_admin_system_version_for_update(current_version),
-        parse_admin_system_version_for_update(latest_release_version),
-    ) {
-        (Some(current), Some(latest)) => latest > current,
-        _ => false,
-    }
-}
-
-fn parse_admin_system_version_for_update(version: &str) -> Option<Version> {
-    let base = admin_system_release_base_version(version);
-    let normalized = normalize_admin_system_rc_prerelease(&base);
-    Version::parse(&normalized).ok()
-}
-
-fn admin_system_release_base_version(version: &str) -> String {
-    let normalized = normalized_admin_system_version(version);
-    let without_dirty = normalized.strip_suffix("-dirty").unwrap_or(&normalized);
-    git_describe_base_version(without_dirty)
-        .unwrap_or(without_dirty)
-        .to_string()
-}
-
-fn git_describe_base_version(version: &str) -> Option<&str> {
-    let (before_hash, hash) = version.rsplit_once("-g")?;
-    if hash.is_empty() || !hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return None;
-    }
-
-    let (base, commit_count) = before_hash.rsplit_once('-')?;
-    if commit_count.is_empty() || !commit_count.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-
-    Some(base)
-}
-
-fn normalize_admin_system_rc_prerelease(version: &str) -> String {
-    let Some((core, prerelease)) = version.split_once('-') else {
-        return version.to_string();
-    };
-    let Some(rc_number) = prerelease.strip_prefix("rc") else {
-        return version.to_string();
-    };
-    if rc_number.is_empty() || !rc_number.chars().all(|ch| ch.is_ascii_digit()) {
-        return version.to_string();
-    }
-
-    format!("{core}-rc.{rc_number}")
-}
 
 pub fn build_admin_system_stats_payload(
     total_users: u64,
@@ -1348,256 +1140,10 @@ pub fn oauth_module_config_is_valid(providers: &[StoredOAuthProviderModuleConfig
         })
 }
 
-pub fn ldap_module_config_is_valid(config: Option<&StoredLdapModuleConfig>) -> bool {
-    let Some(config) = config else {
-        return false;
-    };
-    normalize_ldap_transport_server_url(&config.server_url, config.use_starttls).is_some()
-        && ldap_module_config_fields_are_valid(config)
-}
-
-/// Validate LDAP configuration fields other than the transport endpoint.
-///
-/// Keeping this separate lets gateway test builds use their in-process
-/// `mockldap` transport while sharing every production data-shape check.
-pub fn ldap_module_config_fields_are_valid(config: &StoredLdapModuleConfig) -> bool {
-    let search_filter = config
-        .user_search_filter
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("(uid={username})");
-    let username_attr = config
-        .username_attr
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("uid");
-    let email_attr = config
-        .email_attr
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("mail");
-    let display_name_attr = config
-        .display_name_attr
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("cn");
-
-    ldap_distinguished_name_is_valid(&config.bind_dn)
-        && ldap_distinguished_name_is_valid(&config.base_dn)
-        && ldap_search_filter_is_valid(search_filter)
-        && ldap_attribute_description_is_valid(username_attr)
-        && ldap_attribute_description_is_valid(email_attr)
-        && ldap_attribute_description_is_valid(display_name_attr)
-        && config
-            .bind_password_encrypted
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .is_some()
-}
-
-/// Validate the bounded LDAP user filter shape used by the gateway login
-/// implementation.  This pure helper is shared by admin status/validation
-/// code so an imported malformed filter cannot be reported as active.
-pub fn ldap_search_filter_is_valid(value: &str) -> bool {
-    if value.chars().any(char::is_control) {
-        return false;
-    }
-    let value = value.trim();
-    if value.is_empty()
-        || value.len() > 200
-        || !value.contains("{username}")
-        || !value.starts_with('(')
-        || !value.ends_with(')')
-    {
-        return false;
-    }
-
-    let mut depth = 0i32;
-    let mut max_depth = 0i32;
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '(' => {
-                depth += 1;
-                max_depth = max_depth.max(depth);
-            }
-            ')' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-                // A valid LDAP filter has one outer pair. Reaching depth zero
-                // before EOF would allow a second top-level expression.
-                if depth == 0 && chars.peek().is_some() {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth == 0 && max_depth <= 5
-}
-
-/// Validate a DN as bounded, protocol-safe configuration data.
-///
-/// DN strings are encoded as their own LDAP protocol fields, so reparsing the
-/// full RFC 4514 grammar here would add compatibility risk without preventing
-/// filter injection. Raw control characters and unbounded values are the
-/// relevant configuration hazards at this boundary.
-pub fn ldap_distinguished_name_is_valid(value: &str) -> bool {
-    if value.chars().any(char::is_control) {
-        return false;
-    }
-    let value = value.trim();
-    !value.is_empty() && value.len() <= 4096
-}
-
-/// Validate an RFC 4512 AttributeDescription used both for requested LDAP
-/// attributes and, for the default username lookup, as filter syntax.
-pub fn ldap_attribute_description_is_valid(value: &str) -> bool {
-    if value.chars().any(char::is_control) {
-        return false;
-    }
-    let value = value.trim();
-    if value.is_empty() || value.len() > 128 || !value.is_ascii() {
-        return false;
-    }
-
-    let mut parts = value.split(';');
-    let Some(attribute_type) = parts.next() else {
-        return false;
-    };
-    if !ldap_attribute_type_is_valid(attribute_type) {
-        return false;
-    }
-    parts.all(|option| {
-        !option.is_empty()
-            && option
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    })
-}
-
-fn ldap_attribute_type_is_valid(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    if value
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphabetic)
-    {
-        return bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
-    }
-
-    let mut components = value.split('.');
-    let Some(first) = components.next() else {
-        return false;
-    };
-    let Some(second) = components.next() else {
-        return false;
-    };
-    ldap_oid_component_is_valid(first)
-        && ldap_oid_component_is_valid(second)
-        && components.all(ldap_oid_component_is_valid)
-}
-
-fn ldap_oid_component_is_valid(value: &str) -> bool {
-    !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_digit())
-        && (value.len() == 1 || !value.starts_with('0'))
-}
-
-/// Parse and canonicalize an LDAP transport endpoint.
-///
-/// LDAP simple binds carry credentials, therefore plaintext `ldap://` is only
-/// accepted when StartTLS is explicitly enabled.  This helper validates the
-/// transport URL shape and removes URL-controlled request data (credentials,
-/// query strings, fragments, and paths).  It intentionally does not apply an
-/// IP allow/deny policy: LDAP servers are commonly deployed on private
-/// networks, and network reachability policy belongs to the outbound
-/// transport layer rather than this pure configuration validator.
-pub fn normalize_ldap_transport_server_url(raw: &str, use_starttls: bool) -> Option<String> {
-    normalize_ldap_transport_server_url_inner(raw, use_starttls, false)
-}
-
-/// Test-only variant used by gateway fixtures that emulate an LDAP endpoint
-/// with the `mockldap://` scheme.  Production callers must use
-/// [`normalize_ldap_transport_server_url`].
-#[doc(hidden)]
-pub fn normalize_ldap_transport_server_url_for_tests(
-    raw: &str,
-    use_starttls: bool,
-) -> Option<String> {
-    normalize_ldap_transport_server_url_inner(raw, use_starttls, true)
-}
-
-fn normalize_ldap_transport_server_url_inner(
-    raw: &str,
-    use_starttls: bool,
-    allow_mockldap: bool,
-) -> Option<String> {
-    if raw.chars().any(char::is_control) {
-        return None;
-    }
-    let raw = raw.trim();
-    if raw.is_empty() || raw.contains('@') {
-        return None;
-    }
-    let candidate = if raw.contains("://") {
-        raw.to_string()
-    } else {
-        format!("ldap://{raw}")
-    };
-    let Ok(mut parsed) = Url::parse(&candidate) else {
-        return None;
-    };
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    let secure_transport = match scheme.as_str() {
-        "ldaps" => true,
-        "ldap" => use_starttls,
-        "mockldap" => allow_mockldap,
-        _ => false,
-    };
-    if !secure_transport
-        || parsed.host_str().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || (parsed.path() != "" && parsed.path() != "/")
-    {
-        return None;
-    }
-    let host = parsed
-        .host_str()?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host.is_empty() {
-        return None;
-    }
-    parsed.set_host(Some(&host)).ok()?;
-    let default_port = match scheme.as_str() {
-        "ldaps" => Some(636),
-        "ldap" => Some(389),
-        "mockldap" => None,
-        _ => None,
-    };
-    if default_port.is_some_and(|port| parsed.port() == Some(port)) {
-        parsed.set_port(None).ok()?;
-    }
-    Some(parsed.to_string().trim_end_matches('/').to_string())
-}
-
 pub struct AdminModuleValidationInput<'a> {
     pub module_name: &'a str,
     pub oauth_providers: &'a [StoredOAuthProviderModuleConfig],
-    pub ldap_config: Option<&'a StoredLdapModuleConfig>,
     pub important_notification_configured: bool,
-    pub s3_backup_configured: bool,
 }
 
 pub fn build_admin_module_validation_result(
@@ -1606,9 +1152,7 @@ pub fn build_admin_module_validation_result(
     let AdminModuleValidationInput {
         module_name,
         oauth_providers,
-        ldap_config,
         important_notification_configured,
-        s3_backup_configured,
     } = input;
 
     match module_name {
@@ -1656,78 +1200,11 @@ pub fn build_admin_module_validation_result(
             }
             (true, None)
         }
-        "ldap" => {
-            let Some(config) = ldap_config else {
-                return (false, Some("请先配置 LDAP 连接信息".to_string()));
-            };
-            if normalize_ldap_transport_server_url(&config.server_url, config.use_starttls)
-                .is_none()
-            {
-                return (false, Some("请配置 LDAP 服务器地址".to_string()));
-            }
-            if !ldap_distinguished_name_is_valid(&config.bind_dn) {
-                return (false, Some("请配置有效的绑定 DN".to_string()));
-            }
-            if !ldap_distinguished_name_is_valid(&config.base_dn) {
-                return (false, Some("请配置有效的搜索基准 DN".to_string()));
-            }
-            let search_filter = config
-                .user_search_filter
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("(uid={username})");
-            if !ldap_search_filter_is_valid(search_filter) {
-                return (false, Some("请配置有效的 LDAP 搜索过滤器".to_string()));
-            }
-            for (attribute, label) in [
-                (
-                    config.username_attr.as_deref().unwrap_or("uid"),
-                    "用户名属性",
-                ),
-                (config.email_attr.as_deref().unwrap_or("mail"), "邮箱属性"),
-                (
-                    config.display_name_attr.as_deref().unwrap_or("cn"),
-                    "显示名称属性",
-                ),
-            ] {
-                let attribute = attribute.trim();
-                let attribute = if attribute.is_empty() {
-                    match label {
-                        "用户名属性" => "uid",
-                        "邮箱属性" => "mail",
-                        _ => "cn",
-                    }
-                } else {
-                    attribute
-                };
-                if !ldap_attribute_description_is_valid(attribute) {
-                    return (false, Some(format!("请配置有效的 LDAP {label}")));
-                }
-            }
-            if config
-                .bind_password_encrypted
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .is_none()
-            {
-                return (false, Some("请配置绑定密码".to_string()));
-            }
-            (true, None)
-        }
         "important_notification" | "notification_email" => {
             if important_notification_configured {
                 (true, None)
             } else {
                 (false, Some("请先完成通知服务推送渠道配置".to_string()))
-            }
-        }
-        "s3_backup" => {
-            if s3_backup_configured {
-                (true, None)
-            } else {
-                (false, Some("请先完成 S3 备份配置".to_string()))
             }
         }
         "management_tokens" | "model_directives" => (true, None),
@@ -1737,9 +1214,7 @@ pub fn build_admin_module_validation_result(
 
 pub fn build_admin_module_health(module_name: &str) -> &'static str {
     match module_name {
-        "management_tokens" | "model_directives" | "important_notification" | "s3_backup" => {
-            "healthy"
-        }
+        "management_tokens" | "model_directives" | "important_notification" => "healthy",
         _ => "unknown",
     }
 }
@@ -1962,29 +1437,6 @@ pub fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value>
         "enable_provider_checkin" => Some(json!(true)),
         "provider_checkin_time" => Some(json!("01:05")),
         "auto_delete_expired_keys" => Some(json!(false)),
-        "turnstile_enabled" => Some(json!(false)),
-        "turnstile_site_key" => Some(serde_json::Value::Null),
-        "turnstile_secret_key" => Some(serde_json::Value::Null),
-        "turnstile_allowed_hostnames" => Some(json!([])),
-        "backup_s3_enabled" => Some(json!(false)),
-        "backup_s3_scope" => Some(json!("data")),
-        "backup_s3_endpoint" => Some(serde_json::Value::Null),
-        "backup_s3_region" => Some(json!("auto")),
-        "backup_s3_user_agent" => Some(json!("rclone/v1.68.0")),
-        "backup_s3_bucket" => Some(serde_json::Value::Null),
-        "backup_s3_prefix" => Some(json!("aether/backups/")),
-        "backup_s3_access_key_id" => Some(serde_json::Value::Null),
-        "backup_s3_secret_access_key" => Some(serde_json::Value::Null),
-        "backup_s3_path_style" => Some(json!(true)),
-        "backup_s3_compression" => Some(json!("zstd")),
-        "backup_s3_schedule_unit" => Some(json!("days")),
-        "backup_s3_schedule_interval" => Some(json!(1)),
-        "backup_s3_schedule_minute" => Some(json!(0)),
-        "backup_s3_schedule_hour" => Some(json!(3)),
-        "backup_s3_schedule_weekday" => Some(json!(1)),
-        "backup_s3_schedule_month_day" => Some(json!(1)),
-        "backup_s3_retention_count" => Some(json!(7)),
-        "backup_s3_last_slot" => Some(serde_json::Value::Null),
         "email_suffix_mode" => Some(json!("none")),
         "email_suffix_list" => Some(json!([])),
         "cyber_continue_failover" => Some(json!(false)),

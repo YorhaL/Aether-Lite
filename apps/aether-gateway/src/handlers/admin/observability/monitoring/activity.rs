@@ -1,4 +1,3 @@
-use crate::constants::INTERNAL_GATEWAY_PATH_PREFIXES;
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::build_admin_usage_counter_health_payload;
 use crate::GatewayError;
@@ -88,7 +87,6 @@ pub(super) async fn build_admin_monitoring_system_status_response(
         today_requests,
         today_tokens,
         today_cost,
-        INTERNAL_GATEWAY_PATH_PREFIXES,
         recent_errors,
         usage_counter,
     ))

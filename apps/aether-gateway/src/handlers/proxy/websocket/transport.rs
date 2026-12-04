@@ -10,20 +10,30 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderName};
 use futures_util::{SinkExt, TryFutureExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as TungsteniteCloseCode;
+use tokio_tungstenite::tungstenite::protocol::{
+    CloseFrame as TungsteniteCloseFrame, WebSocketConfig,
+};
+use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message as TungsteniteWsMessage};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 use url::Url;
-use wreq::ws::message::{CloseFrame as WreqCloseFrame, Message as WreqWsMessage};
 
 use crate::ai_serving::AiExecutionDecision;
 use crate::execution_runtime::transport::{
-    build_browser_wreq_client, build_request_headers, validate_execution_upstream_url,
-    ExecutionSafeDnsResolver, ExecutionTransportControls,
+    build_request_headers, validate_execution_upstream_url, validate_reqwest_transport_profile,
 };
 use crate::frontdoor_loop_guard::gateway_frontdoor_self_loop_guard_error;
 use crate::handlers::proxy::websocket::session::{
     WebSocketSessionLimits, RELAY_WRITE_TIMEOUT, TEARDOWN_WRITE_TIMEOUT,
 };
+
+pub(crate) type UpstreamWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type UpstreamWsCloseFrame = TungsteniteCloseFrame;
+pub(crate) type UpstreamWsMessage = TungsteniteWsMessage;
 
 #[derive(Clone, Copy)]
 pub(crate) struct UpstreamWebSocketErrorCodes {
@@ -38,7 +48,7 @@ pub(crate) struct UpstreamWebSocketErrorCodes {
 }
 
 pub(crate) struct UpstreamWebSocketConnection {
-    pub(crate) socket: wreq::ws::WebSocket,
+    pub(crate) socket: UpstreamWebSocket,
     pub(crate) response_headers: BTreeMap<String, String>,
 }
 
@@ -58,27 +68,18 @@ pub(crate) async fn connect_upstream_websocket(
     )?;
     let headers =
         websocket_handshake_headers(&decision.provider_request_headers, errors.headers_invalid)?;
-    let client = build_websocket_client(decision, errors)?;
-    let response = client
-        .websocket(upstream_url.as_str())
-        .headers(headers)
-        .max_frame_size(limits.max_frame_size)
-        .max_message_size(limits.max_message_size)
-        .send()
-        .await
-        .map_err(|_| errors.handshake_failed)?;
-    if response.status().as_u16() != 101 {
-        return Err(errors.upgrade_rejected);
-    }
-    let response_headers = websocket_response_headers(response.headers());
-    let socket = response
-        .into_websocket()
-        .await
-        .map_err(|_| errors.upgrade_failed)?;
-    Ok(UpstreamWebSocketConnection {
-        socket,
-        response_headers,
-    })
+    let connect_timeout = websocket_timeouts(decision)
+        .and_then(|timeouts| timeouts.connect_ms)
+        .map(Duration::from_millis);
+    connect_upstream_websocket_inner(
+        &upstream_url,
+        headers,
+        decision.transport_profile.as_ref(),
+        connect_timeout,
+        limits,
+        errors,
+    )
+    .await
 }
 
 pub(crate) async fn connect_upstream_websocket_plan(
@@ -92,23 +93,61 @@ pub(crate) async fn connect_upstream_websocket_plan(
         errors.frontdoor_self_loop,
     )?;
     let headers = websocket_handshake_headers(&plan.headers, errors.headers_invalid)?;
-    let client = build_websocket_client_for_plan(plan, errors)?;
-    let response = client
-        .websocket(upstream_url.as_str())
-        .headers(headers)
-        .max_frame_size(limits.max_frame_size)
-        .max_message_size(limits.max_message_size)
-        .send()
-        .await
-        .map_err(|_| errors.handshake_failed)?;
+    let connect_timeout = plan
+        .timeouts
+        .as_ref()
+        .and_then(|timeouts| timeouts.connect_ms)
+        .map(Duration::from_millis);
+    connect_upstream_websocket_inner(
+        &upstream_url,
+        headers,
+        plan.transport_profile.as_ref(),
+        connect_timeout,
+        limits,
+        errors,
+    )
+    .await
+}
+
+async fn connect_upstream_websocket_inner(
+    upstream_url: &Url,
+    headers: HeaderMap,
+    transport_profile: Option<&aether_contracts::ResolvedTransportProfile>,
+    connect_timeout: Option<Duration>,
+    limits: WebSocketSessionLimits,
+    errors: UpstreamWebSocketErrorCodes,
+) -> Result<UpstreamWebSocketConnection, &'static str> {
+    validate_reqwest_transport_profile(transport_profile)
+        .map_err(|_| errors.client_build_failed)?;
+    let mut request = upstream_url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| errors.upstream_url_invalid)?;
+    for (name, value) in &headers {
+        request.headers_mut().append(name, value.clone());
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let ws_config = WebSocketConfig::default()
+        .max_frame_size(Some(limits.max_frame_size))
+        .max_message_size(Some(limits.max_message_size));
+    let connect_future =
+        tokio_tungstenite::connect_async_with_config(request, Some(ws_config), false);
+    let outcome = match connect_timeout {
+        Some(timeout) => tokio::time::timeout(timeout, connect_future)
+            .await
+            .map_err(|_| errors.handshake_failed)?,
+        None => connect_future.await,
+    };
+    let (socket, response) = match outcome {
+        Ok(pair) => pair,
+        Err(TungsteniteError::Http(_)) => return Err(errors.upgrade_rejected),
+        Err(TungsteniteError::Protocol(_)) => return Err(errors.upgrade_failed),
+        Err(_) => return Err(errors.handshake_failed),
+    };
     if response.status().as_u16() != 101 {
         return Err(errors.upgrade_rejected);
     }
     let response_headers = websocket_response_headers(response.headers());
-    let socket = response
-        .into_websocket()
-        .await
-        .map_err(|_| errors.upgrade_failed)?;
     Ok(UpstreamWebSocketConnection {
         socket,
         response_headers,
@@ -231,55 +270,6 @@ pub(crate) fn websocket_handshake_headers(
     Ok(headers)
 }
 
-fn build_websocket_client(
-    decision: &AiExecutionDecision,
-    errors: UpstreamWebSocketErrorCodes,
-) -> Result<wreq::Client, &'static str> {
-    let timeouts = websocket_timeouts(decision);
-    if let Some(profile) = decision.transport_profile.as_ref() {
-        return build_browser_wreq_client(
-            timeouts.as_ref(),
-            profile,
-            ExecutionTransportControls::default(),
-            false,
-        )
-        .map_err(|_| errors.client_build_failed);
-    }
-
-    let mut builder = wreq::Client::builder().no_proxy();
-    if let Some(connect_ms) = timeouts.as_ref().and_then(|timeouts| timeouts.connect_ms) {
-        builder = builder.connect_timeout(Duration::from_millis(connect_ms));
-    }
-    builder.build().map_err(|_| errors.client_build_failed)
-}
-
-fn build_websocket_client_for_plan(
-    plan: &aether_contracts::ExecutionPlan,
-    errors: UpstreamWebSocketErrorCodes,
-) -> Result<wreq::Client, &'static str> {
-    let mut timeouts = plan.timeouts.clone();
-    if let Some(timeouts) = timeouts.as_mut() {
-        timeouts.read_ms = None;
-        timeouts.first_byte_ms = None;
-        timeouts.total_ms = None;
-    }
-    if let Some(profile) = plan.transport_profile.as_ref() {
-        return build_browser_wreq_client(
-            timeouts.as_ref(),
-            profile,
-            ExecutionTransportControls::default(),
-            false,
-        )
-        .map_err(|_| errors.client_build_failed);
-    }
-
-    let mut builder = wreq::Client::builder();
-    if let Some(connect_ms) = timeouts.as_ref().and_then(|timeouts| timeouts.connect_ms) {
-        builder = builder.connect_timeout(Duration::from_millis(connect_ms));
-    }
-    builder.build().map_err(|_| errors.client_build_failed)
-}
-
 pub(crate) fn websocket_timeouts(
     decision: &AiExecutionDecision,
 ) -> Option<aether_contracts::ExecutionTimeouts> {
@@ -373,8 +363,8 @@ pub(crate) async fn send_client_message(
 }
 
 pub(crate) async fn send_upstream_message(
-    upstream: &mut wreq::ws::WebSocket,
-    message: WreqWsMessage,
+    upstream: &mut UpstreamWebSocket,
+    message: UpstreamWsMessage,
 ) -> Result<(), WebSocketWriteError> {
     bounded_send(RELAY_WRITE_TIMEOUT, upstream.send(message).map_err(|_| ())).await
 }
@@ -398,35 +388,45 @@ where
 }
 
 pub(crate) async fn close_upstream_socket(
-    upstream: &mut wreq::ws::WebSocket,
-    frame: Option<WreqCloseFrame>,
+    upstream: &mut UpstreamWebSocket,
+    frame: Option<UpstreamWsCloseFrame>,
 ) {
-    send_teardown_message(upstream.send(WreqWsMessage::Close(frame)).map_err(|_| ())).await;
+    send_teardown_message(
+        upstream
+            .send(UpstreamWsMessage::Close(frame))
+            .map_err(|_| ()),
+    )
+    .await;
 }
 
-pub(crate) fn upstream_message_to_client(message: WreqWsMessage) -> AxumWsMessage {
+pub(crate) fn upstream_message_to_client(message: UpstreamWsMessage) -> Option<AxumWsMessage> {
     match message {
-        WreqWsMessage::Text(text) => AxumWsMessage::Text(text.to_string().into()),
-        WreqWsMessage::Binary(data) => AxumWsMessage::Binary(data),
-        WreqWsMessage::Ping(data) => AxumWsMessage::Ping(data),
-        WreqWsMessage::Pong(data) => AxumWsMessage::Pong(data),
-        WreqWsMessage::Close(frame) => AxumWsMessage::Close(frame.map(|frame| AxumCloseFrame {
-            code: frame.code.into(),
-            reason: frame.reason.to_string().into(),
-        })),
+        UpstreamWsMessage::Text(text) => Some(AxumWsMessage::Text(text.to_string().into())),
+        UpstreamWsMessage::Binary(data) => Some(AxumWsMessage::Binary(data)),
+        UpstreamWsMessage::Ping(data) => Some(AxumWsMessage::Ping(data)),
+        UpstreamWsMessage::Pong(data) => Some(AxumWsMessage::Pong(data)),
+        UpstreamWsMessage::Close(frame) => {
+            Some(AxumWsMessage::Close(frame.map(|frame| AxumCloseFrame {
+                code: u16::from(frame.code),
+                reason: frame.reason.to_string().into(),
+            })))
+        }
+        UpstreamWsMessage::Frame(_) => None,
     }
 }
 
-pub(crate) fn client_message_to_upstream(message: AxumWsMessage) -> WreqWsMessage {
+pub(crate) fn client_message_to_upstream(message: AxumWsMessage) -> UpstreamWsMessage {
     match message {
-        AxumWsMessage::Text(text) => WreqWsMessage::Text(text.to_string().into()),
-        AxumWsMessage::Binary(data) => WreqWsMessage::Binary(data),
-        AxumWsMessage::Ping(data) => WreqWsMessage::Ping(data),
-        AxumWsMessage::Pong(data) => WreqWsMessage::Pong(data),
-        AxumWsMessage::Close(frame) => WreqWsMessage::Close(frame.map(|frame| WreqCloseFrame {
-            code: frame.code.into(),
-            reason: frame.reason.to_string().into(),
-        })),
+        AxumWsMessage::Text(text) => UpstreamWsMessage::Text(text.to_string().into()),
+        AxumWsMessage::Binary(data) => UpstreamWsMessage::Binary(data),
+        AxumWsMessage::Ping(data) => UpstreamWsMessage::Ping(data),
+        AxumWsMessage::Pong(data) => UpstreamWsMessage::Pong(data),
+        AxumWsMessage::Close(frame) => {
+            UpstreamWsMessage::Close(frame.map(|frame| UpstreamWsCloseFrame {
+                code: TungsteniteCloseCode::from(frame.code),
+                reason: frame.reason.to_string().into(),
+            }))
+        }
     }
 }
 

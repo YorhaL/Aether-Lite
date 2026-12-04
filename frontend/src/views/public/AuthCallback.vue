@@ -53,14 +53,12 @@ function errorMessageFromCode(code: string): string {
     token_exchange_failed: t('site.auth.tokenExchangeFailed'),
     userinfo_fetch_failed: t('site.auth.userinfoFetchFailed'),
     email_exists_local: t('site.auth.emailExistsLocal'),
-    email_is_ldap: t('site.auth.emailIsLdap'),
     email_is_oauth: t('site.auth.emailIsOauth'),
     registration_disabled: t('site.auth.registrationDisabled'),
     oauth_already_bound: t('site.auth.oauthAlreadyBound'),
     already_bound_provider: t('site.auth.alreadyBoundProvider'),
     last_oauth_binding: t('site.auth.lastOauthBinding'),
     last_login_method: t('site.auth.lastLoginMethod'),
-    ldap_no_oauth: t('site.auth.ldapNoOauth'),
   }
   return map[code] || t('site.auth.failed')
 }

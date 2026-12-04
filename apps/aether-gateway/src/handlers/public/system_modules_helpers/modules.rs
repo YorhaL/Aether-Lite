@@ -10,26 +10,17 @@ struct PublicAuthModuleDefinition {
     default_available: bool,
 }
 
-const PUBLIC_AUTH_MODULE_DEFINITIONS: &[PublicAuthModuleDefinition] = &[
-    PublicAuthModuleDefinition {
+const PUBLIC_AUTH_MODULE_DEFINITIONS: &[PublicAuthModuleDefinition] =
+    &[PublicAuthModuleDefinition {
         name: "oauth",
         display_name: "OAuth 登录",
         env_key: "OAUTH_AVAILABLE",
         default_available: true,
-    },
-    PublicAuthModuleDefinition {
-        name: "ldap",
-        display_name: "LDAP 认证",
-        env_key: "LDAP_AVAILABLE",
-        default_available: true,
-    },
-];
+    }];
 
 // 只暴露用户页面需要的模块开关，不能复用含管理路由和配置的管理员响应。
-const PUBLIC_USER_MODULES: &[(&str, &str)] = &[
-    ("referral", "REFERRAL_AVAILABLE"),
-    ("management_tokens", "MANAGEMENT_TOKENS_AVAILABLE"),
-];
+const PUBLIC_USER_MODULES: &[(&str, &str)] =
+    &[("management_tokens", "MANAGEMENT_TOKENS_AVAILABLE")];
 
 pub(crate) async fn build_public_user_modules_status_payload(
     state: &AppState,
@@ -67,19 +58,11 @@ pub(crate) fn oauth_module_config_is_valid(
         })
 }
 
-pub(crate) fn ldap_module_config_is_valid(
-    config: Option<&aether_data::repository::auth_modules::StoredLdapModuleConfig>,
-) -> bool {
-    crate::handlers::shared::ldap_module_config_is_valid(config)
-}
-
 pub(crate) async fn build_public_auth_modules_status_payload(
     state: &AppState,
 ) -> Result<serde_json::Value, GatewayError> {
     let oauth_providers = state.list_enabled_oauth_module_providers().await?;
-    let ldap_config = state.get_ldap_module_config().await?;
     let oauth_active = oauth_module_config_is_valid(&oauth_providers);
-    let ldap_active = ldap_module_config_is_valid(ldap_config.as_ref());
 
     let mut items = Vec::new();
     for module in PUBLIC_AUTH_MODULE_DEFINITIONS {
@@ -94,7 +77,6 @@ pub(crate) async fn build_public_auth_modules_status_payload(
         let enabled = system_config_bool(enabled.as_ref(), false);
         let active = match module.name {
             "oauth" => enabled && oauth_active,
-            "ldap" => enabled && ldap_active,
             _ => false,
         };
         items.push(json!({

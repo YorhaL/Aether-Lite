@@ -597,20 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_plan_usage_reservation_deferred_as_a_boolean() {
-        let metadata = sanitize_usage_request_metadata(Some(json!({
-            "plan_usage_reservation_deferred": true,
-        })))
-        .expect("deferred marker should remain");
-        assert_eq!(metadata, json!({"plan_usage_reservation_deferred": true}));
-
-        assert!(sanitize_usage_request_metadata(Some(json!({
-            "plan_usage_reservation_deferred": "true",
-        })))
-        .is_none());
-    }
-
-    #[test]
     fn sanitizes_request_path_query_metadata() {
         let metadata = sanitize_usage_request_metadata(Some(json!({
             "request_path": "/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=secret",

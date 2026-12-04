@@ -454,7 +454,6 @@ fn admin_system_owns_system_route_helpers() {
         read_workspace_file("apps/aether-gateway/src/handlers/admin/system/shared/settings.rs");
     for pattern in [
         "pub(crate) fn current_aether_version",
-        "pub(crate) fn build_admin_system_check_update_payload",
         "pub(crate) async fn build_admin_system_stats_payload",
         "pub(crate) async fn build_admin_system_settings_payload",
         "pub(crate) async fn apply_admin_system_settings_update",

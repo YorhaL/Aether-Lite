@@ -36,19 +36,6 @@ fn auth_email_storage_key_digest_for_tests(domain: &str, parts: &[&str]) -> Stri
 
 #[cfg(test)]
 impl AppState {
-    pub(crate) fn with_internal_gateway_auth_secret_for_tests(mut self, secret: &str) -> Self {
-        self.internal_gateway_auth = Arc::new(
-            crate::internal_gateway_auth::InternalGatewayAuthConfig::with_secret_for_tests(secret),
-        );
-        self
-    }
-
-    pub(crate) fn without_internal_gateway_for_tests(mut self) -> Self {
-        self.internal_gateway_auth =
-            Arc::new(crate::internal_gateway_auth::InternalGatewayAuthConfig::disabled_for_tests());
-        self
-    }
-
     pub(crate) fn with_data_state_for_tests(mut self, data_state: GatewayDataState) -> Self {
         // Request-execution fixtures provide candidate and provider data but
         // bypass the production startup bootstrap that creates the enabled
@@ -71,16 +58,6 @@ impl AppState {
 
     pub(crate) fn without_request_candidate_queue_for_tests(mut self) -> Self {
         self.request_candidate_queue = None;
-        self
-    }
-
-    pub(crate) fn with_turnstile_siteverify_url_for_tests(mut self, url: &str) -> Self {
-        self.turnstile_siteverify_url_override = Some(url.trim().to_string());
-        self
-    }
-
-    pub(crate) fn with_turnstile_siteverify_timeout_for_tests(mut self, timeout: Duration) -> Self {
-        self.turnstile_siteverify_timeout_override = Some(timeout);
         self
     }
 

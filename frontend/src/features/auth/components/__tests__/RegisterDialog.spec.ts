@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, nextTick, type App } from 'vue'
 
 import RegisterDialog from '../RegisterDialog.vue'
 
@@ -23,26 +23,6 @@ vi.mock('@/composables/useToast', () => ({
 
 vi.mock('@/utils/errorParser', () => ({
   parseApiError: (_error: unknown, fallback: string) => fallback,
-}))
-
-vi.mock('../TurnstileWidget.vue', () => ({
-  default: defineComponent({
-    name: 'TurnstileWidgetStub',
-    props: {
-      modelValue: { type: String, default: '' },
-      siteKey: { type: String, required: true },
-    },
-    emits: ['update:modelValue'],
-    setup(_props, { emit, expose }) {
-      expose({ reset: vi.fn() })
-      return () =>
-        h('button', {
-          type: 'button',
-          'data-testid': 'turnstile-widget',
-          onClick: () => emit('update:modelValue', 'turnstile-token-123'),
-        }, 'Turnstile')
-    },
-  }),
 }))
 
 vi.mock('@/components/ui', async () => {
@@ -130,8 +110,6 @@ function mountRegisterDialog(props: Record<string, unknown> = {}) {
     open: true,
     requireEmailVerification: true,
     emailConfigured: true,
-    turnstileEnabled: true,
-    turnstileSiteKey: 'site-key-123',
     'onUpdate:open': vi.fn(),
     ...props,
   })
@@ -176,36 +154,23 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('RegisterDialog Turnstile verification flow', () => {
-  it('shows Turnstile before sending code and includes the token in the request', async () => {
+describe('RegisterDialog email verification flow', () => {
+  it('enables sending verification code once email is entered', async () => {
     const root = mountRegisterDialog()
     await settle()
 
-    expect(root.textContent).toContain('Turnstile')
     const emailInput = root.querySelector('#reg-email') as HTMLInputElement
     emailInput.value = 'alice@example.com'
     emailInput.dispatchEvent(new Event('input'))
     await settle()
 
     const buttons = Array.from(root.querySelectorAll('button')) as HTMLButtonElement[]
-    const sendButtonBeforeToken = buttons.find((button) => button.type === 'button' && button.disabled && !button.dataset.testid)
-    expect(sendButtonBeforeToken).toBeDefined()
-    expect(sendButtonBeforeToken?.disabled).toBe(true)
-
-    const turnstileButton = root.querySelector('[data-testid="turnstile-widget"]') as HTMLButtonElement
-    turnstileButton.click()
-    await settle()
-
-    const sendButton = buttons.find((button) => button.disabled === false && button.type === 'button' && button !== turnstileButton) as HTMLButtonElement
+    const sendButton = buttons.find((button) => button.type === 'button' && !button.disabled) as HTMLButtonElement
     expect(sendButton).toBeDefined()
-    expect(sendButton.disabled).toBe(false)
     sendButton.click()
     await settle()
 
-    expect(authApiMocks.sendVerificationCode).toHaveBeenCalledWith(
-      'alice@example.com',
-      'turnstile-token-123'
-    )
+    expect(authApiMocks.sendVerificationCode).toHaveBeenCalledWith('alice@example.com')
   })
 })
 
@@ -224,7 +189,7 @@ function submit(root: HTMLElement) { root.querySelector('form')!.dispatchEvent(n
 describe('Lite direct registration', () => {
   it('registers directly without an invitation input or validation request', async () => {
     authApiMocks.register.mockResolvedValue({ message: '注册成功' })
-    const root = mountRegisterDialog({ requireEmailVerification: false, turnstileEnabled: false })
+    const root = mountRegisterDialog({ requireEmailVerification: false })
     await settle()
     expect(root.querySelector('#reg-invite-code')).toBeNull()
     await fillRegistration(root)

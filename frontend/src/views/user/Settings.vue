@@ -125,11 +125,8 @@
           </div>
         </Card>
 
-        <!-- 密码设置（LDAP 用户不显示） -->
-        <Card
-          v-if="profile?.auth_source !== 'ldap'"
-          class="p-6"
-        >
+        <!-- 密码设置 -->
+        <Card class="p-6">
           <form
             class="space-y-4"
             @submit.prevent="changePassword"
@@ -320,14 +317,7 @@
           </h3>
 
           <div
-            v-if="profile?.auth_source === 'ldap'"
-            class="text-sm text-muted-foreground"
-          >
-            {{ t('site.auth.ldapNoOauth') }}
-          </div>
-
-          <div
-            v-else-if="oauthUnavailable"
+            v-if="oauthUnavailable"
             class="text-sm text-muted-foreground"
           >
             {{ t('ui.theOauthModuleIsDisabledOrUnavailable') }}
@@ -894,11 +884,6 @@ async function loadOAuthBindings() {
   // profile 加载失败时跳过
   if (!profile.value) {
     oauthUnavailable.value = true
-    return
-  }
-
-  // LDAP 用户不支持绑定
-  if (profile.value.auth_source === 'ldap') {
     return
   }
 

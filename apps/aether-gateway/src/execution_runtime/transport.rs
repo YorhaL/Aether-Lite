@@ -17,9 +17,8 @@ use aether_contracts::{
     ExecutionPlan, ExecutionResponseBodyMode, ExecutionResponseObservation, ExecutionResult,
     ExecutionTelemetry, ResolvedTransportProfile, ResponseBody,
     EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER, EXECUTION_REQUEST_HTTP1_ONLY_HEADER,
-    EXECUTION_RESPONSE_BODY_MODE_HEADER, TRANSPORT_BACKEND_BROWSER_WREQ,
-    TRANSPORT_BACKEND_REQWEST_RUSTLS, TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE,
-    TRANSPORT_HTTP_MODE_HTTP1_ONLY,
+    EXECUTION_RESPONSE_BODY_MODE_HEADER, TRANSPORT_BACKEND_REQWEST_RUSTLS,
+    TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE, TRANSPORT_HTTP_MODE_HTTP1_ONLY,
 };
 use aether_http::{apply_http_client_config, HttpClientConfig};
 use aether_runtime::{MetricKind, MetricSample};
@@ -484,18 +483,6 @@ impl reqwest::dns::Resolve for ExecutionSafeDnsResolver {
     }
 }
 
-impl wreq::dns::Resolve for ExecutionSafeDnsResolver {
-    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
-        let host = name.as_str().to_owned();
-        Box::pin(async move {
-            let addresses = resolve_execution_dns_addresses(&host)
-                .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
-            Ok(Box::new(addresses.into_iter()) as wreq::dns::Addrs)
-        })
-    }
-}
-
 impl tower::Service<hyper_util::client::legacy::connect::dns::Name>
     for ExecutionSafeHyperDnsResolver
 {
@@ -690,56 +677,6 @@ pub(crate) fn safe_transport_error_message(error: &ExecutionRuntimeTransportErro
     sanitize_error_detail(&error.to_string())
 }
 
-pub(crate) fn format_wreq_upstream_request_error(err: &wreq::Error) -> String {
-    let mut kinds = Vec::new();
-    if err.is_connect() {
-        kinds.push("connect");
-    }
-    if err.is_timeout() {
-        kinds.push("timeout");
-    }
-    if err.is_redirect() {
-        kinds.push("redirect");
-    }
-    if err.is_body() {
-        kinds.push("body");
-    }
-    if err.is_decode() {
-        kinds.push("decode");
-    }
-    if err.is_request() {
-        kinds.push("request");
-    }
-
-    let mut detail = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !cause_text.is_empty() && !detail.contains(&cause_text) {
-            detail.push_str(": ");
-            detail.push_str(&cause_text);
-        }
-        source = cause.source();
-    }
-
-    if let Some(uri) = err.uri() {
-        let uri = uri.to_string();
-        let (sanitized_detail, sanitized_uri) =
-            sanitize_upstream_request_error_detail(&detail, &uri);
-        detail = sanitized_detail;
-        detail.push_str(" [uri=");
-        detail.push_str(&sanitized_uri);
-        detail.push(']');
-    }
-    if !kinds.is_empty() {
-        detail.push_str(" [kind=");
-        detail.push_str(&kinds.join(","));
-        detail.push(']');
-    }
-
-    sanitize_error_detail(&detail)
-}
-
 pub(crate) fn format_hyper_error_chain(err: &dyn std::error::Error) -> String {
     let mut detail = err.to_string();
     let mut source = err.source();
@@ -778,10 +715,6 @@ pub(crate) enum ExecutionRuntimeTransportError {
     BodyEncode(#[source] serde_json::Error),
     #[error("failed to build HTTP client")]
     ClientBuild(#[source] reqwest::Error),
-    #[error("failed to build browser impersonation HTTP client")]
-    BrowserClientBuild(#[source] wreq::Error),
-    #[error("browser impersonation response body failed: {}", sanitize_error_detail(.0))]
-    BrowserBody(String),
     #[error("{}", sanitize_error_detail(message))]
     UpstreamHttpStatus { status_code: u16, message: String },
     #[error("failed to execute upstream request: {}", sanitize_error_detail(.0))]
@@ -803,9 +736,9 @@ pub(crate) enum ExecutionRuntimeTransportError {
     InvalidJson(serde_json::Error),
 }
 
-// `reqwest::Error` and `wreq::Error` retain the URL associated with a failed
-// request.  Their derived `Debug` implementations therefore may include
-// proxy credentials or query-string tokens.  This error is logged with
+// `reqwest::Error` retains the URL associated with a failed request. Its
+// derived `Debug` implementation therefore may include proxy credentials or
+// query-string tokens. This error is logged with
 // structured `?error` fields in a few execution paths, so both `Debug` and
 // `Display` must be safe if a caller accidentally crosses that boundary.
 // Dynamic details are passed through the same URL-aware, bounded sanitizer
@@ -852,14 +785,6 @@ impl std::fmt::Debug for ExecutionRuntimeTransportError {
             Self::ClientBuild(error) => formatter
                 .debug_tuple("ClientBuild")
                 .field(&format_upstream_request_error(error))
-                .finish(),
-            Self::BrowserClientBuild(error) => formatter
-                .debug_tuple("BrowserClientBuild")
-                .field(&format_wreq_upstream_request_error(error))
-                .finish(),
-            Self::BrowserBody(detail) => formatter
-                .debug_tuple("BrowserBody")
-                .field(&sanitize_error_detail(detail))
                 .finish(),
             Self::UpstreamHttpStatus {
                 status_code,
@@ -948,7 +873,6 @@ pub(crate) struct ExecutionTransportControls {
 pub(crate) enum DirectUpstreamResponse {
     Reqwest(reqwest::Response),
     HyperH2c(hyper::Response<HyperIncomingBody>),
-    BrowserWreq(wreq::Response),
 }
 
 pub(crate) fn direct_upstream_response_byte_stream(
@@ -964,10 +888,6 @@ pub(crate) fn direct_upstream_response_byte_stream(
             .into_body()
             .into_data_stream()
             .map(|item| item.map_err(|err| format_hyper_error_chain(&err)))
-            .boxed(),
-        DirectUpstreamResponse::BrowserWreq(response) => response
-            .bytes_stream()
-            .map(|item| item.map_err(|err| format_wreq_upstream_request_error(&err)))
             .boxed(),
     };
     let upstream = futures_util::stream::iter(prefetched_body).chain(response_stream);
@@ -1208,20 +1128,6 @@ async fn send_request_inner(
         prepare_started_at.elapsed().as_millis() as u64,
     );
 
-    if transport_profile_uses_browser_wreq(plan.transport_profile.as_ref()) {
-        return send_via_browser_wreq_transport(
-            plan,
-            method,
-            headers,
-            body_bytes,
-            total_timeout,
-            stream_first_byte_timeout,
-            transport_controls,
-            apply_request_total_timeout,
-        )
-        .await;
-    }
-
     let direct_transport_controls =
         direct_reqwest_effective_transport_controls(plan, transport_controls);
     if direct_h2c_fast_path_applies(plan, direct_transport_controls) {
@@ -1266,7 +1172,6 @@ async fn send_request_inner(
 pub(crate) enum DirectHttpResponse {
     Reqwest(reqwest::Response),
     HyperH2c(hyper::Response<HyperIncomingBody>),
-    BrowserWreq(wreq::Response),
 }
 
 impl DirectHttpResponse {
@@ -1274,7 +1179,6 @@ impl DirectHttpResponse {
         match self {
             DirectHttpResponse::Reqwest(response) => response.status().as_u16(),
             DirectHttpResponse::HyperH2c(response) => response.status().as_u16(),
-            DirectHttpResponse::BrowserWreq(response) => response.status().as_u16(),
         }
     }
 
@@ -1282,9 +1186,6 @@ impl DirectHttpResponse {
         match self {
             DirectHttpResponse::Reqwest(response) => collect_response_headers(response.headers()),
             DirectHttpResponse::HyperH2c(response) => collect_response_headers(response.headers()),
-            DirectHttpResponse::BrowserWreq(response) => {
-                collect_response_headers(response.headers())
-            }
         }
     }
 
@@ -1292,7 +1193,6 @@ impl DirectHttpResponse {
         let value = match self {
             DirectHttpResponse::Reqwest(response) => response.headers().get("content-length"),
             DirectHttpResponse::HyperH2c(response) => response.headers().get("content-length"),
-            DirectHttpResponse::BrowserWreq(response) => response.headers().get("content-length"),
         }?;
         value.to_str().ok()?.trim().parse::<u64>().ok()
     }
@@ -1307,11 +1207,6 @@ impl DirectHttpResponse {
             }
             DirectHttpResponse::HyperH2c(response) => {
                 collect_hyper_stream_body(response, started_at, None)
-                    .await
-                    .map(|(body, _)| body)
-            }
-            DirectHttpResponse::BrowserWreq(response) => {
-                collect_wreq_stream_body(response, started_at, None)
                     .await
                     .map(|(body, _)| body)
             }
@@ -1335,9 +1230,6 @@ impl DirectHttpResponse {
             DirectHttpResponse::HyperH2c(response) => {
                 collect_hyper_stream_body(response, started_at, first_byte_timeout).await
             }
-            DirectHttpResponse::BrowserWreq(response) => {
-                collect_wreq_stream_body(response, started_at, first_byte_timeout).await
-            }
         }
     }
 
@@ -1345,9 +1237,6 @@ impl DirectHttpResponse {
         match self {
             DirectHttpResponse::Reqwest(response) => DirectUpstreamResponse::Reqwest(response),
             DirectHttpResponse::HyperH2c(response) => DirectUpstreamResponse::HyperH2c(response),
-            DirectHttpResponse::BrowserWreq(response) => {
-                DirectUpstreamResponse::BrowserWreq(response)
-            }
         }
     }
 }
@@ -1428,36 +1317,6 @@ async fn collect_hyper_stream_body(
         };
         let chunk = item.map_err(|err| {
             ExecutionRuntimeTransportError::UpstreamRequest(format_hyper_error_chain(&err))
-        })?;
-        if first_byte_ms.is_none() && !chunk.is_empty() {
-            first_byte_ms = Some(started_at.elapsed().as_millis() as u64);
-        }
-        append_upstream_response_body_chunk(&mut body_bytes, &chunk)?;
-    }
-
-    Ok((Bytes::from(body_bytes), first_byte_ms))
-}
-
-async fn collect_wreq_stream_body(
-    response: wreq::Response,
-    started_at: Instant,
-    first_byte_timeout: Option<Duration>,
-) -> Result<(Bytes, Option<u64>), ExecutionRuntimeTransportError> {
-    let mut stream = response.bytes_stream();
-    let mut body_bytes = Vec::new();
-    let mut first_byte_ms = None;
-
-    loop {
-        let item = if first_byte_ms.is_none() {
-            await_stream_body_first_item(stream.next(), started_at, first_byte_timeout).await?
-        } else {
-            stream.next().await
-        };
-        let Some(item) = item else {
-            break;
-        };
-        let chunk = item.map_err(|err| {
-            ExecutionRuntimeTransportError::BrowserBody(format_wreq_upstream_request_error(&err))
         })?;
         if first_byte_ms.is_none() && !chunk.is_empty() {
             first_byte_ms = Some(started_at.elapsed().as_millis() as u64);
@@ -2166,49 +2025,6 @@ fn direct_h2c_connect_timeout_message(timeout: Duration) -> String {
     )
 }
 
-async fn send_via_browser_wreq_transport(
-    plan: &ExecutionPlan,
-    method: reqwest::Method,
-    headers: HeaderMap,
-    body_bytes: Vec<u8>,
-    total_timeout: Option<Duration>,
-    stream_first_byte_timeout: Option<Duration>,
-    transport_controls: ExecutionTransportControls,
-    apply_request_total_timeout: bool,
-) -> Result<DirectHttpResponse, ExecutionRuntimeTransportError> {
-    let profile = plan.transport_profile.as_ref().ok_or_else(|| {
-        ExecutionRuntimeTransportError::UnsupportedTransportProfile(String::new())
-    })?;
-    let mut client_timeouts = plan.timeouts.clone();
-    if plan.stream {
-        if let Some(timeouts) = client_timeouts.as_mut() {
-            // Streamed responses use the shared idle reader; sync collectors retain
-            // their existing client read timeout. Zero explicitly disables either.
-            if apply_request_total_timeout || timeouts.read_ms == Some(0) {
-                timeouts.read_ms = None;
-            }
-        }
-    }
-    let client = build_browser_wreq_client(
-        plan.timeouts.as_ref(),
-        profile,
-        transport_controls,
-        apply_request_total_timeout && !plan.stream,
-    )?;
-    let method = wreq::Method::from_bytes(method.as_str().as_bytes())
-        .map_err(ExecutionRuntimeTransportError::InvalidMethod)?;
-    let mut request = client
-        .request(method, plan.url.as_str())
-        .headers(headers)
-        .body(body_bytes);
-    if let Some(timeout) = total_timeout {
-        request = request.timeout(timeout);
-    }
-    send_wreq_request(request, stream_first_byte_timeout)
-        .await
-        .map(DirectHttpResponse::BrowserWreq)
-}
-
 pub(crate) fn build_request_body(
     plan: &ExecutionPlan,
 ) -> Result<Vec<u8>, ExecutionRuntimeTransportError> {
@@ -2354,27 +2170,6 @@ async fn send_reqwest_request(
     Ok(response)
 }
 
-async fn send_wreq_request(
-    request: wreq::RequestBuilder,
-    stream_first_byte_timeout: Option<Duration>,
-) -> Result<wreq::Response, ExecutionRuntimeTransportError> {
-    if let Some(timeout) = stream_first_byte_timeout {
-        return match tokio::time::timeout(timeout, request.send()).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => Err(ExecutionRuntimeTransportError::UpstreamRequest(
-                format_wreq_upstream_request_error(&error),
-            )),
-            Err(_) => Err(ExecutionRuntimeTransportError::UpstreamRequest(
-                stream_first_byte_timeout_message(timeout),
-            )),
-        };
-    }
-
-    request.send().await.map_err(|err| {
-        ExecutionRuntimeTransportError::UpstreamRequest(format_wreq_upstream_request_error(&err))
-    })
-}
-
 fn non_stream_total_timeout_message(timeout: Duration) -> String {
     format!(
         "provider non-stream request total timeout after {} ms",
@@ -2458,9 +2253,6 @@ pub(crate) fn prewarm_direct_reqwest_client_cache_for_plan(plan: &ExecutionPlan)
 fn try_prewarm_direct_reqwest_client_cache_for_plan(
     plan: &ExecutionPlan,
 ) -> Result<bool, ExecutionRuntimeTransportError> {
-    if transport_profile_uses_browser_wreq(plan.transport_profile.as_ref()) {
-        return Ok(false);
-    }
     let transport_controls = direct_reqwest_effective_transport_controls(
         plan,
         resolve_execution_transport_controls(&plan.headers),
@@ -3371,44 +3163,6 @@ pub(crate) fn direct_reqwest_client_cache_metric_samples() -> Vec<MetricSample> 
     samples
 }
 
-pub(crate) fn build_browser_wreq_client(
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
-    transport_profile: &ResolvedTransportProfile,
-    transport_controls: ExecutionTransportControls,
-    apply_total_timeout: bool,
-) -> Result<wreq::Client, ExecutionRuntimeTransportError> {
-    let emulation = browser_wreq_emulation_from_profile(transport_profile)?;
-
-    let mut builder = wreq::Client::builder()
-        .no_proxy()
-        .emulation(emulation)
-        .pool_max_idle_per_host(direct_reqwest_pool_max_idle_per_host())
-        .pool_idle_timeout(Duration::from_millis(upstream_pool_idle_timeout_ms()));
-    builder = builder.dns_resolver(ExecutionSafeDnsResolver);
-    builder = builder.redirect(if transport_controls.follow_redirects == Some(true) {
-        same_origin_wreq_redirect_policy()
-    } else {
-        wreq::redirect::Policy::none()
-    });
-    if transport_controls.http1_only || transport_profile_http1_only(Some(transport_profile)) {
-        builder = builder.http1_only();
-    }
-    if let Some(connect_ms) = timeouts.and_then(|timeouts| timeouts.connect_ms) {
-        builder = builder.connect_timeout(Duration::from_millis(connect_ms));
-    }
-    if apply_total_timeout {
-        if let Some(total_ms) = timeouts.and_then(|timeouts| timeouts.total_ms) {
-            builder = builder.timeout(Duration::from_millis(total_ms));
-        }
-    }
-    if let Some(read_ms) = timeouts.and_then(|timeouts| timeouts.read_ms) {
-        builder = builder.read_timeout(Duration::from_millis(read_ms));
-    }
-    builder
-        .build()
-        .map_err(ExecutionRuntimeTransportError::BrowserClientBuild)
-}
-
 fn same_origin_reqwest_redirect_policy() -> Policy {
     Policy::custom(|attempt| {
         let same_origin = attempt
@@ -3416,20 +3170,6 @@ fn same_origin_reqwest_redirect_policy() -> Policy {
             .last()
             .is_some_and(|previous| reqwest_urls_have_same_origin(previous, attempt.url()));
         match safe_redirect_decision(attempt.previous().len(), same_origin) {
-            SafeRedirectDecision::Follow => attempt.follow(),
-            SafeRedirectDecision::Stop => attempt.stop(),
-            SafeRedirectDecision::TooMany => attempt.error("too many redirects"),
-        }
-    })
-}
-
-fn same_origin_wreq_redirect_policy() -> wreq::redirect::Policy {
-    wreq::redirect::Policy::custom(|attempt| {
-        let same_origin = attempt
-            .previous
-            .last()
-            .is_some_and(|previous| http_uris_have_same_origin(previous, &attempt.uri));
-        match safe_redirect_decision(attempt.previous.len(), same_origin) {
             SafeRedirectDecision::Follow => attempt.follow(),
             SafeRedirectDecision::Stop => attempt.stop(),
             SafeRedirectDecision::TooMany => attempt.error("too many redirects"),
@@ -3463,86 +3203,7 @@ fn reqwest_urls_have_same_origin(previous: &reqwest::Url, next: &reqwest::Url) -
         && previous.port_or_known_default() == next.port_or_known_default()
 }
 
-fn http_uris_have_same_origin(previous: &http::Uri, next: &http::Uri) -> bool {
-    previous
-        .scheme_str()
-        .zip(next.scheme_str())
-        .is_some_and(|(previous, next)| previous.eq_ignore_ascii_case(next))
-        && previous
-            .host()
-            .zip(next.host())
-            .is_some_and(|(previous, next)| previous.eq_ignore_ascii_case(next))
-        && http_uri_effective_port(previous) == http_uri_effective_port(next)
-}
-
-fn http_uri_effective_port(uri: &http::Uri) -> Option<u16> {
-    uri.port_u16().or_else(|| {
-        let scheme = uri.scheme_str()?;
-        if scheme.eq_ignore_ascii_case("http") {
-            Some(80)
-        } else if scheme.eq_ignore_ascii_case("https") {
-            Some(443)
-        } else {
-            None
-        }
-    })
-}
-
-fn browser_wreq_emulation_from_profile(
-    profile: &ResolvedTransportProfile,
-) -> Result<wreq_util::Emulation, ExecutionRuntimeTransportError> {
-    match normalize_browser_profile_name(browser_transport_profile_name(profile)).as_str() {
-        "chrome100" => Ok(wreq_util::Emulation::Chrome100),
-        "chrome101" => Ok(wreq_util::Emulation::Chrome101),
-        "chrome104" => Ok(wreq_util::Emulation::Chrome104),
-        "chrome105" => Ok(wreq_util::Emulation::Chrome105),
-        "chrome106" => Ok(wreq_util::Emulation::Chrome106),
-        "chrome107" => Ok(wreq_util::Emulation::Chrome107),
-        "chrome108" => Ok(wreq_util::Emulation::Chrome108),
-        "chrome109" => Ok(wreq_util::Emulation::Chrome109),
-        "chrome110" => Ok(wreq_util::Emulation::Chrome110),
-        "chrome114" => Ok(wreq_util::Emulation::Chrome114),
-        "chrome116" => Ok(wreq_util::Emulation::Chrome116),
-        "chrome117" => Ok(wreq_util::Emulation::Chrome117),
-        "chrome118" => Ok(wreq_util::Emulation::Chrome118),
-        "chrome119" => Ok(wreq_util::Emulation::Chrome119),
-        "chrome120" => Ok(wreq_util::Emulation::Chrome120),
-        "chrome123" => Ok(wreq_util::Emulation::Chrome123),
-        "chrome124" => Ok(wreq_util::Emulation::Chrome124),
-        "chrome126" => Ok(wreq_util::Emulation::Chrome126),
-        "chrome127" => Ok(wreq_util::Emulation::Chrome127),
-        "chrome128" => Ok(wreq_util::Emulation::Chrome128),
-        "chrome129" => Ok(wreq_util::Emulation::Chrome129),
-        "chrome130" => Ok(wreq_util::Emulation::Chrome130),
-        "chrome131" => Ok(wreq_util::Emulation::Chrome131),
-        "chrome132" => Ok(wreq_util::Emulation::Chrome132),
-        "chrome133" => Ok(wreq_util::Emulation::Chrome133),
-        "chrome134" => Ok(wreq_util::Emulation::Chrome134),
-        "chrome135" => Ok(wreq_util::Emulation::Chrome135),
-        "chrome136" => Ok(wreq_util::Emulation::Chrome136),
-        "chrome137" => Ok(wreq_util::Emulation::Chrome137),
-        "chrome138" => Ok(wreq_util::Emulation::Chrome138),
-        "chrome139" => Ok(wreq_util::Emulation::Chrome139),
-        "chrome140" => Ok(wreq_util::Emulation::Chrome140),
-        "chrome141" => Ok(wreq_util::Emulation::Chrome141),
-        "chrome142" => Ok(wreq_util::Emulation::Chrome142),
-        "chrome143" => Ok(wreq_util::Emulation::Chrome143),
-        "chrome144" => Ok(wreq_util::Emulation::Chrome144),
-        "chrome145" => Ok(wreq_util::Emulation::Chrome145),
-        other => Err(ExecutionRuntimeTransportError::UnsupportedTransportProfile(
-            format!("browser_wreq:{other}"),
-        )),
-    }
-}
-
-fn normalize_browser_profile_name(value: String) -> String {
-    value
-        .trim()
-        .to_ascii_lowercase()
-        .replace(['_', '-', ' '], "")
-}
-
-fn validate_reqwest_transport_profile(
+pub(crate) fn validate_reqwest_transport_profile(
     transport_profile: Option<&ResolvedTransportProfile>,
 ) -> Result<(), ExecutionRuntimeTransportError> {
     let Some(profile) = transport_profile else {
@@ -3558,56 +3219,6 @@ fn validate_reqwest_transport_profile(
     Err(ExecutionRuntimeTransportError::UnsupportedTransportProfile(
         profile.backend.clone(),
     ))
-}
-
-fn transport_profile_uses_browser_wreq(
-    transport_profile: Option<&ResolvedTransportProfile>,
-) -> bool {
-    transport_profile
-        .map(|profile| {
-            profile
-                .backend
-                .trim()
-                .eq_ignore_ascii_case(TRANSPORT_BACKEND_BROWSER_WREQ)
-        })
-        .unwrap_or(false)
-}
-
-fn browser_transport_profile_name(profile: &ResolvedTransportProfile) -> String {
-    profile
-        .extra
-        .as_ref()
-        .and_then(|value| {
-            value
-                .get("browser_profile")
-                .or_else(|| value.get("impersonate"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            profile
-                .profile_id
-                .trim()
-                .is_empty()
-                .then_some("chrome136".to_string())
-                .or_else(|| Some(profile.profile_id.trim().to_string()))
-        })
-        .unwrap_or_else(|| "chrome136".to_string())
-}
-
-fn insert_browser_control_header(
-    headers: &mut HeaderMap,
-    name: &'static str,
-    value: &str,
-) -> Result<(), ExecutionRuntimeTransportError> {
-    headers.insert(
-        HeaderName::from_static(name),
-        HeaderValue::from_str(value)
-            .map_err(|_| ExecutionRuntimeTransportError::InvalidHeaderValue(name.to_string()))?,
-    );
-    Ok(())
 }
 
 fn transport_profile_http1_only(transport_profile: Option<&ResolvedTransportProfile>) -> bool {

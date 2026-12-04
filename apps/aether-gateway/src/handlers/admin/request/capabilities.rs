@@ -17,14 +17,6 @@ impl<'a> AdminAppState<'a> {
         crate::handlers::shared::encrypt_system_config_secret(self.app, key, secret)
     }
 
-    pub(crate) fn encrypt_ldap_bind_password(
-        &self,
-        config: &aether_data::repository::auth_modules::StoredLdapModuleConfig,
-        secret: &str,
-    ) -> Option<String> {
-        crate::handlers::shared::encrypt_ldap_bind_password(self.app, config, secret)
-    }
-
     pub(crate) fn decrypt_catalog_secret_with_fallbacks(&self, ciphertext: &str) -> Option<String> {
         crate::handlers::admin::shared::decrypt_catalog_secret_with_fallbacks(
             self.app.encryption_key(),
@@ -94,10 +86,6 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) fn has_auth_api_key_writer(&self) -> bool {
         self.app.data.has_auth_api_key_writer()
-    }
-
-    pub(crate) fn has_auth_module_writer(&self) -> bool {
-        self.app.has_auth_module_writer()
     }
 
     pub(crate) fn has_auth_user_write_capability(&self) -> bool {

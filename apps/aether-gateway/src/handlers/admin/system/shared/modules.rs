@@ -1,4 +1,3 @@
-use crate::backup::config::S3BackupConfig;
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::shared::{
     module_available_from_env, module_enabled_config_key, read_module_enabled,
@@ -34,18 +33,6 @@ pub(crate) const ADMIN_MODULE_DEFINITIONS: &[AdminModuleDefinition] = &[
         admin_menu_icon: Some("Key"),
         admin_menu_group: None,
         admin_menu_order: 55,
-    },
-    AdminModuleDefinition {
-        name: "ldap",
-        display_name: "LDAP 认证",
-        description: "支持通过 LDAP/Active Directory 进行用户认证",
-        category: "auth",
-        env_key: "LDAP_AVAILABLE",
-        default_available: true,
-        admin_route: Some("/admin/ldap"),
-        admin_menu_icon: Some("Users"),
-        admin_menu_group: Some("system"),
-        admin_menu_order: 50,
     },
     AdminModuleDefinition {
         name: "management_tokens",
@@ -95,18 +82,6 @@ pub(crate) const ADMIN_MODULE_DEFINITIONS: &[AdminModuleDefinition] = &[
         admin_menu_group: None,
         admin_menu_order: 59,
     },
-    AdminModuleDefinition {
-        name: "s3_backup",
-        display_name: "S3 备份",
-        description: "将配置、用户或完整数据定期备份到 S3-compatible 对象存储",
-        category: "integration",
-        env_key: "S3_BACKUP_AVAILABLE",
-        default_available: true,
-        admin_route: Some("/admin/modules/s3-backup"),
-        admin_menu_icon: Some("CloudUpload"),
-        admin_menu_group: None,
-        admin_menu_order: 60,
-    },
 ];
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -116,9 +91,7 @@ pub(crate) struct AdminSetModuleEnabledRequest {
 
 pub(crate) struct AdminModuleRuntimeState {
     oauth_providers: Vec<aether_data::repository::auth_modules::StoredOAuthProviderModuleConfig>,
-    ldap_config: Option<aether_data::repository::auth_modules::StoredLdapModuleConfig>,
     important_notification_configured: bool,
-    s3_backup_configured: bool,
 }
 
 pub(crate) fn admin_module_by_name(name: &str) -> Option<&'static AdminModuleDefinition> {
@@ -159,38 +132,17 @@ pub(crate) fn oauth_module_config_is_valid(
     admin_system_kernel::oauth_module_config_is_valid(providers)
 }
 
-pub(crate) fn ldap_module_config_is_valid(
-    config: Option<&aether_data::repository::auth_modules::StoredLdapModuleConfig>,
-) -> bool {
-    crate::handlers::shared::ldap_module_config_is_valid(config)
-}
-
 pub(crate) async fn build_admin_module_runtime_state(
     state: &AdminAppState<'_>,
 ) -> Result<AdminModuleRuntimeState, GatewayError> {
     let oauth_providers = state.list_enabled_oauth_module_providers().await?;
-    let ldap_config = state.get_ldap_module_config().await?;
 
     let notification_configured = important_notification_configured(state.app()).await?;
-    let backup_configured = s3_backup_configured(state.app()).await;
 
     Ok(AdminModuleRuntimeState {
         oauth_providers,
-        ldap_config,
         important_notification_configured: notification_configured,
-        s3_backup_configured: backup_configured,
     })
-}
-
-async fn s3_backup_configured(app: &crate::AppState) -> bool {
-    let Ok(mut values) = crate::backup::task::load_s3_backup_config_values(app).await else {
-        return false;
-    };
-    values.insert(
-        crate::backup::S3_BACKUP_ENABLED_KEY.to_string(),
-        json!(true),
-    );
-    S3BackupConfig::from_json_map(&values).is_ok()
 }
 
 pub(crate) fn build_admin_module_validation_result(
@@ -201,9 +153,7 @@ pub(crate) fn build_admin_module_validation_result(
         admin_system_kernel::AdminModuleValidationInput {
             module_name: module.name,
             oauth_providers: &runtime.oauth_providers,
-            ldap_config: runtime.ldap_config.as_ref(),
             important_notification_configured: runtime.important_notification_configured,
-            s3_backup_configured: runtime.s3_backup_configured,
         },
     )
 }

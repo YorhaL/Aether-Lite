@@ -61,10 +61,8 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-pool", "server-auto", "service", "tokio"] }
-ldap3 = { version = "0.12.1", default-features = false, features = ["sync", "tls-rustls-ring"] }
 libc = "0.2"
 md-5 = "0.10"
-object_store.workspace = true
 parking_lot = "0.12"
 percent-encoding.workspace = true
 regex.workspace = true
@@ -75,9 +73,7 @@ serde_json.workspace = true
 sha1 = "0.10"
 sha2 = { workspace = true, features = ["oid"] }
 socket2.workspace = true
-tar.workspace = true
 sqlx = { workspace = true, features = ["postgres", "migrate"] }
-sysinfo = "0.32"
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -88,8 +84,6 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 webpki-roots.workspace = true
-wreq.workspace = true
-wreq-util.workspace = true
 zstd.workspace = true
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
@@ -99,5 +93,4 @@ tikv-jemalloc-sys = { version = "0.6", optional = true }
 [dev-dependencies]
 aether-testkit = { workspace = true, features = ["postgres"] }
 aether-test-support.workspace = true
-aws-lc-rs.workspace = true
 tracing-subscriber.workspace = true

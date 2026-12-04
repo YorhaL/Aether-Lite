@@ -26,10 +26,6 @@ export interface AdminMonitoringSystemStatus {
     tokens: number
     cost_usd: string
   }
-  internal_gateway: {
-    status: string
-    path_prefixes: string[]
-  }
   recent_errors: number
 }
 

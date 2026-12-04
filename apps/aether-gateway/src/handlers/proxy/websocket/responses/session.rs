@@ -8,7 +8,6 @@ use axum::http::StatusCode;
 use futures_util::StreamExt;
 use serde_json::Value;
 use tracing::{info, warn};
-use wreq::ws::message::Message as WreqWsMessage;
 
 use crate::control::{
     execution_plan_balance_capacity_rejection, execution_plan_cost_is_proven_zero,
@@ -24,8 +23,8 @@ use crate::handlers::proxy::websocket::session::{
 };
 use crate::handlers::proxy::websocket::transport::{
     close_client_socket, close_upstream_socket, connect_upstream_websocket_plan,
-    send_client_message, send_upstream_message, upstream_message_to_client,
-    UpstreamWebSocketErrorCodes,
+    send_client_message, send_upstream_message, upstream_message_to_client, UpstreamWebSocket,
+    UpstreamWebSocketErrorCodes, UpstreamWsMessage,
 };
 use crate::handlers::shared::ip_rules_allow;
 use crate::privacy::{restore_sync_response_body, RedactionSession};
@@ -63,7 +62,7 @@ const UPSTREAM_ERRORS: UpstreamWebSocketErrorCodes = UpstreamWebSocketErrorCodes
 };
 
 struct UpstreamSession {
-    socket: wreq::ws::WebSocket,
+    socket: UpstreamWebSocket,
     binding: ResponsesUpstreamBinding,
 }
 
@@ -312,9 +311,12 @@ pub(super) async fn run_responses_websocket(
         }
         let upstream_socket = &mut upstream.as_mut().expect("upstream was connected").socket;
         if provider_event.len() > RESPONSES_WEBSOCKET_SESSION_LIMITS.max_message_size
-            || send_upstream_message(upstream_socket, WreqWsMessage::Text(provider_event.into()))
-                .await
-                .is_err()
+            || send_upstream_message(
+                upstream_socket,
+                UpstreamWsMessage::Text(provider_event.into()),
+            )
+            .await
+            .is_err()
         {
             audit
                 .finish(&state, ResponsesTurnOutcome::UpstreamWriteFailed, None)
@@ -533,7 +535,7 @@ enum TurnRelayOutcome {
 
 async fn relay_turn(
     client: &mut WebSocket,
-    upstream: &mut wreq::ws::WebSocket,
+    upstream: &mut UpstreamWebSocket,
     state: &AppState,
     context: &WebSocketRequestContext,
     audit: ResponsesTurnAudit,
@@ -561,13 +563,13 @@ async fn relay_turn(
                         return TurnRelayOutcome::CloseConnection;
                     }
                     Some(Ok(AxumWsMessage::Ping(data))) => {
-                        if send_upstream_message(upstream, WreqWsMessage::Ping(data)).await.is_err() {
+                        if send_upstream_message(upstream, UpstreamWsMessage::Ping(data)).await.is_err() {
                             finish_audit(&mut audit, state, ResponsesTurnOutcome::UpstreamWriteFailed, None).await;
                             return TurnRelayOutcome::CloseConnection;
                         }
                     }
                     Some(Ok(AxumWsMessage::Pong(data))) => {
-                        if send_upstream_message(upstream, WreqWsMessage::Pong(data)).await.is_err() {
+                        if send_upstream_message(upstream, UpstreamWsMessage::Pong(data)).await.is_err() {
                             finish_audit(&mut audit, state, ResponsesTurnOutcome::UpstreamWriteFailed, None).await;
                             return TurnRelayOutcome::CloseConnection;
                         }
@@ -606,7 +608,7 @@ async fn relay_turn(
                     Some(Ok(message)) => message,
                 };
                 match provider_message {
-                    WreqWsMessage::Text(text) => {
+                    UpstreamWsMessage::Text(text) => {
                         let parsed = serde_json::from_str::<Value>(text.as_str()).ok();
                         if parsed.as_ref().is_some_and(|event| event.get("stream_id").is_some()) {
                             send_gateway_error(client, StatusCode::BAD_GATEWAY, "responses_websocket_unexpected_stream_id", "Upstream sent a named-lane event on a default-lane connection", Some("stream_id")).await;
@@ -658,28 +660,31 @@ async fn relay_turn(
                             return TurnRelayOutcome::Continue;
                         }
                     }
-                    WreqWsMessage::Ping(data) => {
+                    UpstreamWsMessage::Ping(data) => {
                         if send_client_message(client, AxumWsMessage::Ping(data)).await.is_err() {
                             finish_audit(&mut audit, state, ResponsesTurnOutcome::ClientDisconnected, None).await;
                             return TurnRelayOutcome::CloseConnection;
                         }
                     }
-                    WreqWsMessage::Pong(data) => {
+                    UpstreamWsMessage::Pong(data) => {
                         if send_client_message(client, AxumWsMessage::Pong(data)).await.is_err() {
                             finish_audit(&mut audit, state, ResponsesTurnOutcome::ClientDisconnected, None).await;
                             return TurnRelayOutcome::CloseConnection;
                         }
                     }
-                    WreqWsMessage::Close(frame) => {
-                        let _ = send_client_message(client, upstream_message_to_client(WreqWsMessage::Close(frame))).await;
+                    UpstreamWsMessage::Close(frame) => {
+                        if let Some(message) = upstream_message_to_client(UpstreamWsMessage::Close(frame)) {
+                            let _ = send_client_message(client, message).await;
+                        }
                         finish_audit(&mut audit, state, ResponsesTurnOutcome::UpstreamClosed, None).await;
                         return TurnRelayOutcome::CloseConnection;
                     }
-                    WreqWsMessage::Binary(_) => {
+                    UpstreamWsMessage::Binary(_) => {
                         send_gateway_error(client, StatusCode::BAD_GATEWAY, "responses_websocket_binary_upstream_event", "Upstream Responses events must be JSON text", None).await;
                         finish_audit(&mut audit, state, ResponsesTurnOutcome::ProviderError, None).await;
                         return TurnRelayOutcome::CloseConnection;
                     }
+                    UpstreamWsMessage::Frame(_) => {}
                 }
             }
             _ = tokio::time::sleep_until(connection_deadline.into()) => {
@@ -825,7 +830,7 @@ async fn wait_for_idle_client_event(
                 Some(Ok(AxumWsMessage::Binary(_))) => return IdleOutcome::ProtocolError(ResponsesProtocolError::InvalidEvent),
                 Some(Ok(AxumWsMessage::Ping(data))) => {
                     if let Some(upstream) = upstream.as_mut() {
-                        if send_upstream_message(&mut upstream.socket, WreqWsMessage::Ping(data)).await.is_err() {
+                        if send_upstream_message(&mut upstream.socket, UpstreamWsMessage::Ping(data)).await.is_err() {
                             return IdleOutcome::UpstreamFailed;
                         }
                     } else if send_client_message(client, AxumWsMessage::Pong(data)).await.is_err() {
@@ -834,19 +839,21 @@ async fn wait_for_idle_client_event(
                 }
                 Some(Ok(AxumWsMessage::Pong(data))) => {
                     if let Some(upstream) = upstream.as_mut() {
-                        if send_upstream_message(&mut upstream.socket, WreqWsMessage::Pong(data)).await.is_err() {
+                        if send_upstream_message(&mut upstream.socket, UpstreamWsMessage::Pong(data)).await.is_err() {
                             return IdleOutcome::UpstreamFailed;
                         }
                     }
                 }
             },
             provider = read_idle_upstream(upstream.as_mut()) => match provider {
-                IdleUpstreamOutcome::Message(message @ (WreqWsMessage::Ping(_) | WreqWsMessage::Pong(_))) => {
-                    if send_client_message(client, upstream_message_to_client(message)).await.is_err() {
-                        return IdleOutcome::Closed;
+                IdleUpstreamOutcome::Message(message @ (UpstreamWsMessage::Ping(_) | UpstreamWsMessage::Pong(_))) => {
+                    if let Some(client_message) = upstream_message_to_client(message) {
+                        if send_client_message(client, client_message).await.is_err() {
+                            return IdleOutcome::Closed;
+                        }
                     }
                 }
-                IdleUpstreamOutcome::Message(WreqWsMessage::Text(text)) => {
+                IdleUpstreamOutcome::Message(UpstreamWsMessage::Text(text)) => {
                     let Ok(text) = redaction_restorer.restore_event(text.as_str()) else {
                         return IdleOutcome::UpstreamFailed;
                     };
@@ -854,6 +861,7 @@ async fn wait_for_idle_client_event(
                         return IdleOutcome::Closed;
                     }
                 }
+                IdleUpstreamOutcome::Message(UpstreamWsMessage::Frame(_)) => {}
                 IdleUpstreamOutcome::Message(_) | IdleUpstreamOutcome::Failed => return IdleOutcome::UpstreamFailed,
             },
             _ = tokio::time::sleep_until(connection_deadline.into()) => return IdleOutcome::ConnectionLimit,
@@ -872,7 +880,7 @@ async fn wait_for_optional_deadline(deadline: Option<Instant>) {
 }
 
 enum IdleUpstreamOutcome {
-    Message(WreqWsMessage),
+    Message(UpstreamWsMessage),
     Failed,
 }
 

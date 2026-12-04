@@ -72,7 +72,6 @@ fn payload_event(request_id: &str, oversized: bool) -> UsageEvent {
             request_metadata: Some(json!({
                 "api_key_is_standalone": true,
                 "plan_usage_reservation_token": "550e8400-e29b-41d4-a716-446655440000",
-                "plan_usage_reservation_deferred": true,
                 "usage_available": true,
                 "usage_pricing_available": true,
                 "provider_cache_ttl_minutes": 1440,

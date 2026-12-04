@@ -87,5 +87,4 @@ mod admin_usage;
 mod admin_users;
 mod admin_wallets;
 mod ai;
-mod internal;
 mod public_support;

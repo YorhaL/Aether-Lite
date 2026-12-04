@@ -50,20 +50,11 @@ pub fn sanitize_request_path(path: &str) -> Option<String> {
     if path.is_empty() {
         return None;
     }
-    if path
-        .strip_prefix("/v1/live/")
-        .is_some_and(|call_id| !call_id.is_empty())
-    {
-        // A Live call id identifies an in-progress WebRTC session. Keep this
-        // bearer-like capability out of logs and persisted request metadata,
-        // including for malformed routes that will later be rejected.
-        return Some("/v1/live/{call_id}".to_string());
-    }
     Some(sanitize_sensitive_request_path(path))
 }
 
 fn sanitize_sensitive_request_path(path: &str) -> String {
-    for prefix in ["/install-tunnel/", "/install/", "/i/"] {
+    for prefix in ["/install/", "/i/"] {
         if path
             .strip_prefix(prefix)
             .is_some_and(|secret| !secret.is_empty())

@@ -177,25 +177,6 @@ fn classifies_admin_system_data_export_as_admin_proxy_route() {
 }
 
 #[test]
-fn classifies_admin_system_s3_backup_start_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/system/backups/s3/run"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::POST, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("system_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("s3_backup_run"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:system")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
 fn classifies_admin_system_maintenance_write_routes_as_admin_proxy_route() {
     let headers = headers(&[]);
     let cases = [
@@ -259,88 +240,6 @@ fn classifies_admin_system_maintenance_write_routes_as_admin_proxy_route() {
             assert!(
                 local_proxy_route_requires_buffered_body(&context),
                 "POST {path} should buffer request body"
-            );
-        }
-    }
-}
-
-#[test]
-fn classifies_admin_system_check_update_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/system/check-update"
-        .parse()
-        .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("system_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("check_update"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:system")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_system_update_routes_as_admin_proxy_routes() {
-    let headers = headers(&[]);
-    let cases = [
-        (
-            http::Method::GET,
-            "/api/admin/system/update-capability",
-            "update_capability",
-        ),
-        (
-            http::Method::POST,
-            "/api/admin/system/prepare-update",
-            "prepare_update",
-        ),
-        (
-            http::Method::POST,
-            "/api/admin/system/apply-update",
-            "apply_update",
-        ),
-        (http::Method::POST, "/api/admin/system/rollback", "rollback"),
-        (http::Method::GET, "/api/admin/system/releases", "releases"),
-        (
-            http::Method::GET,
-            "/api/admin/system/update-history",
-            "update_history",
-        ),
-        (
-            http::Method::GET,
-            "/api/admin/system/update-status",
-            "update_status",
-        ),
-    ];
-
-    for (method, path, expected_kind) in cases {
-        let uri: Uri = path.parse().expect("uri should parse");
-        let decision =
-            classify_control_route(&method, &uri, &headers).expect("route should classify");
-
-        assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-        assert_eq!(decision.route_family.as_deref(), Some("system_manage"));
-        assert_eq!(decision.route_kind.as_deref(), Some(expected_kind));
-        assert_eq!(
-            decision.auth_endpoint_signature.as_deref(),
-            Some("admin:system")
-        );
-        assert!(!decision.is_execution_runtime_candidate());
-
-        if matches!(expected_kind, "prepare_update" | "apply_update") {
-            let context = GatewayPublicRequestContext::from_request_parts(
-                "trace-system-update-write",
-                &method,
-                &uri,
-                &headers,
-                Some(decision),
-            );
-            assert!(
-                local_proxy_route_requires_buffered_body(&context),
-                "{method} {path} should buffer request body"
             );
         }
     }
@@ -704,57 +603,6 @@ fn classifies_admin_management_token_write_routes_and_permission_catalog() {
             Some(expected_permission)
         );
     }
-}
-
-#[test]
-fn classifies_admin_ldap_config_get_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/ldap/config".parse().expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("ldap_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("get_config"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:ldap")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_ldap_config_set_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/ldap/config".parse().expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::PUT, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("ldap_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("set_config"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:ldap")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
-}
-
-#[test]
-fn classifies_admin_ldap_test_as_admin_proxy_route() {
-    let headers = headers(&[]);
-    let uri: Uri = "/api/admin/ldap/test".parse().expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::POST, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("ldap_manage"));
-    assert_eq!(decision.route_kind.as_deref(), Some("test_connection"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:ldap")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
 }
 
 #[test]

@@ -28,5 +28,4 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-aws-lc-rs.workspace = true
 axum = { version = "0.8", features = ["ws"] }

@@ -9,8 +9,8 @@ use super::{
     mark_sensitive_response_no_store, read_auth_email_verification_code, read_auth_smtp_config,
     record_auth_verification_failure, send_auth_email, store_auth_email_verification_code,
     system_config_bool, system_config_f64, system_config_string, system_config_string_list,
-    verify_auth_turnstile, AppState, AuthTurnstileAction, AuthVerificationFailureDecision, Body,
-    GatewayError, Regex, Response, AUTH_REGISTER_RATE_LIMIT, AUTH_SEND_VERIFICATION_RATE_LIMIT,
+    AppState, AuthVerificationFailureDecision, Body, GatewayError, Regex, Response,
+    AUTH_REGISTER_RATE_LIMIT, AUTH_SEND_VERIFICATION_RATE_LIMIT,
     AUTH_VERIFICATION_STATUS_RATE_LIMIT, AUTH_VERIFY_EMAIL_RATE_LIMIT,
 };
 use axum::response::IntoResponse;
@@ -36,8 +36,6 @@ struct AuthRegisterRequest {
     email: Option<String>,
     username: String,
     password: String,
-    turnstile_token: Option<String>,
-
     privacy_policy_accepted: Option<bool>,
     privacy_policy_version: Option<String>,
     email_verification_token: Option<String>,
@@ -46,7 +44,6 @@ struct AuthRegisterRequest {
 #[derive(Deserialize)]
 struct AuthEmailRequest {
     email: String,
-    turnstile_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,17 +253,6 @@ pub(super) async fn handle_auth_send_verification_code(
     };
     if let Err(response) =
         enforce_auth_identity_rate_limit(state, AUTH_SEND_VERIFICATION_RATE_LIMIT, &email).await
-    {
-        return response;
-    }
-
-    if let Err(response) = verify_auth_turnstile(
-        state,
-        client_ip,
-        payload.turnstile_token.as_deref(),
-        AuthTurnstileAction::SendVerificationCode,
-    )
-    .await
     {
         return response;
     }
@@ -487,17 +473,6 @@ pub(super) async fn handle_auth_register(
                 false,
             );
         }
-    }
-
-    if let Err(response) = verify_auth_turnstile(
-        state,
-        client_ip,
-        payload.turnstile_token.as_deref(),
-        AuthTurnstileAction::Register,
-    )
-    .await
-    {
-        return response;
     }
 
     let email_configured = match auth_registration_email_configured(state).await {

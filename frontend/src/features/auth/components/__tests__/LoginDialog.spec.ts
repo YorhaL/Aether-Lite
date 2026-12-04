@@ -55,14 +55,6 @@ vi.mock('@/composables/useSiteInfo', () => ({
   }),
 }))
 
-vi.mock('@/config/demo', () => ({
-  isDemoMode: () => false,
-  DEMO_ACCOUNTS: {
-    admin: { email: 'admin@demo.aether.io', password: 'demo123' },
-    user: { email: 'user@demo.aether.io', password: 'demo123' },
-  },
-}))
-
 vi.mock('@/api/auth', () => ({
   authApi: authApiMocks,
 }))
@@ -191,13 +183,9 @@ beforeEach(() => {
     require_email_verification: false,
     email_configured: true,
     password_policy_level: 'weak',
-    turnstile_enabled: false,
-    turnstile_site_key: null,
   })
   authApiMocks.getAuthSettings.mockResolvedValue({
     local_enabled: true,
-    ldap_enabled: false,
-    ldap_exclusive: false,
   })
   oauthApiMocks.getProviders.mockResolvedValue([])
   sessionStorage.clear()
@@ -257,7 +245,7 @@ describe('LoginDialog password manager contract', () => {
     form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await settle()
 
-    expect(authStoreMock.login).toHaveBeenCalledWith('admin@example.com', 'secret-from-manager', 'local')
+    expect(authStoreMock.login).toHaveBeenCalledWith('admin@example.com', 'secret-from-manager')
     expect(routerPushMock).toHaveBeenCalledWith('/admin/dashboard')
     expect(sessionStorage.getItem('redirectPath')).toBeNull()
     expect(toastMocks.success).toHaveBeenCalledWith('登录成功，正在跳转...')
@@ -278,7 +266,7 @@ describe('LoginDialog password manager contract', () => {
     form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await settle()
 
-    expect(authStoreMock.login).toHaveBeenCalledWith('user@example.com', 'secret-from-manager', 'local')
+    expect(authStoreMock.login).toHaveBeenCalledWith('user@example.com', 'secret-from-manager')
     expect(routerPushMock).toHaveBeenCalledWith('/dashboard')
     expect(toastMocks.error).not.toHaveBeenCalled()
     expect(toastMocks.success).toHaveBeenCalledWith('登录成功，正在跳转...')

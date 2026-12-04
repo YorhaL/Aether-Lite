@@ -8,15 +8,14 @@ use crate::handlers::admin::system::shared::export::{
 };
 use crate::handlers::shared::{
     decrypt_or_migrate_auth_api_key_secret,
-    decrypt_or_migrate_identity_oauth_provider_client_secret,
-    decrypt_or_migrate_ldap_bind_password, decrypt_or_migrate_smtp_password,
+    decrypt_or_migrate_identity_oauth_provider_client_secret, decrypt_or_migrate_smtp_password,
     decrypt_or_migrate_system_config_secret, smtp_password_binding, system_config_bool,
     system_config_string, unix_secs_to_rfc3339,
 };
 use crate::GatewayError;
 use aether_admin::system::{
     serialize_admin_system_users_export_wallet, AdminSystemConfigDocument, AdminSystemConfigEntry,
-    AdminSystemConfigGlobalModel, AdminSystemConfigLdap, AdminSystemConfigOAuthProvider,
+    AdminSystemConfigGlobalModel, AdminSystemConfigOAuthProvider,
     ADMIN_SYSTEM_CONFIG_EXPORT_VERSION, ADMIN_SYSTEM_USERS_EXPORT_VERSION,
 };
 use aether_data_contracts::repository::global_models::{
@@ -265,30 +264,6 @@ impl<'a> AdminAppState<'a> {
             build_admin_system_export_providers_payload(self, &global_model_name_by_id, mode)
                 .await?;
 
-        let ldap_config = self.get_ldap_module_config().await?;
-        let ldap_bind_password = if mode.credentials_are_exported() {
-            match ldap_config.as_ref() {
-                Some(config) => decrypt_or_migrate_ldap_bind_password(self.app(), config).await?,
-                None => None,
-            }
-        } else {
-            None
-        };
-        let ldap_data = ldap_config.map(|config| AdminSystemConfigLdap {
-            server_url: config.server_url,
-            bind_dn: config.bind_dn,
-            bind_password: ldap_bind_password,
-            base_dn: config.base_dn,
-            user_search_filter: config.user_search_filter,
-            username_attr: config.username_attr,
-            email_attr: config.email_attr,
-            display_name_attr: config.display_name_attr,
-            is_enabled: mode.preserves_active_state() && config.is_enabled,
-            is_exclusive: mode.preserves_active_state() && config.is_exclusive,
-            use_starttls: config.use_starttls,
-            connect_timeout: config.connect_timeout,
-        });
-
         let system_configs = self.list_system_config_entries().await?;
         let system_configs =
             crate::handlers::admin::system::shared::configs::merge_admission_system_config_entries(
@@ -430,7 +405,6 @@ impl<'a> AdminAppState<'a> {
             credential_state: mode.credential_state(),
             global_models: global_models_data,
             providers: providers_data,
-            ldap_config: ldap_data,
             oauth_providers: oauth_data,
             system_configs: system_configs_data,
         };
@@ -738,10 +712,7 @@ impl<'a> AdminAppState<'a> {
 }
 
 pub(crate) fn is_interactive_export_private_system_config_key(key: &str) -> bool {
-    matches!(
-        key.trim().to_ascii_lowercase().as_str(),
-        "backup_s3_access_key_id" | "smtp_user" | "turnstile_site_key" | "backup_s3_last_slot"
-    )
+    matches!(key.trim().to_ascii_lowercase().as_str(), "smtp_user")
 }
 
 #[cfg(test)]
@@ -772,14 +743,7 @@ mod tests {
 
     #[test]
     fn interactive_system_export_omits_credential_companion_fields() {
-        for key in [
-            "backup_s3_access_key_id",
-            "smtp_user",
-            "turnstile_site_key",
-            "backup_s3_last_slot",
-        ] {
-            assert!(is_interactive_export_private_system_config_key(key));
-        }
+        assert!(is_interactive_export_private_system_config_key("smtp_user"));
         assert!(!is_interactive_export_private_system_config_key(
             "site_name"
         ));

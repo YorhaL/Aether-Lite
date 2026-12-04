@@ -20,11 +20,6 @@ export interface SystemConfig extends SystemAdmissionPolicyConfig {
   default_user_initial_balance_usd: number
   enable_registration: boolean
   password_policy_level: string
-  turnstile_enabled: boolean
-  turnstile_site_key: string | null
-  turnstile_secret_key: string
-  turnstile_secret_key_is_set: boolean
-  turnstile_allowed_hostnames: string[]
   registration_privacy_policy_enabled: boolean
   registration_privacy_policy_format: string
   registration_privacy_policy_content: string
@@ -62,10 +57,6 @@ const CONFIG_KEYS = [
   ...SYSTEM_ADMISSION_POLICY_FIELDS.map((field) => field.key),
   'enable_registration',
   'password_policy_level',
-  'turnstile_enabled',
-  'turnstile_site_key',
-  'turnstile_secret_key',
-  'turnstile_allowed_hostnames',
   'registration_privacy_policy_enabled',
   'registration_privacy_policy_format',
   'registration_privacy_policy_content',
@@ -104,11 +95,6 @@ function createDefaultConfig(): SystemConfig {
     ...createDefaultSystemAdmissionPolicyConfig(),
     enable_registration: false,
     password_policy_level: 'weak',
-    turnstile_enabled: false,
-    turnstile_site_key: null,
-    turnstile_secret_key: '',
-    turnstile_secret_key_is_set: false,
-    turnstile_allowed_hostnames: [],
     registration_privacy_policy_enabled: false,
     registration_privacy_policy_format: 'markdown',
     registration_privacy_policy_content: '',
@@ -172,11 +158,6 @@ export function useSystemConfig() {
       systemConfig.value.default_user_initial_balance_usd !== originalConfig.value.default_user_initial_balance_usd ||
       systemConfig.value.enable_registration !== originalConfig.value.enable_registration ||
       systemConfig.value.password_policy_level !== originalConfig.value.password_policy_level ||
-      systemConfig.value.turnstile_enabled !== originalConfig.value.turnstile_enabled ||
-      systemConfig.value.turnstile_site_key !== originalConfig.value.turnstile_site_key ||
-      systemConfig.value.turnstile_secret_key.trim() !== '' ||
-      JSON.stringify(systemConfig.value.turnstile_allowed_hostnames) !==
-      JSON.stringify(originalConfig.value.turnstile_allowed_hostnames) ||
       systemConfig.value.registration_privacy_policy_enabled !==
       originalConfig.value.registration_privacy_policy_enabled ||
       systemConfig.value.registration_privacy_policy_format !==
@@ -246,16 +227,6 @@ export function useSystemConfig() {
     },
   })
 
-  const turnstileAllowedHostnamesStr = computed({
-    get: () => systemConfig.value.turnstile_allowed_hostnames.join(', '),
-    set: (val: string) => {
-      systemConfig.value.turnstile_allowed_hostnames = val
-        .split(',')
-        .map((s) => s.trim().toLowerCase())
-        .filter((s) => s.length > 0)
-    },
-  })
-
   // 加载配置
   async function loadSystemConfig() {
     systemConfigLoading.value = true
@@ -268,11 +239,6 @@ export function useSystemConfig() {
         const response = configsByKey.get(key)
         if (!response) continue
         try {
-          if (key === 'turnstile_secret_key') {
-            nextConfig.turnstile_secret_key = ''
-            nextConfig.turnstile_secret_key_is_set = !!response.is_set
-            continue
-          }
           if (response.value !== null && response.value !== undefined) {
             Reflect.set(nextConfig, key, response.value)
           }
@@ -374,21 +340,6 @@ export function useSystemConfig() {
           description: '密码策略等级',
         },
         {
-          key: 'turnstile_enabled',
-          value: systemConfig.value.turnstile_enabled,
-          description: 'Cloudflare Turnstile 注册人机验证开关',
-        },
-        {
-          key: 'turnstile_site_key',
-          value: systemConfig.value.turnstile_site_key?.trim() || null,
-          description: 'Cloudflare Turnstile 站点 Key',
-        },
-        {
-          key: 'turnstile_allowed_hostnames',
-          value: systemConfig.value.turnstile_allowed_hostnames,
-          description: 'Cloudflare Turnstile 允许的 hostname 列表',
-        },
-        {
           key: 'registration_privacy_policy_enabled',
           value: systemConfig.value.registration_privacy_policy_enabled,
           description: '注册隐私政策确认开关',
@@ -429,14 +380,6 @@ export function useSystemConfig() {
           description: 'Cyber继续转移开关：开启后在响应内容开始前将Cyber Policy错误按普通错误继续故障转移，可能增加首字等待时间',
         },
       ]
-      const turnstileSecret = systemConfig.value.turnstile_secret_key.trim()
-      if (turnstileSecret) {
-        configItems.push({
-          key: 'turnstile_secret_key',
-          value: turnstileSecret,
-          description: 'Cloudflare Turnstile Secret Key',
-        })
-      }
 
       await Promise.all(
         configItems.map((item) =>
@@ -447,11 +390,6 @@ export function useSystemConfig() {
         originalConfig.value.default_user_initial_balance_usd = systemConfig.value.default_user_initial_balance_usd
         originalConfig.value.enable_registration = systemConfig.value.enable_registration
         originalConfig.value.password_policy_level = systemConfig.value.password_policy_level
-        originalConfig.value.turnstile_enabled = systemConfig.value.turnstile_enabled
-        originalConfig.value.turnstile_site_key = systemConfig.value.turnstile_site_key?.trim() || null
-        originalConfig.value.turnstile_allowed_hostnames = [
-          ...systemConfig.value.turnstile_allowed_hostnames,
-        ]
         originalConfig.value.registration_privacy_policy_enabled =
           systemConfig.value.registration_privacy_policy_enabled
         originalConfig.value.registration_privacy_policy_format =
@@ -460,12 +398,6 @@ export function useSystemConfig() {
           systemConfig.value.registration_privacy_policy_content
         originalConfig.value.registration_privacy_policy_version =
           systemConfig.value.registration_privacy_policy_version
-        if (turnstileSecret) {
-          systemConfig.value.turnstile_secret_key = ''
-          systemConfig.value.turnstile_secret_key_is_set = true
-          originalConfig.value.turnstile_secret_key = ''
-          originalConfig.value.turnstile_secret_key_is_set = true
-        }
         originalConfig.value.auto_delete_expired_keys =
           systemConfig.value.auto_delete_expired_keys
         originalConfig.value.enable_openai_image_sync_heartbeat =
@@ -479,29 +411,6 @@ export function useSystemConfig() {
     } catch (err) {
       error(parseApiError(err, translate('ui.failedToSaveConfiguration')))
       log.error('保存基础配置失败:', err)
-    } finally {
-      basicConfigLoading.value = false
-    }
-  }
-
-  async function clearTurnstileSecret() {
-    basicConfigLoading.value = true
-    try {
-      await adminApi.updateSystemConfig(
-        'turnstile_secret_key',
-        '',
-        'Cloudflare Turnstile Secret Key'
-      )
-      systemConfig.value.turnstile_secret_key = ''
-      systemConfig.value.turnstile_secret_key_is_set = false
-      if (originalConfig.value) {
-        originalConfig.value.turnstile_secret_key = ''
-        originalConfig.value.turnstile_secret_key_is_set = false
-      }
-      success(translate('ui.turnstileSecretKeyCleared'))
-    } catch (err) {
-      error(translate('ui.failedToClearTurnstileSecretKey'))
-      log.error('清空 Turnstile 密钥失败:', err)
     } finally {
       basicConfigLoading.value = false
     }
@@ -659,7 +568,6 @@ export function useSystemConfig() {
     hasCleanupConfigChanges,
     // 计算属性
     sensitiveHeadersStr,
-    turnstileAllowedHostnamesStr,
     // 加载函数
     loadSystemConfig,
     loadSystemVersion,
@@ -667,7 +575,6 @@ export function useSystemConfig() {
     saveSiteInfo,
     saveAdmissionPolicy,
     saveBasicConfig,
-    clearTurnstileSecret,
     saveLogConfig,
     saveCleanupConfig,
     handleAutoCleanupToggle,
