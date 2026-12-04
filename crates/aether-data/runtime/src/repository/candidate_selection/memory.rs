@@ -130,7 +130,7 @@ impl MinimalCandidateSelectionReadRepository for InMemoryMinimalCandidateSelecti
 }
 
 fn api_format_matches(left: &str, right: &str) -> bool {
-    aether_ai_formats::api_format_alias_matches(left, right)
+    aether_api_metadata::api_format_alias_matches(left, right)
 }
 
 fn row_matches_requested_model(
@@ -220,5 +220,5 @@ fn mapping_scope_matches(
 }
 
 fn api_format_scope_covers(allowed: &str, requested: &str) -> bool {
-    aether_ai_formats::api_format_permission_covers(allowed, requested)
+    aether_api_metadata::api_format_permission_covers(allowed, requested)
 }

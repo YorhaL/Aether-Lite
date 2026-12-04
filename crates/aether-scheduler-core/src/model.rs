@@ -546,7 +546,7 @@ pub fn extract_global_priority_for_format(
 }
 
 pub fn normalize_api_format(value: &str) -> String {
-    aether_ai_formats::normalize_api_format_alias(value)
+    aether_api_metadata::normalize_api_format_alias(value)
 }
 
 fn row_has_candidate_model_name(
@@ -573,7 +573,7 @@ fn api_format_matches(left: &str, right: &str) -> bool {
 }
 
 fn api_format_scope_covers(allowed: &str, requested: &str) -> bool {
-    aether_ai_formats::api_format_permission_covers(allowed, requested)
+    aether_api_metadata::api_format_permission_covers(allowed, requested)
 }
 
 fn requested_model_name_candidates(
@@ -585,7 +585,7 @@ fn requested_model_name_candidates(
     push_model_name_candidate(&mut candidates, Cow::Borrowed(requested_model_name));
     if enable_model_directives {
         if let Some(base_model) =
-            aether_ai_formats::model_directive_base_model(requested_model_name)
+            aether_api_metadata::model_directive_base_model(requested_model_name)
         {
             push_model_name_candidate(&mut candidates, Cow::Owned(base_model));
         }

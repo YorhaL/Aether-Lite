@@ -4,4 +4,5 @@ pub mod model_directives;
 pub mod passthrough;
 pub mod request;
 pub mod routing;
+pub mod sse;
 pub mod stream_core;

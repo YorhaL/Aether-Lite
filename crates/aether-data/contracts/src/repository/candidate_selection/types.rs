@@ -78,7 +78,7 @@ impl StoredMinimalCandidateSelectionRow {
 }
 
 fn api_format_permission_covers(allowed: &str, requested: &str) -> bool {
-    aether_ai_formats::api_format_permission_covers(allowed, requested)
+    aether_api_metadata::api_format_permission_covers(allowed, requested)
 }
 
 #[async_trait]

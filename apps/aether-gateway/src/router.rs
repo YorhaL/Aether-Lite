@@ -185,7 +185,11 @@ async fn frontend_static_middleware(
 fn frontend_path_bypasses_static(path: &str) -> bool {
     matches!(
         path,
-        "/health" | "/test-connection" | crate::constants::READYZ_PATH
+        "/health"
+            | "/test-connection"
+            | "/codex/models"
+            | "/codex/models/"
+            | crate::constants::READYZ_PATH
     ) || path.starts_with("/api/")
         || path.starts_with("/v1/")
         || path == "/openai/v1/videos"
@@ -302,5 +306,18 @@ pub async fn serve_tcp(bind: &str) -> Result<(), Box<dyn std::error::Error>> {
                 tracing::trace!(error = ?error, "compatibility gateway connection closed with error");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frontend_path_bypasses_static;
+
+    #[test]
+    fn static_frontend_bypasses_codex_model_catalog_routes() {
+        assert!(frontend_path_bypasses_static("/codex/models"));
+        assert!(frontend_path_bypasses_static("/codex/models/"));
+        assert!(!frontend_path_bypasses_static("/codex/models/gpt-6.2-sol"));
+        assert!(!frontend_path_bypasses_static("/"));
     }
 }

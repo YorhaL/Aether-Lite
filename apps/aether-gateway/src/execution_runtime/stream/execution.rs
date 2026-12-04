@@ -556,17 +556,13 @@ fn append_budgeted_stream_capture_bytes(
 }
 
 struct StreamUsageObservationBuffer {
-    line: Vec<u8>,
     fallback: StreamUsageFallback,
-    recovered_usage_after_parser_error: bool,
 }
 
 impl StreamUsageObservationBuffer {
     fn new(record_limit: usize) -> Self {
         Self {
-            line: Vec::new(),
             fallback: StreamUsageFallback::new(record_limit),
-            recovered_usage_after_parser_error: false,
         }
     }
 }
@@ -578,53 +574,41 @@ fn observe_stream_usage_bytes(
     chunk: &[u8],
 ) {
     buffer.fallback.observe(report_context, chunk);
-    let buffered = &mut buffer.line;
-    if chunk.is_empty()
-        || observer
-            .latest_summary()
-            .and_then(|summary| summary.parser_error.as_deref())
-            .is_some()
-    {
-        return;
-    }
-
-    let mut remaining = chunk;
-    while !remaining.is_empty() {
-        let line_part_len = remaining
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(remaining.len(), |index| index + 1);
-        if buffered.len().saturating_add(line_part_len) > SSE_TERMINAL_DETECTOR_MAX_LINE_BYTES {
-            observer.disable_with_error(format!(
-                "stream usage event exceeded {SSE_TERMINAL_DETECTOR_MAX_LINE_BYTES} bytes"
-            ));
-            *buffered = Vec::new();
-            return;
-        }
-        buffered.extend_from_slice(&remaining[..line_part_len]);
-        remaining = &remaining[line_part_len..];
-        if buffered.last() == Some(&b'\n') {
-            let line = std::mem::take(buffered);
-            observer.push_line(report_context, line);
-        }
-    }
+    observer.push_bytes(report_context, chunk);
 }
 
 fn finalize_stream_usage_observer(
     observer: &mut Option<StreamingStandardTerminalObserver>,
     report_context: Option<&Value>,
     buffer: &mut StreamUsageObservationBuffer,
+    confirmed_end: bool,
 ) -> Option<ExecutionStreamTerminalSummary> {
     let (Some(observer), Some(report_context)) = (observer.as_mut(), report_context) else {
         return None;
     };
 
-    let buffered = &mut buffer.line;
-    if !buffered.is_empty() {
-        let line = std::mem::take(buffered);
-        observer.push_line(report_context, line);
+    let mut summary = observer.finish_with_confirmed_end(report_context, confirmed_end);
+    let mut fallback_usage = buffer.fallback.finish(report_context);
+    let fallback_tier = buffer.fallback.take_service_tier();
+    if let Some(summary) = summary.as_mut() {
+        if (summary.parser_error.is_some() || summary.observation_error.is_some())
+            && fallback_usage.is_some()
+        {
+            // A partial observation can retain an earlier usage snapshot. Later
+            // complete fallback events remain authoritative even when their
+            // signal score is unchanged or an explicit zero reduces it.
+            summary.standardized_usage = fallback_usage.take();
+        }
+        if summary.provider_actual_service_tier.is_none() {
+            summary.provider_actual_service_tier = fallback_tier.clone();
+        }
     }
-    observer.finish(report_context)
+    let fallback = fallback_usage.map(|usage| ExecutionStreamTerminalSummary {
+        standardized_usage: Some(usage),
+        provider_actual_service_tier: summary.is_none().then_some(fallback_tier).flatten(),
+        ..ExecutionStreamTerminalSummary::default()
+    });
+    merge_stream_terminal_summary(summary, fallback)
 }
 
 fn merge_stream_terminal_summary(
@@ -663,6 +647,9 @@ fn merge_stream_terminal_summary(
         .saturating_add(observed.unknown_event_count);
     if current_summary.parser_error.is_none() {
         current_summary.parser_error = observed.parser_error;
+    }
+    if current_summary.observation_error.is_none() {
+        current_summary.observation_error = observed.observation_error;
     }
 
     current
@@ -1286,6 +1273,7 @@ impl DirectPassthroughFinalizerCore {
             &mut self.stream_usage_observer,
             self.stream_usage_report_context.as_ref(),
             &mut self.stream_usage_observer_buffered,
+            false,
         );
 
         let DirectPassthroughFinalizerCore {
@@ -2801,18 +2789,22 @@ enum SseTerminalPolicy {
     AnthropicMessageStop,
 }
 
-#[derive(Default)]
 pub(crate) struct ClientVisibleStreamCompletionTracker {
-    line_buffer: Vec<u8>,
-    event_type: Option<String>,
-    data_payload: String,
-    has_data_payload: bool,
-    record_bytes: usize,
-    dropping_oversized_record: bool,
-    discarded_line_nonempty: bool,
-    skip_next_lf: bool,
+    records: aether_ai_formats::formats::shared::sse::SseRecordReader,
     completed: bool,
     successfully_completed: bool,
+}
+
+impl Default for ClientVisibleStreamCompletionTracker {
+    fn default() -> Self {
+        Self {
+            records: aether_ai_formats::formats::shared::sse::SseRecordReader::new(
+                SSE_TERMINAL_DETECTOR_MAX_RECORD_BYTES,
+            ),
+            completed: false,
+            successfully_completed: false,
+        }
+    }
 }
 
 impl ClientVisibleStreamCompletionTracker {
@@ -2850,169 +2842,43 @@ impl ClientVisibleStreamCompletionTracker {
         if self.completed {
             return None;
         }
-        if chunk.is_empty() {
-            return None;
-        }
-
-        for (index, byte) in chunk.iter().enumerate() {
-            self.record_bytes = self.record_bytes.saturating_add(1);
-            if self.record_bytes > SSE_TERMINAL_DETECTOR_MAX_RECORD_BYTES
-                && !self.dropping_oversized_record
-            {
-                self.dropping_oversized_record = true;
-                self.discarded_line_nonempty = !self.line_buffer.is_empty();
-                self.line_buffer.clear();
-                self.reset_current_event();
-            }
-
-            if self.skip_next_lf {
-                self.skip_next_lf = false;
-                if *byte == b'\n' {
-                    continue;
+        let mut remaining = chunk;
+        while let Some(record) = self.records.next_record(&mut remaining) {
+            let Ok(record) = record else { continue };
+            let event = record.event.as_deref();
+            let data = record.data.as_deref().unwrap_or_default().trim_ascii();
+            let payload = serde_json::from_slice::<Value>(data).ok();
+            let kind = payload
+                .as_ref()
+                .and_then(|p| p.get("type"))
+                .and_then(Value::as_str);
+            let done = data == b"[DONE]";
+            self.completed = match policy {
+                SseTerminalPolicy::AnthropicMessageStop => {
+                    kind == Some("message_stop") && event.is_none_or(|e| e == "message_stop")
                 }
-            }
-
-            if self.dropping_oversized_record {
-                match *byte {
-                    b'\n' => self.finish_discarded_line(),
-                    b'\r' => {
-                        self.finish_discarded_line();
-                        self.skip_next_lf = true;
-                    }
-                    _ => self.discarded_line_nonempty = true,
+                SseTerminalPolicy::AnyKnown => {
+                    done || event.is_some_and(is_terminal_sse_event_type)
+                        || kind.is_some_and(is_terminal_sse_event_type)
                 }
-                continue;
-            }
-
-            match *byte {
-                b'\n' => self.finish_line(policy),
-                b'\r' => {
-                    self.finish_line(policy);
-                    self.skip_next_lf = true;
-                }
-                _ => self.line_buffer.push(*byte),
-            }
-
+            };
             if self.completed {
-                let terminal_end = if *byte == b'\r' && chunk.get(index + 1) == Some(&b'\n') {
-                    index + 2
-                } else {
-                    index + 1
-                };
-                return Some(terminal_end);
-            }
-        }
-
-        None
-    }
-
-    fn finish_line(&mut self, policy: SseTerminalPolicy) {
-        let line = std::mem::take(&mut self.line_buffer);
-        let Ok(line) = std::str::from_utf8(&line) else {
-            self.reset_current_event();
-            return;
-        };
-        let line = line.trim();
-
-        if line.is_empty() {
-            self.completed = self.current_event_is_terminal(policy);
-            if self.completed {
-                self.successfully_completed = self.current_event_is_successful();
-            }
-            self.reset_current_event();
-            self.record_bytes = 0;
-            return;
-        }
-
-        if let Some(event_type) = line.strip_prefix("event:").map(str::trim) {
-            self.event_type = Some(event_type.to_string());
-            return;
-        }
-
-        if let Some(data) = line.strip_prefix("data:").map(str::trim) {
-            if data.is_empty() {
-                return;
-            }
-            if self.has_data_payload {
-                self.data_payload.push('\n');
-            }
-            self.data_payload.push_str(data);
-            self.has_data_payload = true;
-        }
-    }
-
-    fn finish_discarded_line(&mut self) {
-        if !self.discarded_line_nonempty {
-            self.dropping_oversized_record = false;
-            self.record_bytes = 0;
-            self.reset_current_event();
-        }
-        self.discarded_line_nonempty = false;
-    }
-
-    fn current_event_is_terminal(&self, policy: SseTerminalPolicy) -> bool {
-        match policy {
-            SseTerminalPolicy::AnyKnown => {
-                self.event_type
-                    .as_deref()
-                    .is_some_and(is_terminal_sse_event_type)
-                    || (self.has_data_payload && sse_data_payload_is_terminal(&self.data_payload))
-            }
-            SseTerminalPolicy::AnthropicMessageStop => {
-                let payload_type = self
-                    .has_data_payload
-                    .then(|| serde_json::from_str::<serde_json::Value>(&self.data_payload).ok())
+                let failed = [event, kind]
+                    .into_iter()
                     .flatten()
-                    .and_then(|value| {
-                        value
-                            .get("type")
-                            .and_then(serde_json::Value::as_str)
-                            .map(ToOwned::to_owned)
-                    });
-                payload_type.as_deref() == Some("message_stop")
-                    && self
-                        .event_type
-                        .as_deref()
-                        .is_none_or(|event_type| event_type == "message_stop")
+                    .any(|e| matches!(e, "response.failed" | "response.incomplete" | "error"))
+                    || payload
+                        .as_ref()
+                        .and_then(|p| p.pointer("/response/status"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s != "completed");
+                self.successfully_completed = !failed
+                    && (done
+                        || matches!(kind.or(event), Some("message_stop" | "response.completed")));
+                return Some(chunk.len() - remaining.len());
             }
         }
-    }
-
-    fn reset_current_event(&mut self) {
-        self.event_type = None;
-        self.data_payload.clear();
-        self.has_data_payload = false;
-    }
-
-    fn current_event_is_successful(&self) -> bool {
-        let payload = self
-            .has_data_payload
-            .then(|| serde_json::from_str::<Value>(&self.data_payload).ok())
-            .flatten();
-        let payload_type = payload
-            .as_ref()
-            .and_then(|value| value.get("type"))
-            .and_then(Value::as_str);
-        if [self.event_type.as_deref(), payload_type]
-            .into_iter()
-            .flatten()
-            .any(|kind| matches!(kind, "response.failed" | "response.incomplete" | "error"))
-        {
-            return false;
-        }
-        if payload
-            .as_ref()
-            .and_then(|value| value.pointer("/response/status"))
-            .and_then(Value::as_str)
-            .is_some_and(|status| status != "completed")
-        {
-            return false;
-        }
-        self.data_payload == "[DONE]"
-            || matches!(
-                payload_type.or(self.event_type.as_deref()),
-                Some("message_stop" | "response.completed")
-            )
+        None
     }
 }
 
@@ -3021,16 +2887,6 @@ fn is_terminal_sse_event_type(event_type: &str) -> bool {
         event_type,
         "message_stop" | "response.completed" | "response.failed" | "response.incomplete" | "error"
     )
-}
-
-fn sse_data_payload_is_terminal(data: &str) -> bool {
-    data == "[DONE]"
-        || serde_json::from_str::<serde_json::Value>(data).is_ok_and(|value| {
-            value
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(is_terminal_sse_event_type)
-        })
 }
 
 fn stream_chunk_contains_sse_done(chunk: &[u8]) -> bool {

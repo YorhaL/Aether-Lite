@@ -1,6 +1,6 @@
 use base64::Engine as _;
 
-pub const UPSTREAM_IS_STREAM_KEY: &str = "upstream_is_stream";
+pub use aether_api_metadata::UPSTREAM_IS_STREAM_KEY;
 
 pub fn parse_direct_request_body(
     is_json_request: bool,

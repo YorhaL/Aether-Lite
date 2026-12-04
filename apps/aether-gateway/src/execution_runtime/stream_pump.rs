@@ -24,7 +24,6 @@ use crate::execution_runtime::DirectUpstreamStreamExecution;
 use crate::GatewayError;
 use aether_gateway_execution::stream::encode_stream_frame_ndjson;
 
-const STREAM_USAGE_OBSERVER_MAX_LINE_BYTES: usize = 1024 * 1024;
 const UPSTREAM_STREAM_READ_ERROR_MESSAGE: &str = "Upstream response stream failed";
 
 fn upstream_stream_error_category(response: &DirectUpstreamResponse) -> &'static str {
@@ -78,7 +77,6 @@ pub(crate) fn build_direct_execution_frame_stream(
         }
         let mut stream_terminal_observer = StreamingStandardTerminalObserver::default();
         let mut stream_completion = ClientVisibleStreamCompletionTracker::default();
-        let mut observer_buffered = Vec::new();
 
 
         match encode_headers_frame(
@@ -119,7 +117,6 @@ pub(crate) fn build_direct_execution_frame_stream(
                     observe_stream_chunk(
                         &mut stream_terminal_observer,
                         &observer_context,
-                        &mut observer_buffered,
                         chunk.as_ref(),
                     );
                     match encode_data_frame(&chunk) {
@@ -216,7 +213,6 @@ pub(crate) fn build_direct_execution_frame_stream(
                     observe_stream_chunk(
                         &mut stream_terminal_observer,
                         &observer_context,
-                        &mut observer_buffered,
                         chunk.as_ref(),
                     );
                     match encode_data_frame(&chunk) {
@@ -245,11 +241,8 @@ pub(crate) fn build_direct_execution_frame_stream(
             }
         }
         }
-        let summary = finalize_stream_terminal_summary(
-            &mut stream_terminal_observer,
-            &observer_context,
-            &mut observer_buffered,
-        );
+        let summary =
+            finalize_stream_terminal_summary(&mut stream_terminal_observer, &observer_context);
 
         match encode_telemetry_frame(
             ttfb_ms,
@@ -395,61 +388,16 @@ fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
 fn observe_stream_chunk(
     observer: &mut StreamingStandardTerminalObserver,
     report_context: &Value,
-    observer_buffered: &mut Vec<u8>,
     chunk: &[u8],
 ) {
-    observe_stream_bytes(observer, report_context, observer_buffered, chunk);
+    observer.push_bytes(report_context, chunk);
 }
 
 fn finalize_stream_terminal_summary(
     observer: &mut StreamingStandardTerminalObserver,
     report_context: &Value,
-    observer_buffered: &mut Vec<u8>,
 ) -> Option<ExecutionStreamTerminalSummary> {
-    if !observer_buffered.is_empty() {
-        let line = std::mem::take(observer_buffered);
-        observer.push_line(report_context, line);
-    }
     observer.finish(report_context)
-}
-
-fn observe_stream_bytes(
-    observer: &mut StreamingStandardTerminalObserver,
-    report_context: &Value,
-    observer_buffered: &mut Vec<u8>,
-    normalized: &[u8],
-) {
-    if normalized.is_empty()
-        || observer
-            .latest_summary()
-            .and_then(|summary| summary.parser_error.as_deref())
-            .is_some()
-    {
-        return;
-    }
-
-    let mut remaining = normalized;
-    while !remaining.is_empty() {
-        let line_part_len = remaining
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(remaining.len(), |index| index + 1);
-        if observer_buffered.len().saturating_add(line_part_len)
-            > STREAM_USAGE_OBSERVER_MAX_LINE_BYTES
-        {
-            observer.disable_with_error(format!(
-                "stream usage event exceeded {STREAM_USAGE_OBSERVER_MAX_LINE_BYTES} bytes"
-            ));
-            observer_buffered.clear();
-            return;
-        }
-        observer_buffered.extend_from_slice(&remaining[..line_part_len]);
-        remaining = &remaining[line_part_len..];
-        if observer_buffered.last() == Some(&b'\n') {
-            let line = std::mem::take(observer_buffered);
-            observer.push_line(report_context, line);
-        }
-    }
 }
 
 use crate::execution_runtime::stream::ClientVisibleStreamCompletionTracker;
