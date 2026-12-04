@@ -1,12 +1,12 @@
 # Aether Lite 数据库演进策略
 
-Lite 仅支持 PostgreSQL。2026-11-05 同步上游时，经用户确认 SQLite 未实际使用，删除 SQLite 驱动、迁移、配置、单节点 SQLite 部署和测试，不提供 SQLite 数据迁移工具。MySQL/MariaDB 和旧 Python/Alembic 运行时同样不属于支持范围。
+Lite 仅支持 PostgreSQL（当前已同步至上游 `ae2b9c9a2`，上游同样已移除 SQLite）。不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或旧 Python/Alembic 运行时，也不提供 SQLite 数据迁移工具。
 
 ## 两条迁移链
 
-核心迁移来自主版本，使用原目录和 `public._sqlx_migrations`，新增 SQL 与选定上游逐字节一致。被删除业务的历史表结构可以保留，业务代码不得重新暴露或依赖其功能。Lite 私有数据使用 `aether_lite` schema 和 `aether_lite._aether_lite_migrations` 独立记录，不修改核心表，不复用核心迁移版本。
+核心迁移来自主版本，使用原目录（`crates/aether-data/adapters/postgres/migrations/`，当前共 84 份 SQL）和 `public._sqlx_migrations`，新增 SQL 与选定上游逐字节一致。被删除业务的历史表结构可以保留，业务代码不得重新暴露或依赖其功能。Lite 私有数据使用 `aether_lite` schema、独立迁移目录（`crates/aether-data/runtime/migrations/lite/postgres/`）和 `aether_lite._aether_lite_migrations` 记录，不修改核心表，不复用核心迁移版本。
 
-应用先完成核心迁移，再执行 Lite 迁移；任一阶段失败都中止启动。备份、导出、恢复必须包含核心 schema 和 `aether_lite` schema。
+应用先完成核心迁移，再执行 Lite 迁移；任一阶段失败都中止启动。Lite 不内置 S3 自动备份或恢复工具，生产环境应直接使用 `pg_dump` 或托管 PostgreSQL 快照，并确保同时覆盖核心 `public` schema 与 `aether_lite` schema；日常配置与用户迁移可使用后台交互式 JSON 导出/导入。
 
 ## 历史 checksum 的例外
 

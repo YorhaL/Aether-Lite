@@ -8,14 +8,15 @@
 
 Aether Lite 是自托管的内部 AI API 分发网关，重点保留以下能力：
 
-- 用户、API Key、权限和基础管理能力。
+- 用户、用户组、API Key、独立余额 Key、管理令牌与权限管理；支持后台建号、可选自助注册（含邮箱验证与版本化隐私协议）以及第三方 OAuth / OIDC 登录（如 LinuxDo、GitLab）。
 - 自定义 Provider、Endpoint、凭据及模型路由。
-- 客户端与上游格式一致时的请求和响应透传。
-- 负载均衡、健康监控、用量记录和基础额度控制。
-- 基于 Lite 独立 Admission Policy 的客户端准入与流控，可从当前 RPM、并发和每日用量额度继续扩展。
-- PostgreSQL，以及部署形态需要的运行时协调能力。
+- 客户端与上游格式一致时的请求和响应透传（涵盖 OpenAI Chat/Responses/Compact/Realtime WS/Responses WS/Images/Embeddings/Search/Rerank、Claude Messages、Gemini GenerateContent/Interactions/Embedding），以及可选模型指令（Model Directives）与官方 `/codex/models` 快照。
+- 负载均衡、熔断冷却、健康监控、公开 `/status` 状态页、用量记录、阶梯计价与内部额度控制。
+- 基于 Lite 独立 Admission Policy 的客户端准入与流控，配合 IP 安全规则与对话 PII 敏感信息脱敏。
+- 站内公告、SMTP 邮件投递与重要通知框架（`important_notification`）、交互式 JSON 配置导出/导入。
+- PostgreSQL，以及单节点内存或 Redis 多实例部署所需的运行时协调能力。
 
-Lite 不面向公开商业运营，不承担套餐销售、充值支付、返利增长、第三方账号托管或跨协议 API 适配。设计优先级依次是边界清晰、运行稳定、易于审计和维护成本可控，而不是保持主版本的功能数量或源代码形状。
+Lite 不面向公开商业运营，不承担套餐销售、充值支付、返利增长、第三方账号托管、逆向客户端伪装、跨协议 API 适配或重型外围运维组件（S3 自动备份、LDAP、二进制自更新、人机验证等）。设计优先级依次是边界清晰、依赖轻量、运行稳定、易于审计和维护成本可控，而不是保持主版本的功能数量或源代码形状。
 
 ## 仓库与发布身份
 
@@ -32,14 +33,18 @@ Aether Lite 是本仓库的主产品和对外品牌，不再把 Lite 作为 Aeth
 
 | 领域 | 主版本能力 | Lite 策略 |
 | --- | --- | --- |
-| Tunnel 与代理网络 | Aether Tunnel、代理节点及相关网关代理管理 | 删除。网关仅保留向已配置上游发送 API 请求所必需的转发能力，不保留 Tunnel、代理节点编排或对应管理面 |
-| Provider | 多种内置 Provider、OAuth、账号导入和号池管理 | 只保留自定义 Provider；凭据由管理员直接配置，不做 Provider OAuth，不保留号池 |
-| API 格式 | 跨供应商请求/响应格式转换和适配 | 只做同格式透传；客户端请求格式必须与目标 Endpoint 的上游格式一致，不做转换、补偿或降级适配。标准 OpenAI Realtime 与 Responses WebSocket 也遵循这一边界 |
-| 钱包与额度 | 套餐、充值、支付、退款、兑换等商业流程 | 钱包只表示内部额度，保留额度查询、分配、调整和用量扣减所需的基础能力 |
+| Tunnel 与代理网络 | Aether Tunnel、代理节点、VSCodex 及相关网关代理管理 | 删除。网关仅保留向已配置上游发送 API 请求所必需的转发能力，不保留 Tunnel、代理节点编排、VSCodex 或对应管理面 |
+| Provider 与客户端伪装 | 多种内置逆向 Provider、Provider OAuth/号池、动态 CLI/TLS 指纹伪装（`wreq`） | 只保留自定义 Provider；凭据由管理员直接配置，不做 Provider OAuth 或号池，不引入 `wreq` 浏览器指纹仿真；WebSocket 代理直接使用 `tokio-tungstenite` |
+| API 格式 | 跨供应商请求/响应格式转换、视频任务与私密兼容面 | 只做同格式透传；客户端请求格式必须与目标 Endpoint 的上游格式一致，不做转换、补偿或降级适配。标准 OpenAI Realtime 与 Responses WebSocket 也遵循这一边界 |
+| 钱包与额度 | 套餐、充值、支付、退款、兑换等商业流程 | 钱包只表示内部额度，保留阶梯计价、Prompt Cache/图片计费、额度查询、分配、调整和用量扣减所需能力 |
 | 客户端流控 | 核心用户、用户组和 API Key 字段承载 RPM、并发及每日限额 | 使用 Lite 独立 Admission Policy；不读取、写入、迁移或回退到核心流控字段，可在版本化策略文档中扩展新规则 |
 | 增长与支付模块 | 邀请返利、支付配置及相关运营能力 | 删除 |
-| 通知模块 | Server 酱、Bark 等外部推送渠道 | 删除 |
-| 数据库 | PostgreSQL、SQLite、MySQL/MariaDB 及其迁移 | 只支持 PostgreSQL；不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或兼容逻辑 |
+| 认证与人机验证 | LDAP 登录、Cloudflare Turnstile、第三方 OAuth、自助注册 | 删除 LDAP（`ldap3`）与 Cloudflare Turnstile；保留本地账号、可选自助注册（含邮箱验证与隐私协议）及第三方 OAuth / OIDC 登录（支持对接 GitLab 等标准 OIDC） |
+| 通知与邮件 | Server 酱、Bark 等外部推送，以及 SMTP 邮件与重要通知 | 删除 Server 酱、Bark 等外部商业渠道；保留 SMTP 邮件系统与 `important_notification` 重要通知框架，用于告警、状态推送与注册验证 |
+| 备份与升级 | S3 对象存储自动备份/恢复（`object_store`）、裸机二进制自更新（`tar`/`semver`） | 删除 S3 自动备份与二进制自更新；仅保留后台交互式 JSON 配置/用户导出导入，数据库灾备使用 `pg_dump` / 托管快照，升级统一走容器镜像与 `./update.sh` |
+| 宿主监控与拆面桥接 | 宿主机进程监控（`sysinfo`）、`/api/internal/gateway/*` 拆面内部桥接、`/v1internal:*` 路由 | 删除。单镜像一体运行，不保留拆面内部桥接与宿主进程采集 |
+| 前端 Demo / Mock | 前端离线演示模式与 `src/mocks` 模拟服务端 | 删除，避免维护两套接口契约与冗余前端代码 |
+| 数据库 | PostgreSQL（早期含 SQLite、MySQL/MariaDB） | 只支持 PostgreSQL；不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或兼容逻辑 |
 | 版本迁移 | 可能包含旧 Python/Alembic 升级和过渡路径 | 只支持从当前 Rust 主版本切换；不保留 Python 运行时、过渡模式、兼容层或 wrapper |
 
 ## “删除”所代表的语义
@@ -84,14 +89,14 @@ Lite 可以增加独有功能，但新增能力必须符合内部 API 分发定�
 同步主版本或新增 Lite 功能时，至少确认：
 
 - 变更是否属于 Lite 明确保留的产品领域？
-- 是否重新引入了已删除功能的依赖、路由、配置、前端入口或提示文案？
+- 是否重新引入了已删除功能的依赖、路由、配置、前端入口或提示文案（如 S3 备份、`ldap3`、`Turnstile`、`wreq`、`sysinfo`、裸机自更新、拆面桥接或前端 Demo Mock）？
 - 是否引入了跨 API 格式转换或 Provider OAuth/号池逻辑？
 - 钱包变更是否仍然只服务于内部额度，而非交易或营销流程？
 - PostgreSQL 核心 migration 是否与对应主版本逐字节一致？
 - Lite 独有数据库变更是否进入独立迁移链？
 - 是否没有引入 SQLite、MySQL/MariaDB 或旧 Python/Alembic 运行时兼容？
 - 后端、前端、部署文件和文档是否共同遵守同一边界？
-- 是否执行了格式化、编译、相关测试和 schema 一致性检查？
+- 是否执行了格式化、clippy、编译、相关测试和 schema 一致性检查？
 
 ## 文档优先级
 

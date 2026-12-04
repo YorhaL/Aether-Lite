@@ -1,8 +1,8 @@
 # Codex 官方模型目录
 
-`GET /codex/models` 返回随 Aether 发布的完整官方 Codex 模型目录。该入口使用现有 Aether API Key 鉴权及 `openai:responses` 格式权限，响应为 `application/json`。
+`GET /codex/models` 返回随 Aether Lite 发布的完整官方 Codex 模型目录。该入口使用现有 Aether Lite API Key 鉴权及 `openai:responses` 格式权限，响应为 `application/json`。
 
-目录直接来自仓库中的 `apps/aether-gateway/src/handlers/public/support/models/codex_models.json`。请求不依赖上游账号在线状态或候选模型查询，也不按 Aether 模型映射裁剪或改写元数据。实际推理请求仍执行原有模型权限与路由规则。
+目录直接来自仓库中的 `apps/aether-gateway/src/handlers/public/support/models/codex_models.json`。请求不依赖上游账号在线状态或候选模型查询，也不按 Aether Lite 模型映射裁剪或改写元数据。实际推理请求仍执行原有模型权限与路由规则。
 
 ## 客户端版本
 
@@ -24,8 +24,8 @@ GET /codex/models?client_version=preview
 ```toml
 [model_providers.aether]
 name = "OpenAI"
-base_url = "https://aether.fawney.fun/v1"
-model_catalog_url = "https://aether.fawney.fun/codex/models"
+base_url = "https://aether.example.com/v1"
+model_catalog_url = "https://aether.example.com/codex/models"
 wire_api = "responses"
 requires_openai_auth = false
 env_key = "AETHER_API_KEY"
@@ -48,6 +48,6 @@ https://chatgpt.com/backend-api/codex/models?client_version=0.169.0
 
 快照包含 12 个模型，包括 `gpt-6.2-sol` 和 `gpt-6.2-astra`。目录保留完整 instructions、推理档位、工具配置、上下文限制及未来字段；不包含获取目录时使用的访问令牌或请求头。
 
-更新时使用获得上游授权的凭据重新获取目录，将完整的 `{"models": [...]}` 响应替换到上述 JSON 文件，然后重新构建和发布 Aether。快照不会自动刷新；获取时使用的版本仅记录数据来源，不限制此入口接受的客户端版本。
+更新时使用获得上游授权的凭据重新获取目录，将完整的 `{"models": [...]}` 响应替换到上述 JSON 文件，然后重新构建和发布 Aether Lite。快照不会自动刷新；获取时使用的版本仅记录数据来源，不限制此入口接受的客户端版本。
 
 协议依据：[官方模型目录实现说明](https://learn.chatgpt.com/docs/enterprise/roll-out-a-gateway#implement-the-catalog-endpoint)。

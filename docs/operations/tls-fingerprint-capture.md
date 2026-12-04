@@ -1,6 +1,6 @@
 # TLS Fingerprint Capture
 
-Aether Lite stores per-request TLS capture under `usage.request_metadata.tls_fingerprint`.
+Aether Lite collects per-request TLS metadata into the runtime request report context under `tls_fingerprint` (stripped by default before persisting `usage.request_metadata` to PostgreSQL).
 
 ```json
 {

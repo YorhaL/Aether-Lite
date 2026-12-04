@@ -17,15 +17,14 @@
 
 ## 功能
 
-- 自定义 Provider、Endpoint、凭据和模型路由。
-- 用户、用户组、API Key 与权限管理。
-- 客户端与目标 Endpoint 使用相同 API 格式时的请求和响应透传。
-- 上游负载均衡、健康监控、用量记录和基础额度管理。
-- 系统、用户组、用户和 API Key 级别的统一流控策略。
-- Web 管理后台。
-- PostgreSQL 数据库。
+- **自定义上游与同格式透传**：自定义 Provider、Endpoint、凭据与模型路由；支持 OpenAI（Chat / Responses / Compact / Realtime WS / Responses WS / Images / Embeddings / Search / Rerank）、Claude Messages、Gemini（GenerateContent / Interactions / Embedding）等同格式请求与响应透传，另提供可选的模型指令（Model Directives）和 `/codex/models` 快照入口。
+- **高可用调度与监控**：多上游优先级/权重负载均衡、熔断冷却与流式故障转移、健康监控、公开 `/status` 状态页与用量看板。
+- **用户、权限与认证**：用户、用户组、API Key、独立余额 Key 与管理令牌（Management Tokens）；支持后台建号、可选自助注册（含邮箱验证与隐私协议）以及标准 OAuth / OIDC 登录（如 LinuxDo、GitLab 等）。
+- **流控、安全与计费**：基于 Lite 独立 Admission Policy 的系统/用户组/用户/Key 四级流控，支持 IP 安全规则、对话 PII 敏感信息脱敏、阶梯计价、Prompt Cache 计费与内部额度控制。
+- **运维与通知**：Web 管理后台、站内公告、SMTP 邮件与重要通知服务、请求日志压缩与自动清理，以及交互式 JSON 配置/用户导出导入。
+- **单一数据库架构**：仅依赖 PostgreSQL 持久化（支持单节点内存协调，或配合 Redis 进行多实例运行时协调）。
 
-Lite 定位和长期演进边界见 [Lite 版本策略](docs/architecture/lite-edition-strategy.md)，数据库约束见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
+Lite 定位与裁剪边界见 [Lite 版本策略](docs/architecture/lite-edition-strategy.md)，数据库与迁移约束见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
 
 ## 快速部署
 
@@ -149,32 +148,46 @@ make dev-frontend
 常用检查：
 
 ```bash
-cargo fmt --all --check
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 cd frontend
 npm ci
+npm run type-check
 npm run lint
 npm run test:run
+npm run build
 ```
 
-## API 与数据
+## API、架构与运维文档
 
 Provider 使用管理员配置的 API 格式。运行时按原请求和响应格式透传，因此客户端格式应与目标 Endpoint 的格式一致。
 
-相关接口文档：
+### 架构与数据
+
+- [Lite 版本策略与裁剪边界](docs/architecture/lite-edition-strategy.md)
+- [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)
+- [数据访问层说明（`aether-data`）](crates/aether-data/runtime/README.md)
+
+### 接口文档
 
 - [Provider 接口定义](docs/api/provider-interface-definitions.md)
+- [OpenAI WebSocket 模式](docs/api/websocket.md)
 - [Embeddings API](docs/api/embeddings.md)
 - [Rerank API](docs/api/rerank.md)
-- [OpenAI WebSocket 模式](docs/api/websocket.md)
+- [Codex 官方模型目录（`/codex/models`）](docs/operations/codex-model-catalog.md)
 
-数据库支持：
+### 运维文档
 
-- PostgreSQL 单节点：运行时协调使用进程内存。
-- PostgreSQL：可配合 Redis 进行多实例运行时协调。
+- [Runtime Redis 运维手册](docs/operations/redis-runtime-runbook.md)
+- [TLS 指纹透传说明](docs/operations/tls-fingerprint-capture.md)
 
-Lite 专有数据使用独立迁移链和命名空间，核心 PostgreSQL 迁移保持兼容。备份和恢复要求见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
+数据库与备份说明：
+
+- **PostgreSQL 单节点**：运行时协调使用进程内存，适合个人或小团队部署。
+- **PostgreSQL + Redis**：支持多实例运行时状态协调、限流同步与缓存共享。
+- **迁移与备份**：Lite 专有表使用 `aether_lite` 独立迁移链，核心 PostgreSQL 迁移与上游保持逐字节一致。Lite 不内置 S3 自动备份或二进制自更新，生产环境建议直接使用 `pg_dump` / 托管数据库快照进行灾备，配置迁移可使用后台交互式 JSON 导出/导入，升级统一通过容器镜像与 `./update.sh` 完成。详情见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
 
 ## 常用环境变量
 

@@ -6,8 +6,8 @@ workflows, and the composition layer that wires those pieces into the rest of
 the application.
 
 It does not own the cross-crate DTO contracts. Shared repository records and
-errors that are consumed by scheduler, billing, admin, usage runtime, and video
-task crates live in the sibling `../contracts` crate (`aether-data-contracts`).
+errors that are consumed by scheduler, billing, admin, and usage runtime
+crates live in the sibling `../contracts` crate (`aether-data-contracts`).
 
 ## Directory Map
 
@@ -146,7 +146,7 @@ When adding a table:
    supported for that domain.
 6. Wire new repositories through `src/backend/read.rs` or `src/backend/write.rs`
    only after the implementation exists for each selected driver.
-7. Update `docs/architecture/data-layer.md` when ownership, import, or logical
+7. Update `docs/architecture/lite-database-strategy.md` when ownership, migration, or logical
    type policy changes.
 
 ## Known Cleanup Targets
@@ -169,10 +169,11 @@ These are intentionally staged to keep the data-layer refactor reviewable:
 
 ## Lite migration ownership
 
-Lite runs PostgreSQL only. The 84 core SQL migrations synchronized at
-`0eb3233903ec74806a7046669115d69eea54bce8` remain byte-for-byte upstream files.
-Historical commercial columns are schema compatibility only; Lite exposes the
-internal quota balance and does not implement payment, gift or plan workflows.
+Lite runs PostgreSQL only. The 84 core SQL migrations (currently synchronized
+through upstream `ae2b9c9a210442e0ceca791d0909b35d3e6d179b`) remain
+byte-for-byte identical to upstream. Historical commercial columns are schema
+compatibility only; Lite exposes the internal quota balance and does not
+implement payment, gift or plan workflows.
 
 Lite admission policies and quota adjustment idempotency live in the independent
 `aether_lite` schema, tracked by `aether_lite._aether_lite_migrations`.

@@ -34,15 +34,15 @@ Required fields:
 | `model` | string | Must name a model allowed for the API key and user. Blank strings are rejected. |
 | `input` | string, string array, integer token array, nested integer token arrays, or multimodal object array | Must be non empty. Empty strings, empty arrays, empty token arrays, and empty multimodal objects are rejected. |
 
-Optional fields that pass through the embedding conversion path when supported by the provider:
+Optional fields that pass through when supported by the target `openai:embedding` provider:
 
 | Field | Notes |
 | --- | --- |
-| `encoding_format` | Passed to OpenAI compatible providers. |
-| `dimensions` | Passed to providers whose embedding request shape supports it. |
+| `encoding_format` | Passed through to OpenAI-compatible providers. |
+| `dimensions` | Passed through to providers whose embedding request shape supports it. |
 | `parameters` | Provider-specific embedding parameters. |
-| `user` | Passed to OpenAI compatible providers. |
-| `task` | Passed to OpenAI compatible embedding requests. |
+| `user` | Passed through to OpenAI-compatible providers. |
+| `task` | Passed through to OpenAI-compatible embedding requests. |
 
 Accepted `input` shapes:
 
@@ -62,26 +62,24 @@ Accepted `input` shapes:
 { "model": "text-embedding-3-small", "input": [[1, 2], [3, 4]] }
 ```
 
-Use string or string array input when routing to Gemini embedding providers. Token arrays are accepted by the OpenAI compatible public endpoint, while Gemini embedding requests require text input.
-
 ## Provider Format Mapping
 
-Embedding routes can select only embedding provider API formats. Chat, responses, image, and generation formats are not valid provider targets for this request type.
+Aether Lite enforces same-format passthrough. Embedding routes select only matching embedding provider API formats; chat, responses, image, and generation formats are not valid targets, and Lite does not convert between `openai:embedding` and `gemini:embedding`.
 
-| Provider API format | Upstream path shape | Provider request shape |
+| Client & Provider API format | Public & Upstream path shape | Request shape |
 | --- | --- | --- |
-| `openai:embedding` | `/v1/embeddings` | OpenAI compatible `{ "model", "input" }` payload. |
-| `gemini:embedding` | `models/{model}:embedContent` | Single text input uses `content.parts[].text`. Multiple text inputs use `requests[].content.parts[].text`. |
+| `openai:embedding` | `POST /v1/embeddings` | OpenAI-compatible `{ "model", "input" }` payload. |
+| `gemini:embedding` | `POST /v1beta/models/{model}:embedContent` or `:batchEmbedContents` | Native Gemini embedding payload (`content.parts[]` or `requests[]`). |
 
-Custom provider endpoint paths are available when the endpoint is configured for an embedding API format. Gemini custom paths can use `{model}` and `{action}`. For `gemini:embedding`, `{action}` expands to `embedContent`.
+Custom provider endpoint paths are available when the endpoint is configured for an embedding API format. Gemini custom paths can use `{model}` and `{action}`.
 
 ## Model And Catalog Requirements
 
 To use embeddings through the gateway:
 
 1. The global model should include embedding metadata, for example `supported_capabilities: ["embedding"]`, `config.model_type: "embedding"`, or `config.api_formats` with one of the embedding formats.
-2. The provider model or mapping must expose `openai:embedding` or `gemini:embedding`.
-3. The user and API key must be allowed to access the model and the `openai:embedding` client API format.
+2. The provider model or mapping must expose the matching embedding format (`openai:embedding` for `/v1/embeddings`, or `gemini:embedding` for native Gemini embedding endpoints).
+3. The user and API key must be allowed to access the model and the corresponding embedding API format.
 4. Public and admin catalog responses expose `supports_embedding` so clients can display embedding capability separately from chat.
 
 Billing fails closed for embedding global models. A model marked as embedding capable must define either `default_price_per_request` or `default_tiered_pricing.tiers[].input_price_per_1m`. Missing request pricing and missing input token pricing cause the model record to be rejected instead of treated as free.
