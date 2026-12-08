@@ -49,10 +49,10 @@ describe('main layout navigation builder', () => {
     }
   })
 
-  it('keeps the five fixed overview destinations in product order', () => {
+  it('keeps the five overview and analysis destinations in product order', () => {
     const navigation = buildNavigation({ canAccessAdmin: true })
     expect(navigation[0]?.items.map(item => item.href)).toEqual([
-      '/admin/dashboard', '/admin/operations', '/admin/user-stats', '/admin/cost-analysis', '/admin/health-monitor',
+      '/admin/dashboard', '/admin/usage', '/admin/operations', '/admin/user-stats', '/admin/cost-analysis',
     ])
   })
 
@@ -64,21 +64,42 @@ describe('main layout navigation builder', () => {
     expect(destinations).not.toContain('/admin/routing')
   })
 
-  it('exposes security and integration pages directly in admin navigation', () => {
+  it('organizes admin navigation into five concise domain groups with unique icons', () => {
     const navigation = buildNavigation({ canAccessAdmin: true, t: translate })
     expect(navigation.map(group => group.title)).toEqual([
       'tx:nav.group.overview',
-      'tx:nav.group.management',
+      'tx:nav.group.gateway',
+      'tx:nav.group.users',
       'tx:nav.group.security',
       'tx:nav.group.system',
     ])
+    expect(navigation[1]?.items.map(item => item.href)).toEqual([
+      '/admin/providers',
+      '/admin/models',
+      '/admin/model-directives',
+    ])
     expect(navigation[2]?.items.map(item => item.href)).toEqual([
-      '/admin/oauth',
+      '/admin/users',
+      '/admin/wallets',
+      '/admin/keys',
+      '/admin/management-tokens',
+    ])
+    expect(navigation[3]?.items.map(item => item.href)).toEqual([
       '/admin/ip-security',
       '/admin/chat-pii-redaction',
-      '/admin/model-directives',
-      '/admin/email',
+      '/admin/oauth',
     ])
+    expect(navigation[4]?.items.map(item => item.href)).toEqual([
+      '/admin/health-monitor',
+      '/admin/cache-monitoring',
+      '/admin/async-tasks',
+      '/admin/announcements',
+      '/admin/email',
+      '/admin/system',
+    ])
+
+    const icons = navigation.flatMap(group => group.items.map(item => item.icon))
+    expect(new Set(icons).size).toBe(icons.length)
   })
 
   it('builds translated breadcrumbs for personal settings and security pages', () => {
@@ -119,7 +140,7 @@ describe('main layout navigation builder', () => {
         isNavActive: href => href === '/admin/providers',
         t: translate,
       })).toEqual([
-        { label: 'tx:nav.group.management' },
+        { label: 'tx:nav.group.gateway' },
         { label: 'tx:nav.providers' },
       ])
     },
@@ -134,7 +155,7 @@ describe('main layout navigation builder', () => {
       isNavActive: href => href === '/admin/providers',
       t: translate,
     })).toEqual([
-      { label: 'tx:nav.group.management' },
+      { label: 'tx:nav.group.gateway' },
       { label: 'tx:nav.providers' },
     ])
   })

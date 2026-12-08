@@ -4,14 +4,18 @@ import {
   BarChart3,
   Box,
   Cog,
+  Coins,
+  Database,
+  Fingerprint,
   FolderTree,
-  Gauge,
+  HeartPulse,
   Home,
   Key,
   KeyRound,
   Layers,
   Mail,
   Megaphone,
+  ScrollText,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -42,7 +46,7 @@ export function buildNavigation(options: {
         title: t('nav.group.overview'),
         items: [
           { name: t('nav.dashboard'), href: '/dashboard', icon: Home },
-          { name: t('nav.healthMonitor'), href: '/dashboard/endpoint-status', icon: Activity },
+          { name: t('nav.healthMonitor'), href: '/dashboard/endpoint-status', icon: HeartPulse },
         ]
       },
       {
@@ -68,40 +72,45 @@ export function buildNavigation(options: {
       title: t('nav.group.overview'),
       items: [
         { name: t('nav.dashboard'), href: '/admin/dashboard', icon: Home },
+        { name: t('nav.usageRecords'), href: '/admin/usage', icon: ScrollText },
         { name: t('nav.operations'), href: '/admin/operations', icon: Activity },
-        { name: t('nav.userStats'), href: '/admin/user-stats', icon: Users },
-        { name: t('nav.costAnalysis'), href: '/admin/cost-analysis', icon: Gauge },
-        { name: t('nav.healthMonitor'), href: '/admin/health-monitor', icon: Activity },
+        { name: t('nav.userStats'), href: '/admin/user-stats', icon: BarChart3 },
+        { name: t('nav.costAnalysis'), href: '/admin/cost-analysis', icon: Coins },
       ]
     },
     {
-      title: t('nav.group.management'),
+      title: t('nav.group.gateway'),
       items: [
-        { name: t('nav.userManagement'), href: '/admin/users', icon: Users },
         { name: t('nav.providers'), href: '/admin/providers', icon: FolderTree },
         { name: t('nav.modelManagement'), href: '/admin/models', icon: Layers },
-        { name: t('nav.standaloneKeys'), href: '/admin/keys', icon: Key },
+        { name: t('nav.modelDirectives'), href: '/admin/model-directives', icon: SlidersHorizontal },
+      ]
+    },
+    {
+      title: t('nav.group.users'),
+      items: [
+        { name: t('nav.userManagement'), href: '/admin/users', icon: Users },
         { name: t('nav.walletManagement'), href: '/admin/wallets', icon: Wallet },
+        { name: t('nav.standaloneKeys'), href: '/admin/keys', icon: Key },
         { name: t('nav.managementTokens'), href: '/admin/management-tokens', icon: KeyRound },
-        { name: t('nav.asyncTasks'), href: '/admin/async-tasks', icon: Zap },
-        { name: t('nav.usageRecords'), href: '/admin/usage', icon: BarChart3 },
       ]
     },
     {
       title: t('nav.group.security'),
       items: [
-        { name: t('nav.oauth'), href: '/admin/oauth', icon: Key },
         { name: t('nav.ipSecurity'), href: '/admin/ip-security', icon: Shield },
         { name: t('nav.chatPiiRedaction'), href: '/admin/chat-pii-redaction', icon: ShieldCheck },
-        { name: t('nav.modelDirectives'), href: '/admin/model-directives', icon: SlidersHorizontal },
-        { name: t('nav.emailSettings'), href: '/admin/email', icon: Mail },
+        { name: t('nav.oauth'), href: '/admin/oauth', icon: Fingerprint },
       ]
     },
     {
       title: t('nav.group.system'),
       items: [
+        { name: t('nav.healthMonitor'), href: '/admin/health-monitor', icon: HeartPulse },
+        { name: t('nav.cacheMonitoring'), href: '/admin/cache-monitoring', icon: Database },
+        { name: t('nav.asyncTasks'), href: '/admin/async-tasks', icon: Zap },
         { name: t('nav.announcements'), href: '/admin/announcements', icon: Megaphone },
-        { name: t('nav.cacheMonitoring'), href: '/admin/cache-monitoring', icon: Gauge },
+        { name: t('nav.emailSettings'), href: '/admin/email', icon: Mail },
         { name: t('nav.systemSettings'), href: '/admin/system', icon: Cog },
       ]
     }
