@@ -38,7 +38,7 @@ impl SqlxUsageReadRepository {
             .execute(&mut *tx)
             .await
             .map_postgres_err()?;
-        sqlx::query("SET LOCAL statement_timeout='5s'")
+        sqlx::query("SET LOCAL statement_timeout='15s'")
             .execute(&mut *tx)
             .await
             .map_postgres_err()?;

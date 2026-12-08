@@ -31,11 +31,13 @@ impl SqlxUsageReadRepository {
 WITH observations AS (
  SELECT {request_object}::text AS object_value, u.created_at AS event_at, 'request' AS kind,
    u.status, u.failure_origin, u.failure_stage, u.failure_reason, u.response_time_ms, u.first_byte_time_ms
- FROM usage_analytics_facts_v1 u WHERE u.created_at >= $1 AND u.created_at < $2 AND u.record_kind <> 'session'
+ FROM public.usage u
+ LEFT JOIN public.usage_attribution_snapshots a ON a.request_id = u.request_id
+ WHERE u.created_at >= $1 AND u.created_at < $2 AND COALESCE(a.record_kind, 'request') <> 'session'
  UNION ALL
  SELECT {attempt_object}::text AS object_value, c.created_at AS event_at, 'attempt' AS kind,
    c.status::text, NULL, NULL, NULL, NULL::bigint, NULL::bigint
- FROM request_candidates c LEFT JOIN usage_analytics_facts_v1 u ON u.request_id = c.request_id
+ FROM request_candidates c LEFT JOIN public.usage u ON u.request_id = c.request_id
  WHERE c.created_at >= $1 AND c.created_at < $2
    AND (c.status IN ('streaming','success','failed','cancelled') OR (c.status = 'pending' AND c.started_at IS NOT NULL))
 ), scoped AS (

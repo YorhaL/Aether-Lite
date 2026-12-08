@@ -23,7 +23,7 @@ pub(super) async fn response(
         ));
     }
     let snapshot = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(15),
         state.as_ref().data.query_dashboard_summary(&query),
     )
     .await

@@ -18,10 +18,10 @@ SELECT u.created_at,u.model,u.provider_id,u.provider_name,u.status,u.response_ti
   COALESCE(a.record_kind,'request') AS record_kind,
   COALESCE(s.billing_status,u.billing_status) AS settlement_status,s.allocation_status,
   CASE WHEN c.request_id IS NOT NULL THEN (c.metrics->>'usage_available_count')::bigint>0
-    ELSE COALESCE(metadata.value->'usage_available','true'::jsonb)<>'false'::jsonb END AS usage_available,
+    ELSE meta.usage_available END AS usage_available,
   CASE WHEN c.request_id IS NOT NULL THEN
     CASE WHEN (c.metrics->>'usage_available_count')::bigint>0 THEN (c.metrics->>'total_tokens')::bigint END
-  WHEN COALESCE(metadata.value->'usage_available', 'true'::jsonb) <> 'false'::jsonb THEN
+  WHEN meta.usage_available THEN
   GREATEST(
     COALESCE(
       CASE
@@ -91,23 +91,24 @@ SELECT u.created_at,u.model,u.provider_id,u.provider_name,u.status,u.response_ti
     0
   )::bigint END AS total_tokens,
   CASE WHEN CASE WHEN c.request_id IS NOT NULL THEN (c.metrics->>'pricing_available_count')::bigint>0
-    ELSE COALESCE(metadata.value->'usage_pricing_available','true'::jsonb)<>'false'::jsonb END
+    ELSE meta.usage_pricing_available END
     AND (s.billing_total_cost_usd IS NOT NULL OR COALESCE(s.billing_status,u.billing_status)='settled')
     THEN round(COALESCE(s.billing_total_cost_usd::numeric,u.total_cost_usd::numeric),8) END AS rated_amount,
   CASE WHEN c.request_id IS NOT NULL THEN
     CASE WHEN (c.metrics->>'pricing_available_count')::bigint>0
       THEN round((c.metrics->>'billable_amount')::numeric,8) END
-  WHEN COALESCE(metadata.value->'usage_pricing_available','true'::jsonb)<>'false'::jsonb
-    AND (s.billing_actual_total_cost_usd IS NOT NULL OR COALESCE(s.billing_status,u.billing_status)='settled')
-    THEN public.usage_customer_billable_amount(metadata.value,
-      COALESCE(s.billing_total_cost_usd::numeric,u.total_cost_usd::numeric),
-      COALESCE(s.billing_actual_total_cost_usd::numeric,u.actual_total_cost_usd::numeric)) END AS billable_amount
+  ELSE meta.billable_amount END AS billable_amount
 FROM public.usage u
 LEFT JOIN public.dashboard_request_contributions c USING(request_id)
 LEFT JOIN public.usage_settlement_snapshots s USING(request_id)
 LEFT JOIN public.usage_attribution_snapshots a USING(request_id)
-LEFT JOIN LATERAL (SELECT u.request_metadata::jsonb AS value
-  WHERE c.request_id IS NULL OFFSET 0) metadata ON true
+CROSS JOIN LATERAL public.usage_analytics_metadata_extract(
+  CASE WHEN c.request_id IS NULL THEN u.request_metadata END,
+  false,
+  COALESCE(s.billing_total_cost_usd::numeric,u.total_cost_usd::numeric),
+  COALESCE(s.billing_actual_total_cost_usd::numeric,u.actual_total_cost_usd::numeric),
+  (s.billing_actual_total_cost_usd IS NOT NULL OR COALESCE(s.billing_status,u.billing_status)='settled')
+) meta
 ) AS chart_facts"#;
 
 const DASHBOARD_CHART_METRICS_SQL: &str = r#"
@@ -163,7 +164,7 @@ impl SqlxUsageReadRepository {
             .execute(&mut *tx)
             .await
             .map_postgres_err()?;
-        sqlx::query("SET LOCAL statement_timeout = '15s'")
+        sqlx::query("SET LOCAL statement_timeout = '30s'")
             .execute(&mut *tx)
             .await
             .map_postgres_err()?;

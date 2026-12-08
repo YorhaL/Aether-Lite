@@ -117,7 +117,7 @@ pub(crate) async fn maybe_build_overview_response(
         )));
     }
     let snapshot = match tokio::time::timeout(
-        std::time::Duration::from_secs(if request.csv { 30 } else { 15 }),
+        std::time::Duration::from_secs(30),
         state.as_ref().query_usage_analytics(&request.query),
     )
     .await

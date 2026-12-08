@@ -1,13 +1,200 @@
 WITH missing AS MATERIALIZED (
-  SELECT f.actor_user_id, f.input_tokens, f.output_tokens, f.total_tokens,
-    f.usage_available, f.billable_amount, f.cache_read_input_tokens,
-    f.cache_creation_input_tokens, f.first_byte_time_ms, f.response_time_ms,
-    f.upstream_is_stream, b.total_input_context
-  FROM usage_analytics_facts_v1 f
-  JOIN usage_billing_facts b ON b.request_id=f.request_id
-    -- Bound both view inputs so the planner cannot scan historical billing rows.
-    AND b.created_at >= $1 AND b.created_at < $2
-  WHERE f.created_at >= $1 AND f.created_at < $2 AND f.record_kind <> 'session'
+  SELECT
+    CASE WHEN identity.owner_id IS NOT NULL AND identity.is_standalone=false THEN identity.owner_id END AS actor_user_id,
+    CASE WHEN meta.usage_available
+      THEN GREATEST(COALESCE(s.billing_input_tokens, u.input_tokens, 0), 0)::bigint END AS input_tokens,
+    CASE WHEN meta.usage_available
+      THEN GREATEST(COALESCE(s.billing_output_tokens, u.output_tokens, 0), 0)::bigint END AS output_tokens,
+    CASE WHEN meta.usage_available
+      THEN GREATEST(
+        COALESCE(
+          CASE
+            WHEN s.billing_effective_input_tokens IS NOT NULL
+            THEN GREATEST(s.billing_effective_input_tokens, 0)
+              + GREATEST(COALESCE(s.billing_output_tokens, u.output_tokens, 0), 0)
+              + GREATEST(
+                  COALESCE(
+                    s.billing_cache_creation_tokens,
+                    CASE
+                      WHEN s.billing_cache_creation_5m_tokens IS NOT NULL
+                        OR s.billing_cache_creation_1h_tokens IS NOT NULL
+                      THEN COALESCE(s.billing_cache_creation_5m_tokens, 0) + COALESCE(s.billing_cache_creation_1h_tokens, 0)
+                    END,
+                    CASE
+                      WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                        AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                      THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                      ELSE COALESCE(u.cache_creation_input_tokens, 0)
+                    END,
+                    0
+                  ),
+                  0
+                )
+              + GREATEST(COALESCE(s.billing_cache_read_tokens, u.cache_read_input_tokens, 0), 0)
+            WHEN s.billing_total_input_context IS NOT NULL
+            THEN GREATEST(s.billing_total_input_context, 0)
+              + GREATEST(COALESCE(s.billing_output_tokens, u.output_tokens, 0), 0)
+          END,
+          NULLIF(GREATEST(COALESCE(u.total_tokens, 0), 0), 0),
+          CASE
+            WHEN split_part(lower(COALESCE(COALESCE(u.endpoint_api_format, u.api_format), '')), ':', 1)
+              IN ('openai', 'gemini', 'google')
+            THEN GREATEST(COALESCE(u.input_tokens, 0), 0) + GREATEST(COALESCE(u.output_tokens, 0), 0)
+            ELSE GREATEST(COALESCE(u.input_tokens, 0), 0)
+              + GREATEST(COALESCE(u.output_tokens, 0), 0)
+              + GREATEST(
+                  CASE
+                    WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                      AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                    THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                    ELSE COALESCE(u.cache_creation_input_tokens, 0)
+                  END,
+                  0
+                )
+              + GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0)
+          END,
+          0
+        ),
+        0
+      )::bigint END AS total_tokens,
+    meta.usage_available,
+    meta.billable_amount,
+    CASE WHEN meta.usage_available
+      THEN GREATEST(COALESCE(s.billing_cache_read_tokens, u.cache_read_input_tokens, 0), 0)::bigint END AS cache_read_input_tokens,
+    CASE WHEN meta.usage_available
+      THEN GREATEST(
+        COALESCE(
+          s.billing_cache_creation_tokens,
+          CASE
+            WHEN s.billing_cache_creation_5m_tokens IS NOT NULL
+              OR s.billing_cache_creation_1h_tokens IS NOT NULL
+            THEN COALESCE(s.billing_cache_creation_5m_tokens, 0) + COALESCE(s.billing_cache_creation_1h_tokens, 0)
+          END,
+          CASE
+            WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+              AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+            THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+            ELSE COALESCE(u.cache_creation_input_tokens, 0)
+          END,
+          0
+        ),
+        0
+      )::bigint END AS cache_creation_input_tokens,
+    u.first_byte_time_ms,
+    u.response_time_ms,
+    COALESCE(u.upstream_is_stream, COALESCE(u.is_stream, FALSE)) AS upstream_is_stream,
+    GREATEST(
+      COALESCE(
+        CASE
+          WHEN s.billing_effective_input_tokens IS NOT NULL
+          THEN GREATEST(s.billing_effective_input_tokens, 0)
+            + GREATEST(
+                COALESCE(
+                  s.billing_cache_creation_tokens,
+                  CASE
+                    WHEN s.billing_cache_creation_5m_tokens IS NOT NULL
+                      OR s.billing_cache_creation_1h_tokens IS NOT NULL
+                    THEN COALESCE(s.billing_cache_creation_5m_tokens, 0) + COALESCE(s.billing_cache_creation_1h_tokens, 0)
+                  END,
+                  CASE
+                    WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                      AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                    THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                    ELSE COALESCE(u.cache_creation_input_tokens, 0)
+                  END,
+                  0
+                ),
+                0
+              )
+            + GREATEST(COALESCE(s.billing_cache_read_tokens, u.cache_read_input_tokens, 0), 0)
+        END,
+        s.billing_total_input_context,
+        CASE
+          WHEN split_part(lower(COALESCE(COALESCE(u.endpoint_api_format, u.api_format), '')), ':', 1)
+            IN ('claude', 'anthropic')
+          THEN GREATEST(COALESCE(u.input_tokens, 0), 0)
+            + CASE
+                WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                  AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                ELSE COALESCE(u.cache_creation_input_tokens, 0)
+              END
+            + GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0)
+          WHEN split_part(lower(COALESCE(COALESCE(u.endpoint_api_format, u.api_format), '')), ':', 1) = 'openai'
+          THEN CASE
+                 WHEN GREATEST(COALESCE(u.input_tokens, 0), 0) <= 0 THEN 0
+                 WHEN GREATEST(COALESCE(u.cache_creation_input_tokens, 0), 0) <= 0
+                   AND GREATEST(COALESCE(u.cache_creation_input_tokens_5m, 0), 0) <= 0
+                   AND GREATEST(COALESCE(u.cache_creation_input_tokens_1h, 0), 0) <= 0
+                   AND GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0) <= 0
+                 THEN GREATEST(COALESCE(u.input_tokens, 0), 0)
+                 ELSE GREATEST(
+                   GREATEST(COALESCE(u.input_tokens, 0), 0)
+                     - GREATEST(
+                         CASE
+                           WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                             AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                           THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                           ELSE COALESCE(u.cache_creation_input_tokens, 0)
+                         END,
+                         0
+                       )
+                     - GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0),
+                   0
+                 )
+               END
+            + GREATEST(
+                CASE
+                  WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                    AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                  THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                  ELSE COALESCE(u.cache_creation_input_tokens, 0)
+                END,
+                0
+              )
+            + GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0)
+          WHEN split_part(lower(COALESCE(COALESCE(u.endpoint_api_format, u.api_format), '')), ':', 1)
+            IN ('gemini', 'google')
+          THEN CASE
+                 WHEN GREATEST(COALESCE(u.input_tokens, 0), 0) <= 0 THEN 0
+                 WHEN GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0) <= 0 THEN GREATEST(COALESCE(u.input_tokens, 0), 0)
+                 ELSE GREATEST(GREATEST(COALESCE(u.input_tokens, 0), 0) - GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0), 0)
+               END
+            + GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0)
+          ELSE GREATEST(COALESCE(u.input_tokens, 0), 0)
+            + CASE
+                WHEN COALESCE(u.cache_creation_input_tokens, 0) = 0
+                  AND (COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)) > 0
+                THEN COALESCE(u.cache_creation_input_tokens_5m, 0) + COALESCE(u.cache_creation_input_tokens_1h, 0)
+                ELSE COALESCE(u.cache_creation_input_tokens, 0)
+              END
+            + GREATEST(COALESCE(u.cache_read_input_tokens, 0), 0)
+        END,
+        0
+      ),
+      0
+    )::bigint AS total_input_context
+  FROM public.usage u
+  LEFT JOIN public.usage_settlement_snapshots s USING (request_id)
+  LEFT JOIN public.usage_attribution_snapshots a USING (request_id)
+  LEFT JOIN public.api_keys k ON k.id = u.api_key_id
+  CROSS JOIN LATERAL public.usage_analytics_metadata_extract(
+    u.request_metadata,
+    k.is_standalone IS NULL,
+    COALESCE(s.billing_total_cost_usd::numeric, u.total_cost_usd::numeric),
+    COALESCE(s.billing_actual_total_cost_usd::numeric, u.actual_total_cost_usd::numeric),
+    (s.billing_actual_total_cost_usd IS NOT NULL OR COALESCE(s.billing_status, u.billing_status) = 'settled')
+  ) meta
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN a.request_id IS NOT NULL THEN a.credential_owner_id
+      WHEN EXISTS (SELECT 1 FROM public.users WHERE id=u.user_id AND NOT is_deleted) THEN u.user_id END AS owner_id,
+      COALESCE(k.is_standalone,
+        meta.meta_is_standalone,
+        CASE WHEN a.attribution_source='user_account' THEN false
+          WHEN a.attribution_source='standalone_key' THEN true END,
+        CASE WHEN u.api_key_id IS NULL THEN false END) AS is_standalone
+  ) identity
+  WHERE u.created_at >= $1 AND u.created_at < $2 AND COALESCE(a.record_kind, 'request') <> 'session'
 ), metrics AS (
   SELECT jsonb_build_object(
     'request_count', count(*),
