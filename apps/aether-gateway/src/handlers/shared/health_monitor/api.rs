@@ -1,13 +1,16 @@
-use super::policy::{overall_status, HealthPolicy, HealthRatio, HealthStatus};
+use super::policy::{
+    overall_status, summary_overall_status, HealthPolicy, HealthRatio, HealthStatus,
+};
 use super::publication::{HealthPublication, PUBLICATION_KEY};
 use crate::handlers::public::api_format_display_name;
-use crate::handlers::shared::unix_ms_to_rfc3339;
+use crate::handlers::shared::{provider_key_health_summary_at, unix_ms_to_rfc3339};
 use crate::{AppState, GatewayError};
 use aether_data_contracts::repository::global_models::AdminGlobalModelListQuery;
 use aether_data_contracts::repository::usage::{
-    HealthObservationMetrics, HealthObservationObjectKind, HealthObservationQuery,
-    HealthObservationSummary,
+    HealthObservationBucket, HealthObservationMetrics, HealthObservationObjectKind,
+    HealthObservationQuery, HealthObservationSummary,
 };
+use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
 use axum::{
     body::Body,
     http::{header, HeaderValue, StatusCode},
@@ -55,6 +58,24 @@ impl ProbeFailOn {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HealthObjectFilter {
+    All,
+    Active,
+    Unhealthy,
+}
+
+impl HealthObjectFilter {
+    fn parse(raw: &str) -> Result<Self, &'static str> {
+        match raw {
+            "all" => Ok(Self::All),
+            "active" => Ok(Self::Active),
+            "unhealthy" => Ok(Self::Unhealthy),
+            _ => Err("Health filter must be all, active or unhealthy"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct HealthRequest {
     pub kind: HealthObservationObjectKind,
@@ -64,6 +85,7 @@ pub(super) struct HealthRequest {
     pub limit: usize,
     pub offset: usize,
     pub search: Option<String>,
+    pub filter: HealthObjectFilter,
     pub target: Option<String>,
     pub fail_on: ProbeFailOn,
 }
@@ -86,7 +108,7 @@ impl HealthRequest {
             } else {
                 matches!(
                     key.as_ref(),
-                    "kind" | "window" | "limit" | "offset" | "search"
+                    "kind" | "window" | "limit" | "offset" | "search" | "filter"
                 )
             };
             if !supported {
@@ -134,6 +156,10 @@ impl HealthRequest {
             }
             Some(value) => Some(value.to_lowercase()),
         };
+        let filter = match params.get("filter").map(|value| value.trim()) {
+            Some("") | None => HealthObjectFilter::All,
+            Some(value) => HealthObjectFilter::parse(value)?,
+        };
         let target = match params.get("target").map(|value| value.trim()) {
             Some("") | None => None,
             Some(value) if value.chars().count() > 256 => {
@@ -153,6 +179,7 @@ impl HealthRequest {
             limit,
             offset,
             search,
+            filter,
             target,
             fail_on,
         })
@@ -175,9 +202,13 @@ pub(super) struct PublicHealthObject {
     pub kind: HealthObservationObjectKind,
     pub name: String,
     pub status: HealthStatus,
+    pub window_status: HealthStatus,
+    pub status_basis: &'static str,
+    pub metric_basis: &'static str,
     pub request_count: u64,
     pub request_success: HealthRatio,
     pub service_availability: HealthRatio,
+    pub recent_availability: HealthRatio,
     pub coverage: HealthCoverage,
     pub average_latency_ms: Option<f64>,
     pub latency_sample_count: u64,
@@ -192,8 +223,17 @@ pub(super) struct PublicHealthBucket {
     pub from: String,
     pub to: String,
     pub status: HealthStatus,
+    pub request_count: u64,
     pub service_availability: HealthRatio,
     pub unknown_failure_count: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(super) struct AdminCircuitBreakerState {
+    pub active_keys: usize,
+    pub open_keys: usize,
+    pub degraded_keys: usize,
+    pub open_formats: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -202,6 +242,8 @@ pub(super) struct AdminHealthObject {
     pub service: PublicHealthObject,
     pub source_value: String,
     pub attempts: AdminAttemptMetrics,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<AdminCircuitBreakerState>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -213,6 +255,145 @@ pub(super) struct AdminAttemptMetrics {
     pub success: HealthRatio,
 }
 
+fn attempt_metrics_from(metrics: &HealthObservationMetrics) -> AdminAttemptMetrics {
+    AdminAttemptMetrics {
+        succeeded_count: metrics.attempt_succeeded_count,
+        failed_count: metrics.attempt_failed_count,
+        in_progress_count: metrics.attempt_in_progress_count,
+        cancelled_count: metrics.attempt_cancelled_count,
+        success: HealthRatio::new(
+            metrics.attempt_succeeded_count,
+            metrics
+                .attempt_succeeded_count
+                .saturating_add(metrics.attempt_failed_count),
+        ),
+    }
+}
+
+fn primary_counts(
+    kind: HealthObservationObjectKind,
+    metrics: &HealthObservationMetrics,
+    use_attempts: bool,
+) -> (u64, u64, u64) {
+    if kind == HealthObservationObjectKind::Provider && use_attempts {
+        (
+            metrics.attempt_succeeded_count,
+            metrics.attempt_failed_count,
+            0,
+        )
+    } else {
+        (
+            metrics.service_succeeded_count,
+            metrics.service_failed_count,
+            metrics.unknown_failure_count,
+        )
+    }
+}
+
+fn primary_bucket_activity(
+    kind: HealthObservationObjectKind,
+    metrics: &HealthObservationMetrics,
+    use_attempts: bool,
+) -> u64 {
+    if kind == HealthObservationObjectKind::Provider && use_attempts {
+        metrics
+            .attempt_succeeded_count
+            .saturating_add(metrics.attempt_failed_count)
+            .saturating_add(metrics.attempt_in_progress_count)
+            .saturating_add(metrics.attempt_cancelled_count)
+    } else {
+        metrics.request_count
+    }
+}
+
+fn recent_bucket_limit(window_label: &str) -> usize {
+    match window_label {
+        "1h" => 6,  // up to last 15 minutes (6 x 2.5m)
+        "6h" => 4,  // up to last 60 minutes (4 x 15m)
+        "24h" => 2, // up to last 2 hours (2 x 1h)
+        "72h" => 1, // last 3 hours (1 x 3h)
+        _ => 4,
+    }
+}
+
+fn evaluate_recent_status(
+    buckets: &[(u64, u64, u64)],
+    window_label: &str,
+    window_status: HealthStatus,
+    policy: &HealthPolicy,
+) -> (HealthStatus, &'static str, HealthRatio) {
+    let span = recent_bucket_limit(window_label).min(buckets.len());
+    let tail = &buckets[buckets.len().saturating_sub(span)..];
+
+    // Acute live outage check: if the newest non-empty bucket in the recent tail has >= 5 pure
+    // failures and zero successes, surface Unavailable immediately without diluting with older buckets.
+    if let Some(&(s, f, u)) = tail.iter().rev().find(|&&(s, f, u)| s + f + u > 0) {
+        if s == 0 && f >= 5 {
+            let status = policy.status(s, f, u);
+            if status == HealthStatus::Unavailable {
+                return (status, "recent", HealthRatio::new(s, s.saturating_add(f)));
+            }
+        }
+    }
+
+    let mut acc_s = 0u64;
+    let mut acc_f = 0u64;
+    let mut acc_u = 0u64;
+    let mut has_any = false;
+    for &(s, f, u) in tail.iter().rev() {
+        if s + f + u == 0 && !has_any {
+            continue;
+        }
+        has_any = true;
+        acc_s = acc_s.saturating_add(s);
+        acc_f = acc_f.saturating_add(f);
+        acc_u = acc_u.saturating_add(u);
+        if acc_s.saturating_add(acc_f) >= 20 {
+            break;
+        }
+    }
+
+    let recent_ratio = HealthRatio::new(acc_s, acc_s.saturating_add(acc_f));
+    let recent_status = policy.status(acc_s, acc_f, acc_u);
+    if recent_status != HealthStatus::Unknown {
+        return (recent_status, "recent", recent_ratio);
+    }
+
+    if window_status != HealthStatus::Unknown {
+        return (window_status, "window", recent_ratio);
+    }
+
+    let basis = if buckets.iter().any(|&(s, f, u)| s + f + u > 0) {
+        "window"
+    } else {
+        "idle"
+    };
+    (HealthStatus::Unknown, basis, recent_ratio)
+}
+
+fn build_timeline(
+    kind: HealthObservationObjectKind,
+    buckets: &[HealthObservationBucket],
+    use_attempts: bool,
+    policy: &HealthPolicy,
+) -> (Vec<PublicHealthBucket>, Vec<(u64, u64, u64)>) {
+    let mut raw_counts = Vec::with_capacity(buckets.len());
+    let mut projected = Vec::with_capacity(buckets.len());
+    for bucket in buckets {
+        let (s, f, u) = primary_counts(kind, &bucket.metrics, use_attempts);
+        raw_counts.push((s, f, u));
+        projected.push(PublicHealthBucket {
+            from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
+            to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
+            status: policy.bucket_status(s, f, u),
+            request_count: primary_bucket_activity(kind, &bucket.metrics, use_attempts),
+            service_availability: HealthRatio::new(s, s.saturating_add(f)),
+            unknown_failure_count: u,
+        });
+    }
+    (projected, raw_counts)
+}
+
 pub(super) fn public_projection(
     id: String,
     kind: HealthObservationObjectKind,
@@ -220,18 +401,52 @@ pub(super) fn public_projection(
     metrics: &HealthObservationMetrics,
     policy: &HealthPolicy,
 ) -> PublicHealthObject {
-    let classified = metrics
-        .service_succeeded_count
-        .saturating_add(metrics.service_failed_count);
+    project_service(id, kind, name, metrics, policy, false, None, "6h")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_service(
+    id: String,
+    kind: HealthObservationObjectKind,
+    name: String,
+    metrics: &HealthObservationMetrics,
+    policy: &HealthPolicy,
+    use_attempts: bool,
+    raw_timeline: Option<&[HealthObservationBucket]>,
+    window_label: &str,
+) -> PublicHealthObject {
+    let (primary_s, primary_f, primary_u) = primary_counts(kind, metrics, use_attempts);
+    let classified = primary_s.saturating_add(primary_f);
+    let window_status = policy.status(primary_s, primary_f, primary_u);
+    let service_availability = HealthRatio::new(primary_s, classified);
+
+    let (timeline, status, status_basis, recent_availability) = match raw_timeline {
+        Some(buckets) => {
+            let (timeline, raw_counts) = build_timeline(kind, buckets, use_attempts, policy);
+            let (current_status, basis, recent_ratio) =
+                evaluate_recent_status(&raw_counts, window_label, window_status, policy);
+            (timeline, current_status, basis, recent_ratio)
+        }
+        None => (
+            Vec::new(),
+            window_status,
+            if classified > 0 || primary_u > 0 {
+                "window"
+            } else {
+                "idle"
+            },
+            service_availability.clone(),
+        ),
+    };
+
     PublicHealthObject {
         id,
         kind,
         name,
-        status: policy.status(
-            metrics.service_succeeded_count,
-            metrics.service_failed_count,
-            metrics.unknown_failure_count,
-        ),
+        status,
+        window_status,
+        status_basis,
+        metric_basis: if use_attempts { "attempts" } else { "requests" },
         request_count: metrics.request_count,
         request_success: HealthRatio::new(
             metrics.succeeded_count,
@@ -240,13 +455,10 @@ pub(super) fn public_projection(
                 .saturating_add(metrics.failed_count)
                 .saturating_add(metrics.cancelled_count),
         ),
-        service_availability: HealthRatio::new(metrics.service_succeeded_count, classified),
+        service_availability,
+        recent_availability,
         coverage: HealthCoverage {
-            status: if metrics.unknown_failure_count > 0 {
-                "partial"
-            } else {
-                "complete"
-            },
+            status: if primary_u > 0 { "partial" } else { "complete" },
             sample_status: if classified == 0 {
                 "empty"
             } else if classified < policy.minimum_samples {
@@ -255,7 +467,7 @@ pub(super) fn public_projection(
                 "sufficient"
             },
             classified_count: classified,
-            unknown_failure_count: metrics.unknown_failure_count,
+            unknown_failure_count: primary_u,
             excluded_count: metrics.excluded_count,
             exclusion_policy: "client_cancelled_invalid_input_identity_or_quota_policy",
         },
@@ -266,7 +478,7 @@ pub(super) fn public_projection(
             .then(|| metrics.first_byte_sum_ms / metrics.first_byte_sample_count as f64),
         first_byte_sample_count: metrics.first_byte_sample_count,
         last_request_at: metrics.last_request_at_unix_ms.and_then(unix_ms_to_rfc3339),
-        timeline: Vec::new(),
+        timeline,
     }
 }
 
@@ -499,21 +711,187 @@ async fn load_catalog_objects(
     Ok(catalog)
 }
 
+async fn load_provider_circuit_breakers(
+    state: &AppState,
+    provider_ids: &[String],
+    now_unix_secs: u64,
+) -> Result<BTreeMap<String, AdminCircuitBreakerState>, GatewayError> {
+    if provider_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let keys = state
+        .list_provider_catalog_key_summaries_by_provider_ids(provider_ids)
+        .await?;
+    let mut by_provider: BTreeMap<String, (AdminCircuitBreakerState, BTreeSet<String>)> =
+        BTreeMap::new();
+    for key in &keys {
+        if !key.is_active {
+            continue;
+        }
+        let (health_score, _consecutive, _last_failure, circuit_open, circuit_by_format) =
+            provider_key_health_summary_at(key, now_unix_secs);
+        let (entry, formats) = by_provider.entry(key.provider_id.clone()).or_default();
+        entry.active_keys += 1;
+        if health_score < 0.8 {
+            entry.degraded_keys += 1;
+        }
+        if circuit_open {
+            entry.open_keys += 1;
+            for (api_format, value) in &circuit_by_format {
+                if provider_key_circuit_payload_is_active_open_at(value, now_unix_secs) {
+                    formats.insert(api_format.clone());
+                }
+            }
+        }
+    }
+    Ok(by_provider
+        .into_iter()
+        .map(|(provider_id, (mut state, formats))| {
+            state.open_formats = formats.into_iter().collect();
+            (provider_id, state)
+        })
+        .collect())
+}
+
+fn object_activity_volume(object: &AdminHealthObject) -> u64 {
+    let attempt_total = object
+        .attempts
+        .succeeded_count
+        .saturating_add(object.attempts.failed_count)
+        .saturating_add(object.attempts.in_progress_count)
+        .saturating_add(object.attempts.cancelled_count);
+    object.service.request_count.max(attempt_total)
+}
+
+fn object_has_activity(object: &AdminHealthObject) -> bool {
+    object_activity_volume(object) > 0
+        || object
+            .circuit_breaker
+            .as_ref()
+            .is_some_and(|cb| cb.open_keys > 0)
+}
+
+fn object_is_unhealthy(object: &AdminHealthObject) -> bool {
+    matches!(
+        object.service.status,
+        HealthStatus::Unavailable | HealthStatus::Degraded
+    ) || matches!(
+        object.service.window_status,
+        HealthStatus::Unavailable | HealthStatus::Degraded
+    ) || object
+        .circuit_breaker
+        .as_ref()
+        .is_some_and(|cb| cb.open_keys > 0)
+}
+
 fn object_sort_rank(object: &AdminHealthObject) -> u8 {
     match object.service.status {
         HealthStatus::Unavailable => 0,
         HealthStatus::Degraded => 1,
+        HealthStatus::Healthy
+            if matches!(
+                object.service.window_status,
+                HealthStatus::Unavailable | HealthStatus::Degraded
+            ) =>
+        {
+            2
+        }
         HealthStatus::Unknown
             if object.service.coverage.unknown_failure_count > 0
                 || object.service.service_availability.denominator
                     > object.service.service_availability.numerator =>
         {
-            2
+            3
         }
-        HealthStatus::Healthy => 3,
-        HealthStatus::Unknown if object.service.request_count > 0 => 4,
-        HealthStatus::Unknown => 5,
+        HealthStatus::Healthy => 4,
+        HealthStatus::Unknown if object_has_activity(object) => 5,
+        HealthStatus::Unknown => 6,
     }
+}
+
+fn build_summary_payload(
+    request: &HealthRequest,
+    objects: &[AdminHealthObject],
+    observation: &HealthObservationSummary,
+    policy: &HealthPolicy,
+    redact_internal: bool,
+) -> serde_json::Value {
+    let overall_use_attempts = request.kind == HealthObservationObjectKind::Provider
+        && (observation.overall.attempt_succeeded_count > 0
+            || observation.overall.attempt_failed_count > 0);
+    let overall_projection = project_service(
+        String::new(),
+        request.kind,
+        String::new(),
+        &observation.overall,
+        policy,
+        overall_use_attempts,
+        Some(&observation.timeline),
+        request.window_label,
+    );
+    let status = summary_overall_status(
+        objects.iter().map(|object| object.service.status),
+        overall_projection.status,
+    );
+    let active_object_count = objects
+        .iter()
+        .filter(|object| object_has_activity(object))
+        .count();
+    let mut payload = serde_json::Map::new();
+    payload.insert("status".into(), json!(status));
+    payload.insert("object_count".into(), json!(objects.len()));
+    payload.insert("active_object_count".into(), json!(active_object_count));
+    payload.insert(
+        "idle_object_count".into(),
+        json!(objects.len().saturating_sub(active_object_count)),
+    );
+    payload.insert(
+        "healthy_count".into(),
+        json!(objects
+            .iter()
+            .filter(|object| object.service.status == HealthStatus::Healthy)
+            .count()),
+    );
+    payload.insert(
+        "degraded_count".into(),
+        json!(objects
+            .iter()
+            .filter(|object| object.service.status == HealthStatus::Degraded)
+            .count()),
+    );
+    payload.insert(
+        "unavailable_count".into(),
+        json!(objects
+            .iter()
+            .filter(|object| object.service.status == HealthStatus::Unavailable)
+            .count()),
+    );
+    payload.insert(
+        "unknown_count".into(),
+        json!(objects
+            .iter()
+            .filter(|object| object.service.status == HealthStatus::Unknown)
+            .count()),
+    );
+    payload.insert("timeline".into(), json!(overall_projection.timeline));
+    payload.insert("requests".into(), json!(overall_projection));
+    if !redact_internal {
+        payload.insert(
+            "attempts".into(),
+            json!(attempt_metrics_from(&observation.overall)),
+        );
+        payload.insert(
+            "open_circuit_provider_count".into(),
+            json!(objects
+                .iter()
+                .filter(|object| object
+                    .circuit_breaker
+                    .as_ref()
+                    .is_some_and(|cb| cb.open_keys > 0))
+                .count()),
+        );
+    }
+    serde_json::Value::Object(payload)
 }
 
 async fn build_health_payload(
@@ -526,6 +904,7 @@ async fn build_health_payload(
     let policy = HealthPolicy::default();
     let public = audience == HealthAudience::Public;
     let redact_internal = audience != HealthAudience::Admin;
+    let single_object_id = tail.strip_prefix("objects/");
     let publication = if public {
         Some(read_publication(state).await?)
     } else {
@@ -553,6 +932,40 @@ async fn build_health_payload(
     } else {
         load_catalog_objects(state, request.kind).await?
     };
+
+    // Push down single-object lookups into SQL so clicking a row scans only that one target.
+    let single_target_value: Option<String> = if let Some(id) = single_object_id {
+        if public {
+            let Some(entry) = published_list.iter().find(|object| object.public_id == id) else {
+                return Ok(None);
+            };
+            Some(entry.value.clone())
+        } else {
+            let Ok(bytes) = URL_SAFE_NO_PAD.decode(id) else {
+                return Ok(None);
+            };
+            let Ok(source_value) = String::from_utf8(bytes) else {
+                return Ok(None);
+            };
+            if audience == HealthAudience::Authenticated
+                && catalog.hidden_for_non_admin.contains(&source_value)
+            {
+                return Ok(None);
+            }
+            Some(source_value)
+        }
+    } else {
+        None
+    };
+
+    let object_values = if let Some(target_value) = single_target_value.as_ref() {
+        Some(vec![target_value.clone()])
+    } else if public {
+        Some(published.keys().cloned().collect())
+    } else {
+        None
+    };
+
     let observation = if public && published.is_empty() {
         HealthObservationSummary {
             data_through_unix_ms: Some(request.to_unix_ms),
@@ -565,27 +978,40 @@ async fn build_health_payload(
                 from_unix_ms: request.from_unix_ms,
                 to_unix_ms: request.to_unix_ms,
                 object_kind: request.kind,
-                object_values: public.then(|| published.keys().cloned().collect()),
+                object_values,
                 segments: 24,
             })
             .await
             .map_err(|error| GatewayError::Internal(error.to_string()))?
     };
+
     let mut metrics_by_value = BTreeMap::new();
     let mut timeline_by_value = BTreeMap::new();
-    let mut ordered_entries: Vec<(String, String)> = if public {
-        published_list
-            .iter()
-            .map(|object| (object.value.clone(), object.display_name.clone()))
-            .collect()
-    } else {
-        catalog.baseline.into_iter().collect()
-    };
+    let mut ordered_entries: Vec<(String, String)> =
+        if let Some(target_value) = single_target_value.as_ref() {
+            if public {
+                published
+                    .get(target_value)
+                    .map(|object| vec![(object.value.clone(), object.display_name.clone())])
+                    .unwrap_or_default()
+            } else if let Some(label) = catalog.baseline.get(target_value) {
+                vec![(target_value.clone(), label.clone())]
+            } else {
+                Vec::new()
+            }
+        } else if public {
+            published_list
+                .iter()
+                .map(|object| (object.value.clone(), object.display_name.clone()))
+                .collect()
+        } else {
+            catalog.baseline.into_iter().collect()
+        };
     let mut seen_values: BTreeSet<String> = ordered_entries
         .iter()
         .map(|(value, _)| value.clone())
         .collect();
-    for object in observation.objects {
+    for object in observation.objects.iter() {
         if public && !published.contains_key(&object.object_value) {
             continue;
         }
@@ -599,77 +1025,94 @@ async fn build_health_payload(
                 .all_names
                 .get(&object.object_value)
                 .cloned()
-                .unwrap_or_else(|| default_object_display_name(request.kind, &object.object_value));
+                .unwrap_or_else(|| {
+                    default_object_display_name(request.kind, &object.object_value)
+                });
             ordered_entries.push((object.object_value.clone(), label));
         }
-        timeline_by_value.insert(object.object_value.clone(), object.timeline);
-        metrics_by_value.insert(object.object_value, object.metrics);
+        timeline_by_value.insert(object.object_value.clone(), object.timeline.as_slice());
+        metrics_by_value.insert(object.object_value.clone(), &object.metrics);
     }
-    let empty_timeline: Vec<PublicHealthBucket> = observation
+
+    let provider_circuit_breakers =
+        if !redact_internal && request.kind == HealthObservationObjectKind::Provider {
+            let provider_ids: Vec<String> = ordered_entries
+                .iter()
+                .map(|(value, _)| value.clone())
+                .collect();
+            load_provider_circuit_breakers(state, &provider_ids, now_ms / 1000).await?
+        } else {
+            BTreeMap::new()
+        };
+
+    let empty_buckets: Vec<HealthObservationBucket> = observation
         .timeline
         .iter()
-        .map(|bucket| PublicHealthBucket {
-            from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
-            to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
-            status: HealthStatus::Unknown,
-            service_availability: HealthRatio::new(0, 0),
-            unknown_failure_count: 0,
+        .map(|bucket| HealthObservationBucket {
+            from_unix_ms: bucket.from_unix_ms,
+            to_unix_ms: bucket.to_unix_ms,
+            metrics: HealthObservationMetrics::default(),
         })
         .collect();
     let mut objects = Vec::with_capacity(ordered_entries.len());
     for (value, name) in ordered_entries {
-        let metrics = metrics_by_value.remove(&value).unwrap_or_default();
+        let default_metrics = HealthObservationMetrics::default();
+        let metrics = metrics_by_value
+            .remove(&value)
+            .unwrap_or(&default_metrics);
         let id = if public {
             published[&value].public_id.clone()
         } else {
             URL_SAFE_NO_PAD.encode(value.as_bytes())
         };
-        let mut service = public_projection(id, request.kind, name, &metrics, &policy);
-        service.timeline = match timeline_by_value.remove(&value) {
-            Some(buckets) => buckets
-                .into_iter()
-                .map(|bucket| PublicHealthBucket {
-                    from: unix_ms_to_rfc3339(bucket.from_unix_ms).unwrap_or_default(),
-                    to: unix_ms_to_rfc3339(bucket.to_unix_ms).unwrap_or_default(),
-                    status: policy.status(
-                        bucket.metrics.service_succeeded_count,
-                        bucket.metrics.service_failed_count,
-                        bucket.metrics.unknown_failure_count,
-                    ),
-                    service_availability: HealthRatio::new(
-                        bucket.metrics.service_succeeded_count,
-                        bucket
-                            .metrics
-                            .service_succeeded_count
-                            .saturating_add(bucket.metrics.service_failed_count),
-                    ),
-                    unknown_failure_count: bucket.metrics.unknown_failure_count,
-                })
-                .collect(),
-            None => empty_timeline.clone(),
-        };
+        let use_attempts = request.kind == HealthObservationObjectKind::Provider
+            && (metrics.attempt_succeeded_count > 0 || metrics.attempt_failed_count > 0);
+        let raw_timeline = timeline_by_value
+            .remove(&value)
+            .unwrap_or(empty_buckets.as_slice());
+        let mut service = project_service(
+            id,
+            request.kind,
+            name,
+            metrics,
+            &policy,
+            use_attempts,
+            Some(raw_timeline),
+            request.window_label,
+        );
+
+        let circuit_breaker =
+            if !redact_internal && request.kind == HealthObservationObjectKind::Provider {
+                let cb = provider_circuit_breakers
+                    .get(&value)
+                    .cloned()
+                    .unwrap_or_default();
+                if cb.active_keys > 0 && cb.open_keys == cb.active_keys {
+                    service.status = HealthStatus::Unavailable;
+                    service.status_basis = "circuit_breaker";
+                } else if cb.open_keys > 0
+                    && matches!(service.status, HealthStatus::Healthy | HealthStatus::Unknown)
+                {
+                    service.status = HealthStatus::Degraded;
+                    service.status_basis = "circuit_breaker";
+                }
+                Some(cb)
+            } else {
+                None
+            };
+
         objects.push(AdminHealthObject {
             service,
             source_value: value,
-            attempts: AdminAttemptMetrics {
-                succeeded_count: metrics.attempt_succeeded_count,
-                failed_count: metrics.attempt_failed_count,
-                in_progress_count: metrics.attempt_in_progress_count,
-                cancelled_count: metrics.attempt_cancelled_count,
-                success: HealthRatio::new(
-                    metrics.attempt_succeeded_count,
-                    metrics
-                        .attempt_succeeded_count
-                        .saturating_add(metrics.attempt_failed_count),
-                ),
-            },
+            attempts: attempt_metrics_from(metrics),
+            circuit_breaker,
         });
     }
     if !public {
         objects.sort_by(|left, right| {
             object_sort_rank(left)
                 .cmp(&object_sort_rank(right))
-                .then_with(|| right.service.request_count.cmp(&left.service.request_count))
+                .then_with(|| object_activity_volume(right).cmp(&object_activity_volume(left)))
                 .then_with(|| {
                     left.service
                         .name
@@ -679,7 +1122,6 @@ async fn build_health_payload(
                 .then_with(|| left.source_value.cmp(&right.source_value))
         });
     }
-    let status = overall_status(objects.iter().map(|object| object.service.status));
     let meta = json!({
         "schema_version": 2, "metric_version": policy.version,
         "scope": { "kind": match audience { HealthAudience::Public => "published", HealthAudience::Authenticated => "authenticated", HealthAudience::Admin => "installation" }, "object_kind": request.kind },
@@ -693,14 +1135,8 @@ async fn build_health_payload(
         return build_probe_payload(request, &objects, redact_internal, meta);
     }
     let data = if tail == "summary" {
-        json!({ "status": status, "object_count": objects.len(),
-            "healthy_count": objects.iter().filter(|object| object.service.status == HealthStatus::Healthy).count(),
-            "degraded_count": objects.iter().filter(|object| object.service.status == HealthStatus::Degraded).count(),
-            "unavailable_count": objects.iter().filter(|object| object.service.status == HealthStatus::Unavailable).count(),
-            "unknown_count": objects.iter().filter(|object| object.service.status == HealthStatus::Unknown).count(),
-            "requests": public_projection(String::new(), request.kind, String::new(), &observation.overall, &policy),
-        })
-    } else if let Some(id) = tail.strip_prefix("objects/") {
+        build_summary_payload(request, &objects, &observation, &policy, redact_internal)
+    } else if let Some(id) = single_object_id {
         let Some(object) = objects.iter().find(|object| object.service.id == id) else {
             return Ok(None);
         };
@@ -711,8 +1147,15 @@ async fn build_health_payload(
         }
         .map_err(|error| GatewayError::Internal(error.to_string()))?
     } else {
+        let summary_payload =
+            build_summary_payload(request, &objects, &observation, &policy, redact_internal);
         let filtered: Vec<&AdminHealthObject> = objects
             .iter()
+            .filter(|object| match request.filter {
+                HealthObjectFilter::All => true,
+                HealthObjectFilter::Active => object_has_activity(object),
+                HealthObjectFilter::Unhealthy => object_is_unhealthy(object),
+            })
             .filter(|object| {
                 let Some(needle) = request.search.as_deref() else {
                     return true;
@@ -739,7 +1182,13 @@ async fn build_health_payload(
             })
             .collect::<Result<_, _>>()
             .map_err(|error| GatewayError::Internal(error.to_string()))?;
-        json!({ "items": items, "total": total, "limit": request.limit, "offset": request.offset })
+        json!({
+            "items": items,
+            "total": total,
+            "limit": request.limit,
+            "offset": request.offset,
+            "summary": summary_payload,
+        })
     };
     Ok(Some((
         StatusCode::OK,
@@ -822,6 +1271,7 @@ fn build_probe_failing_item(
         item.insert("source_value".into(), json!(object.source_value));
     }
     item.insert("status".into(), json!(object.service.status));
+    item.insert("window_status".into(), json!(object.service.window_status));
     item.insert(
         "availability".into(),
         json!(object.service.service_availability.value),

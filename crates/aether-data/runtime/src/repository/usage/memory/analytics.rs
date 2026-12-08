@@ -1076,13 +1076,15 @@ impl InMemoryUsageReadRepository {
                         .unwrap_or(0)
                         .max(usage_started_ms(row)),
                 );
-                if let Some(latency) = row.response_time_ms {
-                    m.latency_sample_count += 1;
-                    m.latency_sum_ms += latency as f64;
-                }
-                if let Some(first_byte) = row.first_byte_time_ms {
-                    m.first_byte_sample_count += 1;
-                    m.first_byte_sum_ms += first_byte as f64;
+                if row.status == "completed" {
+                    if let Some(latency) = row.response_time_ms {
+                        m.latency_sample_count += 1;
+                        m.latency_sum_ms += latency as f64;
+                    }
+                    if let Some(first_byte) = row.first_byte_time_ms {
+                        m.first_byte_sample_count += 1;
+                        m.first_byte_sum_ms += first_byte as f64;
+                    }
                 }
                 let origin = metadata(row, "analytics_failure", "origin");
                 let excluded = matches!(row.status.as_str(), "failed" | "cancelled")
@@ -1136,16 +1138,21 @@ impl InMemoryUsageReadRepository {
                 HealthObservationObjectKind::Model => row.map(|r| r.model.clone()),
                 HealthObservationObjectKind::Provider => candidate.provider_id.clone(),
             };
-            observe(
-                object,
-                candidate.created_at_unix_ms,
-                &|m| match candidate.status {
+            observe(object, candidate.created_at_unix_ms, &|m| {
+                if m.request_count == 0 {
+                    m.last_request_at_unix_ms = Some(
+                        m.last_request_at_unix_ms
+                            .unwrap_or(0)
+                            .max(candidate.created_at_unix_ms),
+                    );
+                }
+                match candidate.status {
                     RequestCandidateStatus::Success => m.attempt_succeeded_count += 1,
                     RequestCandidateStatus::Failed => m.attempt_failed_count += 1,
                     RequestCandidateStatus::Cancelled => m.attempt_cancelled_count += 1,
                     _ => m.attempt_in_progress_count += 1,
-                },
-            );
+                }
+            });
         }
         result.objects = objects.into_values().collect();
         Ok(result)

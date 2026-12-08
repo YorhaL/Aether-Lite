@@ -60,11 +60,11 @@ WITH observations AS (
  count(*) FILTER (WHERE kind = 'attempt' AND status = 'failed')::bigint AS attempt_failed_count,
  count(*) FILTER (WHERE kind = 'attempt' AND status IN ('pending','streaming'))::bigint AS attempt_in_progress_count,
  count(*) FILTER (WHERE kind = 'attempt' AND status = 'cancelled')::bigint AS attempt_cancelled_count,
- COALESCE(sum(response_time_ms) FILTER (WHERE kind = 'request'),0)::double precision AS latency_sum_ms,
- count(response_time_ms) FILTER (WHERE kind = 'request')::bigint AS latency_sample_count,
- COALESCE(sum(first_byte_time_ms) FILTER (WHERE kind = 'request'),0)::double precision AS first_byte_sum_ms,
- count(first_byte_time_ms) FILTER (WHERE kind = 'request')::bigint AS first_byte_sample_count,
- (EXTRACT(EPOCH FROM max(event_at) FILTER (WHERE kind = 'request')) * 1000)::bigint AS last_request_at_unix_ms
+ COALESCE(sum(response_time_ms) FILTER (WHERE kind = 'request' AND status = 'completed'),0)::double precision AS latency_sum_ms,
+ count(response_time_ms) FILTER (WHERE kind = 'request' AND status = 'completed')::bigint AS latency_sample_count,
+ COALESCE(sum(first_byte_time_ms) FILTER (WHERE kind = 'request' AND status = 'completed'),0)::double precision AS first_byte_sum_ms,
+ count(first_byte_time_ms) FILTER (WHERE kind = 'request' AND status = 'completed')::bigint AS first_byte_sample_count,
+ (EXTRACT(EPOCH FROM COALESCE(max(event_at) FILTER (WHERE kind = 'request'), max(event_at) FILTER (WHERE kind = 'attempt'))) * 1000)::bigint AS last_request_at_unix_ms
  FROM scoped GROUP BY GROUPING SETS ((object_value,segment),(object_value),(segment),())
 ) SELECT object_value, segment, all_objects, all_segments,
  to_jsonb(aggregates) - 'object_value' - 'segment' - 'all_objects' - 'all_segments' AS metrics FROM aggregates

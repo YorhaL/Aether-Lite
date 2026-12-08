@@ -1,17 +1,22 @@
 use super::api::{
     build_health_v2_response, build_publication_response, public_projection, AdminAttemptMetrics,
-    AdminHealthObject, HealthAudience, HealthRequest,
+    AdminHealthObject, HealthAudience, HealthObjectFilter, HealthRequest,
 };
-use super::policy::{overall_status, HealthPolicy, HealthRatio, HealthStatus};
+use super::policy::{
+    overall_status, summary_overall_status, HealthPolicy, HealthRatio, HealthStatus,
+};
 use super::publication::HealthPublication;
 use crate::data::GatewayDataState;
 use crate::AppState;
 use aether_data::repository::global_models::InMemoryGlobalModelReadRepository;
 use aether_data::repository::provider_catalog::InMemoryProviderCatalogReadRepository;
 use aether_data::repository::usage::InMemoryUsageReadRepository;
+use aether_data_contracts::repository::candidates::{
+    RequestCandidateStatus, StoredRequestCandidate,
+};
 use aether_data_contracts::repository::global_models::StoredAdminGlobalModel;
 use aether_data_contracts::repository::provider_catalog::{
-    StoredProviderCatalogEndpoint, StoredProviderCatalogProvider,
+    StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use aether_data_contracts::repository::usage::{
     HealthObservationMetrics, HealthObservationObjectKind, StoredRequestUsageAudit,
@@ -110,10 +115,17 @@ async fn read_json_body(response: axum::response::Response) -> serde_json::Value
 }
 
 #[test]
-fn health_policy_distinguishes_unknown_and_insufficient_samples() {
+fn health_policy_distinguishes_unknown_low_samples_buckets_and_partial_outages() {
     let policy = HealthPolicy::default();
     assert_eq!(policy.status(0, 0, 0), HealthStatus::Unknown);
-    assert_eq!(policy.status(19, 0, 0), HealthStatus::Unknown);
+    assert_eq!(policy.status(4, 0, 0), HealthStatus::Unknown);
+    assert_eq!(policy.status(5, 0, 0), HealthStatus::Healthy);
+    // Acute outage: 3+ pure failures immediately mark unavailable even below minimum_samples.
+    assert_eq!(policy.status(0, 3, 0), HealthStatus::Unavailable);
+    // Low-sample guard: 1-2 isolated failures in <20 samples soften unavailable to degraded.
+    assert_eq!(policy.status(5, 1, 0), HealthStatus::Degraded);
+    assert_eq!(policy.status(7, 3, 0), HealthStatus::Unavailable);
+    // Unknown failure conservative bounds.
     assert_eq!(policy.status(100, 0, 1), HealthStatus::Healthy);
     assert_eq!(policy.status(99, 0, 2), HealthStatus::Unknown);
     assert_eq!(policy.status(97, 2, 1), HealthStatus::Degraded);
@@ -122,9 +134,58 @@ fn health_policy_distinguishes_unknown_and_insufficient_samples() {
     assert_eq!(policy.status(96, 4, 0), HealthStatus::Degraded);
     assert_eq!(policy.status(90, 10, 0), HealthStatus::Unavailable);
     assert_eq!(HealthRatio::new(0, 0).value, None);
+
+    // Per-bucket status paints low-traffic buckets accurately instead of gray unknown.
+    assert_eq!(policy.bucket_status(0, 0, 0), HealthStatus::Unknown);
+    assert_eq!(policy.bucket_status(1, 0, 0), HealthStatus::Healthy);
+    assert_eq!(policy.bucket_status(0, 1, 0), HealthStatus::Degraded);
+    assert_eq!(policy.bucket_status(0, 2, 0), HealthStatus::Unavailable);
+    assert_eq!(policy.bucket_status(0, 15, 0), HealthStatus::Unavailable);
+    assert_eq!(policy.bucket_status(8, 1, 0), HealthStatus::Degraded);
+    assert_eq!(policy.bucket_status(7, 2, 0), HealthStatus::Unavailable);
+
+    // Idle unknown targets never poison overall status.
     assert_eq!(
         overall_status([HealthStatus::Healthy, HealthStatus::Unknown].into_iter()),
+        HealthStatus::Healthy
+    );
+    assert_eq!(
+        overall_status([HealthStatus::Unknown, HealthStatus::Unknown].into_iter()),
         HealthStatus::Unknown
+    );
+    assert_eq!(
+        overall_status([HealthStatus::Healthy, HealthStatus::Unavailable].into_iter()),
+        HealthStatus::Unavailable
+    );
+
+    // Summary distinguishes partial outage (Degraded) from major outage (Unavailable).
+    assert_eq!(
+        summary_overall_status(
+            [HealthStatus::Healthy, HealthStatus::Unknown].into_iter(),
+            HealthStatus::Healthy
+        ),
+        HealthStatus::Healthy
+    );
+    assert_eq!(
+        summary_overall_status(
+            [HealthStatus::Healthy, HealthStatus::Unavailable].into_iter(),
+            HealthStatus::Healthy
+        ),
+        HealthStatus::Degraded
+    );
+    assert_eq!(
+        summary_overall_status(
+            [HealthStatus::Healthy, HealthStatus::Unavailable].into_iter(),
+            HealthStatus::Unavailable
+        ),
+        HealthStatus::Unavailable
+    );
+    assert_eq!(
+        summary_overall_status(
+            [HealthStatus::Unavailable, HealthStatus::Unknown].into_iter(),
+            HealthStatus::Healthy
+        ),
+        HealthStatus::Unavailable
     );
 }
 
@@ -150,6 +211,12 @@ fn health_query_rejects_ambiguous_and_internal_public_filters() {
 
     let empty_search = HealthRequest::parse(Some("search=%20%20"), true, 30_000_000).unwrap();
     assert_eq!(empty_search.search, None);
+    assert_eq!(empty_search.filter, HealthObjectFilter::All);
+
+    let active_filter = HealthRequest::parse(Some("filter=active"), true, 30_000_000).unwrap();
+    assert_eq!(active_filter.filter, HealthObjectFilter::Active);
+    assert!(HealthRequest::parse(Some("filter=bogus"), true, 30_000_000).is_err());
+    assert!(HealthRequest::parse_with_mode(Some("filter=active"), false, true, 30_000_000).is_err());
 }
 
 #[test]
@@ -209,6 +276,7 @@ fn public_dto_cannot_serialize_internal_source_or_attempts() {
             cancelled_count: 1,
             success: HealthRatio::new(100, 120),
         },
+        circuit_breaker: None,
     };
     let public_json = serde_json::to_value(public).unwrap();
     assert!(public_json.get("source_value").is_none());
@@ -332,9 +400,15 @@ async fn health_v2_reports_current_freshness_sorts_unhealthy_first_and_redacts_d
     assert_eq!(format_items[0]["name"], "Claude Messages");
     assert_eq!(format_items[0]["source_value"], "claude:messages");
     assert_eq!(format_items[0]["status"], "unavailable");
-    assert_eq!(format_items[0]["average_first_byte_ms"], 300.0);
+    // Failed requests must not pollute completed-request latency / TTFB averages.
+    assert!(format_items[0]["average_latency_ms"].is_null());
+    assert!(format_items[0]["average_first_byte_ms"].is_null());
     assert_eq!(format_items[1]["name"], "OpenAI Chat");
     assert_eq!(format_items[1]["status"], "healthy");
+    assert!(format_items[1]["average_first_byte_ms"].as_f64().unwrap() > 110.0);
+    // Embedded summary is returned directly on /objects to eliminate duplicate full scans.
+    assert_eq!(format_json["data"]["summary"]["object_count"], 2);
+    assert_eq!(format_json["data"]["summary"]["active_object_count"], 2);
 
     // 2. Authenticated model view hides disabled model, sorts unhealthy -> healthy -> idle, includes 24 timeline buckets even when idle.
     let user_resp = build_health_v2_response(
@@ -846,4 +920,386 @@ async fn health_v2_public_probe_enforces_publication_and_redaction() {
     assert_eq!(public_body["failing"][0]["id"], "flagship-chat");
     assert!(!public_body.to_string().contains("internal-secret-model"));
     assert!(!public_body.to_string().contains("source_value"));
+}
+
+fn sample_candidate(
+    id: &str,
+    request_id: &str,
+    provider_id: &str,
+    status: RequestCandidateStatus,
+    created_at_unix_ms: u64,
+) -> StoredRequestCandidate {
+    StoredRequestCandidate {
+        id: id.to_string(),
+        request_id: request_id.to_string(),
+        user_id: Some("user-1".to_string()),
+        api_key_id: Some("key-1".to_string()),
+        username: Some("alice".to_string()),
+        api_key_name: Some("default".to_string()),
+        candidate_index: 0,
+        retry_index: 0,
+        provider_id: Some(provider_id.to_string()),
+        endpoint_id: Some("ep-1".to_string()),
+        key_id: Some("pk-1".to_string()),
+        status,
+        skip_reason: None,
+        is_cached: false,
+        status_code: Some(if status == RequestCandidateStatus::Success {
+            200
+        } else {
+            502
+        }),
+        error_type: None,
+        error_message: None,
+        latency_ms: Some(120),
+        concurrent_requests: None,
+        extra_data: None,
+        required_capabilities: None,
+        created_at_unix_ms,
+        started_at_unix_ms: Some(created_at_unix_ms),
+        finished_at_unix_ms: Some(created_at_unix_ms + 100),
+    }
+}
+
+#[tokio::test]
+async fn health_v2_separates_recent_current_status_from_historical_window_sla_and_completed_latency(
+) {
+    let now_secs = chrono::Utc::now().timestamp();
+    let mut records = Vec::new();
+
+    // Format 1 (openai:responses): outage 3 hours ago (40 fast failures, 50ms latency, no TTFB),
+    // then 200 healthy requests in the last 10 minutes (1000ms latency, 300ms TTFB) so global recent
+    // traffic stays >=95% while openai:chat has a niche outage (partial outage -> summary degraded).
+    for i in 0..40 {
+        records.push(sample_usage(
+            &format!("resp-old-fail-{i}"),
+            "gpt-5",
+            "openai:responses",
+            "prov-a",
+            "failed",
+            Some("upstream"),
+            Some(50),
+            None,
+            now_secs - 3 * 3600 + i,
+        ));
+    }
+    for i in 0..200 {
+        records.push(sample_usage(
+            &format!("resp-recent-ok-{i}"),
+            "gpt-5",
+            "openai:responses",
+            "prov-a",
+            "completed",
+            None,
+            Some(1000),
+            Some(300),
+            now_secs - 240 + i,
+        ));
+    }
+
+    // Format 2 (openai:chat): healthy 4 hours ago (100 successes), then acute outage in last 2 minutes (8 failures).
+    for i in 0..100 {
+        records.push(sample_usage(
+            &format!("chat-old-ok-{i}"),
+            "gpt-4o",
+            "openai:chat",
+            "prov-a",
+            "completed",
+            None,
+            Some(600),
+            Some(150),
+            now_secs - 4 * 3600 + i,
+        ));
+    }
+    for i in 0..8 {
+        records.push(sample_usage(
+            &format!("chat-recent-fail-{i}"),
+            "gpt-4o",
+            "openai:chat",
+            "prov-a",
+            "failed",
+            Some("upstream"),
+            Some(40),
+            None,
+            now_secs - 60 + i,
+        ));
+    }
+
+    let provider = StoredProviderCatalogProvider::new(
+        "prov-a".to_string(),
+        "Provider Alpha".to_string(),
+        Some("https://alpha.example".to_string()),
+    )
+    .unwrap()
+    .with_transport_fields(true, None, None, None, None, None);
+    let endpoints = vec![
+        StoredProviderCatalogEndpoint::new(
+            "ep-resp".to_string(),
+            "prov-a".to_string(),
+            "openai:responses".to_string(),
+            Some("openai".to_string()),
+            Some("responses".to_string()),
+            true,
+        )
+        .unwrap(),
+        StoredProviderCatalogEndpoint::new(
+            "ep-chat".to_string(),
+            "prov-a".to_string(),
+            "openai:chat".to_string(),
+            Some("openai".to_string()),
+            Some("chat".to_string()),
+            true,
+        )
+        .unwrap(),
+        StoredProviderCatalogEndpoint::new(
+            "ep-idle".to_string(),
+            "prov-a".to_string(),
+            "claude:messages".to_string(),
+            Some("claude".to_string()),
+            Some("messages".to_string()),
+            true,
+        )
+        .unwrap(),
+    ];
+
+    let data = GatewayDataState::with_usage_reader_for_tests(Arc::new(
+        InMemoryUsageReadRepository::seed(records),
+    ))
+    .with_provider_catalog_reader(Arc::new(InMemoryProviderCatalogReadRepository::seed(
+        vec![provider],
+        endpoints,
+        vec![],
+    )));
+    let state = AppState::new()
+        .expect("state should build")
+        .with_data_state_for_tests(data);
+
+    let resp = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/objects",
+        Some("kind=api_format&window=6h"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json_body(resp).await;
+    let items = body["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+
+    // 1. openai:chat has acute live outage -> sorted first as unavailable despite 92.6% 6h SLA.
+    assert_eq!(items[0]["source_value"], "openai:chat");
+    assert_eq!(items[0]["status"], "unavailable");
+    assert_eq!(items[0]["status_basis"], "recent");
+    // Completed-only latency is 600ms (not dragged down by 40ms failures).
+    assert_eq!(items[0]["average_latency_ms"], 600.0);
+    assert_eq!(items[0]["average_first_byte_ms"], 150.0);
+
+    // 2. openai:responses recovered in latest window -> current status is healthy, window_status is unavailable!
+    assert_eq!(items[1]["source_value"], "openai:responses");
+    assert_eq!(items[1]["status"], "healthy");
+    assert_eq!(items[1]["window_status"], "unavailable");
+    assert_eq!(items[1]["status_basis"], "recent");
+    assert_eq!(items[1]["recent_availability"]["value"], 1.0);
+    assert_eq!(items[1]["service_availability"]["numerator"], 200);
+    assert_eq!(items[1]["service_availability"]["denominator"], 240);
+    assert_eq!(items[1]["average_latency_ms"], 1000.0);
+    assert_eq!(items[1]["average_first_byte_ms"], 300.0);
+
+    // 3. Idle claude:messages stays unknown, and embedded summary shows partial outage (degraded) rather than unknown!
+    assert_eq!(items[2]["source_value"], "claude:messages");
+    assert_eq!(items[2]["status"], "unknown");
+    assert_eq!(body["data"]["summary"]["status"], "degraded");
+    assert_eq!(body["data"]["summary"]["object_count"], 3);
+    assert_eq!(body["data"]["summary"]["active_object_count"], 2);
+    assert_eq!(body["data"]["summary"]["idle_object_count"], 1);
+    assert_eq!(
+        body["data"]["summary"]["timeline"].as_array().unwrap().len(),
+        24
+    );
+
+    // 4. Server-side filter=active hides idle targets while keeping summary unfiltered.
+    let active_resp = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/objects",
+        Some("kind=api_format&window=6h&filter=active"),
+        HealthAudience::Admin,
+    )
+    .await;
+    let active_body = read_json_body(active_resp).await;
+    assert_eq!(active_body["data"]["total"], 2);
+    assert_eq!(active_body["data"]["summary"]["object_count"], 3);
+
+    // 5. Single-object lookup pushes down to the exact target and returns 404 for invalid IDs.
+    let resp_id = items[1]["id"].as_str().unwrap();
+    let single_resp = build_health_v2_response(
+        &state,
+        &format!("/api/admin/endpoints/health/v2/objects/{resp_id}"),
+        Some("kind=api_format&window=6h"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(single_resp.status(), StatusCode::OK);
+    let single_body = read_json_body(single_resp).await;
+    assert_eq!(single_body["data"]["source_value"], "openai:responses");
+    assert_eq!(single_body["data"]["status"], "healthy");
+    assert_eq!(single_body["data"]["window_status"], "unavailable");
+
+    let invalid_resp = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/objects/not!valid!base64",
+        Some("kind=api_format&window=6h"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(invalid_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn health_v2_provider_uses_upstream_attempts_and_live_circuit_breaker_overlay() {
+    let now_secs = chrono::Utc::now().timestamp();
+    let now_ms = (now_secs as u64) * 1000;
+    let mut records = Vec::new();
+    let mut candidates = Vec::new();
+
+    // 20 requests fail on prov-fallback-fail (attempt 0) and succeed on prov-healthy (attempt 1).
+    // Final usage.provider_id is always prov-healthy!
+    for i in 0..20u64 {
+        let req_id = format!("req-fb-{i}");
+        records.push(sample_usage(
+            &req_id,
+            "gpt-5",
+            "openai:responses",
+            "prov-healthy",
+            "completed",
+            None,
+            Some(400),
+            Some(120),
+            now_secs - 60 + i as i64,
+        ));
+        candidates.push(sample_candidate(
+            &format!("cand-fail-{i}"),
+            &req_id,
+            "prov-fallback-fail",
+            RequestCandidateStatus::Failed,
+            now_ms - 60_000 + i * 1000,
+        ));
+        candidates.push(sample_candidate(
+            &format!("cand-ok-{i}"),
+            &req_id,
+            "prov-healthy",
+            RequestCandidateStatus::Success,
+            now_ms - 59_500 + i * 1000,
+        ));
+    }
+
+    let providers = vec![
+        StoredProviderCatalogProvider::new(
+            "prov-fallback-fail".to_string(),
+            "Fallback Failing Provider".to_string(),
+            None,
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+        StoredProviderCatalogProvider::new(
+            "prov-healthy".to_string(),
+            "Healthy Provider".to_string(),
+            None,
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+        StoredProviderCatalogProvider::new(
+            "prov-breaker-open".to_string(),
+            "Breaker Open Provider".to_string(),
+            None,
+        )
+        .unwrap()
+        .with_transport_fields(true, None, None, None, None, None),
+    ];
+
+    let mut open_key = StoredProviderCatalogKey::new(
+        "key-open".to_string(),
+        "prov-breaker-open".to_string(),
+        "Primary Key".to_string(),
+        "bearer".to_string(),
+        None,
+        true,
+    )
+    .unwrap();
+    open_key.circuit_breaker_by_format = Some(json!({
+        "openai:responses": {
+            "open": true,
+            "next_probe_at_unix_secs": now_secs + 300
+        }
+    }));
+
+    let healthy_key = StoredProviderCatalogKey::new(
+        "key-healthy".to_string(),
+        "prov-healthy".to_string(),
+        "Healthy Key".to_string(),
+        "bearer".to_string(),
+        None,
+        true,
+    )
+    .unwrap();
+
+    let data = GatewayDataState::with_usage_reader_for_tests(Arc::new(
+        InMemoryUsageReadRepository::seed(records).with_analytics_candidates(candidates),
+    ))
+    .with_provider_catalog_reader(Arc::new(InMemoryProviderCatalogReadRepository::seed(
+        providers,
+        vec![],
+        vec![open_key, healthy_key],
+    )));
+    let state = AppState::new()
+        .expect("state should build")
+        .with_data_state_for_tests(data);
+
+    let resp = build_health_v2_response(
+        &state,
+        "/api/admin/endpoints/health/v2/objects",
+        Some("kind=provider&window=1h"),
+        HealthAudience::Admin,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json_body(resp).await;
+    let items = body["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+
+    // 1. Fallback Failing Provider has 0 final requests, yet surfaces as unavailable via upstream attempts!
+    let fb = items
+        .iter()
+        .find(|item| item["source_value"] == "prov-fallback-fail")
+        .unwrap();
+    assert_eq!(fb["status"], "unavailable");
+    assert_eq!(fb["metric_basis"], "attempts");
+    assert_eq!(fb["request_count"], 0);
+    assert_eq!(fb["service_availability"]["numerator"], 0);
+    assert_eq!(fb["service_availability"]["denominator"], 20);
+    assert!(fb["last_request_at"].is_string());
+
+    // 2. Breaker Open Provider has 0 traffic, yet surfaces as unavailable via live circuit breaker overlay!
+    let cb = items
+        .iter()
+        .find(|item| item["source_value"] == "prov-breaker-open")
+        .unwrap();
+    assert_eq!(cb["status"], "unavailable");
+    assert_eq!(cb["status_basis"], "circuit_breaker");
+    assert_eq!(cb["circuit_breaker"]["active_keys"], 1);
+    assert_eq!(cb["circuit_breaker"]["open_keys"], 1);
+    assert_eq!(cb["circuit_breaker"]["open_formats"], json!(["openai:responses"]));
+
+    // 3. Healthy Provider is healthy on attempt metrics.
+    let ok = items
+        .iter()
+        .find(|item| item["source_value"] == "prov-healthy")
+        .unwrap();
+    assert_eq!(ok["status"], "healthy");
+    assert_eq!(ok["metric_basis"], "attempts");
+    assert_eq!(ok["service_availability"]["value"], 1.0);
+
+    // Summary reports open circuit provider count and aggregate attempts.
+    assert_eq!(body["data"]["summary"]["open_circuit_provider_count"], 1);
+    assert_eq!(body["data"]["summary"]["attempts"]["succeeded_count"], 20);
+    assert_eq!(body["data"]["summary"]["attempts"]["failed_count"], 20);
 }
