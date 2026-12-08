@@ -442,19 +442,42 @@ mod tests {
     }
 
     #[test]
-    fn test_connection_target_rejects_private_literals_like_provider_requests() {
+    fn test_connection_target_rejects_reserved_and_link_local_literals_like_provider_requests() {
         for raw_url in [
-            "http://10.0.0.1/v1/chat/completions",
             "http://169.254.169.254/v1/chat/completions",
-            "https://10.0.0.1/v1/chat/completions",
-            "https://127.0.0.1/v1/chat/completions",
-            "https://[::1]/v1/chat/completions",
+            "https://169.254.169.254/v1/chat/completions",
+            "http://[fe80::1]:8080/v1/chat/completions",
+            "http://0.0.0.0:8080/v1/chat/completions",
+            "http://[::]:8080/v1/chat/completions",
+            "http://224.0.0.1/v1/chat/completions",
+            "http://255.255.255.255/v1/chat/completions",
             "https://198.18.78.41/v1/chat/completions",
+            "http://[::ffff:127.0.0.1]:8080/v1/chat/completions",
+            "http://[::ffff:10.0.0.1]:8080/v1/chat/completions",
         ] {
             assert!(
                 validate_execution_upstream_url(raw_url).is_err(),
-                "private provider target should be rejected: {raw_url}"
+                "reserved or link-local provider target should be rejected: {raw_url}"
             );
+        }
+    }
+
+    #[test]
+    fn test_connection_target_accepts_private_lan_overlay_and_loopback_addresses() {
+        for (raw_url, expected_port) in [
+            ("http://10.10.3.51/v1/chat/completions", 80),
+            ("https://10.0.0.1/v1/chat/completions", 443),
+            ("http://172.26.15.242:8317/v1/chat/completions", 8317),
+            ("http://192.168.1.10:8080/v1/chat/completions", 8080),
+            ("http://100.64.0.1:8317/v1/chat/completions", 8317),
+            ("http://[fd00::1]:8317/v1/chat/completions", 8317),
+            ("https://127.0.0.1/v1/chat/completions", 443),
+            ("https://[::1]/v1/chat/completions", 443),
+        ] {
+            let url = validate_execution_upstream_url(raw_url)
+                .expect("private LAN, overlay, or loopback provider target should be valid");
+            assert_eq!(url.as_str(), raw_url);
+            assert_eq!(url.port_or_known_default(), Some(expected_port));
         }
     }
 

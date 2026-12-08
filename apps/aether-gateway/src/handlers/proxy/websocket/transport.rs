@@ -486,6 +486,13 @@ mod tests {
         let url = websocket_upstream_url("https://example.test/v1/realtime?x=1", "invalid")
             .expect("URL should convert");
         assert_eq!(url.as_str(), "wss://example.test/v1/realtime?x=1");
+        let lan_url = websocket_upstream_url("http://172.26.15.242:8317/v1/responses", "invalid")
+            .expect("private LAN HTTP URL should convert");
+        assert_eq!(lan_url.as_str(), "ws://172.26.15.242:8317/v1/responses");
+        let lan_tls_url = websocket_upstream_url("https://10.10.3.51/v1/realtime", "invalid")
+            .expect("private LAN HTTPS URL should convert");
+        assert_eq!(lan_tls_url.as_str(), "wss://10.10.3.51/v1/realtime");
+        assert!(websocket_upstream_url("http://169.254.169.254/v1/realtime", "invalid").is_err());
         assert!(websocket_upstream_url("https://token@example.test/realtime", "invalid").is_err());
     }
 

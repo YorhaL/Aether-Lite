@@ -3616,13 +3616,26 @@ pub(crate) fn validate_execution_upstream_url(
         _ => None,
     };
     if literal_ip.is_some_and(|ip| {
-        is_private_or_reserved_ip(ip) && !(url.scheme() == "http" && ip.is_loopback())
+        is_private_or_reserved_ip(ip) && !is_allowed_private_provider_upstream_ip(ip)
     }) {
         return Err(ExecutionRuntimeTransportError::UpstreamRequest(
-            "upstream URL must not target a private or reserved address".to_string(),
+            "upstream URL must not target a reserved or link-local address".to_string(),
         ));
     }
     Ok(url)
+}
+
+fn is_allowed_private_provider_upstream_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let octets = ip.octets();
+            ip.is_private()
+                || ip.is_loopback()
+                // RFC 6598 shared address space (CGNAT / overlay networks such as Tailscale).
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+    }
 }
 
 use aether_http::is_private_or_reserved_ip;
@@ -3697,3 +3710,71 @@ pub(crate) fn execution_result_envelope_limit_bytes(decoded_body_limit: usize) -
 const EXECUTION_RESULT_ENVELOPE_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
 const MAX_EXECUTION_RESULT_ENVELOPE_BYTES: usize = 256 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::validate_execution_upstream_url;
+
+    #[test]
+    fn execution_upstream_url_accepts_public_private_lan_overlay_and_loopback_targets() {
+        for allowed in [
+            "https://api.example.test/v1/responses?api-version=1",
+            "http://api.example.test:8080/v1/responses?api-version=1",
+            "http://8.8.8.8:8080/v1/responses",
+            "https://8.8.8.8/v1/responses",
+            "http://[2606:4700:4700::1111]:8080/v1/responses",
+            "http://localhost:8080/v1/responses",
+            "http://127.0.0.1:8080/v1/responses",
+            "http://127.42.0.1:8080/v1/responses",
+            "https://127.0.0.1:8443/v1/responses",
+            "http://[::1]:8080/v1/responses",
+            "https://[::1]:8443/v1/responses",
+            "http://10.10.3.51/v1/responses",
+            "https://10.0.0.1:8443/v1/responses",
+            "http://172.26.15.242:8317/v1/responses",
+            "https://172.16.0.1/v1/responses",
+            "http://192.168.1.10:8080/v1/responses",
+            "https://192.168.1.10/v1/responses",
+            "http://100.64.0.1:8317/v1/responses",
+            "https://100.127.255.254/v1/responses",
+            "http://[fc00::1]:8317/v1/responses",
+            "https://[fd12:3456:789a::1]/v1/responses",
+        ] {
+            let parsed = validate_execution_upstream_url(allowed)
+                .unwrap_or_else(|err| panic!("expected allowed upstream URL {allowed}: {err}"));
+            assert_eq!(parsed.as_str(), allowed);
+        }
+    }
+
+    #[test]
+    fn execution_upstream_url_rejects_link_local_reserved_and_malformed_targets() {
+        for rejected in [
+            "http://169.254.169.254/latest/meta-data",
+            "https://169.254.169.254/v1/responses",
+            "http://[fe80::1]:8080/v1/responses",
+            "https://[fe80::1]/v1/responses",
+            "http://0.0.0.0:8080/v1/responses",
+            "http://0.1.2.3:8080/v1/responses",
+            "http://[::]:8080/v1/responses",
+            "http://255.255.255.255/v1/responses",
+            "http://224.0.0.1/v1/responses",
+            "http://[ff02::1]/v1/responses",
+            "https://198.18.78.41/v1/responses",
+            "http://192.0.2.1/v1/responses",
+            "http://[2001:db8::1]/v1/responses",
+            "http://[::ffff:127.0.0.1]:8080/v1/responses",
+            "http://[::ffff:10.0.0.1]:8080/v1/responses",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "https://token@example.test/v1/responses",
+            "https://example.test/v1/responses#secret",
+            "http://token@example.test/v1/responses",
+            "http://example.test/v1/responses#secret",
+            "ftp://localhost/resource",
+        ] {
+            assert!(
+                validate_execution_upstream_url(rejected).is_err(),
+                "expected rejected upstream URL: {rejected}"
+            );
+        }
+    }
+}
