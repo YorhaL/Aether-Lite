@@ -9,8 +9,8 @@ export type HealthStatusBasis = 'recent' | 'window' | 'circuit_breaker' | 'idle'
 export type HealthMetricBasis = 'requests' | 'attempts'
 
 export interface HealthRatio {
-  numerator: number
-  denominator: number
+  numerator?: number
+  denominator?: number
   value: number | null
 }
 
@@ -20,7 +20,7 @@ export interface HealthTimelineBucket {
   status: ServiceHealthStatus
   request_count?: number
   service_availability: HealthRatio
-  unknown_failure_count: number
+  unknown_failure_count?: number
 }
 
 export interface PublicHealthObject {
@@ -31,23 +31,23 @@ export interface PublicHealthObject {
   window_status?: ServiceHealthStatus
   status_basis?: HealthStatusBasis
   metric_basis?: HealthMetricBasis
-  request_count: number
-  request_success: HealthRatio
+  request_count?: number
+  request_success?: HealthRatio
   service_availability: HealthRatio
   recent_availability?: HealthRatio
   coverage: {
     status: 'complete' | 'partial'
     sample_status: 'empty' | 'insufficient' | 'sufficient'
-    classified_count: number
-    unknown_failure_count: number
-    excluded_count: number
-    exclusion_policy: string
+    classified_count?: number
+    unknown_failure_count?: number
+    excluded_count?: number
+    exclusion_policy?: string
   }
   average_latency_ms: number | null
-  latency_sample_count: number
+  latency_sample_count?: number
   average_first_byte_ms?: number | null
   first_byte_sample_count?: number
-  last_request_at: string | null
+  last_request_at?: string | null
   timeline: HealthTimelineBucket[]
 }
 

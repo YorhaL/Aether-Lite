@@ -147,8 +147,11 @@
         </div>
       </Card>
 
-      <!-- 4 Cohesive Metric Cards -->
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <!-- Cohesive Metric Cards (4 ops cards for Admin, 3 focused reliability cards for Users/Public) -->
+      <div
+        class="grid grid-cols-1 gap-3"
+        :class="showVolumeMetrics ? 'sm:grid-cols-2 xl:grid-cols-4' : 'sm:grid-cols-3'"
+      >
         <!-- 1. Window Availability -->
         <Card class="p-4">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
@@ -162,18 +165,26 @@
             {{ formatPercentage(summary.requests.service_availability.value) }}
           </div>
           <div class="mt-1 text-xs text-muted-foreground">
-            <span>{{ summary.requests.service_availability.denominator.toLocaleString() }} {{ t('ui.validSamples') }}</span>
-            <span
-              v-if="summary.requests.coverage.excluded_count > 0"
-              class="block truncate text-[11px] text-muted-foreground/80"
-            >
-              {{ t('health.kpi.excludedNote', { count: summary.requests.coverage.excluded_count.toLocaleString() }) }}
+            <template v-if="showVolumeMetrics">
+              <span>{{ (summary.requests.service_availability.denominator ?? 0).toLocaleString() }} {{ t('ui.validSamples') }}</span>
+              <span
+                v-if="(summary.requests.coverage.excluded_count ?? 0) > 0"
+                class="block truncate text-[11px] text-muted-foreground/80"
+              >
+                {{ t('health.kpi.excludedNote', { count: (summary.requests.coverage.excluded_count ?? 0).toLocaleString() }) }}
+              </span>
+            </template>
+            <span v-else>
+              {{ t('health.kpi.availabilityReference', { window }) }}
             </span>
           </div>
         </Card>
 
-        <!-- 2. Traffic Volume & End-to-End / Attempt Success -->
-        <Card class="p-4">
+        <!-- 2. Traffic Volume & End-to-End / Attempt Success (Admin only) -->
+        <Card
+          v-if="showVolumeMetrics"
+          class="p-4"
+        >
           <div class="text-xs font-medium text-muted-foreground">
             {{ isProviderAttemptSummary ? t('health.kpi.attemptVolume') : t('health.kpi.trafficVolume') }}
           </div>
@@ -185,7 +196,7 @@
               {{ t('health.kpi.attemptSuccess', { rate: formatPercentage(summary.attempts.success.value) }) }}
             </template>
             <template v-else>
-              {{ t('health.kpi.endToEndSuccess', { rate: formatPercentage(summary.requests.request_success.value) }) }}
+              {{ t('health.kpi.endToEndSuccess', { rate: formatPercentage(summary.requests.request_success?.value) }) }}
             </template>
           </div>
         </Card>
@@ -193,7 +204,7 @@
         <!-- 3. Completed Request Latency (TTFB + Duration) -->
         <Card class="p-4">
           <div class="text-xs font-medium text-muted-foreground">
-            {{ t('health.kpi.responseLatency') }}
+            {{ showVolumeMetrics ? t('health.kpi.responseLatency') : t('health.kpi.latencyReference') }}
           </div>
           <div class="mt-2 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
             {{ durationMs(summary.requests.average_first_byte_ms) }}
@@ -203,18 +214,18 @@
           </div>
         </Card>
 
-        <!-- 4. Active Monitored Targets / Circuit Breakers -->
+        <!-- 4. Active / Healthy Monitored Targets -->
         <Card class="p-4">
           <div class="text-xs font-medium text-muted-foreground">
-            {{ t('health.kpi.activeTargets') }}
+            {{ showVolumeMetrics ? t('health.kpi.activeTargets') : t('health.kpi.healthyServices') }}
           </div>
           <div class="mt-2 flex items-baseline gap-1.5 text-2xl font-semibold tracking-tight tabular-nums text-foreground">
-            <span>{{ activeObjectCount }}</span>
+            <span>{{ showVolumeMetrics ? activeObjectCount : summary.healthy_count }}</span>
             <span class="text-sm font-normal text-muted-foreground">/ {{ summary.object_count }}</span>
           </div>
           <div class="mt-1 text-xs">
             <span
-              v-if="kind === 'provider' && (summary.open_circuit_provider_count ?? 0) > 0"
+              v-if="showVolumeMetrics && kind === 'provider' && (summary.open_circuit_provider_count ?? 0) > 0"
               class="font-medium text-destructive"
             >
               {{ t('health.kpi.openCircuits', { count: summary.open_circuit_provider_count ?? 0 }) }}
@@ -323,7 +334,10 @@
           class="relative max-w-full overflow-x-auto transition-opacity"
           :class="{ 'opacity-65': loading }"
         >
-          <table class="health-object-table w-full min-w-[820px] text-left text-sm">
+          <table
+            class="health-object-table w-full text-left text-sm"
+            :class="showVolumeMetrics ? 'min-w-[820px]' : 'min-w-[700px]'"
+          >
             <thead class="border-b border-border/60 bg-muted/25 text-xs text-muted-foreground">
               <tr>
                 <th class="py-3 pl-4 pr-4 font-medium sm:pl-5">
@@ -335,7 +349,10 @@
                 <th class="px-3 py-3 text-right font-medium">
                   {{ kind === 'provider' ? t('health.table.attemptAvailability') : t('health.table.availability') }}
                 </th>
-                <th class="px-3 py-3 text-right font-medium">
+                <th
+                  v-if="showVolumeMetrics"
+                  class="px-3 py-3 text-right font-medium"
+                >
                   {{ kind === 'provider' ? t('health.table.attempts') : t('stats.metric.requests') }}
                 </th>
                 <th class="px-3 py-3 text-right font-medium">
@@ -402,7 +419,7 @@
                     {{ windowDivergenceHint(object)!.text }}
                   </div>
                   <div
-                    v-else-if="object.coverage.status === 'partial'"
+                    v-else-if="showVolumeMetrics && object.coverage.status === 'partial'"
                     class="mt-1 text-[11px] text-amber-600 dark:text-amber-400"
                   >
                     {{ t('ui.incompleteClassification') }}
@@ -425,8 +442,11 @@
                   </div>
                 </td>
 
-                <!-- Request / Attempt Volume (+ Failure Count) -->
-                <td class="whitespace-nowrap px-3 py-3.5 text-right tabular-nums">
+                <!-- Request / Attempt Volume (+ Failure Count, Admin only) -->
+                <td
+                  v-if="showVolumeMetrics"
+                  class="whitespace-nowrap px-3 py-3.5 text-right tabular-nums"
+                >
                   <div class="text-foreground">
                     {{ objectVolume(object).toLocaleString() }}
                   </div>
@@ -591,8 +611,17 @@
               {{ openCircuitSummary(detail) }}
             </Badge>
           </div>
-          <span class="text-xs text-muted-foreground">
+          <span
+            v-if="showVolumeMetrics"
+            class="text-xs text-muted-foreground"
+          >
             {{ t('ui.lastRequest') }}: {{ detail.last_request_at ? dateTime(detail.last_request_at) : t('ui.noTraffic') }}
+          </span>
+          <span
+            v-else
+            class="text-xs text-muted-foreground"
+          >
+            {{ t('ui.timeRange') }}: {{ window }}
           </span>
         </div>
 
@@ -644,10 +673,10 @@
 
         <!-- Grouped Metric Cards -->
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <!-- Group 1: Availability & Sampling -->
+          <!-- Group 1: Availability & Sampling (Admin) / Reliability Overview (User & Public) -->
           <div class="rounded-lg border border-border/70 p-3.5">
             <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {{ t('health.detail.sectionAvailability') }}
+              {{ showVolumeMetrics ? t('health.detail.sectionAvailability') : t('health.detail.sectionStability') }}
             </h3>
             <dl class="mt-3 space-y-2.5 text-sm">
               <div class="flex items-baseline justify-between gap-3">
@@ -656,13 +685,16 @@
                 </dt>
                 <dd class="text-right font-semibold tabular-nums">
                   {{ formatPercentage(detail.service_availability.value) }}
-                  <span class="ml-1 text-xs font-normal text-muted-foreground">
+                  <span
+                    v-if="showVolumeMetrics && detail.service_availability.numerator != null && detail.service_availability.denominator != null"
+                    class="ml-1 text-xs font-normal text-muted-foreground"
+                  >
                     ({{ detail.service_availability.numerator.toLocaleString() }}/{{ detail.service_availability.denominator.toLocaleString() }})
                   </span>
                 </dd>
               </div>
               <div
-                v-if="detail.recent_availability && detail.recent_availability.denominator > 0"
+                v-if="detail.recent_availability && detail.recent_availability.value != null"
                 class="flex items-baseline justify-between gap-3"
               >
                 <dt class="text-muted-foreground">
@@ -670,42 +702,55 @@
                 </dt>
                 <dd class="text-right font-medium tabular-nums">
                   {{ formatPercentage(detail.recent_availability.value) }}
-                  <span class="ml-1 text-xs font-normal text-muted-foreground">
+                  <span
+                    v-if="showVolumeMetrics && detail.recent_availability.numerator != null && detail.recent_availability.denominator != null"
+                    class="ml-1 text-xs font-normal text-muted-foreground"
+                  >
                     ({{ detail.recent_availability.numerator.toLocaleString() }}/{{ detail.recent_availability.denominator.toLocaleString() }})
                   </span>
                 </dd>
               </div>
-              <div class="flex items-baseline justify-between gap-3">
-                <dt class="text-muted-foreground">
-                  {{ t('ui.finalRequestSuccessRate') }}
-                </dt>
-                <dd class="text-right tabular-nums">
-                  {{ formatPercentage(detail.request_success.value) }}
-                </dd>
-              </div>
-              <div class="flex items-start justify-between gap-3 border-t border-border/50 pt-2">
-                <dt class="text-muted-foreground">
-                  <div>{{ t('ui.excludedRequests') }}</div>
-                  <div class="text-[11px] text-muted-foreground/75">
-                    {{ t('health.detail.excludedHint') }}
-                  </div>
-                </dt>
-                <dd class="shrink-0 tabular-nums">
-                  {{ detail.coverage.excluded_count.toLocaleString() }}
-                </dd>
-              </div>
+              <template v-if="showVolumeMetrics">
+                <div class="flex items-baseline justify-between gap-3">
+                  <dt class="text-muted-foreground">
+                    {{ t('ui.finalRequestSuccessRate') }}
+                  </dt>
+                  <dd class="text-right tabular-nums">
+                    {{ formatPercentage(detail.request_success?.value) }}
+                  </dd>
+                </div>
+                <div class="flex items-start justify-between gap-3 border-t border-border/50 pt-2">
+                  <dt class="text-muted-foreground">
+                    <div>{{ t('ui.excludedRequests') }}</div>
+                    <div class="text-[11px] text-muted-foreground/75">
+                      {{ t('health.detail.excludedHint') }}
+                    </div>
+                  </dt>
+                  <dd class="shrink-0 tabular-nums">
+                    {{ (detail.coverage.excluded_count ?? 0).toLocaleString() }}
+                  </dd>
+                </div>
+                <div class="flex items-baseline justify-between gap-3">
+                  <dt class="text-muted-foreground">
+                    {{ t('ui.unclassifiedFailures') }}
+                  </dt>
+                  <dd
+                    class="tabular-nums"
+                    :class="(detail.coverage.unknown_failure_count ?? 0) > 0 ? 'font-medium text-amber-600 dark:text-amber-400' : ''"
+                  >
+                    {{ (detail.coverage.unknown_failure_count ?? 0).toLocaleString() }}
+                  </dd>
+                </div>
+              </template>
               <div
-                v-if="detail.coverage.unknown_failure_count > 0 || isAdmin"
-                class="flex items-baseline justify-between gap-3"
+                v-else-if="detail.window_status"
+                class="flex items-baseline justify-between gap-3 border-t border-border/50 pt-2"
               >
                 <dt class="text-muted-foreground">
-                  {{ t('ui.unclassifiedFailures') }}
+                  {{ t('health.detail.windowStatus') }}
                 </dt>
-                <dd
-                  class="tabular-nums"
-                  :class="detail.coverage.unknown_failure_count > 0 ? 'font-medium text-amber-600 dark:text-amber-400' : ''"
-                >
-                  {{ detail.coverage.unknown_failure_count.toLocaleString() }}
+                <dd class="font-medium">
+                  {{ statusLabel(detail.window_status) }}
                 </dd>
               </div>
             </dl>
@@ -714,7 +759,7 @@
           <!-- Group 2: Completed Latency Performance -->
           <div class="rounded-lg border border-border/70 p-3.5">
             <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {{ t('health.detail.sectionLatency') }}
+              {{ showVolumeMetrics ? t('health.detail.sectionLatency') : t('health.detail.sectionLatencyUser') }}
             </h3>
             <dl class="mt-3 space-y-3 text-sm">
               <div class="flex items-baseline justify-between gap-3">
@@ -726,7 +771,7 @@
                     {{ durationMs(detail.average_first_byte_ms) }}
                   </div>
                   <div
-                    v-if="(detail.first_byte_sample_count ?? 0) > 0"
+                    v-if="showVolumeMetrics && (detail.first_byte_sample_count ?? 0) > 0"
                     class="text-[11px] tabular-nums text-muted-foreground"
                   >
                     {{ t('health.detail.completedSamples', { count: (detail.first_byte_sample_count ?? 0).toLocaleString() }) }}
@@ -742,19 +787,22 @@
                     {{ durationMs(detail.average_latency_ms) }}
                   </div>
                   <div
-                    v-if="detail.latency_sample_count > 0"
+                    v-if="showVolumeMetrics && (detail.latency_sample_count ?? 0) > 0"
                     class="text-[11px] tabular-nums text-muted-foreground"
                   >
-                    {{ t('health.detail.completedSamples', { count: detail.latency_sample_count.toLocaleString() }) }}
+                    {{ t('health.detail.completedSamples', { count: (detail.latency_sample_count ?? 0).toLocaleString() }) }}
                   </div>
                 </dd>
               </div>
-              <div class="flex items-baseline justify-between gap-3 border-t border-border/50 pt-2">
+              <div
+                v-if="showVolumeMetrics"
+                class="flex items-baseline justify-between gap-3 border-t border-border/50 pt-2"
+              >
                 <dt class="text-muted-foreground">
                   {{ t('ui.validServiceSamples') }}
                 </dt>
                 <dd class="tabular-nums">
-                  {{ detail.service_availability.denominator.toLocaleString() }}
+                  {{ (detail.service_availability.denominator ?? 0).toLocaleString() }}
                 </dd>
               </div>
             </dl>
@@ -777,10 +825,10 @@
               <dd class="font-medium tabular-nums">
                 {{ formatPercentage(adminDetail.attempts.success.value) }}
                 <span
-                  v-if="adminDetail.attempts.success.denominator > 0"
+                  v-if="(adminDetail.attempts.success.denominator ?? 0) > 0"
                   class="ml-1 text-xs font-normal text-muted-foreground"
                 >
-                  ({{ adminDetail.attempts.succeeded_count.toLocaleString() }}/{{ adminDetail.attempts.success.denominator.toLocaleString() }})
+                  ({{ adminDetail.attempts.succeeded_count.toLocaleString() }}/{{ (adminDetail.attempts.success.denominator ?? 0).toLocaleString() }})
                 </span>
               </dd>
             </div>
@@ -1090,6 +1138,7 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const inspectedBucketIndex = ref<number | null>(null)
 
+const showVolumeMetrics = computed(() => props.isAdmin)
 const adminDetail = computed(() => detail.value && 'attempts' in detail.value ? detail.value as AdminHealthObject : null)
 const inspectedBucket = computed<HealthTimelineBucket | null>(() => {
   if (inspectedBucketIndex.value == null || !detail.value) return null
@@ -1116,7 +1165,7 @@ const summaryTrafficVolume = computed(() => {
     const a = summary.value.attempts
     return a.succeeded_count + a.failed_count + a.in_progress_count + a.cancelled_count
   }
-  return summary.value.requests.request_count
+  return summary.value.requests.request_count ?? 0
 })
 
 let controller: AbortController | null = null
@@ -1278,13 +1327,13 @@ function objectVolume(object: PublicHealthObject | AdminHealthObject): number {
     const a = object.attempts
     return a.succeeded_count + a.failed_count + a.in_progress_count + a.cancelled_count
   }
-  return object.request_count
+  return object.request_count ?? 0
 }
 function objectFailedCount(object: PublicHealthObject | AdminHealthObject): number {
   if (object.metric_basis === 'attempts' && 'attempts' in object) {
     return object.attempts.failed_count
   }
-  return Math.max(0, object.service_availability.denominator - object.service_availability.numerator)
+  return Math.max(0, (object.service_availability.denominator ?? 0) - (object.service_availability.numerator ?? 0))
 }
 function objectInProgressCount(object: PublicHealthObject | AdminHealthObject): number {
   if ('attempts' in object) return object.attempts.in_progress_count
@@ -1294,16 +1343,26 @@ function bucketTooltip(bucket: HealthTimelineBucket) {
   const from = dateTime(bucket.from)
   const to = shortTime(bucket.to)
   const total = bucket.service_availability.denominator
-  if (total === 0) {
+  const ok = bucket.service_availability.numerator
+  const value = bucket.service_availability.value
+  if (value == null || (total != null && total === 0)) {
     return t('health.timeline.bucketEmpty', { from, to })
   }
-  return t('health.timeline.bucketDetail', {
+  if (showVolumeMetrics.value && total != null && ok != null) {
+    return t('health.timeline.bucketDetail', {
+      from,
+      to,
+      status: statusLabel(bucket.status),
+      rate: formatPercentage(value),
+      ok: ok.toLocaleString(),
+      total: total.toLocaleString(),
+    })
+  }
+  return t('health.timeline.bucketSummary', {
     from,
     to,
     status: statusLabel(bucket.status),
-    rate: formatPercentage(bucket.service_availability.value),
-    ok: bucket.service_availability.numerator.toLocaleString(),
-    total: total.toLocaleString(),
+    rate: formatPercentage(value),
   })
 }
 function objectSubtitle(object: PublicHealthObject | AdminHealthObject): string | null {

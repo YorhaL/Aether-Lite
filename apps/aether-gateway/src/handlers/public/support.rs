@@ -145,17 +145,17 @@ async fn build_local_public_support_response(
     }
 
     if decision.route_family.as_deref() == Some("health_user") {
-        if let Err(response) =
-            resolve_authenticated_local_user(state, request_context, headers).await
-        {
-            return Some(response);
-        }
+        let auth = match resolve_authenticated_local_user(state, request_context, headers).await {
+            Ok(value) => value,
+            Err(response) => return Some(response),
+        };
         return Some(
-            crate::handlers::shared::health_monitor::build_health_v2_response(
+            crate::handlers::shared::health_monitor::build_health_v2_response_for_user(
                 state,
                 &request_context.request_path,
                 request_context.request_query_string.as_deref(),
                 crate::handlers::shared::health_monitor::HealthAudience::Authenticated,
+                Some(&auth.user),
             )
             .await,
         );

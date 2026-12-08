@@ -168,7 +168,8 @@ describe('independent health monitor', () => {
       api.getPublicHealthObjects.mockResolvedValueOnce(response)
       const { root } = await mountView()
       const bar = root.querySelector('[title*="Degraded"]')
-      expect(bar?.getAttribute('title')).toContain('96.00% (96/100)')
+      expect(bar?.getAttribute('title')).toContain('96.00%')
+      expect(bar?.getAttribute('title')).not.toContain('96/100')
       api.getPublicHealthObjects.mockRejectedValueOnce(new Error('network unavailable'))
       root.querySelector<HTMLButtonElement>('[aria-label="Refresh health data"]')!.click()
       await flush()
@@ -178,8 +179,45 @@ describe('independent health monitor', () => {
     }
   })
 
-  it('uses embedded summary from /objects in a single request and keeps authenticated health independent', async () => {
-    const { root } = await mountView(false, false)
+  it('uses embedded summary from /objects in a single request and hides platform traffic volumes for normal users', async () => {
+    const redactedObject: PublicHealthObject = {
+      id: 'chat',
+      kind: 'api_format',
+      name: 'Chat API',
+      status: 'healthy',
+      window_status: 'healthy',
+      status_basis: 'recent',
+      service_availability: { value: 0.998 },
+      recent_availability: { value: 1 },
+      coverage: { status: 'complete', sample_status: 'sufficient' },
+      average_latency_ms: 450,
+      average_first_byte_ms: 120,
+      timeline: [{
+        from: meta.range.from,
+        to: meta.range.to,
+        status: 'healthy',
+        service_availability: { value: 0.998 },
+      }],
+    }
+    const redactedSummary: HealthSummaryV2 = {
+      status: 'healthy',
+      object_count: 1,
+      active_object_count: 1,
+      idle_object_count: 0,
+      healthy_count: 1,
+      degraded_count: 0,
+      unavailable_count: 0,
+      unknown_count: 0,
+      requests: redactedObject,
+      timeline: redactedObject.timeline,
+    }
+    api.getUserHealthObjects.mockResolvedValueOnce({
+      meta,
+      data: { items: [redactedObject], total: 1, limit: 25, offset: 0, summary: redactedSummary },
+    })
+    api.getUserHealthObject.mockResolvedValueOnce({ meta, data: redactedObject })
+
+    const { root, router } = await mountView(false, false)
     expect(api.getUserHealthObjects).toHaveBeenCalledOnce()
     // Embedded summary avoids a second duplicate SQL scan!
     expect(api.getUserHealthSummary).not.toHaveBeenCalled()
@@ -187,6 +225,20 @@ describe('independent health monitor', () => {
     expect(api.getAdminHealthSummary).not.toHaveBeenCalled()
     expect(root.textContent).toContain('Chat API')
     expect(root.textContent).toContain('120 ms')
+    expect(root.textContent).toContain('正常可用服务')
+    expect(root.textContent).not.toContain('窗口请求量')
+    expect(root.textContent).not.toContain('有效样本')
+
+    // Opening detail modal shows reliability & latency cards without internal SLA exclusion jargon.
+    const navigated = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
+    button(root, 'Chat API').click()
+    await navigated
+    await flush()
+    expect(root.textContent).toContain('稳定性参考')
+    expect(root.textContent).toContain('响应速度参考')
+    expect(root.textContent).not.toContain('已排除请求')
+    expect(root.textContent).not.toContain('最终请求成功率')
+    expect(root.textContent).not.toContain('有效服务样本')
   })
 
   it('falls back to /summary when a legacy /objects response omits embedded summary', async () => {

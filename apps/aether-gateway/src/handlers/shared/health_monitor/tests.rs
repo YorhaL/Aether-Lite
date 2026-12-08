@@ -1,6 +1,7 @@
 use super::api::{
-    build_health_v2_response, build_publication_response, public_projection, AdminAttemptMetrics,
-    AdminHealthObject, HealthAudience, HealthObjectFilter, HealthRequest,
+    build_health_v2_response, build_health_v2_response_for_user, build_publication_response,
+    public_projection, AdminAttemptMetrics, AdminHealthObject, HealthAudience, HealthObjectFilter,
+    HealthRequest,
 };
 use super::policy::{
     overall_status, summary_overall_status, HealthPolicy, HealthRatio, HealthStatus,
@@ -11,6 +12,9 @@ use crate::AppState;
 use aether_data::repository::global_models::InMemoryGlobalModelReadRepository;
 use aether_data::repository::provider_catalog::InMemoryProviderCatalogReadRepository;
 use aether_data::repository::usage::InMemoryUsageReadRepository;
+use aether_data::repository::users::{
+    InMemoryUserReadRepository, StoredUserAuthRecord, UpsertUserGroupRecord, UserReadRepository,
+};
 use aether_data_contracts::repository::candidates::{
     RequestCandidateStatus, StoredRequestCandidate,
 };
@@ -23,6 +27,7 @@ use aether_data_contracts::repository::usage::{
 };
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -1302,4 +1307,236 @@ async fn health_v2_provider_uses_upstream_attempts_and_live_circuit_breaker_over
     assert_eq!(body["data"]["summary"]["open_circuit_provider_count"], 1);
     assert_eq!(body["data"]["summary"]["attempts"]["succeeded_count"], 20);
     assert_eq!(body["data"]["summary"]["attempts"]["failed_count"], 20);
+}
+
+#[tokio::test]
+async fn health_v2_authenticated_enforces_user_group_policies_and_redacts_platform_volumes() {
+    let now_secs = chrono::Utc::now().timestamp();
+    let mut records = Vec::new();
+    // Allowed model on allowed format: 25 healthy requests.
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("allowed-ok-{i}"),
+            "gpt-allowed",
+            "openai:chat",
+            "prov-a",
+            "completed",
+            None,
+            Some(500),
+            Some(120),
+            now_secs - 60 + i,
+        ));
+    }
+    // Restricted model (not in user group's allowed_models) & restricted format: 25 failing requests.
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("restricted-fail-{i}"),
+            "claude-restricted",
+            "claude:messages",
+            "prov-a",
+            "failed",
+            Some("upstream"),
+            Some(900),
+            None,
+            now_secs - 50 + i,
+        ));
+    }
+    // Unregistered private/ad-hoc model (not in global_models at all!): 25 failing requests.
+    for i in 0..25 {
+        records.push(sample_usage(
+            &format!("unregistered-fail-{i}"),
+            "internal-shadow-model",
+            "openai:chat",
+            "prov-a",
+            "failed",
+            Some("upstream"),
+            Some(900),
+            None,
+            now_secs - 40 + i,
+        ));
+    }
+
+    let provider = StoredProviderCatalogProvider::new(
+        "prov-a".to_string(),
+        "Provider Alpha".to_string(),
+        None,
+    )
+    .unwrap()
+    .with_transport_fields(true, None, None, None, None, None);
+    let endpoints = vec![
+        StoredProviderCatalogEndpoint::new(
+            "ep-chat".to_string(),
+            "prov-a".to_string(),
+            "openai:chat".to_string(),
+            Some("openai".to_string()),
+            Some("chat".to_string()),
+            true,
+        )
+        .unwrap(),
+        StoredProviderCatalogEndpoint::new(
+            "ep-claude".to_string(),
+            "prov-a".to_string(),
+            "claude:messages".to_string(),
+            Some("claude".to_string()),
+            Some("messages".to_string()),
+            true,
+        )
+        .unwrap(),
+    ];
+
+    let user = StoredUserAuthRecord::new(
+        "user-limited".to_string(),
+        Some("limited@example.com".to_string()),
+        true,
+        "limited".to_string(),
+        None,
+        "user".to_string(),
+        "local".to_string(),
+        None,
+        None,
+        None,
+        true,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let user_repo = Arc::new(InMemoryUserReadRepository::seed_auth_users(vec![
+        user.clone(),
+    ]));
+    let group = user_repo
+        .create_user_group(UpsertUserGroupRecord {
+            name: "Restricted Group".to_string(),
+            description: None,
+            priority: 10,
+            allowed_providers: None,
+            allowed_providers_mode: "unrestricted".to_string(),
+            allowed_api_formats: Some(vec!["openai:chat".to_string()]),
+            allowed_api_formats_mode: "specific".to_string(),
+            allowed_models: Some(vec!["gpt-allowed".to_string()]),
+            allowed_models_mode: "specific".to_string(),
+            rate_limit: None,
+            rate_limit_mode: "inherit".to_string(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    user_repo
+        .replace_user_groups_for_user(&user.id, &[group.id])
+        .await
+        .unwrap();
+
+    let data = GatewayDataState::with_usage_reader_for_tests(Arc::new(
+        InMemoryUsageReadRepository::seed(records),
+    ))
+    .with_provider_catalog_reader(Arc::new(InMemoryProviderCatalogReadRepository::seed(
+        vec![provider],
+        endpoints,
+        vec![],
+    )))
+    .with_global_model_reader(Arc::new(
+        InMemoryGlobalModelReadRepository::seed(Vec::new()).with_admin_global_models(vec![
+            sample_global_model("gm-allowed", "gpt-allowed", "GPT Allowed", true),
+            sample_global_model("gm-restricted", "claude-restricted", "Claude Restricted", true),
+        ]),
+    ))
+    .with_user_reader(user_repo);
+    let state = AppState::new()
+        .expect("state should build")
+        .with_data_state_for_tests(data);
+
+    // 1. Model view shows ONLY gpt-allowed; restricted and unregistered failing models do not appear
+    //    AND do not pollute summary availability / status!
+    let model_resp = build_health_v2_response_for_user(
+        &state,
+        "/api/users/me/health/v2/objects",
+        Some("kind=model&window=1h"),
+        HealthAudience::Authenticated,
+        Some(&user),
+    )
+    .await;
+    assert_eq!(model_resp.status(), StatusCode::OK);
+    let model_json = read_json_body(model_resp).await;
+    let model_str = model_json.to_string();
+    let model_items = model_json["data"]["items"].as_array().unwrap();
+    assert_eq!(model_items.len(), 1);
+    assert_eq!(model_items[0]["name"], "GPT Allowed");
+    assert_eq!(model_items[0]["status"], "healthy");
+    assert_eq!(model_items[0]["service_availability"]["value"], 1.0);
+    assert_eq!(model_items[0]["average_latency_ms"], 500.0);
+    assert_eq!(model_items[0]["average_first_byte_ms"], 120.0);
+    // Summary is scoped strictly to the user's allowlist -> healthy 100%, not poisoned by hidden failures!
+    assert_eq!(model_json["data"]["summary"]["status"], "healthy");
+    assert_eq!(model_json["data"]["summary"]["object_count"], 1);
+    assert_eq!(
+        model_json["data"]["summary"]["requests"]["service_availability"]["value"],
+        1.0
+    );
+    assert!(!model_str.contains("Claude Restricted"));
+    assert!(!model_str.contains("internal-shadow-model"));
+    // Platform business volume & internal diagnostic fields are completely redacted!
+    for forbidden in [
+        "request_count",
+        "request_success",
+        "numerator",
+        "denominator",
+        "classified_count",
+        "excluded_count",
+        "unknown_failure_count",
+        "latency_sample_count",
+        "first_byte_sample_count",
+        "last_request_at",
+        "source_value",
+        "attempts",
+    ] {
+        assert!(
+            !model_str.contains(forbidden),
+            "non-admin payload must not expose internal field `{forbidden}`"
+        );
+    }
+
+    // 2. Direct /objects/:id probing for restricted or unregistered models returns 404.
+    for blocked in ["claude-restricted", "internal-shadow-model"] {
+        let encoded = URL_SAFE_NO_PAD.encode(blocked.as_bytes());
+        let resp = build_health_v2_response_for_user(
+            &state,
+            &format!("/api/users/me/health/v2/objects/{encoded}"),
+            Some("kind=model&window=1h"),
+            HealthAudience::Authenticated,
+            Some(&user),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    // 3. API format view respects allowed_api_formats (hides claude:messages).
+    let format_resp = build_health_v2_response_for_user(
+        &state,
+        "/api/users/me/health/v2/objects",
+        Some("kind=api_format&window=1h"),
+        HealthAudience::Authenticated,
+        Some(&user),
+    )
+    .await;
+    assert_eq!(format_resp.status(), StatusCode::OK);
+    let format_json = read_json_body(format_resp).await;
+    let format_items = format_json["data"]["items"].as_array().unwrap();
+    assert_eq!(format_items.len(), 1);
+    assert_eq!(format_items[0]["name"], "OpenAI Chat");
+    assert!(!format_json.to_string().contains("Claude Messages"));
+
+    // 4. User probe evaluates only allowed models -> 200 OK and redacts raw sample counts.
+    let probe_resp = build_health_v2_response_for_user(
+        &state,
+        "/api/users/me/health/v2/probe",
+        Some("kind=model&window=1h&target=GPT%20Allowed"),
+        HealthAudience::Authenticated,
+        Some(&user),
+    )
+    .await;
+    assert_eq!(probe_resp.status(), StatusCode::OK);
+    let probe_json = read_json_body(probe_resp).await;
+    assert_eq!(probe_json["ok"], true);
+    assert!(!probe_json["summary"].as_str().unwrap().contains("25/25"));
+    assert!(!probe_json.to_string().contains("request_count"));
 }

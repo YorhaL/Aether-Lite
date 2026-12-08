@@ -10,7 +10,10 @@ use aether_data_contracts::repository::usage::{
     HealthObservationBucket, HealthObservationMetrics, HealthObservationObjectKind,
     HealthObservationQuery, HealthObservationSummary,
 };
-use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
+use aether_data_contracts::repository::users::StoredUserAuthRecord;
+use aether_scheduler_core::{
+    api_format_matches_allowed_value, provider_key_circuit_payload_is_active_open_at,
+};
 use axum::{
     body::Body,
     http::{header, HeaderValue, StatusCode},
@@ -567,6 +570,16 @@ pub(crate) async fn build_health_v2_response(
     query: Option<&str>,
     audience: HealthAudience,
 ) -> Response<Body> {
+    build_health_v2_response_for_user(state, path, query, audience, None).await
+}
+
+pub(crate) async fn build_health_v2_response_for_user(
+    state: &AppState,
+    path: &str,
+    query: Option<&str>,
+    audience: HealthAudience,
+    authenticated_user: Option<&StoredUserAuthRecord>,
+) -> Response<Body> {
     let now_ms = Utc::now().timestamp_millis().max(0) as u64;
     let prefix = match audience {
         HealthAudience::Public => "/api/public/health/v2/",
@@ -598,7 +611,16 @@ pub(crate) async fn build_health_v2_response(
             );
         }
     };
-    let response = match build_health_payload(state, &request, tail, audience, now_ms).await {
+    let response = match build_health_payload(
+        state,
+        &request,
+        tail,
+        audience,
+        authenticated_user,
+        now_ms,
+    )
+    .await
+    {
         Ok(Some((status, payload))) => (status, Json(payload)).into_response(),
         Ok(None) => {
             let detail =
@@ -627,6 +649,49 @@ struct CatalogObjects {
     hidden_for_non_admin: BTreeSet<String>,
 }
 
+#[derive(Default)]
+struct UserHealthPolicies {
+    allowed_providers: Option<BTreeSet<String>>,
+    allowed_api_formats: Option<Vec<String>>,
+    allowed_models: Option<BTreeSet<String>>,
+}
+
+fn normalize_policy_set(values: Option<Vec<String>>) -> Option<BTreeSet<String>> {
+    values.map(|items| {
+        items
+            .into_iter()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .collect()
+    })
+}
+
+async fn resolve_user_health_policies(
+    state: &AppState,
+    audience: HealthAudience,
+    authenticated_user: Option<&StoredUserAuthRecord>,
+) -> Result<Option<UserHealthPolicies>, GatewayError> {
+    if audience != HealthAudience::Authenticated {
+        return Ok(None);
+    }
+    let Some(user) = authenticated_user else {
+        return Ok(None);
+    };
+    if user.role.eq_ignore_ascii_case("admin") {
+        return Ok(None);
+    }
+    let policies = state
+        .data
+        .resolve_user_effective_list_policies(user)
+        .await
+        .map_err(|error| GatewayError::Internal(error.to_string()))?;
+    Ok(Some(UserHealthPolicies {
+        allowed_providers: normalize_policy_set(policies.allowed_providers),
+        allowed_api_formats: policies.allowed_api_formats,
+        allowed_models: normalize_policy_set(policies.allowed_models),
+    }))
+}
+
 fn default_object_display_name(kind: HealthObservationObjectKind, value: &str) -> String {
     match kind {
         HealthObservationObjectKind::ApiFormat => api_format_display_name(value),
@@ -636,28 +701,57 @@ fn default_object_display_name(kind: HealthObservationObjectKind, value: &str) -
     }
 }
 
+async fn resolve_allowed_active_provider_ids(
+    state: &AppState,
+    allowed_providers: Option<&BTreeSet<String>>,
+) -> Result<Vec<String>, GatewayError> {
+    let providers = state.list_provider_catalog_providers(true).await?;
+    Ok(providers
+        .into_iter()
+        .filter(|provider| {
+            allowed_providers.is_none_or(|allowed| {
+                allowed.contains(&provider.id.to_ascii_lowercase())
+                    || allowed.contains(&provider.name.to_ascii_lowercase())
+            })
+        })
+        .map(|provider| provider.id)
+        .collect())
+}
+
 async fn load_catalog_objects(
     state: &AppState,
     kind: HealthObservationObjectKind,
+    user_policies: Option<&UserHealthPolicies>,
 ) -> Result<CatalogObjects, GatewayError> {
     let mut catalog = CatalogObjects::default();
     match kind {
         HealthObservationObjectKind::ApiFormat => {
-            let providers = state.list_provider_catalog_providers(true).await?;
-            let ids: Vec<_> = providers
-                .iter()
-                .map(|provider| provider.id.clone())
-                .collect();
-            for endpoint in state
-                .list_provider_catalog_endpoints_by_provider_ids(&ids)
-                .await?
-            {
-                let label = api_format_display_name(&endpoint.api_format);
-                catalog
-                    .all_names
-                    .insert(endpoint.api_format.clone(), label.clone());
-                if endpoint.is_active {
-                    catalog.baseline.insert(endpoint.api_format, label);
+            let ids = resolve_allowed_active_provider_ids(
+                state,
+                user_policies.and_then(|policies| policies.allowed_providers.as_ref()),
+            )
+            .await?;
+            let allowed_api_formats =
+                user_policies.and_then(|policies| policies.allowed_api_formats.as_deref());
+            if !ids.is_empty() {
+                for endpoint in state
+                    .list_provider_catalog_endpoints_by_provider_ids(&ids)
+                    .await?
+                {
+                    let label = api_format_display_name(&endpoint.api_format);
+                    catalog
+                        .all_names
+                        .insert(endpoint.api_format.clone(), label.clone());
+                    let format_allowed = allowed_api_formats.is_none_or(|allowed| {
+                        allowed.iter().any(|pattern| {
+                            api_format_matches_allowed_value(&endpoint.api_format, pattern)
+                        })
+                    });
+                    if endpoint.is_active && format_allowed {
+                        catalog.baseline.insert(endpoint.api_format, label);
+                    } else if !format_allowed {
+                        catalog.hidden_for_non_admin.insert(endpoint.api_format);
+                    }
                 }
             }
         }
@@ -674,6 +768,25 @@ async fn load_catalog_objects(
             }
         }
         HealthObservationObjectKind::Model => {
+            let allowed_provider_model_ids: Option<BTreeSet<String>> = match user_policies
+                .and_then(|policies| policies.allowed_providers.as_ref())
+            {
+                None => None,
+                Some(allowed_providers) if allowed_providers.is_empty() => Some(BTreeSet::new()),
+                Some(allowed_providers) => {
+                    let provider_ids =
+                        resolve_allowed_active_provider_ids(state, Some(allowed_providers)).await?;
+                    if provider_ids.is_empty() {
+                        Some(BTreeSet::new())
+                    } else {
+                        let refs = state
+                            .list_active_global_model_ids_by_provider_ids(&provider_ids)
+                            .await?;
+                        Some(refs.into_iter().map(|entry| entry.global_model_id).collect())
+                    }
+                }
+            };
+            let allowed_models = user_policies.and_then(|policies| policies.allowed_models.as_ref());
             let mut offset = 0;
             loop {
                 let page = state
@@ -690,7 +803,14 @@ async fn load_catalog_objects(
                         model.display_name.clone()
                     };
                     catalog.all_names.insert(model.name.clone(), label.clone());
-                    if model.is_active {
+                    let model_allowed = model.is_active
+                        && allowed_provider_model_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&model.id))
+                        && allowed_models
+                            .as_ref()
+                            .is_none_or(|names| names.contains(&model.name.to_ascii_lowercase()));
+                    if model_allowed {
                         catalog.baseline.insert(model.name.clone(), label);
                     } else {
                         catalog.hidden_for_non_admin.insert(model.name.clone());
@@ -809,6 +929,62 @@ fn object_sort_rank(object: &AdminHealthObject) -> u8 {
     }
 }
 
+fn serialize_external_ratio(ratio: &HealthRatio) -> serde_json::Value {
+    json!({ "value": ratio.value })
+}
+
+fn serialize_external_bucket(bucket: &PublicHealthBucket) -> serde_json::Value {
+    json!({
+        "from": bucket.from,
+        "to": bucket.to,
+        "status": bucket.status,
+        "service_availability": serialize_external_ratio(&bucket.service_availability),
+    })
+}
+
+fn serialize_external_object(object: &PublicHealthObject) -> serde_json::Value {
+    json!({
+        "id": object.id,
+        "kind": object.kind,
+        "name": object.name,
+        "status": object.status,
+        "window_status": object.window_status,
+        "status_basis": object.status_basis,
+        "service_availability": serialize_external_ratio(&object.service_availability),
+        "recent_availability": serialize_external_ratio(&object.recent_availability),
+        "coverage": {
+            "status": object.coverage.status,
+            "sample_status": object.coverage.sample_status,
+        },
+        "average_latency_ms": object.average_latency_ms,
+        "average_first_byte_ms": object.average_first_byte_ms,
+        "timeline": object
+            .timeline
+            .iter()
+            .map(serialize_external_bucket)
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn empty_observation_summary(request: &HealthRequest) -> HealthObservationSummary {
+    let width = (request.to_unix_ms - request.from_unix_ms).div_ceil(24);
+    let timeline = (0..24u64)
+        .filter_map(|segment| {
+            let from = request.from_unix_ms + segment * width;
+            (from < request.to_unix_ms).then(|| HealthObservationBucket {
+                from_unix_ms: from,
+                to_unix_ms: (from + width).min(request.to_unix_ms),
+                metrics: Default::default(),
+            })
+        })
+        .collect();
+    HealthObservationSummary {
+        timeline,
+        data_through_unix_ms: Some(request.to_unix_ms),
+        ..Default::default()
+    }
+}
+
 fn build_summary_payload(
     request: &HealthRequest,
     objects: &[AdminHealthObject],
@@ -873,9 +1049,19 @@ fn build_summary_payload(
             .filter(|object| object.service.status == HealthStatus::Unknown)
             .count()),
     );
-    payload.insert("timeline".into(), json!(overall_projection.timeline));
-    payload.insert("requests".into(), json!(overall_projection));
-    if !redact_internal {
+    if redact_internal {
+        payload.insert(
+            "timeline".into(),
+            json!(overall_projection
+                .timeline
+                .iter()
+                .map(serialize_external_bucket)
+                .collect::<Vec<_>>()),
+        );
+        payload.insert("requests".into(), serialize_external_object(&overall_projection));
+    } else {
+        payload.insert("timeline".into(), json!(overall_projection.timeline));
+        payload.insert("requests".into(), json!(overall_projection));
         payload.insert(
             "attempts".into(),
             json!(attempt_metrics_from(&observation.overall)),
@@ -899,10 +1085,12 @@ async fn build_health_payload(
     request: &HealthRequest,
     tail: &str,
     audience: HealthAudience,
+    authenticated_user: Option<&StoredUserAuthRecord>,
     now_ms: u64,
 ) -> Result<Option<(StatusCode, serde_json::Value)>, GatewayError> {
     let policy = HealthPolicy::default();
     let public = audience == HealthAudience::Public;
+    let authenticated = audience == HealthAudience::Authenticated;
     let redact_internal = audience != HealthAudience::Admin;
     let single_object_id = tail.strip_prefix("objects/");
     let publication = if public {
@@ -927,10 +1115,12 @@ async fn build_health_payload(
         .iter()
         .map(|object| (object.value.clone(), *object))
         .collect();
+    let user_policies =
+        resolve_user_health_policies(state, audience, authenticated_user).await?;
     let catalog = if public {
         CatalogObjects::default()
     } else {
-        load_catalog_objects(state, request.kind).await?
+        load_catalog_objects(state, request.kind, user_policies.as_ref()).await?
     };
 
     // Push down single-object lookups into SQL so clicking a row scans only that one target.
@@ -947,9 +1137,7 @@ async fn build_health_payload(
             let Ok(source_value) = String::from_utf8(bytes) else {
                 return Ok(None);
             };
-            if audience == HealthAudience::Authenticated
-                && catalog.hidden_for_non_admin.contains(&source_value)
-            {
+            if authenticated && !catalog.baseline.contains_key(&source_value) {
                 return Ok(None);
             }
             Some(source_value)
@@ -962,15 +1150,18 @@ async fn build_health_payload(
         Some(vec![target_value.clone()])
     } else if public {
         Some(published.keys().cloned().collect())
+    } else if authenticated {
+        // Strictly push the user's authorized allowlist into SQL so summary.requests and
+        // summary.timeline never mix in disabled, unregistered, or unauthorized objects.
+        Some(catalog.baseline.keys().cloned().collect())
     } else {
         None
     };
 
-    let observation = if public && published.is_empty() {
-        HealthObservationSummary {
-            data_through_unix_ms: Some(request.to_unix_ms),
-            ..Default::default()
-        }
+    let empty_allowlist = (public && published.is_empty())
+        || (authenticated && single_target_value.is_none() && catalog.baseline.is_empty());
+    let observation = if empty_allowlist {
+        empty_observation_summary(request)
     } else {
         state
             .data
@@ -1015,12 +1206,11 @@ async fn build_health_payload(
         if public && !published.contains_key(&object.object_value) {
             continue;
         }
-        if audience == HealthAudience::Authenticated
-            && catalog.hidden_for_non_admin.contains(&object.object_value)
-        {
+        if authenticated && !seen_values.contains(&object.object_value) {
+            // Never expose unregistered or unauthorized models/formats to non-admin users.
             continue;
         }
-        if !public && seen_values.insert(object.object_value.clone()) {
+        if audience == HealthAudience::Admin && seen_values.insert(object.object_value.clone()) {
             let label = catalog
                 .all_names
                 .get(&object.object_value)
@@ -1141,7 +1331,7 @@ async fn build_health_payload(
             return Ok(None);
         };
         if redact_internal {
-            serde_json::to_value(&object.service)
+            Ok(serialize_external_object(&object.service))
         } else {
             serde_json::to_value(object)
         }
@@ -1175,7 +1365,7 @@ async fn build_health_payload(
             .take(request.limit)
             .map(|object| {
                 if redact_internal {
-                    serde_json::to_value(&object.service)
+                    Ok(serialize_external_object(&object.service))
                 } else {
                     serde_json::to_value(object)
                 }
@@ -1244,11 +1434,12 @@ fn probe_kind_label(kind: HealthObservationObjectKind, count: usize) -> &'static
     }
 }
 
-fn format_probe_object_brief(object: &AdminHealthObject) -> String {
+fn format_probe_object_brief(object: &AdminHealthObject, redact_internal: bool) -> String {
     let ratio = &object.service.service_availability;
     let status = health_status_label(object.service.status);
-    match ratio.value {
-        Some(value) => format!(
+    match (ratio.value, redact_internal) {
+        (Some(value), true) => format!("{} ({}, {:.1}%)", object.service.name, status, value * 100.0),
+        (Some(value), false) => format!(
             "{} ({}, {:.1}% {}/{})",
             object.service.name,
             status,
@@ -1256,7 +1447,8 @@ fn format_probe_object_brief(object: &AdminHealthObject) -> String {
             ratio.numerator,
             ratio.denominator
         ),
-        None => format!("{} ({}, 0/0 samples)", object.service.name, status),
+        (None, true) => format!("{} ({}, no samples)", object.service.name, status),
+        (None, false) => format!("{} ({}, 0/0 samples)", object.service.name, status),
     }
 }
 
@@ -1276,14 +1468,16 @@ fn build_probe_failing_item(
         "availability".into(),
         json!(object.service.service_availability.value),
     );
-    item.insert(
-        "classified_count".into(),
-        json!(object.service.coverage.classified_count),
-    );
-    item.insert(
-        "unknown_failure_count".into(),
-        json!(object.service.coverage.unknown_failure_count),
-    );
+    if !redact_internal {
+        item.insert(
+            "classified_count".into(),
+            json!(object.service.coverage.classified_count),
+        );
+        item.insert(
+            "unknown_failure_count".into(),
+            json!(object.service.coverage.unknown_failure_count),
+        );
+    }
     serde_json::Value::Object(item)
 }
 
@@ -1335,7 +1529,7 @@ fn build_probe_payload(
 
     let summary = if ok {
         if let Some(object) = targeted {
-            format!("{} ok", format_probe_object_brief(object))
+            format!("{} ok", format_probe_object_brief(object, redact_internal))
         } else {
             format!(
                 "all {} {} ok (healthy={}, degraded={}, unavailable={}, unknown={})",
@@ -1358,7 +1552,7 @@ fn build_probe_payload(
         let mut preview = failing
             .iter()
             .take(MAX_LISTED)
-            .map(|object| format_probe_object_brief(object))
+            .map(|object| format_probe_object_brief(object, redact_internal))
             .collect::<Vec<_>>()
             .join(", ");
         if failing.len() > MAX_LISTED {
@@ -1398,7 +1592,7 @@ fn build_probe_payload(
     payload.insert("failing".into(), json!(failing_items));
     if let Some(target_object) = targeted {
         let serialized = if redact_internal {
-            serde_json::to_value(&target_object.service)
+            Ok(serialize_external_object(&target_object.service))
         } else {
             serde_json::to_value(target_object)
         }
