@@ -67,9 +67,9 @@
       <!-- 桌面端表格 -->
       <div
         v-else
-        class="hidden md:block overflow-x-auto"
+        class="hidden md:block overflow-x-auto scrollbar-thin"
       >
-        <Table>
+        <Table class="min-w-[820px]">
           <TableHeader>
             <TableRow class="border-b border-border/60 hover:bg-transparent">
               <TableHead class="min-w-[200px] h-12 font-semibold">
@@ -141,16 +141,16 @@
               </TableCell>
 
               <!-- 费用 -->
-              <TableCell class="py-4">
+              <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                 <span class="text-sm font-semibold text-amber-600 dark:text-amber-500">
                   ${{ (apiKey.total_cost_usd || 0).toFixed(4) }}
                 </span>
               </TableCell>
 
               <!-- 请求次数 -->
-              <TableCell class="py-4">
+              <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                 <div class="flex items-center gap-1.5">
-                  <Activity class="h-3.5 w-3.5 text-muted-foreground" />
+                  <Activity class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   <span class="text-sm font-medium text-foreground">
                     {{ formatNumber(apiKey.total_requests || 0) }}
                   </span>
@@ -196,7 +196,7 @@
               </TableCell>
 
               <!-- 最后使用时间 -->
-              <TableCell class="py-4 text-sm text-muted-foreground">
+              <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs text-muted-foreground">
                 {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
               </TableCell>
 

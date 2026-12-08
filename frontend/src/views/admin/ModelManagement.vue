@@ -1,7 +1,7 @@
 <template>
-  <div class="flex flex-col h-[calc(100vh-12rem)]">
+  <div class="space-y-6 pb-8">
     <!-- 主内容区 -->
-    <div class="flex-1 flex flex-col min-w-0">
+    <div class="min-w-0">
       <!-- 模型列表 -->
       <Card class="overflow-hidden">
         <!-- 标题和操作栏 -->
@@ -67,10 +67,10 @@
           </div>
         </div>
 
-        <Table class="hidden xl:table">
+        <Table class="hidden xl:table min-w-[780px]">
           <TableHeader>
             <TableRow>
-              <TableHead class="w-[250px]">
+              <TableHead class="min-w-[220px]">
                 <div class="flex items-center gap-2">
                   <Checkbox
                     class="h-3.5 w-3.5 shrink-0"
@@ -84,19 +84,19 @@
                   <span>{{ t('ui.modelName') }}</span>
                 </div>
               </TableHead>
-              <TableHead class="w-[160px] text-center">
+              <TableHead class="min-w-[160px] text-center">
                 {{ t('ui.priceM') }}
               </TableHead>
-              <TableHead class="w-[80px] text-center">
+              <TableHead class="min-w-[84px] text-center">
                 {{ t('nav.providers') }}
               </TableHead>
-              <TableHead class="w-[80px] text-center">
+              <TableHead class="min-w-[84px] text-center">
                 {{ t('ui.callCount') }}
               </TableHead>
-              <TableHead class="w-[70px]">
+              <TableHead class="min-w-[76px]">
                 {{ t('ui.status6320b4a') }}
               </TableHead>
-              <TableHead class="w-[140px] text-center">
+              <TableHead class="min-w-[140px] text-center">
                 {{ t('ui.actionsed31fbb') }}
               </TableHead>
             </TableRow>
@@ -154,7 +154,7 @@
                     </div>
                   </div>
                 </TableCell>
-                <TableCell class="text-center">
+                <TableCell class="text-center whitespace-nowrap tabular-nums">
                   <div class="text-xs space-y-0.5">
                     <!-- 按 Token 计费 -->
                     <div v-if="getFirstTierPrice(model, 'input') || getFirstTierPrice(model, 'output')">
@@ -189,11 +189,14 @@
                     {{ model.active_provider_count || 0 }}/{{ model.provider_count || 0 }}
                   </Badge>
                 </TableCell>
-                <TableCell class="text-center">
-                  <span class="text-sm font-mono">{{ formatUsageCount(model.usage_count || 0) }}</span>
+                <TableCell class="text-center whitespace-nowrap">
+                  <span class="text-sm font-mono tabular-nums">{{ formatUsageCount(model.usage_count || 0) }}</span>
                 </TableCell>
                 <TableCell>
-                  <Badge :variant="model.is_active ? 'default' : 'secondary'">
+                  <Badge
+                    :variant="model.is_active ? 'success' : 'secondary'"
+                    class="h-5 px-1.5 py-0 text-[10px] font-medium"
+                  >
                     {{ model.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
                   </Badge>
                 </TableCell>
@@ -269,8 +272,8 @@
                   <div class="flex items-center gap-2">
                     <span class="font-medium truncate">{{ model.display_name }}</span>
                     <Badge
-                      :variant="model.is_active ? 'default' : 'secondary'"
-                      class="text-xs shrink-0"
+                      :variant="model.is_active ? 'success' : 'secondary'"
+                      class="h-5 px-1.5 py-0 text-[10px] font-medium shrink-0"
                     >
                       {{ model.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
                     </Badge>

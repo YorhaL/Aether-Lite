@@ -86,9 +86,9 @@
       <!-- 桌面端表格 -->
       <div
         v-else
-        class="hidden md:block overflow-x-auto"
+        class="hidden md:block overflow-x-auto scrollbar-thin"
       >
-        <Table>
+        <Table class="min-w-[880px]">
           <TableHeader>
             <TableRow class="border-b border-border/60 hover:bg-transparent">
               <TableHead class="min-w-[180px] h-12 font-semibold">

@@ -12,7 +12,7 @@
       />
 
       <!-- 分隔线 -->
-      <div class="hidden sm:block h-4 w-px bg-border" />
+      <div class="hidden md:block h-4 w-px bg-border" />
 
       <!-- 通用搜索 -->
       <div class="order-1 flex w-full items-center gap-2 md:order-none md:w-auto">
@@ -163,7 +163,7 @@
       </div>
 
       <!-- 分隔线 -->
-      <div class="hidden sm:block h-4 w-px bg-border" />
+      <div class="hidden md:block h-4 w-px bg-border" />
 
       <!-- 列显示配置（桌面端） -->
       <MultiSelect
@@ -177,7 +177,7 @@
       />
 
       <!-- 分隔线 -->
-      <div class="hidden sm:block h-4 w-px bg-border" />
+      <div class="hidden md:block h-4 w-px bg-border" />
 
       <!-- 自动刷新按钮 -->
       <Button

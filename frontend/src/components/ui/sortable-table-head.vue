@@ -73,7 +73,7 @@ const wrapperClass = computed(() => cn(
   props.align === 'right' && 'justify-end',
 ))
 const labelClass = computed(() => cn(
-  'inline-flex min-w-0 items-center gap-1.5 whitespace-normal break-words text-left text-xs font-semibold leading-4 text-muted-foreground',
+  'inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-left text-xs font-semibold leading-4 text-muted-foreground',
   props.align === 'center' && 'justify-center',
   props.align === 'right' && 'justify-end',
 ))

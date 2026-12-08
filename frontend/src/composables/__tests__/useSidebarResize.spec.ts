@@ -31,15 +31,15 @@ describe('useSidebarResize', () => {
     sidebar.sidebarWidth.value = 900
     expect(sidebar.sidebarWidth.value).toBe(480)
     sidebar.sidebarWidth.value = Number.NaN
-    expect(sidebar.sidebarWidth.value).toBe(260)
+    expect(sidebar.sidebarWidth.value).toBe(240)
   })
 
   it('resizes, clamps and persists the width', async () => {
     const sidebar = setup()
-    sidebar.startSidebarResize(pointerEvent('pointerdown', 260))
+    sidebar.startSidebarResize(pointerEvent('pointerdown', 240))
     expect(sidebar.sidebarResizing.value).toBe(true)
     window.dispatchEvent(pointerEvent('pointermove', 320, 2))
-    expect(sidebar.sidebarWidth.value).toBe(260)
+    expect(sidebar.sidebarWidth.value).toBe(240)
     window.dispatchEvent(pointerEvent('pointermove', 320))
     expect(sidebar.sidebarWidth.value).toBe(320)
     await nextTick()
@@ -58,21 +58,21 @@ describe('useSidebarResize', () => {
     document.body.style.cursor = 'default'
     document.body.style.userSelect = 'text'
     const sidebar = setup()
-    sidebar.startSidebarResize(pointerEvent('pointerdown', 260))
+    sidebar.startSidebarResize(pointerEvent('pointerdown', 240))
     scope.stop()
     expect(document.body.style.cursor).toBe('default')
     expect(document.body.style.userSelect).toBe('text')
     window.dispatchEvent(pointerEvent('pointermove', 350))
-    expect(sidebar.sidebarWidth.value).toBe(260)
+    expect(sidebar.sidebarWidth.value).toBe(240)
   })
 
   it('supports keyboard resizing and ignores secondary mouse buttons', () => {
     const sidebar = setup()
-    sidebar.startSidebarResize(pointerEvent('pointerdown', 260, 1, 2))
+    sidebar.startSidebarResize(pointerEvent('pointerdown', 240, 1, 2))
     expect(sidebar.sidebarResizing.value).toBe(false)
     sidebar.handleSidebarResizeKey(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
-    expect(sidebar.sidebarWidth.value).toBe(270)
+    expect(sidebar.sidebarWidth.value).toBe(250)
     sidebar.handleSidebarResizeKey(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
-    expect(sidebar.sidebarWidth.value).toBe(260)
+    expect(sidebar.sidebarWidth.value).toBe(240)
   })
 })

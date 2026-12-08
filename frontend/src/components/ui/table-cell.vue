@@ -10,7 +10,7 @@ interface Props {
 const props = defineProps<Props>()
 
 const cellClass = computed(() =>
-  cn('p-4 align-middle [&:has([role=checkbox])]:pr-0', props.class)
+  cn('px-3.5 py-3.5 align-middle [&:has([role=checkbox])]:pr-0', props.class)
 )
 </script>
 

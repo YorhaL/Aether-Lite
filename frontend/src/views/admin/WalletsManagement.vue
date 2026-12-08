@@ -57,16 +57,26 @@
         </div>
 
         <div class="overflow-hidden rounded-2xl border border-border/60 bg-background">
-          <div class="overflow-x-auto">
-            <Table>
+          <div class="overflow-x-auto scrollbar-thin">
+            <Table class="min-w-[700px]">
               <TableHeader>
                 <TableRow>
-                  <TableHead> {{ t('lite.texteee0f5ae') }} </TableHead>
-                  <TableHead> {{ t('lite.texte4e46c72') }} </TableHead>
-                  <TableHead> {{ t('lite.text32c1807e') }} </TableHead>
-                  <TableHead> {{ t('lite.text075a9943') }} </TableHead>
-                  <TableHead> {{ t('lite.text62e951a6') }} </TableHead>
-                  <TableHead class="text-right">
+                  <TableHead class="min-w-[200px]">
+                    {{ t('lite.texteee0f5ae') }}
+                  </TableHead>
+                  <TableHead class="min-w-[88px]">
+                    {{ t('lite.texte4e46c72') }}
+                  </TableHead>
+                  <TableHead class="min-w-[110px]">
+                    {{ t('lite.text32c1807e') }}
+                  </TableHead>
+                  <TableHead class="min-w-[110px]">
+                    {{ t('lite.text075a9943') }}
+                  </TableHead>
+                  <TableHead class="min-w-[80px]">
+                    {{ t('lite.text62e951a6') }}
+                  </TableHead>
+                  <TableHead class="min-w-[100px] text-right">
                     {{ t('lite.textf3ea6d34') }}
                   </TableHead>
                 </TableRow>
@@ -77,31 +87,35 @@
                   :key="wallet.id"
                 >
                   <TableCell>
-                    <div class="font-medium">
+                    <div class="font-medium truncate max-w-[240px]">
                       {{ wallet.owner_name || '-' }}
                     </div>
-                    <div class="mt-1 font-mono text-[11px] text-muted-foreground">
+                    <div class="mt-0.5 font-mono text-[11px] text-muted-foreground truncate max-w-[240px]">
                       {{ wallet.id }}
                     </div>
                   </TableCell>
-                  <TableCell>
+                  <TableCell class="whitespace-nowrap">
                     {{ wallet.owner_type === 'api_key' ? '独立密钥' : '用户' }}
                   </TableCell>
-                  <TableCell class="font-medium tabular-nums">
+                  <TableCell class="whitespace-nowrap font-medium tabular-nums">
                     {{ wallet.unlimited ? '无限制' : formatWalletCurrency(wallet.balance) }}
                   </TableCell>
-                  <TableCell class="tabular-nums text-muted-foreground">
+                  <TableCell class="whitespace-nowrap tabular-nums text-muted-foreground">
                     {{ formatWalletCurrency(wallet.total_consumed) }}
                   </TableCell>
-                  <TableCell>
-                    <Badge :variant="walletStatusBadge(wallet.status)">
+                  <TableCell class="whitespace-nowrap">
+                    <Badge
+                      :variant="walletStatusBadge(wallet.status)"
+                      class="h-5 px-1.5 py-0 text-[10px] font-medium"
+                    >
                       {{ walletStatusLabel(wallet.status) }}
                     </Badge>
                   </TableCell>
-                  <TableCell class="text-right">
+                  <TableCell class="whitespace-nowrap text-right">
                     <Button
                       size="sm"
                       variant="outline"
+                      class="h-8 whitespace-nowrap"
                       :disabled="loadingDetailId === wallet.id"
                       @click="openWallet(wallet)"
                     >

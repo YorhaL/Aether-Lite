@@ -15,7 +15,7 @@ const tableClass = computed(() =>
 </script>
 
 <template>
-  <div class="relative w-full overflow-auto">
+  <div class="relative w-full overflow-x-auto scrollbar-thin">
     <table :class="tableClass">
       <slot />
     </table>

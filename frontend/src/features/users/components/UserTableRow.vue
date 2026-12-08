@@ -1,37 +1,37 @@
 <template>
   <TableRow class="border-b border-border/40 transition-colors hover:bg-muted/30">
-    <TableCell class="w-[44px] px-4 py-4">
+    <TableCell class="w-10 px-3 py-3.5">
       <Checkbox
         :checked="selected"
         :disabled="selectionDisabled"
         @update:checked="(checked) => $emit('toggle-selected', checked === true)"
       />
     </TableCell>
-    <TableCell class="py-4">
+    <TableCell class="py-3.5">
       <UserIdentityCell :row="row" />
     </TableCell>
-    <TableCell class="py-4">
+    <TableCell class="py-3.5">
       <UserWalletSummary :row="row" />
     </TableCell>
-    <TableCell class="py-4">
-      <div class="space-y-1 text-xs">
-        <div class="flex items-center text-muted-foreground">
-          <span class="w-14">{{ t('ui.requests82c54b3') }}</span>
+    <TableCell class="py-3.5">
+      <div class="space-y-1 text-xs whitespace-nowrap tabular-nums">
+        <div class="flex items-center gap-1.5 text-muted-foreground">
+          <span class="w-12 shrink-0">{{ t('ui.requests82c54b3') }}</span>
           <span class="font-medium text-foreground">{{ row.requestCountLabel }}</span>
         </div>
-        <div class="flex items-center text-muted-foreground">
-          <span class="w-14">Tokens:</span>
+        <div class="flex items-center gap-1.5 text-muted-foreground">
+          <span class="w-12 shrink-0">Tokens:</span>
           <span class="font-medium text-foreground">{{ row.tokensLabel }}</span>
         </div>
       </div>
     </TableCell>
-    <TableCell class="py-4">
-      <div class="space-y-1 text-xs">
+    <TableCell class="py-3.5">
+      <div class="space-y-1 text-xs whitespace-nowrap tabular-nums">
         <div
-          class="flex items-center text-muted-foreground"
+          class="flex items-center gap-1.5 text-muted-foreground"
           :title="row.rateLimitSource"
         >
-          <span class="w-14 shrink-0">RPM:</span>
+          <span class="w-12 shrink-0">RPM:</span>
           <div class="min-w-0">
             <Badge
               v-if="row.rateLimitAsBadge"
@@ -49,10 +49,10 @@
           </div>
         </div>
         <div
-          class="flex items-center text-muted-foreground"
+          class="flex items-center gap-1.5 text-muted-foreground"
           :title="row.dailyUsageLimitSource"
         >
-          <span class="w-14 shrink-0">{{ t('lite.text4f876cc5') }}</span>
+          <span class="w-12 shrink-0">{{ t('lite.text4f876cc5') }}</span>
           <div class="min-w-0">
             <Badge
               v-if="row.dailyUsageLimitAsBadge"
@@ -70,10 +70,10 @@
           </div>
         </div>
         <div
-          class="flex items-center text-muted-foreground"
+          class="flex items-center gap-1.5 text-muted-foreground"
           :title="row.concurrentLimitSource"
         >
-          <span class="w-14 shrink-0">{{ t('lite.text09d869d1') }}:</span>
+          <span class="w-12 shrink-0">{{ t('lite.text09d869d1') }}:</span>
           <div class="min-w-0">
             <Badge
               v-if="row.concurrentLimitAsBadge"
@@ -92,13 +92,13 @@
         </div>
       </div>
     </TableCell>
-    <TableCell class="py-4 text-xs text-muted-foreground">
+    <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs text-muted-foreground">
       {{ row.createdAtLabel }}
     </TableCell>
-    <TableCell class="py-4">
+    <TableCell class="py-3.5">
       <UserStatusBadges :row="row" />
     </TableCell>
-    <TableCell class="py-4">
+    <TableCell class="py-3.5">
       <UserActionButtons
         :can-operate-admin="canOperateAdmin"
         :is-active="row.user.is_active"

@@ -286,8 +286,8 @@
     --popover-foreground: oklch(0.9211 0.004 106.4781);
     --primary: oklch(0.6724 0.1308 38.7559);
     --primary-foreground: oklch(1 0 0);
-    --secondary: oklch(0.9818 0.0054 95.0986);
-    --secondary-foreground: oklch(0.3085 0.0035 106.6039);
+    --secondary: oklch(0.345 0.006 100);
+    --secondary-foreground: oklch(0.89 0.01 95);
     --muted: oklch(0.2213 0.0038 106.707);
     --muted-foreground: oklch(0.7713 0.0169 99.0657);
     --accent: oklch(0.213 0.0078 95.4245);
@@ -982,8 +982,8 @@ body[theme-mode='dark'] .literary-annotation {
   }
 
   .app-shell__main {
-    /* Main content area with padding */
-    @apply min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8;
+    /* Main content area with responsive padding */
+    @apply min-w-0 flex-1 px-4 py-5 sm:px-5 lg:px-6 xl:px-7 lg:py-6;
   }
 
   .surface-glass {
@@ -1172,11 +1172,12 @@ body[theme-mode='dark'] .literary-annotation {
 
   .scrollbar-thin {
     scrollbar-width: thin;
-    scrollbar-color: hsl(var(--border)) transparent;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 32%, transparent) transparent;
   }
 
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
+    height: 6px;
   }
 
   .scrollbar-thin::-webkit-scrollbar-track {
@@ -1184,12 +1185,12 @@ body[theme-mode='dark'] .literary-annotation {
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background-color: hsl(var(--border));
-    border-radius: 3px;
+    background-color: color-mix(in oklab, var(--muted-foreground) 32%, transparent);
+    border-radius: 9999px;
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-    background-color: hsl(var(--muted-foreground) / 0.5);
+    background-color: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
   }
 
   /* Tabs styled as existing outline buttons. */

@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-2 border-b border-border/60 bg-muted/20 px-4 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-6 xl:px-4">
+  <div class="flex flex-col gap-2 border-b border-border/60 bg-muted/20 px-4 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-6">
     <div class="flex flex-wrap items-center gap-2 text-muted-foreground">
       <label class="flex items-center gap-2">
         <Checkbox

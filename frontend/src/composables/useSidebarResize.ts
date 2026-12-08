@@ -4,10 +4,10 @@ import { useLocalStorage } from '@vueuse/core'
 export function useSidebarResize() {
   const sidebarMinWidth = 200
   const sidebarMaxWidth = 480
-  const sidebarWidth = useLocalStorage('aether-sidebar-width', 260)
+  const sidebarWidth = useLocalStorage('aether-sidebar-width', 240)
   const sidebarResizing = ref(false)
   let startPosition = 0
-  let startWidth = 260
+  let startWidth = 240
   let activePointer: number | null = null
   let previousCursor = ''
   let previousUserSelect = ''
@@ -15,7 +15,7 @@ export function useSidebarResize() {
   function clampWidth(width: number) {
     return Number.isFinite(width)
       ? Math.min(sidebarMaxWidth, Math.max(sidebarMinWidth, width))
-      : 260
+      : 240
   }
 
   watch(sidebarWidth, width => {

@@ -1,10 +1,10 @@
 <template>
   <div class="space-y-0">
-    <div class="hidden xl:block overflow-x-auto">
-      <Table>
+    <div class="hidden xl:block overflow-x-auto scrollbar-thin">
+      <Table class="min-w-[980px]">
         <TableHeader>
           <TableRow class="border-b border-border/60 hover:bg-transparent">
-            <TableHead class="w-[44px] h-12 px-4">
+            <TableHead class="w-10 px-3">
               <Checkbox
                 :checked="isCurrentPageFullySelected || isAllFilteredSelected"
                 :indeterminate="isPartiallyFilteredSelected && !isCurrentPageFullySelected"
@@ -12,20 +12,20 @@
                 @update:checked="handleToggleCurrentPage"
               />
             </TableHead>
-            <TableHead class="w-[260px] h-12 font-semibold">
+            <TableHead class="min-w-[210px]">
               {{ t('ui.userInformation') }}
             </TableHead>
-            <TableHead class="w-[240px] h-12 font-semibold">
+            <TableHead class="min-w-[140px]">
               {{ t('ui.wallet') }}
             </TableHead>
-            <TableHead class="w-[130px] h-12 font-semibold">
+            <TableHead class="min-w-[120px]">
               {{ t('lite.textca8ffc39') }}
             </TableHead>
-            <TableHead class="w-[250px] h-12 font-semibold">
+            <TableHead class="min-w-[162px]">
               {{ t('lite.textd36ec292') }}
             </TableHead>
             <SortableTableHead
-              class="w-[110px] h-12 font-semibold"
+              class="min-w-[96px]"
               column-key="created_at"
               :active-key="sortBy"
               :direction="sortOrder"
@@ -35,10 +35,10 @@
             >
               {{ t('ui.createdAt') }}
             </SortableTableHead>
-            <TableHead class="w-[180px] h-12 font-semibold">
+            <TableHead class="min-w-[74px]">
               {{ t('ui.status6320b4a') }}
             </TableHead>
-            <TableHead class="w-[260px] h-12 font-semibold text-center">
+            <TableHead class="min-w-[184px] text-center">
               {{ t('ui.actionsed31fbb') }}
             </TableHead>
           </TableRow>

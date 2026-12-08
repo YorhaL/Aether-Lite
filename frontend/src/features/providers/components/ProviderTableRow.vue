@@ -22,10 +22,13 @@
         <slot name="priority" />
       </div>
     </TableCell>
-    <TableCell class="py-3.5">
-      <div class="space-y-0.5">
-        <div class="flex items-center gap-1.5">
-          <span class="text-sm font-medium text-foreground">{{ provider.name }}</span>
+    <TableCell class="px-2.5 py-3">
+      <div class="space-y-0.5 max-w-[190px] 2xl:max-w-[240px]">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span
+            class="truncate text-sm font-medium text-foreground"
+            :title="provider.name"
+          >{{ provider.name }}</span>
           <a
             v-if="safeProviderWebsite"
             :href="safeProviderWebsite"
@@ -80,8 +83,8 @@
         >{{ t('ui.addNotes') }}</span>
       </div>
     </TableCell>
-    <TableCell class="py-3.5 text-center">
-      <div class="inline-grid grid-cols-[1.75rem_1.75rem_1.75rem] gap-x-0.5 gap-y-0.5 text-xs text-left">
+    <TableCell class="px-2.5 py-3 text-center whitespace-nowrap">
+      <div class="inline-grid grid-cols-[1.75rem_1.5rem_1.5rem] gap-x-0.5 gap-y-0.5 text-xs text-left">
         <span class="text-muted-foreground/70">{{ t('ui.endpoints') }}</span>
         <span class="font-medium text-foreground/90 tabular-nums text-right">{{ provider.active_endpoints }}</span>
         <span class="text-muted-foreground/50 tabular-nums">/{{ provider.total_endpoints }}</span>
@@ -95,19 +98,19 @@
         <span class="text-muted-foreground/50 tabular-nums">/{{ provider.total_models }}</span>
       </div>
     </TableCell>
-    <TableCell class="py-3.5 align-middle">
+    <TableCell class="px-2.5 py-3 align-middle">
       <div
         v-if="provider.endpoint_health_details && provider.endpoint_health_details.length > 0"
-        class="grid grid-cols-3 gap-x-3 gap-y-2 max-w-[240px]"
+        class="grid grid-cols-3 gap-x-2 gap-y-1.5 max-w-[205px]"
       >
         <div
           v-for="endpoint in sortEndpoints(provider.endpoint_health_details)"
           :key="endpoint.api_format"
-          class="flex flex-col gap-1.5"
+          class="flex flex-col gap-1"
           :title="getEndpointTooltip(endpoint, locale)"
         >
           <!-- 上排：缩写 + 百分比 -->
-          <div class="flex items-center justify-between text-[10px] leading-none">
+          <div class="flex items-center justify-between gap-1 whitespace-nowrap text-[10px] leading-none tabular-nums">
             <span class="font-medium text-muted-foreground/80">
               {{ formatApiFormatShort(endpoint.api_format) }}
             </span>
@@ -131,19 +134,19 @@
         class="text-xs text-muted-foreground/50"
       >{{ t('ui.noEndpoints') }}</span>
     </TableCell>
-    <TableCell class="py-3.5 text-center">
-      <div class="flex flex-col items-center gap-1.5">
+    <TableCell class="px-2 py-3 text-center">
+      <div class="flex flex-col items-center gap-1">
         <slot name="scheduling" />
         <Badge
           :variant="provider.is_active ? 'success' : 'secondary'"
-          class="whitespace-nowrap text-xs"
+          class="h-5 px-1.5 py-0 text-[10px] font-medium"
         >
           {{ provider.is_active ? t('ui.enableGlobally') : t('ui.disableGlobally') }}
         </Badge>
       </div>
     </TableCell>
     <TableCell
-      class="py-3.5"
+      class="px-2 py-3"
       @click.stop
     >
       <div class="flex items-center justify-center gap-0.5">

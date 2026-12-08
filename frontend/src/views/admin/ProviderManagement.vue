@@ -25,7 +25,7 @@
       <!-- 提供商表格 -->
       <Card
         variant="default"
-        class="flex-1"
+        class="flex-1 overflow-hidden"
       >
         <!-- 标题和操作栏 -->
         <ProviderTableHeader
@@ -69,23 +69,23 @@
         <!-- 桌面端表格 -->
         <div
           v-else
-          class="hidden xl:block overflow-x-auto"
+          class="hidden xl:block overflow-x-auto scrollbar-thin"
         >
-          <Table>
+          <Table class="min-w-[720px]">
             <TableHeader>
               <TableRow>
                 <TableHead class="w-px px-2 text-center">
                   <span class="sr-only">{{ t('ui.priority565d646') }}</span>
                 </TableHead>
-                <TableHead class="w-[18%] min-w-[200px]">
+                <TableHead class="min-w-[148px] px-2.5">
                   {{ t('nav.providers') }}
                 </TableHead>
 
-                <TableHead class="w-[12%] min-w-[100px] text-center">
+                <TableHead class="min-w-[92px] px-2.5 text-center">
                   {{ t('ui.resourceStats') }}
                 </TableHead>
                 <SortableTableHead
-                  class="w-[22%] min-w-[240px]"
+                  class="min-w-[186px] px-2.5"
                   column-key="api_format"
                   :sortable="false"
                   :filter-active="filterApiFormat !== 'all'"
@@ -101,10 +101,10 @@
                     />
                   </template>
                 </SortableTableHead>
-                <TableHead class="w-[10%] min-w-[96px] text-center">
+                <TableHead class="min-w-[80px] px-2 text-center">
                   {{ t('ui.status6320b4a') }}
                 </TableHead>
-                <TableHead class="w-[18%] min-w-[192px] text-center">
+                <TableHead class="min-w-[152px] px-2 text-center">
                   {{ t('ui.actionsed31fbb') }}
                 </TableHead>
               </TableRow>

@@ -1,12 +1,12 @@
 <template>
-  <div class="flex items-center gap-3">
-    <Avatar class="h-10 w-10 flex-shrink-0 ring-2 ring-background shadow-md">
-      <AvatarFallback class="bg-primary text-sm font-bold text-white">
+  <div class="flex min-w-0 max-w-[240px] items-center gap-2.5">
+    <Avatar class="h-9 w-9 flex-shrink-0 ring-1 ring-border/50">
+      <AvatarFallback class="bg-primary text-xs font-bold text-white">
         {{ row.user.username.charAt(0).toUpperCase() }}
       </AvatarFallback>
     </Avatar>
     <div class="min-w-0 flex-1">
-      <div class="mb-1 flex items-center gap-1.5">
+      <div class="mb-0.5 flex items-center gap-1.5">
         <div
           class="truncate text-sm font-semibold"
           :title="row.user.username"

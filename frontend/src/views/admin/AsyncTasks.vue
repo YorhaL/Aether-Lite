@@ -174,7 +174,7 @@
       <!-- 桌面端表格 -->
       <Table
         v-else
-        class="hidden md:table"
+        class="hidden md:table min-w-[760px]"
       >
         <TableHeader>
           <TableRow>

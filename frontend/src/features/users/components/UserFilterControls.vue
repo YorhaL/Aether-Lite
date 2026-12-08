@@ -1,5 +1,5 @@
 <template>
-  <div :class="mobile ? 'flex flex-wrap items-center gap-2' : 'flex items-center gap-2'">
+  <div :class="mobile ? 'flex flex-wrap items-center gap-2' : 'flex flex-wrap items-center gap-2'">
     <div :class="mobile ? 'relative min-w-40 flex-1' : 'relative'">
       <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground z-10 pointer-events-none" />
       <Input

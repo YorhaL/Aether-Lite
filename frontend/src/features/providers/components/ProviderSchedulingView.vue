@@ -4,8 +4,8 @@
     :aria-label="t('ui.providerSchedulingWorkspace')"
   >
     <div
-      class="grid min-w-0 items-stretch transition-[grid-template-columns,gap] duration-200 ease-out motion-reduce:transition-none"
-      :class="panelCollapsed ? 'gap-0 xl:grid-cols-[0px_minmax(0,1fr)]' : 'gap-4 xl:grid-cols-[400px_minmax(0,1fr)]'"
+      class="grid min-w-0 items-start transition-[grid-template-columns,gap] duration-200 ease-out motion-reduce:transition-none"
+      :class="panelCollapsed ? 'gap-0 xl:grid-cols-[0px_minmax(0,1fr)]' : 'gap-4 xl:grid-cols-[296px_minmax(0,1fr)] 2xl:grid-cols-[340px_minmax(0,1fr)]'"
     >
       <Transition
         name="policy-panel"
@@ -26,7 +26,7 @@
           :inert="panelCollapsed"
         >
           <Card
-            class="flex min-w-0 flex-1 flex-col"
+            class="flex min-w-0 flex-col overflow-hidden"
             :aria-label="t('ui.policyGroupsAndSchedulingConfiguration')"
           >
             <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 py-3 sm:py-3.5">
@@ -152,8 +152,8 @@
                     />
                   </label>
                 </div>
-                <div class="flex min-w-0 items-center justify-end gap-3">
-                  <label class="flex shrink-0 items-center gap-1 text-xs">
+                <div class="flex min-w-0 items-center pt-0.5">
+                  <label class="flex w-full min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span>{{ t('ui.visibleToUsers') }}</span>
                     <Switch
                       v-model="draft.config_json.user_visible"

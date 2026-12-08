@@ -1,10 +1,10 @@
 <template>
-  <div :class="mobile ? 'grid grid-cols-2 gap-2 pt-0.5' : 'flex justify-center gap-1'">
+  <div :class="mobile ? 'grid grid-cols-2 gap-2 pt-0.5' : 'flex items-center justify-center gap-0.5'">
     <Button
       v-if="canOperateAdmin"
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'h-8 text-xs' : 'h-8 w-8'"
+      :class="mobile ? 'h-8 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground'"
       :title="t('ui.editUser')"
       @click="$emit('edit')"
     >
@@ -15,7 +15,7 @@
       v-if="canOperateAdmin"
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'h-8 text-xs' : 'h-8 w-8'"
+      :class="mobile ? 'h-8 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground'"
       :title="t('lite.text25f4bfe3')"
       @click="$emit('wallet')"
     >
@@ -25,7 +25,7 @@
     <Button
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'h-8 text-xs' : 'h-8 w-8'"
+      :class="mobile ? 'h-8 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground'"
       title="API Keys"
       @click="$emit('api-keys')"
     >
@@ -36,7 +36,7 @@
       v-if="canOperateAdmin"
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'h-8 text-xs' : 'h-8 w-8'"
+      :class="mobile ? 'h-8 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground'"
       :title="t('ui.signedInDevices')"
       @click="$emit('sessions')"
     >
@@ -46,7 +46,7 @@
     <Button
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'h-8 text-xs' : 'h-8 w-8'"
+      :class="mobile ? 'h-8 text-xs' : 'h-7 w-7 text-muted-foreground hover:text-foreground'"
       :title="isActive ? t('ui.disableUser') : t('ui.enableUser')"
       @click="$emit('toggle-status')"
     >
@@ -63,7 +63,7 @@
     <Button
       :variant="mobile ? 'outline' : 'ghost'"
       :size="mobile ? 'sm' : 'icon'"
-      :class="mobile ? 'col-span-2 h-8 border-rose-200 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:hover:bg-rose-950/40' : 'h-8 w-8'"
+      :class="mobile ? 'col-span-2 h-8 border-rose-200 text-xs text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:hover:bg-rose-950/40' : 'h-7 w-7 text-muted-foreground hover:text-destructive'"
       :title="t('ui.deleteUser')"
       @click="$emit('delete')"
     >
@@ -105,5 +105,5 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
-const iconClass = computed(() => props.mobile ? 'mr-1.5 h-3.5 w-3.5' : 'h-4 w-4')
+const iconClass = computed(() => props.mobile ? 'mr-1.5 h-3.5 w-3.5' : 'h-3.5 w-3.5')
 </script>

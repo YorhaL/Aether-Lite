@@ -24,7 +24,10 @@
             >
               {{ unreadCount }} {{ t('ui.unread') }}
             </Badge>
-            <div class="hidden sm:block h-4 w-px bg-border" />
+            <div
+              v-if="unreadCount > 0"
+              class="hidden sm:block h-4 w-px bg-border"
+            />
             <Button
               v-if="isAdmin"
               variant="ghost"

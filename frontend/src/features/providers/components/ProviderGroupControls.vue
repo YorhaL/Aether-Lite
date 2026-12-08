@@ -21,7 +21,7 @@
     </label>
     <Badge
       :variant="enabled ? 'success' : 'secondary'"
-      class="whitespace-nowrap text-xs"
+      class="h-5 px-1.5 py-0 text-[10px] font-medium"
     >
       {{ enabled ? t('ui.enabledInGroup') : t('ui.disabledInGroup') }}
     </Badge>

@@ -52,12 +52,12 @@
       />
     </div>
 
-    <div class="hidden sm:flex items-center justify-between gap-4">
-      <h3 class="text-base font-semibold">
+    <div class="hidden sm:flex flex-wrap items-center justify-between gap-3">
+      <h3 class="text-base font-semibold shrink-0">
         {{ t('nav.userManagement') }}
       </h3>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <UserFilterControls
           :search-query="searchQuery"
           :filter-role="filterRole"

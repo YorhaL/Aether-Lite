@@ -9,7 +9,7 @@
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
           <!-- 左侧：标题 -->
           <div class="min-w-0">
-            <h3 class="text-sm sm:text-base font-semibold shrink-0">
+            <h3 class="text-sm sm:text-base font-semibold shrink-0 whitespace-nowrap">
               {{ title }}
             </h3>
             <p

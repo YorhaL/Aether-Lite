@@ -13,8 +13,8 @@
           />
         </div>
 
-        <!-- 分隔线 -->
-        <div class="hidden sm:block h-4 w-px bg-border" />
+        <!-- 分隔线（仅在显示移动端筛选下拉时出现，避免 xl 及以上出现双分隔线） -->
+        <div class="hidden sm:block xl:hidden h-4 w-px bg-border" />
 
         <!-- 状态筛选 -->
         <div class="xl:hidden">
@@ -85,15 +85,15 @@
       />
 
       <div v-else>
-        <div class="hidden xl:block overflow-x-auto">
-          <Table>
+        <div class="hidden xl:block overflow-x-auto scrollbar-thin">
+          <Table class="min-w-[980px]">
             <TableHeader>
               <TableRow class="border-b border-border/60 hover:bg-transparent">
-                <TableHead class="w-[200px] h-12 font-semibold">
+                <TableHead class="min-w-[180px]">
                   {{ t('ui.keyDetails') }}
                 </TableHead>
                 <SortableTableHead
-                  class="w-[240px] h-12 font-semibold"
+                  class="min-w-[138px]"
                   column-key="balance"
                   :sortable="false"
                   :filter-active="filterBalance !== 'all'"
@@ -108,20 +108,20 @@
                     />
                   </template>
                 </SortableTableHead>
-                <TableHead class="w-[190px] h-12 font-semibold">
+                <TableHead class="min-w-[165px]">
                   {{ t('ui.usageLimits') }}
                 </TableHead>
-                <TableHead class="w-[140px] h-12 font-semibold">
+                <TableHead class="min-w-[122px]">
                   {{ t('ui.createdAt') }}
                 </TableHead>
-                <TableHead class="w-[110px] h-12 font-semibold">
+                <TableHead class="min-w-[88px]">
                   {{ t('ui.validity') }}
                 </TableHead>
-                <TableHead class="w-[140px] h-12 font-semibold">
+                <TableHead class="min-w-[122px]">
                   {{ t('ui.lastUsed39a9046') }}
                 </TableHead>
                 <SortableTableHead
-                  class="w-[100px] h-12 font-semibold"
+                  class="min-w-[74px]"
                   column-key="status"
                   :sortable="false"
                   :filter-active="filterStatus !== 'all'"
@@ -136,7 +136,7 @@
                     />
                   </template>
                 </SortableTableHead>
-                <TableHead class="w-[130px] h-12 font-semibold text-center">
+                <TableHead class="min-w-[156px] text-center">
                   {{ t('ui.actionsed31fbb') }}
                 </TableHead>
               </TableRow>
@@ -165,8 +165,8 @@
                 :key="apiKey.id"
                 class="border-b border-border/40 hover:bg-muted/30 transition-colors"
               >
-                <TableCell class="py-4">
-                  <div class="space-y-1">
+                <TableCell class="py-3.5">
+                  <div class="max-w-[210px] space-y-1">
                     <div
                       class="text-sm font-medium text-foreground truncate"
                       :title="apiKey.name || t('ui.untitledKey')"
@@ -174,13 +174,13 @@
                       {{ apiKey.name || t('ui.untitledKey') }}
                     </div>
                     <div class="flex items-center gap-1.5">
-                      <code class="text-xs font-mono text-muted-foreground">
+                      <code class="text-xs font-mono text-muted-foreground whitespace-nowrap">
                         {{ apiKey.key_display || '****' }}
                       </code>
                       <Button
                         variant="ghost"
                         size="icon"
-                        class="h-6 w-6"
+                        class="h-6 w-6 shrink-0"
                         :title="t('ui.copyFullKey')"
                         @click="copyKeyPrefix(apiKey)"
                       >
@@ -189,10 +189,10 @@
                     </div>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
-                  <div class="space-y-1.5">
-                    <div class="flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <span>{{ t('ui.balance17f82df') }}</span>
+                <TableCell class="py-3.5">
+                  <div class="space-y-1.5 whitespace-nowrap">
+                    <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span class="w-11 shrink-0">{{ t('ui.balance17f82df') }}</span>
                       <Badge
                         v-if="isApiKeyUnlimited(apiKey)"
                         variant="secondary"
@@ -202,28 +202,30 @@
                       </Badge>
                       <span
                         v-else
-                        class="text-sm font-medium tabular-nums"
-                        :class="isNegativeWalletAmount(getApiKeyWalletTotalBalance(apiKey)) ? 'text-rose-600' : 'text-foreground'"
+                        class="text-xs font-semibold tabular-nums"
+                        :class="isNegativeWalletAmount(getApiKeyWalletTotalBalance(apiKey)) ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'"
                       >
                         {{ formatWalletAmount(getApiKeyWalletTotalBalance(apiKey), '-') }}
                       </span>
                     </div>
-                    <div class="flex items-center gap-2 text-[11px] text-muted-foreground flex-wrap">
-                      <span> {{ t('ui.consumed7e0201d') }} <span class="font-medium tabular-nums text-foreground">${{ getApiKeyWalletConsumed(apiKey).toFixed(2) }}</span>
-                      </span>
+                    <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span class="w-11 shrink-0">{{ t('ui.consumed7e0201d') }}</span>
+                      <span class="text-xs font-medium tabular-nums text-foreground">${{ getApiKeyWalletConsumed(apiKey).toFixed(2) }}</span>
                     </div>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
-                  <div class="space-y-1 text-xs">
-                    <div class="text-muted-foreground">
-                      {{ t('ui.requests82c54b3') }} <span class="font-medium text-foreground">{{ (apiKey.total_requests || 0).toLocaleString() }}</span>
+                <TableCell class="py-3.5">
+                  <div class="space-y-1 text-xs whitespace-nowrap tabular-nums">
+                    <div class="flex items-center gap-1.5 text-muted-foreground">
+                      <span class="w-12 shrink-0">{{ t('ui.requests82c54b3') }}</span>
+                      <span class="font-medium text-foreground">{{ (apiKey.total_requests || 0).toLocaleString() }}</span>
                     </div>
-                    <div class="text-muted-foreground">
-                      Tokens: <span class="font-medium text-foreground">{{ formatApiKeyTotalTokens(apiKey) }}</span>
+                    <div class="flex items-center gap-1.5 text-muted-foreground">
+                      <span class="w-12 shrink-0">Tokens:</span>
+                      <span class="font-medium text-foreground">{{ formatApiKeyTotalTokens(apiKey) }}</span>
                     </div>
-                    <div class="flex items-center gap-1 text-muted-foreground">
-                      <span>{{ t('ui.rateLimit') }}</span>
+                    <div class="flex items-center gap-1.5 text-muted-foreground">
+                      <span class="w-12 shrink-0">{{ t('ui.rateLimit') }}</span>
                       <Badge
                         v-if="isRateLimitInherited(apiKey.rate_limit) || isRateLimitUnlimited(apiKey.rate_limit)"
                         variant="secondary"
@@ -238,8 +240,8 @@
                         {{ formatRateLimitInheritable(apiKey.rate_limit) }}
                       </span>
                     </div>
-                    <div class="flex items-center gap-1 text-muted-foreground">
-                      <span>{{ t('ui.concurrencye213a23') }}</span>
+                    <div class="flex items-center gap-1.5 text-muted-foreground">
+                      <span class="w-12 shrink-0">{{ t('ui.concurrencye213a23') }}</span>
                       <Badge
                         v-if="isConcurrentLimitInherited(apiKey.concurrent_limit) || isConcurrentLimitUnlimited(apiKey.concurrent_limit)"
                         variant="secondary"
@@ -256,16 +258,16 @@
                     </div>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
+                <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                   <div class="text-xs">
                     <span class="text-foreground">{{ formatDateTime(apiKey.created_at) }}</span>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
+                <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                   <div class="text-xs">
                     <div
                       v-if="apiKey.expires_at"
-                      class="space-y-1"
+                      class="space-y-0.5"
                     >
                       <div class="text-foreground">
                         {{ formatDateTime(apiKey.expires_at) }}
@@ -282,7 +284,7 @@
                     </div>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
+                <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                   <div class="text-xs">
                     <span
                       v-if="apiKey.last_used_at"
@@ -294,7 +296,7 @@
                     >{{ t('ui.noRecords') }}</span>
                   </div>
                 </TableCell>
-                <TableCell class="w-[100px] py-4">
+                <TableCell class="py-3.5">
                   <div class="flex flex-col items-start gap-1.5">
                     <Badge
                       :variant="apiKey.is_active ? 'success' : 'destructive'"
@@ -311,12 +313,12 @@
                     </Badge>
                   </div>
                 </TableCell>
-                <TableCell class="py-4">
-                  <div class="flex justify-center gap-1">
+                <TableCell class="py-3.5">
+                  <div class="flex items-center justify-center gap-0.5">
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="h-7 w-7"
+                      class="h-7 w-7 text-muted-foreground hover:text-foreground"
                       :title="t('ui.oneClickInstallAndConfigureCli')"
                       @click="openInstallDialog(apiKey)"
                     >
@@ -325,7 +327,7 @@
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="h-7 w-7"
+                      class="h-7 w-7 text-muted-foreground hover:text-foreground"
                       :title="t('ui.edit0518365')"
                       @click="editApiKey(apiKey)"
                     >
@@ -334,7 +336,7 @@
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="h-7 w-7"
+                      class="h-7 w-7 text-muted-foreground hover:text-foreground"
                       :title="t('ui.walletOperation')"
                       @click="openAddBalanceDialog(apiKey)"
                     >
@@ -343,7 +345,7 @@
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="h-7 w-7"
+                      class="h-7 w-7 text-muted-foreground hover:text-foreground"
                       :title="apiKey.is_active ? t('ui.disable') : t('ui.enablef4f0ead')"
                       @click="toggleApiKey(apiKey)"
                     >
@@ -352,7 +354,7 @@
                     <Button
                       variant="ghost"
                       size="icon"
-                      class="h-7 w-7"
+                      class="h-7 w-7 text-muted-foreground hover:text-destructive"
                       :title="t('ui.delete')"
                       @click="deleteApiKey(apiKey)"
                     >
