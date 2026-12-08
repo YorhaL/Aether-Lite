@@ -2,6 +2,7 @@ use crate::ai_serving::planner::common::extract_requested_model_from_request;
 use crate::ai_serving::planner::runtime_miss::{
     apply_local_runtime_candidate_evaluation_progress_preserving_candidate_signal,
     apply_local_runtime_candidate_terminal_reason, set_local_runtime_miss_diagnostic_reason,
+    set_local_runtime_miss_diagnostic_routing_policy,
 };
 use crate::ai_serving::planner::spec_metadata::local_same_format_provider_spec_metadata;
 use crate::ai_serving::GatewayControlDecision;
@@ -54,6 +55,11 @@ pub(crate) async fn maybe_build_sync_local_same_format_provider_decision_payload
         spec_metadata.decision_kind,
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
+    );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
     );
     let body_json = input.effective_body_json(body_json);
     let (mut source, candidate_count) = build_local_same_format_provider_candidate_attempt_source(
@@ -122,6 +128,11 @@ pub(crate) async fn maybe_build_stream_local_same_format_provider_decision_paylo
         spec_metadata.decision_kind,
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
+    );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
     );
     let body_json = input.effective_body_json(body_json);
     let (mut source, candidate_count) = build_local_same_format_provider_candidate_attempt_source(

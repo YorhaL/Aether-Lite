@@ -33,6 +33,8 @@ pub(crate) struct LocalExecutionRuntimeMissDiagnostic {
     pub(crate) public_path: Option<String>,
     pub(crate) plan_kind: Option<String>,
     pub(crate) requested_model: Option<String>,
+    pub(crate) routing_group_id: Option<String>,
+    pub(crate) routing_group_name: Option<String>,
     pub(crate) candidate_count: Option<usize>,
     pub(crate) skipped_candidate_count: Option<usize>,
     pub(crate) skip_reasons: std::collections::BTreeMap<String, usize>,

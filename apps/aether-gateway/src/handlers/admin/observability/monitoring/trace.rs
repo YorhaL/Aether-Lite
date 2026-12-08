@@ -266,6 +266,9 @@ fn admin_monitoring_usage_candidate_status(
 }
 
 fn admin_monitoring_usage_primary_trace_request_id(usage: &StoredRequestUsageAudit) -> String {
+    if let Some(request_id) = non_empty_string(usage.request_id.as_str()) {
+        return request_id;
+    }
     if let Some(trace_id) = usage.trace_id() {
         return trace_id.to_string();
     }
@@ -470,4 +473,70 @@ pub(super) async fn build_admin_monitoring_trace_provider_stats_response(
             avg_latency_ms,
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_admin_monitoring_usage_routing_snapshot_trace;
+    use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
+    use serde_json::json;
+
+    #[test]
+    fn usage_routing_snapshot_trace_prefers_execution_request_id_over_trace_id() {
+        let mut usage = StoredRequestUsageAudit::new(
+            "usage-1".to_string(),
+            "exec-request-1".to_string(),
+            Some("user-1".to_string()),
+            Some("api-key-1".to_string()),
+            Some("niwei".to_string()),
+            Some("SYC-key".to_string()),
+            "Codex - Now".to_string(),
+            "gpt-6.1-sol".to_string(),
+            None,
+            Some("provider-1".to_string()),
+            Some("endpoint-1".to_string()),
+            Some("provider-key-1".to_string()),
+            Some("chat".to_string()),
+            Some("openai:responses".to_string()),
+            Some("openai".to_string()),
+            Some("responses".to_string()),
+            Some("openai:responses".to_string()),
+            Some("openai".to_string()),
+            Some("responses".to_string()),
+            false,
+            0,
+            0,
+            0,
+            0.0,
+            0.0,
+            Some(503),
+            None,
+            Some("server_error".to_string()),
+            Some(77),
+            None,
+            "failed".to_string(),
+            "not_billed".to_string(),
+            1_700_000_000_000,
+            1_700_000_000,
+            Some(1_700_000_000),
+        )
+        .expect("usage fixture should build");
+        usage.request_metadata = Some(json!({
+            "trace_id": "client-shared-trace-id",
+            "execution_path": "local_execution_runtime_miss",
+            "local_execution_runtime_miss_reason": "all_candidates_skipped",
+            "routing_candidate_skip_reason": "transport_snapshot_missing"
+        }));
+
+        let trace = build_admin_monitoring_usage_routing_snapshot_trace(&usage)
+            .expect("usage routing snapshot should synthesize a trace");
+
+        assert_eq!(trace.request_id, "exec-request-1");
+        assert_eq!(trace.candidates.len(), 1);
+        assert_eq!(trace.candidates[0].candidate.request_id, "exec-request-1");
+        assert_eq!(
+            trace.candidates[0].candidate.skip_reason.as_deref(),
+            Some("transport_snapshot_missing")
+        );
+    }
 }

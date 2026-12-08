@@ -21,7 +21,7 @@ use aether_runtime_state::{
     RuntimeSemaphoreSnapshot, RuntimeState,
 };
 use aether_scheduler_core::PROVIDER_KEY_RPM_WINDOW_SECS;
-use dashmap::DashMap;
+use dashmap::{mapref::entry::Entry as DashMapEntry, DashMap};
 use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock};
 use tracing::warn;
 
@@ -1524,19 +1524,34 @@ impl AppState {
     pub(crate) fn set_local_execution_runtime_miss_diagnostic(
         &self,
         trace_id: &str,
-        diagnostic: LocalExecutionRuntimeMissDiagnostic,
+        mut diagnostic: LocalExecutionRuntimeMissDiagnostic,
     ) {
-        if self
+        match self
             .local_execution_runtime_miss_diagnostics
-            .get(trace_id)
-            .is_some_and(|existing| {
-                should_preserve_runtime_miss_diagnostic(existing.value(), &diagnostic)
-            })
+            .entry(trace_id.to_string())
         {
-            return;
+            DashMapEntry::Occupied(mut entry) => {
+                if should_preserve_runtime_miss_diagnostic(entry.get(), &diagnostic) {
+                    if entry.get().routing_group_id.is_none() {
+                        entry.get_mut().routing_group_id = diagnostic.routing_group_id;
+                    }
+                    if entry.get().routing_group_name.is_none() {
+                        entry.get_mut().routing_group_name = diagnostic.routing_group_name;
+                    }
+                    return;
+                }
+                if diagnostic.routing_group_id.is_none() {
+                    diagnostic.routing_group_id = entry.get().routing_group_id.clone();
+                }
+                if diagnostic.routing_group_name.is_none() {
+                    diagnostic.routing_group_name = entry.get().routing_group_name.clone();
+                }
+                entry.insert(diagnostic);
+            }
+            DashMapEntry::Vacant(entry) => {
+                entry.insert(diagnostic);
+            }
         }
-        self.local_execution_runtime_miss_diagnostics
-            .insert(trace_id.to_string(), diagnostic);
     }
 
     pub(crate) fn mutate_local_execution_runtime_miss_diagnostic<F>(

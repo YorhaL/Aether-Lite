@@ -3086,6 +3086,10 @@ mod tests {
                 .await;
         assert_eq!(usage_1.trace_id(), Some(shared_trace_id));
         assert_eq!(usage_2.trace_id(), Some(shared_trace_id));
+        assert_eq!(usage_1.routing_group_id(), Some("system-default"));
+        assert_eq!(usage_1.routing_group_name(), Some("system-default"));
+        assert_eq!(usage_2.routing_group_id(), Some("system-default"));
+        assert_eq!(usage_2.routing_group_name(), Some("system-default"));
         assert!(usage_repository
             .find_by_request_id(shared_trace_id)
             .await

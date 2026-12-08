@@ -9,6 +9,7 @@ use crate::ai_serving::planner::common::{
 use crate::ai_serving::planner::runtime_miss::{
     apply_local_runtime_candidate_evaluation_progress_preserving_candidate_signal,
     apply_local_runtime_candidate_terminal_reason, set_local_runtime_miss_diagnostic_reason,
+    set_local_runtime_miss_diagnostic_routing_policy,
 };
 use crate::ai_serving::planner::spec_metadata::{
     build_stream_plan_from_requested_model_family, build_sync_plan_from_requested_model_family,
@@ -87,6 +88,11 @@ pub(crate) async fn build_local_sync_attempt_source<'a>(
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
     );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
+    );
     let effective_body_json = input.effective_body_json(body_json).clone();
     let (candidates, candidate_count) = build_local_same_format_provider_candidate_attempt_source(
         state,
@@ -155,6 +161,11 @@ pub(crate) async fn build_local_stream_attempt_source<'a>(
         spec_metadata.decision_kind,
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
+    );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
     );
     let effective_body_json = input.effective_body_json(body_json).clone();
     let (candidates, candidate_count) = build_local_same_format_provider_candidate_attempt_source(
@@ -403,6 +414,11 @@ pub(crate) async fn build_local_sync_plan_and_reports(
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
     );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
+    );
     let body_json = input.effective_body_json(body_json);
     let (mut source, candidate_count) = build_local_same_format_provider_candidate_attempt_source(
         state, trace_id, &input, body_json, spec,
@@ -488,6 +504,11 @@ pub(crate) async fn build_local_stream_plan_and_reports(
         spec_metadata.decision_kind,
         Some(input.requested_model.as_str()),
         "candidate_evaluation_incomplete",
+    );
+    set_local_runtime_miss_diagnostic_routing_policy(
+        state,
+        trace_id,
+        input.routing_policy.as_ref(),
     );
     let body_json = input.effective_body_json(body_json);
     let (mut source, candidate_count) = build_local_same_format_provider_candidate_attempt_source(

@@ -70,6 +70,8 @@ impl AiRuntimeMissDiagnosticPort for GatewayRuntimeMissDiagnosticPort<'_> {
             public_path: Some(decision.public_path.clone()),
             plan_kind: Some(plan_kind.to_string()),
             requested_model: requested_model.map(ToOwned::to_owned),
+            routing_group_id: None,
+            routing_group_name: None,
             candidate_count: None,
             skipped_candidate_count: None,
             skip_reasons: std::collections::BTreeMap::new(),
@@ -244,6 +246,39 @@ pub(crate) fn apply_local_runtime_candidate_terminal_reason(
 ) {
     let port = GatewayRuntimeMissDiagnosticPort { state: Some(state) };
     apply_ai_runtime_candidate_terminal_reason(&port, trace_id, no_plan_reason);
+}
+
+pub(crate) fn set_local_runtime_miss_diagnostic_routing_policy(
+    state: &AppState,
+    trace_id: &str,
+    routing_policy: Option<&aether_routing_core::ResolvedRoutingPolicy>,
+) {
+    let Some(policy) = routing_policy else {
+        return;
+    };
+    let group_id = policy
+        .group_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let group_name = policy
+        .group_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    if group_id.is_none() && group_name.is_none() {
+        return;
+    }
+    state.mutate_local_execution_runtime_miss_diagnostic(trace_id, |diagnostic| {
+        if group_id.is_some() {
+            diagnostic.routing_group_id = group_id;
+        }
+        if group_name.is_some() {
+            diagnostic.routing_group_name = group_name;
+        }
+    });
 }
 
 pub(crate) fn record_local_runtime_candidate_skip_reason(

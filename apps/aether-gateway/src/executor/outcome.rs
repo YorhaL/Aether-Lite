@@ -9,7 +9,10 @@ use aether_data_contracts::repository::candidates::{
 use aether_data_contracts::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
-use aether_data_contracts::repository::usage::ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY;
+use aether_data_contracts::repository::usage::{
+    ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
+    ROUTING_GROUP_NAME_METADATA_KEY,
+};
 use aether_usage_runtime::{
     build_usage_event_data_seed, UsageEvent, UsageEventData, UsageEventType,
 };
@@ -1189,7 +1192,27 @@ fn apply_runtime_miss_usage_routing(
         .planner_kind
         .clone()
         .or_else(|| trimmed_non_empty(diagnostic.and_then(|value| value.plan_kind.as_deref())));
-    let _ = request_metadata;
+    for (field, value) in [
+        (
+            ROUTING_GROUP_ID_METADATA_KEY,
+            diagnostic.and_then(|value| value.routing_group_id.as_deref()),
+        ),
+        (
+            ROUTING_GROUP_NAME_METADATA_KEY,
+            diagnostic.and_then(|value| value.routing_group_name.as_deref()),
+        ),
+    ] {
+        let already_present = request_metadata
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|existing| !existing.is_empty());
+        if !already_present {
+            if let Some(value) = trimmed_non_empty(value) {
+                request_metadata.insert(field.to_string(), Value::String(value));
+            }
+        }
+    }
 }
 
 fn trimmed_non_empty(value: Option<&str>) -> Option<String> {
@@ -1292,6 +1315,8 @@ mod tests {
                 route_family: Some("claude".to_string()),
                 route_kind: Some("cli".to_string()),
                 plan_kind: Some("claude_cli_sync".to_string()),
+                routing_group_id: Some("group-default".to_string()),
+                routing_group_name: Some("默认调度策略".to_string()),
                 ..LocalExecutionRuntimeMissDiagnostic::default()
             }),
             None,
@@ -1315,7 +1340,49 @@ mod tests {
         assert_eq!(
             Value::Object(request_metadata),
             json!({
-                "trace_id": "trace-1"
+                "trace_id": "trace-1",
+                "routing_group_id": "group-default",
+                "routing_group_name": "默认调度策略"
+            })
+        );
+    }
+
+    #[test]
+    fn runtime_miss_routing_preserves_existing_routing_group_metadata() {
+        let mut data = UsageEventData::default();
+        let mut request_metadata = Map::from_iter([
+            (
+                "routing_group_id".to_string(),
+                Value::String("group-existing".to_string()),
+            ),
+            (
+                "routing_group_name".to_string(),
+                Value::String("已有分组".to_string()),
+            ),
+        ]);
+
+        apply_runtime_miss_usage_routing(
+            &mut data,
+            &mut request_metadata,
+            EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+            None,
+            None,
+            None,
+            Some(&LocalExecutionRuntimeMissDiagnostic {
+                reason: "all_candidates_skipped".to_string(),
+                routing_group_id: Some("group-fallback".to_string()),
+                routing_group_name: Some("回退分组".to_string()),
+                ..LocalExecutionRuntimeMissDiagnostic::default()
+            }),
+            None,
+            None,
+        );
+
+        assert_eq!(
+            Value::Object(request_metadata),
+            json!({
+                "routing_group_id": "group-existing",
+                "routing_group_name": "已有分组"
             })
         );
     }
