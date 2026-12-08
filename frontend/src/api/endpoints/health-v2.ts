@@ -4,6 +4,9 @@ export type HealthObjectKind = 'api_format' | 'model' | 'provider'
 export type PublicHealthObjectKind = Exclude<HealthObjectKind, 'provider'>
 export type ServiceHealthStatus = 'healthy' | 'degraded' | 'unavailable' | 'unknown'
 export type HealthWindow = '1h' | '6h' | '24h' | '72h'
+export type HealthObjectFilter = 'all' | 'active' | 'unhealthy'
+export type HealthStatusBasis = 'recent' | 'window' | 'circuit_breaker' | 'idle'
+export type HealthMetricBasis = 'requests' | 'attempts'
 
 export interface HealthRatio {
   numerator: number
@@ -11,14 +14,27 @@ export interface HealthRatio {
   value: number | null
 }
 
+export interface HealthTimelineBucket {
+  from: string
+  to: string
+  status: ServiceHealthStatus
+  request_count?: number
+  service_availability: HealthRatio
+  unknown_failure_count: number
+}
+
 export interface PublicHealthObject {
   id: string
   kind: HealthObjectKind
   name: string
   status: ServiceHealthStatus
+  window_status?: ServiceHealthStatus
+  status_basis?: HealthStatusBasis
+  metric_basis?: HealthMetricBasis
   request_count: number
   request_success: HealthRatio
   service_availability: HealthRatio
+  recent_availability?: HealthRatio
   coverage: {
     status: 'complete' | 'partial'
     sample_status: 'empty' | 'insufficient' | 'sufficient'
@@ -32,24 +48,28 @@ export interface PublicHealthObject {
   average_first_byte_ms?: number | null
   first_byte_sample_count?: number
   last_request_at: string | null
-  timeline: Array<{
-    from: string
-    to: string
-    status: ServiceHealthStatus
-    service_availability: HealthRatio
-    unknown_failure_count: number
-  }>
+  timeline: HealthTimelineBucket[]
+}
+
+export interface AdminAttemptMetrics {
+  succeeded_count: number
+  failed_count: number
+  in_progress_count: number
+  cancelled_count: number
+  success: HealthRatio
+}
+
+export interface AdminCircuitBreakerState {
+  active_keys: number
+  open_keys: number
+  degraded_keys: number
+  open_formats: string[]
 }
 
 export interface AdminHealthObject extends PublicHealthObject {
   source_value: string
-  attempts: {
-    succeeded_count: number
-    failed_count: number
-    in_progress_count: number
-    cancelled_count: number
-    success: HealthRatio
-  }
+  attempts: AdminAttemptMetrics
+  circuit_breaker?: AdminCircuitBreakerState
 }
 
 export interface HealthMeta {
@@ -67,14 +87,32 @@ export interface HealthEnvelope<T> { meta: HealthMeta; data: T }
 export interface HealthSummaryV2 {
   status: ServiceHealthStatus
   object_count: number
+  active_object_count?: number
+  idle_object_count?: number
   healthy_count: number
   degraded_count: number
   unavailable_count: number
   unknown_count: number
+  open_circuit_provider_count?: number
+  timeline?: HealthTimelineBucket[]
   requests: PublicHealthObject
+  attempts?: AdminAttemptMetrics
 }
-export interface HealthObjectsPage<T> { items: T[]; total: number; limit: number; offset: number }
-export interface HealthQuery { kind: HealthObjectKind; window: HealthWindow; limit?: number; offset?: number; search?: string }
+export interface HealthObjectsPage<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+  summary?: HealthSummaryV2
+}
+export interface HealthQuery {
+  kind: HealthObjectKind
+  window: HealthWindow
+  limit?: number
+  offset?: number
+  search?: string
+  filter?: HealthObjectFilter
+}
 export type PublicHealthQuery = Omit<HealthQuery, 'kind'> & { kind: PublicHealthObjectKind }
 export interface HealthPublication {
   enabled: boolean

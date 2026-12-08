@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import HealthMonitorView from '../HealthMonitorView.vue'
-import type { AdminHealthObject, HealthMeta, PublicHealthObject } from '@/api/endpoints/health-v2'
+import type {
+  AdminHealthObject, HealthMeta, HealthSummaryV2, PublicHealthObject,
+} from '@/api/endpoints/health-v2'
 import { getI18nLocale, setI18nLocale } from '@/i18n'
 
 const api = vi.hoisted(() => ({
@@ -13,44 +15,99 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/api/endpoints/health-v2', () => api)
 vi.mock('@/components/ui/dialog/Dialog.vue', () => ({
-  default: defineComponent({ props: { open: Boolean, title: String }, setup: (props, { slots }) => () => props.open ? h('section', [h('h2', props.title), slots.default?.()]) : null }),
+  default: defineComponent({
+    props: { open: Boolean, title: String },
+    setup: (props, { slots }) => () => props.open ? h('section', [h('h2', props.title), slots.default?.()]) : null,
+  }),
 }))
 
 const ratio = { numerator: 100, denominator: 100, value: 1 }
 const meta: HealthMeta = {
-  schema_version: 2, metric_version: 'service-health-v1', scope: { kind: 'published', object_kind: 'api_format' },
+  schema_version: 2, metric_version: 'service-health-v2', scope: { kind: 'published', object_kind: 'api_format' },
   range: { from: '2026-09-11T00:00:00Z', to: '2026-09-11T06:00:00Z', timezone: 'UTC', time_basis: 'request_started_at' },
   generated_at: '2026-09-11T06:00:00Z', data_through: '2026-09-11T06:00:00Z', freshness: 'current',
-  policy: { version: 'service-health-v1', minimum_samples: 20, healthy_threshold: 0.99, degraded_threshold: 0.95 },
+  policy: { version: 'service-health-v2', minimum_samples: 5, healthy_threshold: 0.99, degraded_threshold: 0.95 },
 }
-function object(name = 'Chat API'): PublicHealthObject {
+
+function object(name = 'Chat API', overrides: Partial<PublicHealthObject> = {}): PublicHealthObject {
   return {
     id: 'chat',
     kind: 'api_format',
     name,
     status: 'healthy',
+    window_status: 'healthy',
+    status_basis: 'recent',
+    metric_basis: 'requests',
     request_count: 100,
     request_success: ratio,
     service_availability: ratio,
-    coverage: { status: 'complete', sample_status: 'sufficient', classified_count: 100, excluded_count: 0, unknown_failure_count: 0, exclusion_policy: 'policy' },
+    recent_availability: ratio,
+    coverage: {
+      status: 'complete',
+      sample_status: 'sufficient',
+      classified_count: 100,
+      excluded_count: 0,
+      unknown_failure_count: 0,
+      exclusion_policy: 'policy',
+    },
     average_latency_ms: 450,
     latency_sample_count: 100,
     average_first_byte_ms: 120,
     first_byte_sample_count: 100,
     last_request_at: null,
     timeline: [],
+    ...overrides,
   }
 }
-function adminObject(name = 'OpenAI Chat', sourceValue = 'openai:chat'): AdminHealthObject {
+
+function adminObject(
+  name = 'OpenAI Chat',
+  sourceValue = 'openai:chat',
+  overrides: Partial<AdminHealthObject> = {},
+): AdminHealthObject {
   return {
     ...object(name),
     source_value: sourceValue,
     attempts: { succeeded_count: 100, failed_count: 0, in_progress_count: 0, cancelled_count: 0, success: ratio },
+    ...overrides,
   }
 }
-function summary() { return { meta, data: { status: 'healthy', object_count: 40, healthy_count: 40, degraded_count: 0, unavailable_count: 0, unknown_count: 0, requests: object() } } }
-function page(name = 'Chat API') { return { meta, data: { items: [object(name)], total: 40, limit: 25, offset: 0 } } }
-function adminPage(items: AdminHealthObject[] = [adminObject()]) { return { meta, data: { items, total: items.length, limit: 25, offset: 0 } } }
+
+function summaryData(overrides: Partial<HealthSummaryV2> = {}): HealthSummaryV2 {
+  return {
+    status: 'healthy',
+    object_count: 40,
+    active_object_count: 40,
+    idle_object_count: 0,
+    healthy_count: 40,
+    degraded_count: 0,
+    unavailable_count: 0,
+    unknown_count: 0,
+    requests: object(),
+    timeline: [],
+    ...overrides,
+  }
+}
+
+function summary(overrides: Partial<HealthSummaryV2> = {}) {
+  return { meta, data: summaryData(overrides) }
+}
+function page(name = 'Chat API', includeSummary = true) {
+  return {
+    meta,
+    data: {
+      items: [object(name)],
+      total: 40,
+      limit: 25,
+      offset: 0,
+      ...(includeSummary ? { summary: summaryData() } : {}),
+    },
+  }
+}
+function adminPage(items: AdminHealthObject[] = [adminObject()], sum: HealthSummaryV2 = summaryData()) {
+  return { meta, data: { items, total: items.length, limit: 25, offset: 0, summary: sum } }
+}
+
 const mounted: Array<{ app: App; root: HTMLElement }> = []
 async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
 async function mountView(
@@ -58,7 +115,10 @@ async function mountView(
   publicPage = !admin,
   canManagePublication?: boolean,
 ): Promise<{ root: HTMLElement; router: Router }> {
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: defineComponent({ setup: () => () => h('div') }) }] })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: defineComponent({ setup: () => () => h('div') }) }],
+  })
   await router.push(admin ? '/admin/health-monitor' : publicPage ? '/status' : '/dashboard/endpoint-status')
   await router.isReady()
   const root = document.createElement('div')
@@ -73,7 +133,9 @@ async function mountView(
   await flush()
   return { root, router }
 }
-function button(root: HTMLElement, text: string) { return Array.from(root.querySelectorAll('button')).find(button => button.textContent?.includes(text))! }
+function button(root: HTMLElement, text: string) {
+  return Array.from(root.querySelectorAll('button')).find(button => button.textContent?.includes(text))!
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -100,13 +162,14 @@ describe('independent health monitor', () => {
         from: meta.range.from,
         to: meta.range.to,
         status: 'degraded',
-        service_availability: ratio,
+        service_availability: { numerator: 96, denominator: 100, value: 0.96 },
         unknown_failure_count: 0,
       }]
       api.getPublicHealthObjects.mockResolvedValueOnce(response)
       const { root } = await mountView()
-      expect(root.querySelector('[title*="Degraded"]')?.getAttribute('title')).toContain('100 samples')
-      api.getPublicHealthSummaryV2.mockRejectedValueOnce(new Error('network unavailable'))
+      const bar = root.querySelector('[title*="Degraded"]')
+      expect(bar?.getAttribute('title')).toContain('96.00% (96/100)')
+      api.getPublicHealthObjects.mockRejectedValueOnce(new Error('network unavailable'))
       root.querySelector<HTMLButtonElement>('[aria-label="Refresh health data"]')!.click()
       await flush()
       expect(root.textContent).toContain('Health data is temporarily unavailable. Refresh later.')
@@ -115,14 +178,23 @@ describe('independent health monitor', () => {
     }
   })
 
-  it('keeps authenticated health independent of the public publication switch', async () => {
+  it('uses embedded summary from /objects in a single request and keeps authenticated health independent', async () => {
     const { root } = await mountView(false, false)
-    expect(api.getUserHealthSummary).toHaveBeenCalledOnce()
     expect(api.getUserHealthObjects).toHaveBeenCalledOnce()
+    // Embedded summary avoids a second duplicate SQL scan!
+    expect(api.getUserHealthSummary).not.toHaveBeenCalled()
     expect(api.getPublicHealthSummaryV2).not.toHaveBeenCalled()
     expect(api.getAdminHealthSummary).not.toHaveBeenCalled()
     expect(root.textContent).toContain('Chat API')
     expect(root.textContent).toContain('120 ms')
+  })
+
+  it('falls back to /summary when a legacy /objects response omits embedded summary', async () => {
+    api.getUserHealthObjects.mockResolvedValueOnce(page('Legacy Chat', false))
+    const { root } = await mountView(false, false)
+    expect(api.getUserHealthObjects).toHaveBeenCalledOnce()
+    expect(api.getUserHealthSummary).toHaveBeenCalledOnce()
+    expect(root.textContent).toContain('Legacy Chat')
   })
 
   it('uses only public queries and renders server totals independently of page rows', async () => {
@@ -138,7 +210,7 @@ describe('independent health monitor', () => {
     await navigated
     await flush()
     expect(router.currentRoute.value.query.kind).toBe('model')
-    expect(api.getPublicHealthSummaryV2).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'model' }), expect.any(AbortSignal))
+    expect(api.getPublicHealthObjects).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'model' }), expect.any(AbortSignal))
   })
 
   it('hides status page publication editor for read-only audit admins', async () => {
@@ -147,30 +219,97 @@ describe('independent health monitor', () => {
     expect(root.textContent).not.toContain('状态页发布')
   })
 
-  it('renders average TTFB and empty timeline placeholder in detail dialog', async () => {
+  it('renders grouped detail cards, TTFB, interactive timeline, and live circuit breaker status', async () => {
+    const providerItem = adminObject('OpenAI Primary', 'prov-1', {
+      id: 'prov1',
+      kind: 'provider',
+      status: 'unavailable',
+      window_status: 'unavailable',
+      metric_basis: 'attempts',
+      status_basis: 'circuit_breaker',
+      request_count: 0,
+      service_availability: { numerator: 0, denominator: 20, value: 0 },
+      attempts: {
+        succeeded_count: 0,
+        failed_count: 20,
+        in_progress_count: 0,
+        cancelled_count: 0,
+        success: { numerator: 0, denominator: 20, value: 0 },
+      },
+      circuit_breaker: {
+        active_keys: 2,
+        open_keys: 2,
+        degraded_keys: 2,
+        open_formats: ['openai:responses'],
+      },
+      timeline: [{
+        from: '2026-09-11T05:45:00Z',
+        to: '2026-09-11T06:00:00Z',
+        status: 'unavailable',
+        service_availability: { numerator: 0, denominator: 20, value: 0 },
+        unknown_failure_count: 0,
+      }],
+    })
+    api.getAdminHealthObjects.mockResolvedValue(adminPage([providerItem], summaryData({
+      status: 'unavailable',
+      object_count: 1,
+      active_object_count: 1,
+      unavailable_count: 1,
+      healthy_count: 0,
+      open_circuit_provider_count: 1,
+      requests: providerItem,
+      attempts: providerItem.attempts,
+    })))
+    api.getAdminHealthObject.mockResolvedValue({ meta, data: providerItem })
+
     const { root, router } = await mountView(true, false, true)
+    await router.push('/admin/health-monitor?kind=provider')
+    await flush()
+
+    expect(root.textContent).toContain('熔断中 (2/2)')
+    expect(root.textContent).toContain('20 次失败')
+
     const navigated = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
-    button(root, 'OpenAI Chat').click()
+    button(root, 'OpenAI Primary').click()
     await navigated
     await flush()
-    expect(api.getAdminHealthObject).toHaveBeenCalledWith('chat', expect.objectContaining({ kind: 'api_format' }), expect.any(AbortSignal))
+
+    expect(api.getAdminHealthObject).toHaveBeenCalledWith('prov1', expect.objectContaining({ kind: 'provider' }), expect.any(AbortSignal))
     expect(root.textContent).toContain('平均首字节')
-    expect(root.textContent).toContain('120 ms')
-    expect(root.querySelector('section [title="暂无样本"]')).not.toBeNull()
+    expect(root.textContent).toContain('openai:responses')
+    // Clicking a timeline slice in the detail modal inspects it inline.
+    const barButton = root.querySelector<HTMLButtonElement>('section button[title*="0.00%"]')
+    expect(barButton).not.toBeNull()
+    barButton!.click()
+    await flush()
+    expect(root.textContent).toContain('0.00% (0/20)')
   })
 
-  it('filters objects via search query without passing search to summary', async () => {
+  it('supports search, activity filter pills, and segmented window switching without blanking summary', async () => {
     const { root, router } = await mountView(true, false, true)
     await router.replace({ query: { search: 'claude' } })
     await flush()
     expect(api.getAdminHealthObjects).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'claude' }), expect.any(AbortSignal))
-    expect(api.getAdminHealthSummary).toHaveBeenLastCalledWith(expect.not.objectContaining({ search: 'claude' }), expect.any(AbortSignal))
     expect(root.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe('claude')
+
+    const filterNav = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
+    button(root, '有流量').click()
+    await filterNav
+    await flush()
+    expect(router.currentRoute.value.query.filter).toBe('active')
+    expect(api.getAdminHealthObjects).toHaveBeenLastCalledWith(expect.objectContaining({ filter: 'active' }), expect.any(AbortSignal))
+
+    const windowNav = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
+    button(root, '24小时').click()
+    await windowNav
+    await flush()
+    expect(router.currentRoute.value.query.window).toBe('24h')
+    expect(api.getAdminHealthObjects).toHaveBeenLastCalledWith(expect.objectContaining({ window: '24h' }), expect.any(AbortSignal))
   })
 
   it('retains previous data when a manual refresh fails', async () => {
     const { root } = await mountView()
-    api.getPublicHealthSummaryV2.mockRejectedValueOnce(new Error('network unavailable'))
+    api.getPublicHealthObjects.mockRejectedValueOnce(new Error('network unavailable'))
     root.querySelector<HTMLButtonElement>('[aria-label="刷新健康数据"]')!.click()
     await flush()
     expect(root.textContent).toContain('健康数据暂时不可用')
@@ -211,7 +350,7 @@ describe('independent health monitor', () => {
     expect(root.textContent).toContain('状态页发布（/status）')
   })
 
-  it('builds second-aligned browser-timezone usage drilldown links and indicates recovered latest window', async () => {
+  it('distinguishes recovered live status from historical window incident and builds valid usage drilldown links', async () => {
     const subsecondMeta: HealthMeta = {
       ...meta,
       range: {
@@ -221,22 +360,59 @@ describe('independent health monitor', () => {
         time_basis: 'request_started_at',
       },
     }
-    const recovered: AdminHealthObject = {
-      ...adminObject('OpenAI Responses', 'openai:responses'),
+    const recovered: AdminHealthObject = adminObject('OpenAI Responses', 'openai:responses', {
       id: 'responses',
-      status: 'unavailable',
+      status: 'healthy',
+      window_status: 'unavailable',
+      status_basis: 'recent',
+      service_availability: { numerator: 900, denominator: 1000, value: 0.9 },
+      recent_availability: { numerator: 200, denominator: 200, value: 1 },
       timeline: [
         { from: '2026-12-08T09:00:00Z', to: '2026-12-08T10:00:00Z', status: 'unavailable', service_availability: { numerator: 50, denominator: 100, value: 0.5 }, unknown_failure_count: 0 },
         { from: '2026-12-08T10:00:00Z', to: '2026-12-08T10:45:00Z', status: 'healthy', service_availability: ratio, unknown_failure_count: 0 },
-        { from: '2026-12-08T10:45:00Z', to: '2026-12-08T10:59:12Z', status: 'unknown', service_availability: { numerator: 0, denominator: 0, value: null }, unknown_failure_count: 0 },
       ],
-    }
-    api.getAdminHealthSummary.mockResolvedValueOnce({ ...summary(), meta: subsecondMeta })
-    api.getAdminHealthObjects.mockResolvedValueOnce({ meta: subsecondMeta, data: { items: [recovered], total: 1, limit: 25, offset: 0 } })
+    })
+    const idle: AdminHealthObject = adminObject('OpenAI Responses Compact', 'openai:responses_compact', {
+      id: 'compact',
+      status: 'unknown',
+      window_status: 'unknown',
+      status_basis: 'idle',
+      request_count: 0,
+      request_success: { numerator: 0, denominator: 0, value: null },
+      service_availability: { numerator: 0, denominator: 0, value: null },
+      recent_availability: { numerator: 0, denominator: 0, value: null },
+      coverage: { status: 'complete', sample_status: 'empty', classified_count: 0, excluded_count: 0, unknown_failure_count: 0, exclusion_policy: 'policy' },
+      average_latency_ms: null,
+      latency_sample_count: 0,
+      average_first_byte_ms: null,
+      first_byte_sample_count: 0,
+    })
+
+    api.getAdminHealthObjects.mockResolvedValueOnce({
+      meta: subsecondMeta,
+      data: {
+        items: [recovered, idle],
+        total: 2,
+        limit: 25,
+        offset: 0,
+        summary: summaryData({
+          status: 'healthy',
+          object_count: 2,
+          active_object_count: 1,
+          idle_object_count: 1,
+          healthy_count: 1,
+          unknown_count: 1,
+        }),
+      },
+    })
     api.getAdminHealthObject.mockResolvedValueOnce({ meta: subsecondMeta, data: recovered })
 
     const { root, router } = await mountView(true, false, true)
-    expect(root.textContent).toContain('最新时段正常')
+    expect(root.textContent).toContain('所有活跃服务运行正常')
+    expect(root.textContent).toContain('窗口内曾有异常')
+    expect(root.textContent).toContain('近期 100.00%')
+    expect(root.textContent).toContain('无流量')
+    expect(root.textContent).toContain('—')
 
     const navigated = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
     button(root, 'OpenAI Responses').click()
