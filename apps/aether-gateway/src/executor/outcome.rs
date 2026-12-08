@@ -25,7 +25,8 @@ use tracing::warn;
 
 use crate::ai_serving::{build_core_error_body_for_client_format, LocalCoreSyncErrorKind};
 use crate::constants::{
-    EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS, LOCAL_EXECUTION_RUNTIME_MISS_REASON_HEADER,
+    EXECUTION_PATH_LOCAL_API_KEY_CONCURRENCY_LIMITED, EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+    LOCAL_EXECUTION_RUNTIME_MISS_REASON_HEADER,
 };
 use crate::control::GatewayControlDecision;
 use crate::state::LocalExecutionRuntimeMissDiagnostic;
@@ -403,10 +404,16 @@ pub(crate) async fn record_failed_usage_for_exhausted_request(
     if !request_metadata.contains_key("analytics_failure") {
         request_metadata.insert(
             "analytics_failure".into(),
-            json!({
-                "origin": if upstream_status_code.is_some() { "upstream" } else { "gateway" },
-                "stage": "routing", "reason": "candidates_exhausted", "schema_version": 1,
-            }),
+            runtime_miss_analytics_failure(
+                execution_path,
+                diagnostic,
+                if upstream_status_code.is_some() {
+                    "upstream"
+                } else {
+                    "gateway"
+                },
+                "candidates_exhausted",
+            ),
         );
     }
     apply_runtime_miss_usage_routing(
@@ -429,6 +436,69 @@ pub(crate) async fn record_failed_usage_for_exhausted_request(
             UsageEvent::new(UsageEventType::Failed, request_id, data),
         )
         .await;
+}
+
+fn runtime_miss_analytics_failure(
+    execution_path: &str,
+    diagnostic: Option<&LocalExecutionRuntimeMissDiagnostic>,
+    default_origin: &'static str,
+    default_reason: &'static str,
+) -> Value {
+    if execution_path == EXECUTION_PATH_LOCAL_API_KEY_CONCURRENCY_LIMITED {
+        return json!({
+            "origin": "client",
+            "stage": "admission",
+            "reason": "quota_exceeded",
+            "schema_version": 1,
+        });
+    }
+    if let Some(diagnostic) = diagnostic {
+        if diagnostic.reason == "missing_auth_context" {
+            return json!({
+                "origin": "client",
+                "stage": "authentication",
+                "reason": "invalid_credentials",
+                "schema_version": 1,
+            });
+        }
+        if !diagnostic.skip_reasons.is_empty() {
+            if diagnostic.skip_reasons.keys().all(|reason| {
+                matches!(
+                    reason.as_str(),
+                    "auth_api_key_concurrency_limit_reached" | "api_key_concurrency_limit_reached"
+                )
+            }) {
+                return json!({
+                    "origin": "client",
+                    "stage": "admission",
+                    "reason": "quota_exceeded",
+                    "schema_version": 1,
+                });
+            }
+            if diagnostic.skip_reasons.keys().all(|reason| {
+                matches!(
+                    reason.as_str(),
+                    "key_model_disabled"
+                        | "key_api_format_disabled"
+                        | "key_inactive"
+                        | "auth_channel_mismatch"
+                )
+            }) {
+                return json!({
+                    "origin": "client",
+                    "stage": "admission",
+                    "reason": "policy_rejection",
+                    "schema_version": 1,
+                });
+            }
+        }
+    }
+    json!({
+        "origin": default_origin,
+        "stage": "routing",
+        "reason": default_reason,
+        "schema_version": 1,
+    })
 }
 
 pub(crate) async fn record_failed_usage_for_runtime_miss_request(
@@ -491,9 +561,15 @@ pub(crate) async fn record_failed_usage_for_runtime_miss_request(
     }
 
     let mut request_metadata = Map::new();
-    request_metadata.insert("analytics_failure".into(), json!({
-        "origin": "gateway", "stage": "routing", "reason": "execution_route_unavailable", "schema_version": 1,
-    }));
+    request_metadata.insert(
+        "analytics_failure".into(),
+        runtime_miss_analytics_failure(
+            execution_path,
+            diagnostic,
+            "gateway",
+            "execution_route_unavailable",
+        ),
+    );
     request_metadata.insert("trace_id".to_string(), Value::String(trace_id.to_string()));
     let mut data = UsageEventData {
         user_id: context.auth_user_id.clone(),
@@ -1227,18 +1303,22 @@ mod tests {
     use super::{
         apply_runtime_miss_usage_routing, beautify_local_execution_client_error_message,
         insert_runtime_miss_candidate_usage_metadata,
-        request_candidate_represents_provider_execution, runtime_miss_client_error_body,
-        runtime_miss_original_headers_json, select_last_runtime_miss_executed_candidate,
-        select_last_runtime_miss_routing_candidate, LocalExecutionRuntimeMissContext,
-        RuntimeMissCandidateContext,
+        request_candidate_represents_provider_execution, runtime_miss_analytics_failure,
+        runtime_miss_client_error_body, runtime_miss_original_headers_json,
+        select_last_runtime_miss_executed_candidate, select_last_runtime_miss_routing_candidate,
+        LocalExecutionRuntimeMissContext, RuntimeMissCandidateContext,
     };
-    use crate::constants::EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS;
+    use crate::constants::{
+        EXECUTION_PATH_LOCAL_API_KEY_CONCURRENCY_LIMITED,
+        EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+    };
     use crate::state::LocalExecutionRuntimeMissDiagnostic;
     use aether_data_contracts::repository::candidates::{
         RequestCandidateStatus, StoredRequestCandidate,
     };
     use aether_usage_runtime::UsageEventData;
     use serde_json::{json, Map, Value};
+    use std::collections::BTreeMap;
 
     #[test]
     fn local_execution_client_error_message_is_client_friendly() {
@@ -1523,5 +1603,66 @@ mod tests {
         assert!(!detail.contains("字段路径"));
         assert!(!detail.contains("OpenAI Responses"));
         assert!(detail.contains("provider_request_body_build_failed"));
+    }
+
+    #[test]
+    fn runtime_miss_analytics_failure_classifies_client_concurrency_and_policy_limits() {
+        let concurrency = runtime_miss_analytics_failure(
+            EXECUTION_PATH_LOCAL_API_KEY_CONCURRENCY_LIMITED,
+            None,
+            "gateway",
+            "execution_route_unavailable",
+        );
+        assert_eq!(concurrency["origin"], "client");
+        assert_eq!(concurrency["stage"], "admission");
+        assert_eq!(concurrency["reason"], "quota_exceeded");
+
+        let skipped_concurrency = LocalExecutionRuntimeMissDiagnostic {
+            reason: "all_candidates_skipped".to_string(),
+            skip_reasons: BTreeMap::from([(
+                "auth_api_key_concurrency_limit_reached".to_string(),
+                2,
+            )]),
+            ..LocalExecutionRuntimeMissDiagnostic::default()
+        };
+        let from_skip = runtime_miss_analytics_failure(
+            EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+            Some(&skipped_concurrency),
+            "gateway",
+            "execution_route_unavailable",
+        );
+        assert_eq!(from_skip["origin"], "client");
+        assert_eq!(from_skip["stage"], "admission");
+        assert_eq!(from_skip["reason"], "quota_exceeded");
+
+        let key_policy = LocalExecutionRuntimeMissDiagnostic {
+            reason: "all_candidates_skipped".to_string(),
+            skip_reasons: BTreeMap::from([("key_model_disabled".to_string(), 1)]),
+            ..LocalExecutionRuntimeMissDiagnostic::default()
+        };
+        let policy_failure = runtime_miss_analytics_failure(
+            EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+            Some(&key_policy),
+            "gateway",
+            "execution_route_unavailable",
+        );
+        assert_eq!(policy_failure["origin"], "client");
+        assert_eq!(policy_failure["stage"], "admission");
+        assert_eq!(policy_failure["reason"], "policy_rejection");
+
+        let provider_limit = LocalExecutionRuntimeMissDiagnostic {
+            reason: "all_candidates_skipped".to_string(),
+            skip_reasons: BTreeMap::from([("provider_concurrency_limit_reached".to_string(), 1)]),
+            ..LocalExecutionRuntimeMissDiagnostic::default()
+        };
+        let gateway_failure = runtime_miss_analytics_failure(
+            EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
+            Some(&provider_limit),
+            "gateway",
+            "execution_route_unavailable",
+        );
+        assert_eq!(gateway_failure["origin"], "gateway");
+        assert_eq!(gateway_failure["stage"], "routing");
+        assert_eq!(gateway_failure["reason"], "execution_route_unavailable");
     }
 }

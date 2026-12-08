@@ -218,6 +218,11 @@
                   class="h-2 w-2 rounded-full"
                   :class="statusColor(object.status)"
                 />{{ statusLabel(object.status) }}</span><div
+                  v-if="isLatestWindowHealthy(object)"
+                  class="mt-1 text-xs text-emerald-600 dark:text-emerald-400"
+                >
+                  {{ t('health.latestWindowHealthy') }}
+                </div><div
                   v-if="object.coverage.sample_status !== 'sufficient'"
                   class="mt-1 text-xs text-muted-foreground"
                 >
@@ -316,11 +321,17 @@
         v-else-if="detail"
         class="space-y-5"
       >
-        <div class="flex items-center gap-2 font-medium">
+        <div class="flex flex-wrap items-center gap-2 font-medium">
           <span
             class="h-2.5 w-2.5 rounded-full"
             :class="statusColor(detail.status)"
           />{{ statusLabel(detail.status) }}
+          <span
+            v-if="isLatestWindowHealthy(detail)"
+            class="rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400"
+          >
+            {{ t('health.latestWindowHealthy') }}
+          </span>
         </div>
         <dl class="grid grid-cols-2 gap-x-6 gap-y-4 text-sm">
           <div>
@@ -581,6 +592,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { AlertTriangle, ArrowUpRight, ChevronLeft, ChevronRight, Globe, LoaderCircle, Plus, RefreshCw, Save, Search, Trash2, X } from 'lucide-vue-next'
 import Dialog from '@/components/ui/dialog/Dialog.vue'
+import { browserTimezone } from '@/features/overview/query'
 import {
   getAdminHealthObject, getAdminHealthObjects, getAdminHealthSummary, getHealthPublication,
   getPublicHealthObject, getPublicHealthObjects, getPublicHealthSummaryV2, saveHealthPublication,
@@ -667,6 +679,16 @@ function statusLabel(status: ServiceHealthStatus) {
 function statusColor(status: ServiceHealthStatus) {
   return { healthy: 'bg-emerald-500', degraded: 'bg-amber-500', unavailable: 'bg-red-500', unknown: 'bg-muted-foreground/25' }[status]
 }
+function isLatestWindowHealthy(object: PublicHealthObject | AdminHealthObject): boolean {
+  if (object.status !== 'degraded' && object.status !== 'unavailable') return false
+  for (let index = object.timeline.length - 1; index >= 0; index -= 1) {
+    const bucket = object.timeline[index]
+    if (bucket.status !== 'unknown') {
+      return bucket.status === 'healthy'
+    }
+  }
+  return false
+}
 function bucketTooltip(bucket: PublicHealthObject['timeline'][number]) {
   return t('ui.valueValueValueValueSamples', {
     value: dateTime(bucket.from),
@@ -731,12 +753,20 @@ async function loadDetail() {
   }
 }
 
+function alignUtcSecond(value: string | undefined, roundUp: boolean): string | undefined {
+  if (!value) return undefined
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) return undefined
+  const aligned = (roundUp ? Math.ceil(ms / 1000) : Math.floor(ms / 1000)) * 1000
+  return new Date(aligned).toISOString()
+}
+
 const usageLink = computed(() => ({
   path: '/admin/usage',
   query: {
-    from: meta.value?.range.from,
-    to: meta.value?.range.to,
-    timezone: 'UTC',
+    from: alignUtcSecond(meta.value?.range.from, false),
+    to: alignUtcSecond(meta.value?.range.to, true),
+    timezone: browserTimezone(),
     [kind.value === 'model' ? 'model' : kind.value === 'provider' ? 'provider_id' : 'api_format']: adminDetail.value?.source_value,
   },
 }))

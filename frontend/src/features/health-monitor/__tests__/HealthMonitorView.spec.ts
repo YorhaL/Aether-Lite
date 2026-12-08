@@ -210,4 +210,47 @@ describe('independent health monitor', () => {
     expect(root.textContent).toContain('Duplicate public ID')
     expect(root.textContent).toContain('状态页发布（/status）')
   })
+
+  it('builds second-aligned browser-timezone usage drilldown links and indicates recovered latest window', async () => {
+    const subsecondMeta: HealthMeta = {
+      ...meta,
+      range: {
+        from: '2026-12-08T04:59:12.345Z',
+        to: '2026-12-08T10:59:12.345Z',
+        timezone: 'UTC',
+        time_basis: 'request_started_at',
+      },
+    }
+    const recovered: AdminHealthObject = {
+      ...adminObject('OpenAI Responses', 'openai:responses'),
+      id: 'responses',
+      status: 'unavailable',
+      timeline: [
+        { from: '2026-12-08T09:00:00Z', to: '2026-12-08T10:00:00Z', status: 'unavailable', service_availability: { numerator: 50, denominator: 100, value: 0.5 }, unknown_failure_count: 0 },
+        { from: '2026-12-08T10:00:00Z', to: '2026-12-08T10:45:00Z', status: 'healthy', service_availability: ratio, unknown_failure_count: 0 },
+        { from: '2026-12-08T10:45:00Z', to: '2026-12-08T10:59:12Z', status: 'unknown', service_availability: { numerator: 0, denominator: 0, value: null }, unknown_failure_count: 0 },
+      ],
+    }
+    api.getAdminHealthSummary.mockResolvedValueOnce({ ...summary(), meta: subsecondMeta })
+    api.getAdminHealthObjects.mockResolvedValueOnce({ meta: subsecondMeta, data: { items: [recovered], total: 1, limit: 25, offset: 0 } })
+    api.getAdminHealthObject.mockResolvedValueOnce({ meta: subsecondMeta, data: recovered })
+
+    const { root, router } = await mountView(true, false, true)
+    expect(root.textContent).toContain('最新时段正常')
+
+    const navigated = new Promise<void>(resolve => { const stop = router.afterEach(() => { stop(); resolve() }) })
+    button(root, 'OpenAI Responses').click()
+    await navigated
+    await flush()
+
+    const link = root.querySelector<HTMLAnchorElement>('a[href*="/admin/usage"]')
+    expect(link).not.toBeNull()
+    const url = new URL(link!.getAttribute('href') || '', 'http://localhost')
+    expect(url.pathname).toBe('/admin/usage')
+    expect(url.searchParams.get('from')).toBe('2026-12-08T04:59:12.000Z')
+    expect(url.searchParams.get('to')).toBe('2026-12-08T10:59:13.000Z')
+    expect(url.searchParams.get('api_format')).toBe('openai:responses')
+    expect(url.searchParams.get('timezone')).toBeTruthy()
+    expect(url.searchParams.get('timezone')).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
+  })
 })

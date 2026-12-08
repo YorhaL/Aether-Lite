@@ -59,15 +59,18 @@ pub(crate) fn resolve_precise_time_bounds(
         zone.parse::<chrono_tz::Tz>()
             .map_err(|_| "invalid timezone".to_string())?;
     }
-    let parse = |value: &str| -> Result<u64, String> {
+    let parse = |value: &str, round_up: bool| -> Result<u64, String> {
         let value = DateTime::parse_from_rfc3339(value)
             .map_err(|_| "from/to must be RFC 3339 timestamps".to_string())?;
-        if value.timestamp_subsec_nanos() != 0 {
-            return Err("request records support second-aligned ranges".into());
+        let mut secs = value.timestamp();
+        if round_up && value.timestamp_subsec_nanos() != 0 {
+            secs = secs
+                .checked_add(1)
+                .ok_or_else(|| "from/to timestamp overflow".to_string())?;
         }
-        u64::try_from(value.timestamp()).map_err(|_| "from/to must not precede Unix epoch".into())
+        u64::try_from(secs).map_err(|_| "from/to must not precede Unix epoch".into())
     };
-    let bounds = (parse(&from[0].1)?, parse(&to[0].1)?);
+    let bounds = (parse(&from[0].1, false)?, parse(&to[0].1, true)?);
     if bounds.0 >= bounds.1 || bounds.1 - bounds.0 > 366 * 86_400 {
         return Err("from/to must define a nonempty range of at most 366 days".into());
     }
@@ -172,5 +175,13 @@ mod tests {
     fn precise_stats_range_rejects_mixed_legacy_presets() {
         let query = "from=2026-09-01T00:00:00Z&to=2026-09-02T00:00:00Z&preset=today";
         assert!(resolve_precise_time_bounds(Some(query)).is_err());
+    }
+
+    #[test]
+    fn precise_stats_range_accepts_subsecond_rfc3339_timestamps() {
+        let query =
+            "from=2026-12-08T04:59:12.345Z&to=2026-12-08T10:59:12.345Z&timezone=Asia%2FShanghai";
+        let (from, to) = resolve_precise_time_bounds(Some(query)).unwrap().unwrap();
+        assert_eq!(to - from, 6 * 3600 + 1);
     }
 }

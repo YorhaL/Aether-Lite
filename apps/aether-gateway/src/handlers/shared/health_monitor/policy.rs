@@ -54,13 +54,21 @@ impl HealthPolicy {
             return HealthStatus::Unknown;
         }
         if unknown > 0 {
-            let best_possible_rate =
-                successes.saturating_add(unknown) as f64 / samples.saturating_add(unknown) as f64;
-            return if best_possible_rate < self.degraded_threshold {
-                HealthStatus::Unavailable
-            } else {
-                HealthStatus::Unknown
-            };
+            let total = samples.saturating_add(unknown);
+            let worst_possible_rate = successes as f64 / total as f64;
+            if worst_possible_rate >= self.healthy_threshold {
+                return HealthStatus::Healthy;
+            }
+            let best_possible_rate = successes.saturating_add(unknown) as f64 / total as f64;
+            if best_possible_rate < self.degraded_threshold {
+                return HealthStatus::Unavailable;
+            }
+            if worst_possible_rate >= self.degraded_threshold
+                && best_possible_rate < self.healthy_threshold
+            {
+                return HealthStatus::Degraded;
+            }
+            return HealthStatus::Unknown;
         }
         let ratio = successes as f64 / samples as f64;
         if ratio >= self.healthy_threshold {

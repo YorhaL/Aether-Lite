@@ -114,7 +114,9 @@ fn health_policy_distinguishes_unknown_and_insufficient_samples() {
     let policy = HealthPolicy::default();
     assert_eq!(policy.status(0, 0, 0), HealthStatus::Unknown);
     assert_eq!(policy.status(19, 0, 0), HealthStatus::Unknown);
-    assert_eq!(policy.status(100, 0, 1), HealthStatus::Unknown);
+    assert_eq!(policy.status(100, 0, 1), HealthStatus::Healthy);
+    assert_eq!(policy.status(99, 0, 2), HealthStatus::Unknown);
+    assert_eq!(policy.status(97, 2, 1), HealthStatus::Degraded);
     assert_eq!(policy.status(0, 100, 1), HealthStatus::Unavailable);
     assert_eq!(policy.status(99, 1, 0), HealthStatus::Healthy);
     assert_eq!(policy.status(96, 4, 0), HealthStatus::Degraded);
