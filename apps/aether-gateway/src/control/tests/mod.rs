@@ -72,15 +72,5 @@ fn builds_public_request_context_from_request_parts() {
     );
 }
 
-mod admin_api_keys;
-mod admin_core;
-mod admin_endpoints;
-mod admin_monitoring;
-mod admin_provider_query;
-mod admin_provider_strategy;
-mod admin_providers_models;
-mod admin_stats;
-mod admin_usage;
-mod admin_users;
 mod ai;
 mod public_support;

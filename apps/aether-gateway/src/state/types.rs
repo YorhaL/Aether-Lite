@@ -25,6 +25,17 @@ pub(crate) enum LocalMutationOutcome<T> {
     Unavailable,
 }
 
+impl<T> LocalMutationOutcome<T> {
+    pub(crate) fn map<U>(self, apply: impl FnOnce(T) -> U) -> LocalMutationOutcome<U> {
+        match self {
+            Self::Applied(value) => LocalMutationOutcome::Applied(apply(value)),
+            Self::NotFound => LocalMutationOutcome::NotFound,
+            Self::Invalid(detail) => LocalMutationOutcome::Invalid(detail),
+            Self::Unavailable => LocalMutationOutcome::Unavailable,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LocalExecutionRuntimeMissDiagnostic {
     pub(crate) reason: String,

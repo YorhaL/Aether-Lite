@@ -25,8 +25,6 @@
     clippy::useless_concat
 )]
 
-mod admin_api;
-pub(crate) mod admin_core;
 mod ai_serving;
 mod allocator_metrics;
 mod api;

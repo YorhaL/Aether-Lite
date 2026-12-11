@@ -15,7 +15,7 @@ const SMTP_PASSWORD_BOUND_PURPOSE_V3: &str = "smtp-password-bound-v3";
 const RUNTIME_SECRET_ENVELOPE_FAMILY_PREFIX: &str = "aether-runtime-secret-";
 
 fn system_config_secret_purpose(key: &str) -> String {
-    let key = crate::admin_core::system::normalize_admin_system_config_key(
+    let key = crate::api::admin::system::settings::model::normalize_admin_system_config_key(
         &key.trim().to_ascii_lowercase(),
     );
     format!(

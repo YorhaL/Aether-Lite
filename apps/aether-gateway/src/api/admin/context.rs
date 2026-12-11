@@ -18,7 +18,7 @@ pub(crate) struct AdminContext {
 }
 
 impl AdminContext {
-    pub(super) fn new(context: GatewayPublicRequestContext) -> Self {
+    pub(crate) fn new(context: GatewayPublicRequestContext) -> Self {
         Self {
             inner: Arc::new(context),
         }
@@ -37,6 +37,20 @@ impl AdminContext {
             .and_then(|decision| decision.admin_principal.as_ref())
     }
 
+    pub(crate) fn route_family(&self) -> Option<&str> {
+        self.decision()
+            .and_then(|decision| decision.route_family.as_deref())
+    }
+
+    pub(crate) fn route_kind(&self) -> Option<&str> {
+        self.decision()
+            .and_then(|decision| decision.route_kind.as_deref())
+    }
+
+    pub(crate) fn content_type(&self) -> Option<&str> {
+        self.inner.request_content_type.as_deref()
+    }
+
     pub(crate) fn method(&self) -> &Method {
         &self.inner.request_method
     }
@@ -51,6 +65,14 @@ impl AdminContext {
 
     pub(crate) fn trace_id(&self) -> &str {
         &self.inner.trace_id
+    }
+}
+
+impl std::ops::Deref for AdminContext {
+    type Target = GatewayPublicRequestContext;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
     }
 }
 

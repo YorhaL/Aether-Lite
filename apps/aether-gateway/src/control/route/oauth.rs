@@ -84,68 +84,6 @@ pub(super) fn classify_oauth_route(
             "user:oauth",
             false,
         ))
-    } else if method == http::Method::GET && normalized_path == "/api/admin/oauth/supported-types" {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "supported_types",
-            "admin:oauth",
-            false,
-        ))
-    } else if method == http::Method::GET
-        && matches!(
-            normalized_path,
-            "/api/admin/oauth/providers" | "/api/admin/oauth/providers/"
-        )
-    {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "list_providers",
-            "admin:oauth",
-            false,
-        ))
-    } else if method == http::Method::POST
-        && normalized_path.starts_with("/api/admin/oauth/providers/")
-        && normalized_path.ends_with("/test")
-    {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "test_provider",
-            "admin:oauth",
-            false,
-        ))
-    } else if method == http::Method::GET
-        && normalized_path.starts_with("/api/admin/oauth/providers/")
-    {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "get_provider",
-            "admin:oauth",
-            false,
-        ))
-    } else if method == http::Method::PUT
-        && normalized_path.starts_with("/api/admin/oauth/providers/")
-    {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "upsert_provider",
-            "admin:oauth",
-            false,
-        ))
-    } else if method == http::Method::DELETE
-        && normalized_path.starts_with("/api/admin/oauth/providers/")
-    {
-        Some(classified(
-            "admin_proxy",
-            "oauth_manage",
-            "delete_provider",
-            "admin:oauth",
-            false,
-        ))
     } else {
         None
     }

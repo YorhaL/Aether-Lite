@@ -124,98 +124,6 @@ pub(crate) fn json_string_list(value: Option<&serde_json::Value>) -> Vec<String>
         .collect()
 }
 
-pub(crate) fn admin_proxy_local_requires_buffered_body(
-    request_context: &GatewayPublicRequestContext,
-) -> bool {
-    request_context
-        .control_decision
-        .as_ref()
-        .is_some_and(|decision| {
-            if decision.route_class.as_deref() != Some("admin_proxy") {
-                return false;
-            }
-
-            match (
-                decision.route_family.as_deref(),
-                request_context.request_method.clone(),
-                decision.route_kind.as_deref(),
-            ) {
-                (Some("endpoints_manage"), http::Method::POST, Some("create_provider_key"))
-                | (Some("endpoints_manage"), http::Method::POST, Some("create_endpoint"))
-                | (Some("endpoints_manage"), http::Method::POST, Some("batch_delete_keys"))
-                | (Some("endpoints_manage"), http::Method::PUT, Some("update_key"))
-                | (Some("endpoints_manage"), http::Method::PUT, Some("update_endpoint"))
-                | (Some("management_tokens_manage"), http::Method::POST, Some("create_token"))
-                | (Some("management_tokens_manage"), http::Method::PUT, Some("update_token"))
-                | (Some("oauth_manage"), http::Method::PUT, Some("upsert_provider"))
-                | (Some("oauth_manage"), http::Method::POST, Some("test_provider"))
-                | (
-                    Some("provider_models_manage"),
-                    http::Method::POST,
-                    Some("create_provider_model"),
-                )
-                | (
-                    Some("provider_models_manage"),
-                    http::Method::PATCH,
-                    Some("update_provider_model"),
-                )
-                | (
-                    Some("provider_models_manage"),
-                    http::Method::POST,
-                    Some("batch_create_provider_models"),
-                )
-                | (
-                    Some("provider_models_manage"),
-                    http::Method::POST,
-                    Some("assign_global_models"),
-                )
-                | (
-                    Some("provider_models_manage"),
-                    http::Method::POST,
-                    Some("import_from_upstream"),
-                )
-                | (Some("provider_query_manage"), http::Method::POST, Some("query_models"))
-                | (
-                    Some("api_keys_manage"),
-                    http::Method::POST,
-                    Some("create_api_key" | "create_api_key_install_session"),
-                )
-                | (Some("api_keys_manage"), http::Method::PUT, Some("update_api_key"))
-                | (Some("api_keys_manage"), http::Method::PATCH, Some("toggle_api_key"))
-                | (Some("users_manage"), http::Method::POST, Some("create_user"))
-                | (Some("users_manage"), http::Method::POST, Some("resolve_user_selection"))
-                | (Some("users_manage"), http::Method::POST, Some("batch_action_users"))
-                | (Some("users_manage"), http::Method::PUT, Some("update_user"))
-                | (Some("users_manage"), http::Method::POST, Some("create_user_group"))
-                | (Some("users_manage"), http::Method::PUT, Some("update_user_group"))
-                | (
-                    Some("users_manage"),
-                    http::Method::PUT,
-                    Some("replace_user_group_members" | "set_default_user_group"),
-                )
-                | (Some("users_manage"), http::Method::POST, Some("create_user_api_key"))
-                | (Some("users_manage"), http::Method::PUT, Some("update_user_api_key"))
-                | (Some("users_manage"), http::Method::PATCH, Some("lock_user_api_key"))
-                | (Some("usage_manage"), http::Method::POST, Some("replay"))
-                | (Some("global_models_manage"), http::Method::POST, Some("create_global_model"))
-                | (
-                    Some("global_models_manage"),
-                    http::Method::PATCH,
-                    Some("update_global_model"),
-                )
-                | (
-                    Some("global_models_manage"),
-                    http::Method::POST,
-                    Some("batch_delete_global_models"),
-                )
-                | (Some("global_models_manage"), http::Method::POST, Some("assign_to_providers"))
-                | (Some("providers_manage"), http::Method::POST, Some("create_provider"))
-                | (Some("providers_manage"), http::Method::PATCH, Some("update_provider")) => true,
-                _ => false,
-            }
-        })
-}
-
 pub(crate) fn public_support_local_requires_buffered_body(
     request_context: &GatewayPublicRequestContext,
 ) -> bool {
@@ -275,6 +183,5 @@ pub(crate) fn public_support_local_requires_buffered_body(
 pub(crate) fn local_proxy_route_requires_buffered_body(
     request_context: &GatewayPublicRequestContext,
 ) -> bool {
-    admin_proxy_local_requires_buffered_body(request_context)
-        || public_support_local_requires_buffered_body(request_context)
+    public_support_local_requires_buffered_body(request_context)
 }

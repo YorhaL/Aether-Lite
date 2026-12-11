@@ -4,7 +4,6 @@ use crate::ai_serving::{ApiOperation, ClientSurface};
 use crate::headers::header_value_str;
 use crate::{AppState, GatewayError};
 
-mod admin;
 mod ai;
 mod oauth;
 mod public_support;
@@ -264,7 +263,6 @@ pub(crate) fn classify_control_route(
         &public_models_auth_signature,
     )
     .or_else(|| oauth::classify_oauth_route(method, &normalized_path))
-    .or_else(|| admin::classify_admin_route(method, &normalized_path))
     .or_else(|| ai::classify_ai_public_route(method, &normalized_path, headers))?;
 
     let mut decision = classified.into_decision(normalized_path);

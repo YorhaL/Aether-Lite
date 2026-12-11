@@ -55,3 +55,42 @@ where
             .map_err(|rejection| bad_request(rejection.body_text()))
     }
 }
+
+/// The legacy pipeline's 404 for an admin route whose backing store is not
+/// configured (the old dispatcher fell through to "Route not found").
+pub(crate) fn admin_route_not_found(admin: &super::AdminContext) -> Response {
+    crate::handlers::shared::build_admin_route_not_found_response(admin.public())
+}
+
+/// Normalizes the return types of domain builders into an [`AdminResult`].
+pub(crate) trait IntoAdminResult {
+    fn into_admin(self, admin: &super::AdminContext) -> AdminResult;
+}
+
+impl IntoAdminResult for Result<Response, GatewayError> {
+    fn into_admin(self, _admin: &super::AdminContext) -> AdminResult {
+        self
+    }
+}
+
+/// `None` means the builder declined the request; answer like the legacy router.
+impl IntoAdminResult for Result<Option<Response>, GatewayError> {
+    fn into_admin(self, admin: &super::AdminContext) -> AdminResult {
+        self.map(|response| response.unwrap_or_else(|| admin_route_not_found(admin)))
+    }
+}
+
+/// Builds a native handler around a domain builder call. The call sees
+/// `state: &AppState`, `admin: &AdminContext` and `body: Option<&Bytes>`.
+macro_rules! admin_handler {
+    (|$state:ident, $admin:ident, $body:ident| $call:expr) => {
+        |axum::extract::State($state): axum::extract::State<crate::AppState>,
+         $admin: crate::api::admin::AdminContext,
+         $body: axum::body::Bytes| async move {
+            #[allow(unused_variables)]
+            let ($state, $admin, $body) = (&$state, &$admin, Some(&$body));
+            crate::api::admin::IntoAdminResult::into_admin($call.await, $admin)
+        }
+    };
+}
+pub(crate) use admin_handler;

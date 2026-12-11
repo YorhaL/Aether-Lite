@@ -1,0 +1,20 @@
+use super::snapshot::build_admin_monitoring_resilience_snapshot;
+use crate::api::admin::core::observability::monitoring::build_admin_monitoring_resilience_status_payload_response;
+use crate::AppState;
+use crate::GatewayError;
+use axum::{body::Body, response::Response};
+
+pub(in super::super) async fn build_admin_monitoring_resilience_status_response(
+    state: &AppState,
+) -> Result<Response<Body>, GatewayError> {
+    let snapshot = build_admin_monitoring_resilience_snapshot(state).await?;
+
+    Ok(build_admin_monitoring_resilience_status_payload_response(
+        snapshot.timestamp,
+        snapshot.health_score,
+        snapshot.status,
+        snapshot.error_statistics,
+        snapshot.recent_errors,
+        snapshot.recommendations,
+    ))
+}

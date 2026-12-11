@@ -518,8 +518,7 @@ pub(crate) async fn submit_provider_delete_task(
         )
         .await;
 
-        let admin_state = crate::admin_api::AdminAppState::new(&app);
-        let result = admin_state
+        let result = app
             .run_admin_provider_delete_task(&provider_id, &run_id)
             .await;
         match result {

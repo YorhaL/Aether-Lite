@@ -1,4 +1,3 @@
-use crate::admin_api::AdminAppState;
 use crate::oauth_core::core::OAuthError;
 use crate::oauth_core::network::{
     OAuthHttpExecutor, OAuthHttpRequest, OAuthHttpResponse, OAuthTimeouts,
@@ -41,13 +40,6 @@ pub(crate) struct GatewayOAuthHttpExecutor<'a> {
 }
 
 impl<'a> GatewayOAuthHttpExecutor<'a> {
-    pub(crate) fn new(state: AdminAppState<'a>) -> Self {
-        Self {
-            app: state.cloned_app(),
-            _marker: std::marker::PhantomData,
-        }
-    }
-
     pub(crate) fn from_app(app: &'a AppState) -> Self {
         Self {
             app: app.clone(),

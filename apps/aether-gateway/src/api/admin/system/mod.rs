@@ -6,7 +6,7 @@ mod email_templates;
 mod maintenance;
 mod security;
 pub(crate) mod settings;
-mod transfer;
+pub(crate) mod transfer;
 
 use super::AdminRoutes;
 

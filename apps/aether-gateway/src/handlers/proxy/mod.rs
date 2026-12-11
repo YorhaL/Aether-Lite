@@ -6,7 +6,6 @@ mod websocket;
 pub(crate) use self::admission::{admit_request, Admission, AdmissionOutcome};
 pub(crate) use self::body_buffer::{buffer_and_normalize_request_body, RequestBodyBufferPolicy};
 use self::body_buffer::{build_request_body_buffer_error_response, RequestBodyBufferError};
-use self::local::maybe_build_local_admin_proxy_response;
 pub(crate) use self::local::maybe_build_management_token_permission_denied_response;
 pub(crate) use self::local::resolve_local_proxy_execution_path;
 pub(crate) use self::websocket::realtime::realtime_websocket;
@@ -462,14 +461,6 @@ async fn proxy_request_inner(
     )
     .await?;
     request_context.client_ip = Some(client_ip.to_string());
-    maybe_promote_management_token_admin_principal(
-        &state,
-        client_ip,
-        &parts.headers,
-        &trace_id,
-        &mut request_context,
-    )
-    .await?;
     if let Some(auth_context) = request_context
         .control_decision
         .as_ref()
@@ -497,25 +488,6 @@ async fn proxy_request_inner(
     }
     let request_context_ms = request_context_started_at.elapsed().as_millis() as u64;
     observe_gateway_stage_ms("frontdoor_context", request_context_ms);
-    if request_context
-        .control_decision
-        .as_ref()
-        .is_some_and(|decision| {
-            decision.route_family.as_deref() == Some("api_keys_manage")
-                && decision.route_kind.as_deref() == Some("list_api_keys")
-        })
-    {
-        info!(
-            event_name = "admin_api_keys_route_breakdown",
-            log_type = "event",
-            trace_id = %trace_id,
-            method = %parts.method,
-            path = %parts.uri.path(),
-            request_admission_ms,
-            request_context_ms,
-            "measured admin api keys route pre-handler timing"
-        );
-    }
     let local_proxy_body = if local_proxy_route_requires_buffered_body(&request_context) {
         {
             let body_buffer_policy =
@@ -558,65 +530,6 @@ async fn proxy_request_inner(
     let request_path_and_query = request_context.request_path_and_query();
     let path_and_query = request_path_and_query.as_str();
     let control_decision = request_context.control_decision.as_ref();
-    if let Some(response) = maybe_build_local_admin_proxy_response(
-        &state,
-        &request_context,
-        &remote_addr,
-        &parts.headers,
-        local_proxy_body.as_ref(),
-    )
-    .await?
-    {
-        let execution_path =
-            resolve_local_proxy_execution_path(&response, EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH);
-        return Ok(finalize_gateway_response_with_context(
-            &state,
-            response,
-            &remote_addr,
-            &request_context,
-            execution_path,
-            &started_at,
-            request_permit.take(),
-        ));
-    }
-    if request_context
-        .control_decision
-        .as_ref()
-        .is_some_and(|decision| {
-            decision.route_class.as_deref() == Some("admin_proxy")
-                && decision.admin_principal.is_none()
-        })
-    {
-        let response = build_admin_proxy_auth_required_response(&request_context);
-        return Ok(finalize_gateway_response_with_context(
-            &state,
-            response,
-            &remote_addr,
-            &request_context,
-            EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH,
-            &started_at,
-            request_permit.take(),
-        ));
-    }
-    if request_context
-        .control_decision
-        .as_ref()
-        .is_some_and(|decision| {
-            decision.route_class.as_deref() == Some("admin_proxy")
-                && decision.admin_principal.is_some()
-        })
-    {
-        let response = build_admin_route_not_found_response(&request_context);
-        return Ok(finalize_gateway_response_with_context(
-            &state,
-            response,
-            &remote_addr,
-            &request_context,
-            EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH,
-            &started_at,
-            request_permit.take(),
-        ));
-    }
     if request_context.request_path.starts_with("/api/admin/") {
         let response = build_admin_route_not_found_response(&request_context);
         return Ok(finalize_gateway_response_with_context(

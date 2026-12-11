@@ -4,191 +4,17 @@
 //! envelope and core CRUD against a live PostgreSQL database. Skips when no
 //! PostgreSQL is available (see `EphemeralPostgresDatabase::try_create`).
 
-use std::net::SocketAddr;
-use std::sync::Once;
+mod common;
 
-use aether_db::PostgresPoolConfig;
-use aether_gateway::{build_router, build_router_with_state, AppState, GatewayDataConfig};
-use aether_testkit::{prepare_aether_postgres_schema, EphemeralPostgresDatabase};
+use std::net::SocketAddr;
+
+use aether_gateway::build_router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use http::{HeaderMap, Method, Request, StatusCode};
-use http_body_util::BodyExt;
+use common::{send, AdminFixture};
+use http::{Method, Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
-
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Value,
-}
-
-async fn send(
-    router: &axum::Router,
-    method: Method,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: Option<Value>,
-) -> Reply {
-    let mut builder = Request::builder().method(method).uri(uri);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let body = match body {
-        Some(value) => {
-            builder = builder.header("content-type", "application/json");
-            Body::from(serde_json::to_vec(&value).expect("json body should serialize"))
-        }
-        None => Body::empty(),
-    };
-    let mut request = builder.body(body).expect("request should build");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 42_000))));
-    let response = router
-        .clone()
-        .oneshot(request)
-        .await
-        .expect("router should respond");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("response body should collect")
-        .to_bytes();
-    Reply {
-        status,
-        headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    }
-}
-
-static JWT_SECRET_INIT: Once = Once::new();
-
-fn ensure_jwt_secret() {
-    JWT_SECRET_INIT.call_once(|| {
-        if std::env::var("JWT_SECRET_KEY")
-            .ok()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            std::env::set_var(
-                "JWT_SECRET_KEY",
-                "aether-admin-native-jwt-secret-key-at-least-32-bytes",
-            );
-        }
-    });
-}
-
-/// A gateway wired to a fresh PostgreSQL database with a logged-in admin.
-struct AdminFixture {
-    db: EphemeralPostgresDatabase,
-    router: axum::Router,
-    bearer: String,
-}
-
-impl AdminFixture {
-    async fn start() -> Option<Self> {
-        ensure_jwt_secret();
-        let db = EphemeralPostgresDatabase::try_create()
-            .await
-            .expect("ephemeral postgres probe should not error unexpectedly")?;
-        prepare_aether_postgres_schema(db.database_url())
-            .await
-            .expect("fresh PostgreSQL migrations should succeed");
-        let state = AppState::new()
-            .expect("AppState should initialize")
-            .with_data_config(GatewayDataConfig::from_postgres_config(
-                PostgresPoolConfig {
-                    database_url: db.database_url().to_string(),
-                    ..Default::default()
-                },
-            ))
-            .expect("AppState should bind PostgreSQL config");
-        state
-            .ensure_bootstrap_admin(
-                "native_admin",
-                Some("admin@native.local"),
-                "NativeAdmin#2026",
-            )
-            .await
-            .expect("bootstrap admin should succeed");
-        let router = build_router_with_state(state);
-        let login = send(
-            &router,
-            Method::POST,
-            "/api/auth/login",
-            &[("x-client-device-id", "native-device-1")],
-            Some(json!({
-                "email": "admin@native.local",
-                "password": "NativeAdmin#2026",
-                "auth_type": "local",
-            })),
-        )
-        .await;
-        assert_eq!(login.status, StatusCode::OK, "admin login: {}", login.body);
-        let token = login.body["access_token"]
-            .as_str()
-            .expect("login should return access_token");
-        Some(Self {
-            db,
-            router,
-            bearer: format!("Bearer {token}"),
-        })
-    }
-
-    async fn admin(&self, method: Method, uri: &str, body: Option<Value>) -> Reply {
-        let headers = [
-            ("authorization", self.bearer.as_str()),
-            ("x-client-device-id", "native-device-1"),
-        ];
-        send(&self.router, method, uri, &headers, body).await
-    }
-
-    /// Creates a management token with exactly `permissions` and returns its secret.
-    async fn management_token(&self, permissions: &[&str]) -> String {
-        let reply = self
-            .admin(
-                Method::POST,
-                "/api/admin/management-tokens",
-                Some(json!({ "name": "native-test-token", "permissions": permissions })),
-            )
-            .await;
-        assert_eq!(
-            reply.status,
-            StatusCode::CREATED,
-            "create token: {}",
-            reply.body
-        );
-        reply.body["token"]
-            .as_str()
-            .expect("token creation should return the secret")
-            .to_string()
-    }
-
-    async fn with_token(
-        &self,
-        token: &str,
-        method: Method,
-        uri: &str,
-        body: Option<Value>,
-    ) -> Reply {
-        let bearer = format!("Bearer {token}");
-        send(
-            &self.router,
-            method,
-            uri,
-            &[("authorization", bearer.as_str())],
-            body,
-        )
-        .await
-    }
-
-    async fn cleanup(self) {
-        self.db.cleanup().await;
-    }
-}
 
 #[tokio::test]
 async fn native_admin_routes_require_authentication() {
@@ -961,6 +787,468 @@ async fn native_routes_keep_legacy_matching_edges() {
         .await
         .expect("router should respond");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn management_tokens_lifecycle_and_self_management_ban() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    let catalog = fixture
+        .admin(
+            Method::GET,
+            "/api/admin/management-tokens/permissions/catalog",
+            None,
+        )
+        .await;
+    assert_eq!(catalog.status, StatusCode::OK, "{}", catalog.body);
+
+    let invalid = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/management-tokens",
+            Some(json!({ "name": "" })),
+        )
+        .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+
+    let secret = fixture.management_token(&["admin:wallets:read"]).await;
+    let list = fixture
+        .admin(Method::GET, "/api/admin/management-tokens?limit=10", None)
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["total"], 1);
+    let id = list.body["items"][0]["id"]
+        .as_str()
+        .expect("token id")
+        .to_string();
+    let path = format!("/api/admin/management-tokens/{id}");
+
+    let fetched = fixture.admin(Method::GET, &path, None).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let updated = fixture
+        .admin(
+            Method::PUT,
+            &path,
+            Some(json!({ "description": "rotated" })),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.body["message"], "更新成功");
+    let toggled = fixture
+        .admin(Method::PATCH, &format!("{path}/status"), None)
+        .await;
+    assert_eq!(toggled.status, StatusCode::OK, "{}", toggled.body);
+    assert_eq!(toggled.body["message"], "Token 已禁用");
+    let toggled = fixture
+        .admin(Method::PATCH, &format!("{path}/status"), None)
+        .await;
+    assert_eq!(toggled.body["message"], "Token 已启用");
+
+    // Even a token holding the scope may not manage tokens.
+    let denied = fixture
+        .with_token(&secret, Method::GET, "/api/admin/management-tokens", None)
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+
+    let regenerated = fixture
+        .admin(Method::POST, &format!("{path}/regenerate"), None)
+        .await;
+    assert_eq!(regenerated.status, StatusCode::OK, "{}", regenerated.body);
+    assert!(regenerated.body["token"]
+        .as_str()
+        .is_some_and(|token| token != secret));
+    assert_eq!(regenerated.headers["cache-control"], "no-store");
+
+    let deleted = fixture.admin(Method::DELETE, &path, None).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    let missing = fixture.admin(Method::GET, &path, None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["detail"], "Management Token 不存在");
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn users_groups_sessions_and_user_api_keys_lifecycle() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    let group = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/user-groups",
+            Some(json!({ "name": "native-group" })),
+        )
+        .await;
+    assert!(group.status.is_success(), "{}", group.body);
+    let groups = fixture
+        .admin(Method::GET, "/api/admin/user-groups/", None)
+        .await;
+    assert_eq!(groups.status, StatusCode::OK, "{}", groups.body);
+    let group_id = groups.body["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["name"] == "native-group"))
+        .and_then(|item| item["id"].as_str())
+        .expect("created group should be listed")
+        .to_string();
+
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/users",
+            Some(json!({
+                "username": "native_user",
+                "password": "NativeUser#2026",
+                "email": "native.user@native.local",
+                "group_ids": [group_id],
+            })),
+        )
+        .await;
+    assert!(created.status.is_success(), "{}", created.body);
+    let user_id = created.body["id"].as_str().expect("user id").to_string();
+    let user_path = format!("/api/admin/users/{user_id}");
+
+    let fetched = fixture.admin(Method::GET, &user_path, None).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    assert_eq!(fetched.body["username"], "native_user");
+    let listed = fixture
+        .admin(Method::GET, "/api/admin/users?limit=50", None)
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let members = fixture
+        .admin(
+            Method::GET,
+            &format!("/api/admin/user-groups/{group_id}/members"),
+            None,
+        )
+        .await;
+    assert_eq!(members.status, StatusCode::OK, "{}", members.body);
+
+    let updated = fixture
+        .admin(
+            Method::PUT,
+            &user_path,
+            Some(json!({ "email": "renamed@native.local" })),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    let sessions = fixture
+        .admin(Method::GET, &format!("{user_path}/sessions"), None)
+        .await;
+    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
+
+    let key = fixture
+        .admin(
+            Method::POST,
+            &format!("{user_path}/api-keys"),
+            Some(json!({ "name": "native-key" })),
+        )
+        .await;
+    assert!(key.status.is_success(), "{}", key.body);
+    let key_id = key.body["id"].as_str().expect("key id").to_string();
+    let key_path = format!("{user_path}/api-keys/{key_id}");
+    let keys = fixture
+        .admin(Method::GET, &format!("{user_path}/api-keys"), None)
+        .await;
+    assert_eq!(keys.status, StatusCode::OK, "{}", keys.body);
+    let revealed = fixture
+        .admin(Method::GET, &format!("{key_path}/full-key"), None)
+        .await;
+    assert_eq!(revealed.status, StatusCode::OK, "{}", revealed.body);
+    assert_eq!(revealed.headers["cache-control"], "no-store");
+
+    // Revealing a usable key is an `admin`-level permission even for `users:write` tokens.
+    let token = fixture
+        .management_token(&["admin:users:read", "admin:users:write"])
+        .await;
+    let denied = fixture
+        .with_token(&token, Method::GET, &format!("{key_path}/full-key"), None)
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+    assert_eq!(denied.body["required_permission"], "admin:users:admin");
+
+    let deleted_key = fixture.admin(Method::DELETE, &key_path, None).await;
+    assert!(deleted_key.status.is_success(), "{}", deleted_key.body);
+    let deleted_user = fixture.admin(Method::DELETE, &user_path, None).await;
+    assert!(deleted_user.status.is_success(), "{}", deleted_user.body);
+    let deleted_group = fixture
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/user-groups/{group_id}"),
+            None,
+        )
+        .await;
+    assert!(deleted_group.status.is_success(), "{}", deleted_group.body);
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn standalone_api_keys_and_oauth_provider_routes() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/api-keys",
+            Some(json!({ "name": "native-standalone" })),
+        )
+        .await;
+    assert!(created.status.is_success(), "{}", created.body);
+    let key_id = created.body["id"].as_str().expect("api key id").to_string();
+    let listed = fixture
+        .admin(Method::GET, "/api/admin/api-keys/", None)
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let detail = fixture
+        .admin(Method::GET, &format!("/api/admin/api-keys/{key_id}"), None)
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+
+    // `include_key=true` reveals a usable credential and needs `admin:api_keys:admin`.
+    let token = fixture.management_token(&["admin:api_keys:read"]).await;
+    let plain = fixture
+        .with_token(
+            &token,
+            Method::GET,
+            &format!("/api/admin/api-keys/{key_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+    let revealed = fixture
+        .with_token(
+            &token,
+            Method::GET,
+            &format!("/api/admin/api-keys/{key_id}?include_key=true"),
+            None,
+        )
+        .await;
+    assert_eq!(revealed.status, StatusCode::FORBIDDEN, "{}", revealed.body);
+    assert_eq!(revealed.body["required_permission"], "admin:api_keys:admin");
+
+    let toggled = fixture
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/api-keys/{key_id}"),
+            Some(json!({})),
+        )
+        .await;
+    assert!(toggled.status.is_success(), "{}", toggled.body);
+    let deleted = fixture
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/api-keys/{key_id}"),
+            None,
+        )
+        .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+
+    let types = fixture
+        .admin(Method::GET, "/api/admin/oauth/supported-types", None)
+        .await;
+    assert_eq!(types.status, StatusCode::OK, "{}", types.body);
+    let providers = fixture
+        .admin(Method::GET, "/api/admin/oauth/providers", None)
+        .await;
+    assert_eq!(providers.status, StatusCode::OK, "{}", providers.body);
+    let missing = fixture
+        .admin(Method::GET, "/api/admin/oauth/providers/linuxdo", None)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["detail"], "Provider 配置不存在");
+    let invalid = fixture
+        .admin(
+            Method::PUT,
+            "/api/admin/oauth/providers/linuxdo",
+            Some(json!([])),
+        )
+        .await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid.body["error"]["type"], "invalid_request");
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn global_models_and_model_catalog_routes() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/models/global",
+            Some(json!({ "name": "native-model", "display_name": "Native Model" })),
+        )
+        .await;
+    assert!(created.status.is_success(), "{}", created.body);
+    let model_id = created.body["id"]
+        .as_str()
+        .expect("global model id")
+        .to_string();
+    let path = format!("/api/admin/models/global/{model_id}");
+
+    for path in [
+        "/api/admin/models/global".to_string(),
+        "/api/admin/models/catalog".to_string(),
+        path.clone(),
+        format!("{path}/providers"),
+        format!("{path}/routing"),
+    ] {
+        let reply = fixture.admin(Method::GET, &path, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
+    }
+    let updated = fixture
+        .admin(
+            Method::PATCH,
+            &path,
+            Some(json!({ "display_name": "Renamed" })),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(updated.body["display_name"], "Renamed");
+
+    let deleted = fixture.admin(Method::DELETE, &path, None).await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    let missing = fixture.admin(Method::GET, &path, None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn providers_endpoints_and_observability_routes() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    let provider = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/providers",
+            Some(json!({ "name": "native-provider" })),
+        )
+        .await;
+    assert!(provider.status.is_success(), "{}", provider.body);
+    let provider_id = provider.body["id"]
+        .as_str()
+        .expect("provider id")
+        .to_string();
+
+    let endpoint = fixture
+        .admin(
+            Method::POST,
+            &format!("/api/admin/endpoints/providers/{provider_id}/endpoints"),
+            Some(json!({
+                "provider_id": provider_id,
+                "api_format": "openai:chat",
+                "base_url": "https://api.example.com",
+            })),
+        )
+        .await;
+    assert!(endpoint.status.is_success(), "{}", endpoint.body);
+    let endpoint_id = endpoint.body["id"]
+        .as_str()
+        .expect("endpoint id")
+        .to_string();
+
+    for path in [
+        "/api/admin/providers".to_string(),
+        "/api/admin/providers/summary".to_string(),
+        format!("/api/admin/providers/{provider_id}/summary"),
+        format!("/api/admin/providers/{provider_id}/models"),
+        format!("/api/admin/endpoints/providers/{provider_id}/endpoints"),
+        format!("/api/admin/endpoints/providers/{provider_id}/keys"),
+        format!("/api/admin/endpoints/{endpoint_id}"),
+        "/api/admin/endpoints/keys/grouped-by-format".to_string(),
+        "/api/admin/usage/records?limit=5".to_string(),
+        "/api/admin/usage/stats".to_string(),
+        "/api/admin/stats/leaderboard/models".to_string(),
+        "/api/admin/overview/dashboard/summary".to_string(),
+        "/api/admin/monitoring/system-status".to_string(),
+        "/api/admin/monitoring/resilience-status".to_string(),
+        "/api/admin/monitoring/cache/stats".to_string(),
+    ] {
+        let reply = fixture.admin(Method::GET, &path, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
+    }
+
+    // Reading endpoint rules in plaintext is an `admin`-level permission.
+    let token = fixture
+        .management_token(&[
+            "admin:endpoints_manage:read",
+            "admin:endpoints_manage:write",
+        ])
+        .await;
+    let denied = fixture
+        .with_token(
+            &token,
+            Method::GET,
+            &format!("/api/admin/endpoints/{endpoint_id}/rules/reveal"),
+            None,
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+    assert_eq!(
+        denied.body["required_permission"],
+        "admin:endpoints_manage:admin"
+    );
+
+    // Trailing-slash forms the legacy parsers accepted keep working.
+    for path in [
+        format!("/api/admin/endpoints/{endpoint_id}/"),
+        "/api/admin/monitoring/cache/stats".to_string(),
+    ] {
+        let reply = fixture.admin(Method::GET, &path, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
+    }
+    let token_list = fixture
+        .admin(Method::GET, "/api/admin/management-tokens", None)
+        .await;
+    let token_id = token_list.body["items"][0]["id"]
+        .as_str()
+        .expect("token id")
+        .to_string();
+    let token_slash = fixture
+        .admin(
+            Method::GET,
+            &format!("/api/admin/management-tokens/{token_id}/"),
+            None,
+        )
+        .await;
+    assert_eq!(token_slash.status, StatusCode::OK, "{}", token_slash.body);
+
+    let unknown = fixture
+        .admin(Method::GET, "/api/admin/does-not-exist", None)
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.body["detail"], "Route not found");
+
+    let deleted = fixture
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/endpoints/{endpoint_id}"),
+            None,
+        )
+        .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
+    let deleted = fixture
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/providers/{provider_id}"),
+            None,
+        )
+        .await;
+    assert!(deleted.status.is_success(), "{}", deleted.body);
 
     fixture.cleanup().await;
 }

@@ -36,7 +36,7 @@ const INVALID_BODY_DETAIL: &str = "请求体必须是合法的 JSON 对象";
 
 pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
     routes
-        .legacy("/api/announcements/active")
+        .passthrough("/api/announcements/active")
         .post("/api/announcements/", CREATE, create_announcement)
         .put(
             "/api/announcements/{announcement_id}",

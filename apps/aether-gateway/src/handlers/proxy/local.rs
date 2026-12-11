@@ -1,4 +1,3 @@
-use crate::admin_api;
 use crate::audit::attach_admin_audit_event;
 use crate::constants::{
     EXECUTION_PATH_DISTRIBUTED_OVERLOADED, EXECUTION_PATH_EXECUTION_RUNTIME_STREAM,
@@ -36,37 +35,6 @@ pub(crate) fn resolve_local_proxy_execution_path(
         Some(EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH) => EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH,
         _ => default_execution_path,
     }
-}
-
-pub(super) async fn maybe_build_local_admin_proxy_response(
-    state: &AppState,
-    request_context: &GatewayPublicRequestContext,
-    remote_addr: &std::net::SocketAddr,
-    request_headers: &http::HeaderMap,
-    request_body: Option<&Bytes>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    let Some(decision) = request_context.control_decision.as_ref() else {
-        return Ok(None);
-    };
-    if decision.route_class.as_deref() != Some("admin_proxy") {
-        return Ok(None);
-    }
-    if decision.admin_principal.is_none() {
-        return Ok(None);
-    }
-    if let Some(response) = maybe_build_management_token_permission_denied_response(request_context)
-    {
-        return Ok(Some(response));
-    }
-
-    admin_api::maybe_build_local_admin_response(admin_api::AdminRouteRequest::new(
-        state,
-        request_context,
-        remote_addr,
-        request_headers,
-        request_body,
-    ))
-    .await
 }
 
 pub(crate) fn maybe_build_management_token_permission_denied_response(

@@ -2,6 +2,7 @@
 //! aws-regions,stats,settings,configs,api-formats,smtp/test}`.
 
 pub(crate) mod configs;
+pub(crate) mod model;
 mod payloads;
 mod smtp;
 
