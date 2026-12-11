@@ -283,8 +283,11 @@ async fn user_announcement_read_state_and_own_management_tokens() {
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     assert_eq!(created.headers["pragma"], "no-cache");
-    assert!(created.body["data"].get("user").is_none());
-    let token_id = created.body["data"]["id"].as_str().expect("id").to_string();
+    assert_eq!(created.body["token"]["user"], serde_json::Value::Null);
+    let token_id = created.body["token"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
     let duplicate = fixture
         .admin(
             Method::POST,
@@ -300,14 +303,30 @@ async fn user_announcement_read_state_and_own_management_tokens() {
     assert_eq!(list.body["quota"]["used"], 1);
     let cleared = fixture
         .admin(
-            Method::PUT,
+            Method::PATCH,
             &format!("/api/me/management-tokens/{token_id}"),
             Some(json!({ "description": "", "expires_at": "2999-01-01T00:00:00" })),
         )
         .await;
     assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
-    assert_eq!(cleared.body["data"]["description"], serde_json::Value::Null);
-    assert_eq!(cleared.body["data"]["expires_at"], "2999-01-01T00:00:00Z");
+    assert_eq!(cleared.body["description"], serde_json::Value::Null);
+    assert_eq!(cleared.body["expires_at"], "2999-01-01T00:00:00Z");
+    let disabled = fixture
+        .admin(
+            Method::PATCH,
+            &format!("/api/me/management-tokens/{token_id}"),
+            Some(json!({ "is_active": false })),
+        )
+        .await;
+    assert_eq!(disabled.body["is_active"], false, "{}", disabled.body);
+    let deleted = fixture
+        .admin(
+            Method::DELETE,
+            &format!("/api/me/management-tokens/{token_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     let missing = fixture
         .admin(Method::GET, "/api/me/management-tokens/missing", None)
         .await;

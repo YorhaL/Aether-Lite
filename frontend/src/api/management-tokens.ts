@@ -1,143 +1,54 @@
-/**
- * Management Token API
- */
-
 import apiClient from './client'
+import type { IssuedManagementToken } from './types/IssuedManagementToken'
+import type { ManagementTokenInput } from './types/ManagementTokenInput'
+import type { ManagementTokenPage } from './types/ManagementTokenPage'
+import type { ManagementTokenPermissionCatalog } from './types/ManagementTokenPermissionCatalog'
+import type { ManagementTokenView } from './types/ManagementTokenView'
 
-// ============== 类型定义 ==============
+export type { IssuedManagementToken } from './types/IssuedManagementToken'
+export type { ManagementTokenInput } from './types/ManagementTokenInput'
+export type { ManagementTokenPermissionCatalogItem } from './types/ManagementTokenPermissionCatalogItem'
+export type { ManagementTokenPermissionMode } from './types/ManagementTokenPermissionMode'
+export type { ManagementTokenView as ManagementToken } from './types/ManagementTokenView'
 
-export interface ManagementToken {
-  id: string
-  user_id: string
-  name: string
-  description?: string
-  token_display: string
-  allowed_ips?: string[] | null
-  permissions?: string[] | null
-  permission_mode?: 'legacy_full' | 'full' | 'read_only' | 'custom'
-  permission_summary?: string
-  expires_at?: string | null
-  last_used_at?: string | null
-  last_used_ip?: string | null
-  usage_count: number
-  is_active: boolean
-  created_at: string
-  updated_at: string
-  user?: {
-    id: string
-    email: string
-    username: string
-    role: string
-  }
-}
-
-export interface CreateManagementTokenRequest {
-  name: string
-  description?: string
-  allowed_ips?: string[]
-  permissions?: string[] | null
-  expires_at?: string | null
-}
-
-export interface CreateManagementTokenResponse {
-  message: string
-  token: string
-  data: ManagementToken
-}
-
-export interface UpdateManagementTokenRequest {
-  name?: string
-  description?: string | null
-  allowed_ips?: string[] | null
-  permissions?: string[] | null
-  expires_at?: string | null
+export interface ManagementTokenFilter {
   is_active?: boolean
+  limit?: number
+  offset?: number
 }
 
-export interface ManagementTokenPermissionCatalogItem {
-  key: string
-  scope: string
-  scope_label: string
-  access: 'read' | 'write' | 'admin'
-  access_label: string
-}
-
-export interface ManagementTokenPermissionCatalogResponse {
-  items: ManagementTokenPermissionCatalogItem[]
-  all_permissions: string[]
-  read_only_permissions: string[]
-}
-
-export interface ManagementTokenListResponse {
-  items: ManagementToken[]
-  total: number
-  skip: number
-  limit: number
-  quota?: {
-    used: number
-    max: number
-  }
-}
-
-// ============== 通用 CRUD 工厂 ==============
-
-function createManagementTokenCrud(basePath: string) {
+/** The same operations under `/api/me` (own tokens) and `/api/admin` (every token). */
+function tokenApi(basePath: string) {
   return {
-    async createToken(data: CreateManagementTokenRequest): Promise<CreateManagementTokenResponse> {
-      const response = await apiClient.post<CreateManagementTokenResponse>(basePath, data)
+    async list(params: ManagementTokenFilter & { user_id?: string } = {}): Promise<ManagementTokenPage> {
+      const response = await apiClient.get<ManagementTokenPage>(basePath, { params })
       return response.data
     },
-    async updateToken(tokenId: string, data: UpdateManagementTokenRequest): Promise<{ message: string; data: ManagementToken }> {
-      const response = await apiClient.put<{ message: string; data: ManagementToken }>(`${basePath}/${tokenId}`, data)
+    async create(input: ManagementTokenInput): Promise<IssuedManagementToken> {
+      const response = await apiClient.post<IssuedManagementToken>(basePath, input)
       return response.data
     },
-    async deleteToken(tokenId: string): Promise<{ message: string }> {
-      const response = await apiClient.delete<{ message: string }>(`${basePath}/${tokenId}`)
+    async update(tokenId: string, input: ManagementTokenInput): Promise<ManagementTokenView> {
+      const response = await apiClient.patch<ManagementTokenView>(`${basePath}/${tokenId}`, input)
       return response.data
     },
-    async toggleToken(tokenId: string): Promise<{ message: string; data: ManagementToken }> {
-      const response = await apiClient.patch<{ message: string; data: ManagementToken }>(`${basePath}/${tokenId}/status`)
-      return response.data
+    async remove(tokenId: string): Promise<void> {
+      await apiClient.delete(`${basePath}/${tokenId}`)
     },
-    async regenerateToken(tokenId: string): Promise<{ token: string; data: ManagementToken }> {
-      const response = await apiClient.post<{ token: string; data: ManagementToken }>(`${basePath}/${tokenId}/regenerate`)
+    async regenerate(tokenId: string): Promise<IssuedManagementToken> {
+      const response = await apiClient.post<IssuedManagementToken>(`${basePath}/${tokenId}/regenerate`)
       return response.data
     },
   }
 }
 
-// ============== 用户自助管理 API ==============
-
-export const managementTokenApi = {
-  ...createManagementTokenCrud('/api/me/management-tokens'),
-
-  async listTokens(params?: {
-    is_active?: boolean
-    skip?: number
-    limit?: number
-  }): Promise<ManagementTokenListResponse> {
-    const response = await apiClient.get<ManagementTokenListResponse>('/api/me/management-tokens', { params })
-    return response.data
-  },
-}
-
-// ============== 管理员 API ==============
+export const managementTokenApi = tokenApi('/api/me/management-tokens')
 
 export const adminManagementTokenApi = {
-  ...createManagementTokenCrud('/api/admin/management-tokens'),
+  ...tokenApi('/api/admin/management-tokens'),
 
-  async listAllTokens(params?: {
-    user_id?: string
-    is_active?: boolean
-    skip?: number
-    limit?: number
-  }): Promise<ManagementTokenListResponse> {
-    const response = await apiClient.get<ManagementTokenListResponse>('/api/admin/management-tokens', { params })
-    return response.data
-  },
-
-  async getPermissionCatalog(): Promise<ManagementTokenPermissionCatalogResponse> {
-    const response = await apiClient.get<ManagementTokenPermissionCatalogResponse>('/api/admin/management-tokens/permissions/catalog')
+  async permissionCatalog(): Promise<ManagementTokenPermissionCatalog> {
+    const response = await apiClient.get<ManagementTokenPermissionCatalog>('/api/admin/management-tokens/permissions')
     return response.data
   },
 }

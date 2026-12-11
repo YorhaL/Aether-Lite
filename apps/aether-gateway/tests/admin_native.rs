@@ -830,11 +830,12 @@ async fn management_tokens_lifecycle_and_self_management_ban() {
     let catalog = fixture
         .admin(
             Method::GET,
-            "/api/admin/management-tokens/permissions/catalog",
+            "/api/admin/management-tokens/permissions",
             None,
         )
         .await;
     assert_eq!(catalog.status, StatusCode::OK, "{}", catalog.body);
+    assert!(catalog.body["items"][0]["access"].is_string());
 
     let invalid = fixture
         .admin(
@@ -861,22 +862,24 @@ async fn management_tokens_lifecycle_and_self_management_ban() {
     assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
     let updated = fixture
         .admin(
-            Method::PUT,
+            Method::PATCH,
             &path,
-            Some(json!({ "description": "rotated" })),
+            Some(json!({ "description": "rotated", "is_active": false })),
         )
         .await;
     assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
-    assert_eq!(updated.body["message"], "更新成功");
-    let toggled = fixture
-        .admin(Method::PATCH, &format!("{path}/status"), None)
+    assert_eq!(
+        (
+            updated.body["description"].as_str(),
+            updated.body["is_active"].as_bool()
+        ),
+        (Some("rotated"), Some(false))
+    );
+    let enabled = fixture
+        .admin(Method::PATCH, &path, Some(json!({ "is_active": true })))
         .await;
-    assert_eq!(toggled.status, StatusCode::OK, "{}", toggled.body);
-    assert_eq!(toggled.body["message"], "Token 已禁用");
-    let toggled = fixture
-        .admin(Method::PATCH, &format!("{path}/status"), None)
-        .await;
-    assert_eq!(toggled.body["message"], "Token 已启用");
+    assert_eq!(enabled.body["is_active"], true, "{}", enabled.body);
+    assert_eq!(enabled.body["description"], "rotated");
 
     // Even a token holding the scope may not manage tokens.
     let denied = fixture
@@ -888,13 +891,14 @@ async fn management_tokens_lifecycle_and_self_management_ban() {
         .admin(Method::POST, &format!("{path}/regenerate"), None)
         .await;
     assert_eq!(regenerated.status, StatusCode::OK, "{}", regenerated.body);
-    assert!(regenerated.body["token"]
+    assert!(regenerated.body["secret"]
         .as_str()
         .is_some_and(|token| token != secret));
+    assert_eq!(regenerated.body["token"]["id"], id.as_str());
     assert_eq!(regenerated.headers["cache-control"], "no-store");
 
     let deleted = fixture.admin(Method::DELETE, &path, None).await;
-    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
     let missing = fixture.admin(Method::GET, &path, None).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.body["detail"], "Management Token 不存在");
@@ -1255,7 +1259,13 @@ async fn providers_endpoints_and_observability_routes() {
             None,
         )
         .await;
-    assert_eq!(token_slash.status, StatusCode::OK, "{}", token_slash.body);
+    // Rewritten domains follow the no-trailing-slash convention.
+    assert_eq!(
+        token_slash.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        token_slash.body
+    );
 
     let unknown = fixture
         .admin(Method::GET, "/api/admin/does-not-exist", None)

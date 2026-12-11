@@ -12,11 +12,12 @@ struct PermissionGroup {
     assignable: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, ts_rs::TS)]
 pub(crate) struct ManagementTokenPermissionCatalogItem {
     pub(crate) key: &'static str,
     pub(crate) scope: &'static str,
     pub(crate) scope_label: &'static str,
+    #[ts(type = "'read' | 'write' | 'admin'")]
     pub(crate) access: &'static str,
     pub(crate) access_label: &'static str,
 }
@@ -185,13 +186,20 @@ pub(crate) fn management_token_permission_catalog_items(
         .collect()
 }
 
-pub(crate) fn management_token_permission_catalog_payload() -> Value {
-    let items = management_token_permission_catalog_items();
-    json!({
-        "items": items,
-        "all_permissions": all_assignable_management_token_permissions(),
-        "read_only_permissions": read_only_management_token_permissions(),
-    })
+/// Every assignable permission, plus the presets the token form offers.
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+pub(crate) struct ManagementTokenPermissionCatalog {
+    items: Vec<ManagementTokenPermissionCatalogItem>,
+    all_permissions: Vec<String>,
+    read_only_permissions: Vec<String>,
+}
+
+pub(crate) fn management_token_permission_catalog() -> ManagementTokenPermissionCatalog {
+    ManagementTokenPermissionCatalog {
+        items: management_token_permission_catalog_items(),
+        all_permissions: all_assignable_management_token_permissions(),
+        read_only_permissions: read_only_management_token_permissions(),
+    }
 }
 
 pub(crate) fn all_assignable_management_token_permissions() -> Vec<String> {
@@ -284,29 +292,37 @@ pub(crate) fn management_token_permission_keys_from_value(
     Ok(Some(keys))
 }
 
-pub(crate) fn management_token_permission_mode_and_summary(
+/// How a token's permission list compares with the assignable set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ManagementTokenPermissionMode {
+    /// No list stored: tokens from before permissions existed keep full access.
+    LegacyFull,
+    Full,
+    ReadOnly,
+    Custom,
+}
+
+pub(crate) fn management_token_permission_mode(
     permissions: Option<&Value>,
-) -> (&'static str, String) {
+) -> ManagementTokenPermissionMode {
+    use ManagementTokenPermissionMode as Mode;
     let keys = match management_token_permission_keys_from_value(permissions) {
         Ok(Some(keys)) => keys,
-        Ok(None) => return ("legacy_full", "旧版全权限".to_string()),
-        Err(_) => return ("custom", "权限配置异常".to_string()),
+        Ok(None) => return Mode::LegacyFull,
+        Err(_) => return Mode::Custom,
     };
     let key_set = keys.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    let all = all_assignable_management_token_permissions();
-    let read_only = read_only_management_token_permissions();
-    if all.iter().all(|key| key_set.contains(key.as_str())) {
-        return ("full", "全权限".to_string());
-    }
-    if !keys.is_empty() && keys.iter().all(|key| key.ends_with(":read")) {
-        return ("read_only", "只读".to_string());
-    }
-    if read_only.iter().all(|key| key_set.contains(key.as_str()))
-        && keys.iter().any(|key| !key.ends_with(":read"))
+    if all_assignable_management_token_permissions()
+        .iter()
+        .all(|key| key_set.contains(key.as_str()))
     {
-        return ("custom", format!("自定义 {} 项（含全部读取）", keys.len()));
+        Mode::Full
+    } else if !keys.is_empty() && keys.iter().all(|key| key.ends_with(":read")) {
+        Mode::ReadOnly
+    } else {
+        Mode::Custom
     }
-    ("custom", format!("自定义 {} 项", keys.len()))
 }
 
 pub(crate) fn management_token_required_permission(

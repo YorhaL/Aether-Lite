@@ -159,7 +159,7 @@ impl AdminFixture {
             "create token: {}",
             reply.body
         );
-        reply.body["token"]
+        reply.body["secret"]
             .as_str()
             .expect("token creation should return the secret")
             .to_string()

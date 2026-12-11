@@ -13,6 +13,7 @@ fn all() -> Vec<Export> {
         super::announcements::API_TYPES,
         super::admin::tasks::API_TYPES,
         super::admin::wallets::API_TYPES,
+        super::management_tokens::API_TYPES,
         super::wallet::API_TYPES,
     ]
     .concat()

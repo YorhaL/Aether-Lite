@@ -16,11 +16,12 @@ pub(crate) use auth::{
 pub(crate) use management_token_permissions::{
     all_assignable_management_token_permissions,
     audit_admin_read_only_management_token_permissions, is_known_management_token_permission_scope,
-    legacy_full_management_token_permissions, management_token_permission_catalog_payload,
-    management_token_permission_keys_from_value, management_token_permission_mode_and_summary,
+    legacy_full_management_token_permissions, management_token_permission_catalog,
+    management_token_permission_keys_from_value, management_token_permission_mode,
     management_token_principal_has_permission, management_token_required_permission,
     normalize_assignable_management_token_permissions, read_only_management_token_permissions,
-    validate_management_token_admin_route_permission,
+    validate_management_token_admin_route_permission, ManagementTokenPermissionCatalog,
+    ManagementTokenPermissionMode,
 };
 pub(crate) use public::{resolve_public_request_context, GatewayPublicRequestContext};
 #[cfg(test)]

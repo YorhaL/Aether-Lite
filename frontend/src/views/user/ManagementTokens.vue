@@ -145,13 +145,13 @@
       </template>
 
       <template #cell-permissions="{ row: token, mobile }">
-        <span v-if="mobile">{{ token.permission_summary || permissionModeText(token.permission_mode) }}</span>
+        <span v-if="mobile">{{ permissionText(token) }}</span>
         <Badge
           v-else
           variant="secondary"
           class="font-medium px-2 py-1"
         >
-          {{ token.permission_summary || permissionModeText(token.permission_mode) }}
+          {{ permissionText(token) }}
         </Badge>
       </template>
 
@@ -577,13 +577,13 @@ watch(
 async function loadTokens() {
   loading.value = true
   try {
-    const params = { skip: (currentPage.value - 1) * pageSize.value, limit: pageSize.value }
-    const response = isAdminPage.value
-      ? await adminManagementTokenApi.listAllTokens(params)
-      : await managementTokenApi.listTokens(params)
-    tokens.value = response.items
-    totalTokens.value = response.total
-    quota.value = response.quota ?? null
+    const page = await tokenApi.value.list({
+      offset: (currentPage.value - 1) * pageSize.value,
+      limit: pageSize.value,
+    })
+    tokens.value = page.items
+    totalTokens.value = page.total
+    quota.value = page.quota
     if (tokens.value.length === 0 && currentPage.value > 1) {
       currentPage.value = 1
     }
@@ -598,7 +598,7 @@ async function loadTokens() {
 async function loadPermissionCatalog() {
   if (permissionCatalog.value.length > 0) return
   try {
-    const response = await adminManagementTokenApi.getPermissionCatalog()
+    const response = await adminManagementTokenApi.permissionCatalog()
     permissionCatalog.value = response.items
     allPermissionKeys.value = response.all_permissions
     readOnlyPermissionKeys.value = response.read_only_permissions
@@ -693,13 +693,12 @@ async function resolveFormPermissions(): Promise<string[]> {
   return [...selectedPermissions.value]
 }
 
-function permissionModeText(mode?: ManagementToken['permission_mode']): string {
-  switch (mode) {
+function permissionText(token: ManagementToken): string {
+  switch (token.permission_mode) {
     case 'legacy_full': return t('ui.legacyFullPermissions')
     case 'full': return t('ui.fullPermissions')
     case 'read_only': return t('ui.readOnly')
-    case 'custom': return t('ui.custom4eafa9e')
-    default: return t('ui.notConfigured')
+    case 'custom': return `${t('ui.custom4eafa9e')} · ${token.permissions?.length ?? 0}`
   }
 }
 
@@ -713,7 +712,7 @@ async function saveToken() {
 
     if (editingToken.value) {
       const tokenId = editingToken.value.id
-      const result = await tokenApi.value.updateToken(tokenId, {
+      const updated = await tokenApi.value.update(tokenId, {
         name: formData.name,
         description: formData.description.trim() || null,
         allowed_ips: allowedIps.length > 0 ? allowedIps : null,
@@ -721,17 +720,17 @@ async function saveToken() {
         expires_at: expiresAtUtc,
       })
       const index = tokens.value.findIndex(item => item.id === tokenId)
-      if (index !== -1) tokens.value[index] = result.data
+      if (index !== -1) tokens.value[index] = updated
       success(t('ui.tokenUpdated'))
     } else {
-      const result = await tokenApi.value.createToken({
+      const issued = await tokenApi.value.create({
         name: formData.name,
         description: formData.description || undefined,
         allowed_ips: allowedIps.length > 0 ? allowedIps : undefined,
         permissions,
         expires_at: expiresAtUtc,
       })
-      newTokenValue.value = result.token
+      newTokenValue.value = issued.secret
       isRegenerating.value = false
       showTokenDialog.value = true
       success(t('ui.tokenCreated'))
@@ -749,10 +748,10 @@ async function saveToken() {
 async function toggleToken(token: ManagementToken) {
   if (!canManageTokens.value) return
   try {
-    const result = await tokenApi.value.toggleToken(token.id)
+    const updated = await tokenApi.value.update(token.id, { is_active: !token.is_active })
     const index = tokens.value.findIndex(item => item.id === token.id)
-    if (index !== -1) tokens.value[index] = result.data
-    success(result.data.is_active ? t('ui.tokenEnabled') : t('ui.tokenDisabled'))
+    if (index !== -1) tokens.value[index] = updated
+    success(updated.is_active ? t('ui.tokenEnabled') : t('ui.tokenDisabled'))
   } catch (err: unknown) {
     log.error('切换状态失败:', err)
     showError(t('ui.operationFailed'))
@@ -769,7 +768,7 @@ async function deleteToken() {
   if (!tokenToDelete.value) return
   deleting.value = true
   try {
-    await tokenApi.value.deleteToken(tokenToDelete.value.id)
+    await tokenApi.value.remove(tokenToDelete.value.id)
     showDeleteDialog.value = false
     success(t('ui.tokenDeleted'))
     await loadTokens()
@@ -792,8 +791,8 @@ async function regenerateToken() {
   if (!tokenToRegenerate.value) return
   regenerating.value = true
   try {
-    const result = await tokenApi.value.regenerateToken(tokenToRegenerate.value.id)
-    newTokenValue.value = result.token
+    const issued = await tokenApi.value.regenerate(tokenToRegenerate.value.id)
+    newTokenValue.value = issued.secret
     isRegenerating.value = true
     showRegenerateDialog.value = false
     showTokenDialog.value = true

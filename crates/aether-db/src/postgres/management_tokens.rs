@@ -12,15 +12,18 @@ use sqlx::PgPool;
 use crate::serde_time::{rfc3339, rfc3339_opt};
 use crate::DataLayerError;
 
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, ts_rs::TS)]
 pub struct ManagementToken {
     pub id: String,
     pub user_id: String,
     pub name: String,
     pub description: Option<String>,
     #[serde(skip)]
+    #[ts(skip)]
     pub token_prefix: Option<String>,
+    #[ts(type = "Array<string> | null")]
     pub allowed_ips: Option<Value>,
+    #[ts(type = "Array<string> | null")]
     pub permissions: Option<Value>,
     #[serde(serialize_with = "rfc3339_opt")]
     pub expires_at: Option<DateTime<Utc>>,
@@ -35,6 +38,7 @@ pub struct ManagementToken {
     pub updated_at: DateTime<Utc>,
     #[sqlx(flatten)]
     #[serde(skip)]
+    #[ts(skip)]
     pub user: ManagementTokenUser,
 }
 
@@ -47,7 +51,7 @@ impl ManagementToken {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, ts_rs::TS)]
 pub struct ManagementTokenUser {
     #[sqlx(rename = "user_row_id")]
     pub id: String,
