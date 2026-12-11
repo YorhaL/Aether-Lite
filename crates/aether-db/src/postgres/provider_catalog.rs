@@ -928,7 +928,6 @@ WHERE id = $1
         provider_id: &str,
         provider_deleted: bool,
         endpoint_ids: &[String],
-        key_ids: &[String],
     ) -> Result<(), DataLayerError> {
         if provider_id.trim().is_empty() {
             return Err(DataLayerError::InvalidInput(
@@ -946,11 +945,6 @@ WHERE id = $1
             .execute(&mut *tx)
             .await
             .map_postgres_err()?;
-            sqlx::query("UPDATE video_tasks SET provider_id = NULL WHERE provider_id = $1")
-                .bind(provider_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
             sqlx::query("DELETE FROM request_candidates WHERE provider_id = $1")
                 .bind(provider_id)
                 .execute(&mut *tx)
@@ -959,34 +953,8 @@ WHERE id = $1
         }
 
         for endpoint_id in endpoint_ids {
-            sqlx::query("UPDATE video_tasks SET endpoint_id = NULL WHERE endpoint_id = $1")
-                .bind(endpoint_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
             sqlx::query("DELETE FROM request_candidates WHERE endpoint_id = $1")
                 .bind(endpoint_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
-        }
-
-        for key_id in key_ids {
-            sqlx::query("UPDATE video_tasks SET key_id = NULL WHERE key_id = $1")
-                .bind(key_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
-        }
-
-        if provider_deleted {
-            sqlx::query("DELETE FROM api_key_provider_mappings WHERE provider_id = $1")
-                .bind(provider_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
-            sqlx::query("DELETE FROM provider_usage_tracking WHERE provider_id = $1")
-                .bind(provider_id)
                 .execute(&mut *tx)
                 .await
                 .map_postgres_err()?;

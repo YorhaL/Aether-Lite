@@ -12,8 +12,7 @@ use super::{
     automatic_gateway_request_concurrency_for_capacity,
     automatic_gateway_request_concurrency_for_parallelism, automatic_sql_pool_config,
     automatic_sql_pool_config_for_parallelism, automatic_usage_queue_workers_for_parallelism,
-    ensure_database_backfills_are_current, ensure_database_schema_is_current,
-    pending_backfills_error, pending_schema_error, resolve_healthcheck_url,
+    ensure_database_schema_is_current, pending_schema_error, resolve_healthcheck_url,
     usage_database_config_for_role, Args, DatabaseDriverArg, DeploymentTopologyArg,
     GatewayDataArgs, GatewayFrontdoorArgs, GatewayLogDestinationArg, GatewayLogFormatArg,
     GatewayLogRotationArg, GatewayLoggingArgs, GatewayRateLimitArgs, GatewayUsageArgs, NodeRoleArg,
@@ -52,7 +51,6 @@ fn test_args() -> Args {
         deployment_topology: DeploymentTopologyArg::SingleNode,
         node_role: NodeRoleArg::All,
         migrate: false,
-        apply_backfills: false,
         database_mode: None,
         auto_prepare_database: None,
         static_dir: None,
@@ -295,17 +293,6 @@ fn normal_runtime_config_includes_database_lifecycle_logs() {
     let config = test_args()
         .runtime_config()
         .expect("runtime config should build");
-    assert_eq!(
-        config.default_log_filter,
-        "aether_gateway=info,aether_db=info"
-    );
-}
-
-#[test]
-fn apply_backfills_runtime_config_enables_data_logs() {
-    let mut args = test_args();
-    args.apply_backfills = true;
-    let config = args.runtime_config().expect("runtime config should build");
     assert_eq!(
         config.default_log_filter,
         "aether_gateway=info,aether_db=info"
@@ -1175,33 +1162,10 @@ fn pending_schema_error_mentions_database_prepare_command() {
     assert!(message.contains("aether-gateway db prepare"));
 }
 
-#[test]
-fn pending_backfills_error_mentions_database_prepare_command() {
-    let message = pending_backfills_error(
-        1,
-        20260422110000,
-        "backfill stats aggregate read path support",
-    )
-    .to_string();
-    assert!(message.contains("database backfills are behind by 1 backfill(s)"));
-    assert!(message.contains("20260422110000"));
-    assert!(message.contains("backfill stats aggregate read path support"));
-    assert!(message.contains("aether-gateway db prepare"));
-    assert!(message.contains("before starting the service"));
-}
-
 #[tokio::test]
 async fn ensure_database_schema_is_current_is_noop_without_database_pool() {
     let state = AppState::new().expect("state should build");
     ensure_database_schema_is_current(&state)
-        .await
-        .expect("disabled data backend should not block startup");
-}
-
-#[tokio::test]
-async fn ensure_database_backfills_are_current_is_noop_without_database_pool() {
-    let state = AppState::new().expect("state should build");
-    ensure_database_backfills_are_current(&state)
         .await
         .expect("disabled data backend should not block startup");
 }
@@ -1247,17 +1211,6 @@ async fn explicit_migrate_does_not_depend_on_app_port_validation() {
     let message = error.to_string();
     assert!(message.contains("AETHER_DATABASE_DRIVER/AETHER_DATABASE_URL"));
     assert!(!message.contains("APP_PORT"));
-}
-
-#[tokio::test]
-async fn explicit_backfills_require_database_url() {
-    let args = test_args();
-    let error = super::run_explicit_backfills(&args)
-        .await
-        .expect_err("missing database URL should fail");
-    let message = error.to_string();
-    assert!(message.contains("AETHER_DATABASE_DRIVER/AETHER_DATABASE_URL"));
-    assert!(message.contains("--apply-backfills"));
 }
 
 #[tokio::test]

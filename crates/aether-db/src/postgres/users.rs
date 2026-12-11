@@ -56,9 +56,6 @@ WHERE id = $1
 const POSTGRES_DELETE_USER_API_KEYS_SQL: &str = "DELETE FROM api_keys WHERE user_id = $1";
 
 const POSTGRES_DELETE_USER_DEPENDENTS_SQL: &[&str] = &[
-    "DELETE FROM usage_request_admissions WHERE subject_id = $1",
-    "DELETE FROM usage_cost_reservations WHERE subject_id = $1",
-    "DELETE FROM api_key_provider_mappings WHERE api_key_id IN (SELECT id FROM api_keys WHERE user_id = $1)",
     POSTGRES_DELETE_USER_API_KEYS_SQL,
     "DELETE FROM management_tokens WHERE user_id = $1",
     "DELETE FROM user_sessions WHERE user_id = $1",

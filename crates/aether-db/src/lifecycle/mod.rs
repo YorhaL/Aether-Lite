@@ -1,11 +1,6 @@
-//! Database lifecycle workflows.
-//!
-//! Runtime request paths should not depend on this module directly except at
-//! process startup or explicit maintenance/export commands.
+//! Database lifecycle workflows outside the request path: data export, import
+//! and copy. Schema migrations live in `crate::postgres::migrations`.
 
-pub mod backfill;
 pub mod export;
-pub mod lite_migrate;
-pub mod migrate;
 #[cfg(test)]
-mod postgres_test_support;
+pub(crate) mod postgres_test_support;

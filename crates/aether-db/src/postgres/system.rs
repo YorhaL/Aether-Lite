@@ -61,19 +61,13 @@ impl PurgeSummary {
 const ENTRY_COLUMNS: &str = "key, value, description, updated_at";
 
 const CONFIG_TABLES: &[&str] = &[
-    "api_key_provider_mappings",
-    "provider_usage_tracking",
-    "billing_rules",
-    "dimension_collectors",
     "models",
     "provider_endpoints",
     "provider_api_keys",
     "providers",
     "global_models",
     "user_oauth_links",
-    "ldap_configs",
     "oauth_providers",
-    "auth_modules",
     "system_configs",
 ];
 
@@ -112,7 +106,6 @@ const USAGE_CHILD_TABLES: &[&str] = &[
     "usage_http_audits",
     "usage_routing_snapshots",
     "usage_settlement_snapshots",
-    "user_model_usage_counts",
 ];
 
 /// Tables whose rows belong to one user (`user_id`) and go with non-admin users.
@@ -129,7 +122,6 @@ const USER_SCOPED_TABLES: &[&str] = &[
     "stats_user_summary",
     "stats_hourly_user",
     "stats_user_daily",
-    "user_model_usage_counts",
     "announcement_reads",
     "management_tokens",
     "user_preferences",
@@ -205,19 +197,11 @@ fn purge_statements(target: PurgeTarget) -> Vec<(String, String)> {
                     "selected_provider_api_key_id",
                 ],
             ));
-            for (key, table) in [
-                (
-                    "request_candidate_provider_refs_cleared",
-                    "request_candidates",
-                ),
-                ("video_task_provider_refs_cleared", "video_tasks"),
-            ] {
-                steps.push(clear_refs(
-                    key,
-                    table,
-                    &["provider_id", "endpoint_id", "key_id"],
-                ));
-            }
+            steps.push(clear_refs(
+                "request_candidate_provider_refs_cleared",
+                "request_candidates",
+                &["provider_id", "endpoint_id", "key_id"],
+            ));
             steps.push(clear_refs(
                 "user_default_provider_refs_cleared",
                 "user_preferences",
@@ -228,12 +212,6 @@ fn purge_statements(target: PurgeTarget) -> Vec<(String, String)> {
         PurgeTarget::Users => {
             let keys =
                 format!("SELECT id FROM public.api_keys WHERE user_id IN ({NON_ADMIN_USERS})");
-            steps.push((
-                "api_key_provider_mappings".into(),
-                format!(
-                    "DELETE FROM public.api_key_provider_mappings WHERE api_key_id IN ({keys})"
-                ),
-            ));
             steps.push(detach_users("usage_user_refs_cleared", "usage"));
             steps.push(detach_users(
                 "request_candidate_user_refs_cleared",

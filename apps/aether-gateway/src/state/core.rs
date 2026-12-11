@@ -381,26 +381,10 @@ impl AppState {
         self.data.run_database_migrations().await
     }
 
-    pub async fn run_database_backfills(&self) -> Result<bool, sqlx::migrate::MigrateError> {
-        self.data.run_database_backfills().await
-    }
-
     pub async fn pending_database_migrations(
         &self,
-    ) -> Result<
-        Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
+    ) -> Result<Option<Vec<aether_db::PendingMigrationInfo>>, sqlx::migrate::MigrateError> {
         self.data.pending_database_migrations().await
-    }
-
-    pub async fn prepare_database_for_startup(
-        &self,
-    ) -> Result<
-        Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
-        self.data.prepare_database_for_startup().await
     }
 
     pub async fn warm_database_pools(&self) -> Result<(), aether_db::DataLayerError> {
@@ -409,15 +393,6 @@ impl AppState {
             self.background_data.warm_database_pool().await?;
         }
         Ok(())
-    }
-
-    pub async fn pending_database_backfills(
-        &self,
-    ) -> Result<
-        Option<Vec<aether_db::lifecycle::backfill::PendingBackfillInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
-        self.data.pending_database_backfills().await
     }
 
     pub fn with_request_concurrency_limit(mut self, limit: usize) -> Self {

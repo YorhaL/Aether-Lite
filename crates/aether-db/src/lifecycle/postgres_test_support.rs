@@ -7,7 +7,7 @@ use std::{
 use sqlx::{Connection, PgConnection};
 
 #[derive(Debug)]
-pub(super) struct ManagedPostgresServer {
+pub(crate) struct ManagedPostgresServer {
     child: Option<Child>,
     pg_ctl_bin: PathBuf,
     workdir: PathBuf,
@@ -16,7 +16,7 @@ pub(super) struct ManagedPostgresServer {
 }
 
 impl ManagedPostgresServer {
-    pub(super) async fn try_start() -> Result<Option<Self>, Box<dyn std::error::Error>> {
+    pub(crate) async fn try_start() -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let required = local_postgres_tests_required();
         let initdb_bin = configured_binary("AETHER_INITDB_BIN", "initdb");
         let postgres_bin = configured_binary("AETHER_POSTGRES_BIN", "postgres");
@@ -134,7 +134,7 @@ impl ManagedPostgresServer {
         Ok(server)
     }
 
-    pub(super) fn database_url(&self) -> &str {
+    pub(crate) fn database_url(&self) -> &str {
         &self.database_url
     }
 

@@ -6,7 +6,7 @@ DEV_RUST_LOG := $(RUST_LOG)
 endif
 export DEV_RUST_LOG
 
-.PHONY: dev dev-backend dev-frontend db-status db-prepare migration backfill
+.PHONY: dev dev-backend dev-frontend db-status db-prepare migration
 
 define DEV_BACKEND_SCRIPT
 set -euo pipefail
@@ -196,11 +196,6 @@ print_startup_failure_hint() {
 
 	if [ -n "$${log_file}" ] && [ -f "$${log_file}" ]; then
 		if grep -Eq "database schema is behind" "$${log_file}"; then
-			echo "=> 检测到数据库尚未准备完成，请执行: make db-prepare"
-			return
-		fi
-
-		if grep -Eq "database backfills are behind" "$${log_file}"; then
 			echo "=> 检测到数据库尚未准备完成，请执行: make db-prepare"
 			return
 		fi
@@ -576,5 +571,3 @@ db-prepare:
 migration:
 	@DB_TASK_COMMAND="--migrate" DB_TASK_LABEL="数据库迁移" $(SHELL) -euo pipefail -c "$$DB_TASK_SCRIPT"
 
-backfill:
-	@DB_TASK_COMMAND="--apply-backfills" DB_TASK_LABEL="数据库 backfill" $(SHELL) -euo pipefail -c "$$DB_TASK_SCRIPT"

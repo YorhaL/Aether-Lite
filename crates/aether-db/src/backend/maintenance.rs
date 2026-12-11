@@ -1,8 +1,7 @@
 mod postgres;
 
 use super::{summarize_pool, PostgresBackend};
-use crate::lifecycle::backfill::PendingBackfillInfo;
-use crate::lifecycle::migrate::PendingMigrationInfo;
+use crate::contracts::PendingMigrationInfo;
 use crate::maintenance::DatabasePoolSummary;
 use crate::DataLayerError;
 use sqlx::migrate::MigrateError;
@@ -40,42 +39,15 @@ impl PostgresBackend {
         warm_pool(self.pool(), self.config().min_connections).await
     }
 
+    /// Applies pending migrations, upgrading a v0.3.3 database to the baseline first.
     pub async fn run_database_migrations(&self) -> Result<(), MigrateError> {
-        crate::lifecycle::migrate::run_migrations(self.pool()).await?;
-        crate::lifecycle::lite_migrate::run_postgres_migrations(self.pool()).await?;
-        Ok(())
-    }
-
-    pub async fn run_database_backfills(&self) -> Result<(), MigrateError> {
-        crate::lifecycle::backfill::run_backfills(self.pool()).await?;
-        Ok(())
+        crate::postgres::run_migrations(self.pool()).await
     }
 
     pub async fn pending_database_migrations(
         &self,
     ) -> Result<Vec<PendingMigrationInfo>, MigrateError> {
-        let mut pending = crate::lifecycle::migrate::pending_migrations(self.pool()).await?;
-        pending.extend(
-            crate::lifecycle::lite_migrate::pending_postgres_migrations(self.pool()).await?,
-        );
-        Ok(pending)
-    }
-
-    pub async fn prepare_database_for_startup(
-        &self,
-    ) -> Result<Vec<PendingMigrationInfo>, MigrateError> {
-        let mut pending =
-            crate::lifecycle::migrate::prepare_database_for_startup(self.pool()).await?;
-        pending.extend(
-            crate::lifecycle::lite_migrate::pending_postgres_migrations(self.pool()).await?,
-        );
-        Ok(pending)
-    }
-
-    pub async fn pending_database_backfills(
-        &self,
-    ) -> Result<Vec<PendingBackfillInfo>, MigrateError> {
-        crate::lifecycle::backfill::pending_backfills(self.pool()).await
+        crate::postgres::pending_migrations(self.pool()).await
     }
 
     pub fn database_pool_summary(&self) -> DatabasePoolSummary {

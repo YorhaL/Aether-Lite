@@ -354,20 +354,11 @@ LIMIT 1
 }
 
 fn postgres_auxiliary_relation(table_name: &str) -> Result<(String, String), DataLayerError> {
-    if let Some((schema_name, relation_name)) = table_name.split_once('.') {
-        let schema_sql = postgres_quote_identifier(schema_name)?;
-        let relation_sql = postgres_quote_identifier(relation_name)?;
-        Ok((
-            format!("{schema_name}.{relation_name}"),
-            format!("{schema_sql}.{relation_sql}"),
-        ))
-    } else {
-        let relation_sql = postgres_quote_identifier(table_name)?;
-        Ok((
-            format!("public.{table_name}"),
-            format!("public.{relation_sql}"),
-        ))
-    }
+    let relation_sql = postgres_quote_identifier(table_name)?;
+    Ok((
+        format!("public.{table_name}"),
+        format!("public.{relation_sql}"),
+    ))
 }
 
 async fn postgres_relation_exists(
@@ -433,7 +424,6 @@ fn postgres_domain_table(
         ExportDomain::Endpoints => Ok(("public.provider_endpoints", "id")),
         ExportDomain::Models => Ok(("public.models", "id")),
         ExportDomain::GlobalModels => Ok(("public.global_models", "id")),
-        ExportDomain::AuthModules => Ok(("public.auth_modules", "id")),
         ExportDomain::OAuthProviders => Ok(("public.oauth_providers", "provider_type")),
         ExportDomain::UserOAuthLinks => Ok(("public.user_oauth_links", "id")),
         ExportDomain::UserGroups => Ok(("public.user_groups", "id")),
@@ -587,15 +577,11 @@ async fn export_postgres_billing_records(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     records: &mut Vec<DataExportRecord>,
 ) -> Result<(), DataLayerError> {
-    for (table_name, export_table, id_column) in [
-        ("public.billing_rules", "billing_rules", "id"),
-        ("public.dimension_collectors", "dimension_collectors", "id"),
-        (
-            "public.usage_settlement_snapshots",
-            "usage_settlement_snapshots",
-            "request_id",
-        ),
-    ] {
+    for (table_name, export_table, id_column) in [(
+        "public.usage_settlement_snapshots",
+        "usage_settlement_snapshots",
+        "request_id",
+    )] {
         let sql = format!(
             "SELECT {id_column}::text AS export_id, to_jsonb(t) || jsonb_build_object('__table', '{export_table}') AS payload FROM {table_name} AS t ORDER BY {id_column} ASC"
         );
@@ -624,13 +610,7 @@ async fn export_postgres_wallet_records(
         let rows = sqlx::query(&sql).fetch_all(&mut **tx).await.map_sql_err()?;
         for row in rows {
             let id = row.try_get::<String, _>("export_id").map_sql_err()?;
-            let mut payload = row.try_get::<Value, _>("payload").map_sql_err()?;
-            let object = payload.as_object_mut().ok_or_else(|| {
-                DataLayerError::UnexpectedValue(format!(
-                    "wallet export row in table '{export_table}' must be an object"
-                ))
-            })?;
-            sanitize_payment_security_payload(export_table, object);
+            let payload = row.try_get::<Value, _>("payload").map_sql_err()?;
             records.push(DataExportRecord::row(
                 ExportDomain::Wallets,
                 format!("{export_table}:{id}"),
@@ -938,8 +918,6 @@ fn postgres_billing_table_name(
     table_name: &str,
 ) -> Result<(&'static str, &'static str), DataLayerError> {
     match table_name {
-        "billing_rules" => Ok(("public.billing_rules", "id")),
-        "dimension_collectors" => Ok(("public.dimension_collectors", "id")),
         "usage_settlement_snapshots" => Ok(("public.usage_settlement_snapshots", "request_id")),
         other => Err(DataLayerError::InvalidInput(format!(
             "unsupported postgres billing export table '{other}'"
@@ -993,8 +971,7 @@ mod billing_table_tests {
     use serde_json::json;
 
     use super::{
-        auxiliary_row_id, auxiliary_table, postgres_auxiliary_relation,
-        postgres_billing_table_name, postgres_table_parts,
+        auxiliary_row_id, auxiliary_table, postgres_auxiliary_relation, postgres_billing_table_name,
     };
 
     #[test]
@@ -1007,35 +984,22 @@ mod billing_table_tests {
     }
 
     #[test]
-    fn lite_admission_policies_auxiliary_table_supports_schema_qualified_export_and_import() {
-        let table = auxiliary_table("aether_lite.admission_policies")
-            .expect("lite admission policies should be exported as an auxiliary table");
+    fn admission_policies_export_with_a_composite_key() {
+        let table = auxiliary_table("admission_policies")
+            .expect("admission policies should be exported as an auxiliary table");
         assert_eq!(table.primary_key, &["scope_kind", "subject_id"]);
-
-        let (relation_name, quoted_sql) = postgres_auxiliary_relation(table.name)
-            .expect("schema-qualified auxiliary relation should quote cleanly");
-        assert_eq!(relation_name, "aether_lite.admission_policies");
-        assert_eq!(quoted_sql, r#""aether_lite"."admission_policies""#);
         assert_eq!(
-            postgres_table_parts(&quoted_sql).expect("quoted relation should split schema/table"),
-            ("aether_lite", "admission_policies")
+            postgres_auxiliary_relation(table.name).unwrap(),
+            (
+                "public.admission_policies".to_string(),
+                r#"public."admission_policies""#.to_string()
+            )
         );
-
         let id = auxiliary_row_id(
             table,
-            &json!({
-                "scope_kind": "user",
-                "subject_id": "user-123",
-                "schema_version": 1,
-                "document": {}
-            }),
+            &json!({"scope_kind": "user", "subject_id": "user-123", "schema_version": 1, "document": {}}),
         )
         .expect("composite primary key id should encode");
-        assert_eq!(id, r#"aether_lite.admission_policies:["user","user-123"]"#);
-
-        let (public_name, public_sql) =
-            postgres_auxiliary_relation("audit_logs").expect("default public table should quote");
-        assert_eq!(public_name, "public.audit_logs");
-        assert_eq!(public_sql, r#"public."audit_logs""#);
+        assert_eq!(id, r#"admission_policies:["user","user-123"]"#);
     }
 }

@@ -387,7 +387,7 @@ pub async fn prepare_aether_postgres_schema(
     };
 
     let backend = PostgresBackend::from_config(config)?;
-    let pending_migrations = backend.prepare_database_for_startup().await?;
+    let pending_migrations = backend.pending_database_migrations().await?;
     if !pending_migrations.is_empty() {
         backend.run_database_migrations().await?;
     }

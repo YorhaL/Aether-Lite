@@ -180,7 +180,7 @@ async fn smoke_live_postgres_fresh_migrations_and_gateway_boot() {
     })
     .expect("postgres backend should build");
     let pending = backend
-        .prepare_database_for_startup()
+        .pending_database_migrations()
         .await
         .expect("re-checking startup migrations should succeed");
     assert!(

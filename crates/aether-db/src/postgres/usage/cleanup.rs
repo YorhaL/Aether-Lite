@@ -1811,7 +1811,6 @@ mod tests {
 
     #[test]
     fn legacy_body_ref_cleanup_index_is_embedded_and_matches_batch_predicate() {
-        const MIGRATION_VERSION: i64 = 20_260_715_000_000;
         const LEGACY_BODY_REF_KEYS: [&str; 4] = [
             "request_body_ref",
             "provider_request_body_ref",
@@ -1819,28 +1818,23 @@ mod tests {
             "client_response_body_ref",
         ];
 
-        let migration = crate::postgres::migrations::POSTGRES_MIGRATOR
-            .iter()
-            .find(|migration| migration.version == MIGRATION_VERSION)
-            .expect("legacy body-ref cleanup index migration should be embedded");
-        assert_eq!(
-            migration.description.as_ref(),
-            "add usage legacy body ref cleanup index"
-        );
-        let index_sql = migration.sql.as_ref();
-        assert!(index_sql.contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS"));
-        assert!(index_sql.contains("idx_usage_legacy_body_ref_cleanup_created_at"));
-        assert!(index_sql.contains("ON usage (created_at, id)"));
-        assert!(index_sql.contains("WHERE request_metadata IS NOT NULL"));
+        let index_sql = include_str!("../../../migrations/20261211000000_baseline.sql")
+            .lines()
+            .find(|line| {
+                line.starts_with("CREATE INDEX idx_usage_legacy_body_ref_cleanup_created_at")
+            })
+            .expect("the baseline should create the legacy body-ref cleanup index");
+        assert!(index_sql.contains("ON public.usage USING btree (created_at, id)"));
+        assert!(index_sql.contains("WHERE ((request_metadata IS NOT NULL)"));
 
         for key in LEGACY_BODY_REF_KEYS {
-            let predicate = format!("request_metadata::jsonb ? '{key}'");
             assert!(
-                SELECT_USAGE_LEGACY_BODY_REF_METADATA_BATCH_SQL.contains(&predicate),
+                SELECT_USAGE_LEGACY_BODY_REF_METADATA_BATCH_SQL
+                    .contains(&format!("request_metadata::jsonb ? '{key}'")),
                 "cleanup batch predicate should include {key}"
             );
             assert!(
-                index_sql.contains(&predicate),
+                index_sql.contains(&format!("(request_metadata)::jsonb ? '{key}'::text")),
                 "partial index predicate should include {key}"
             );
         }
@@ -1851,7 +1845,7 @@ mod tests {
             LEGACY_BODY_REF_KEYS.len()
         );
         assert_eq!(
-            index_sql.matches("request_metadata::jsonb ? '").count(),
+            index_sql.matches("(request_metadata)::jsonb ? '").count(),
             LEGACY_BODY_REF_KEYS.len()
         );
     }

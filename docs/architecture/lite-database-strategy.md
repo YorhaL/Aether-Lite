@@ -1,25 +1,41 @@
 # Aether Lite 数据库演进策略
 
-Lite 仅支持 PostgreSQL（当前已同步至上游 `ae2b9c9a2`，上游同样已移除 SQLite）。不保留 SQLite、MySQL/MariaDB 驱动、迁移、配置或旧 Python/Alembic 运行时，也不提供 SQLite 数据迁移工具。
+Lite 只支持 PostgreSQL，所有表都在 `public` schema。
 
-## 两条迁移链
+## 基线与追加迁移
 
-核心迁移来自主版本，统一归口在 `crates/aether-db/migrations/`（当前共 85 份 SQL）和 `public._sqlx_migrations`，新增 SQL 与选定上游逐字节一致。被删除业务的历史表结构可以保留，业务代码不得重新暴露或依赖其功能。Lite 私有数据使用 `aether_lite` schema、独立迁移目录（`crates/aether-db/migrations_lite/postgres/`）和 `aether_lite._aether_lite_migrations` 记录，不修改核心表，不复用核心迁移版本。
+- `crates/aether-db/migrations/` 从 v0.5.0 的单一基线 `20261211000000_baseline.sql` 开始，记录在 `public._sqlx_migrations`。
+- 基线是完整的最终 schema，按领域组织：用户与认证、钱包、供应商与路由、请求与用量、统计、Dashboard、系统，其后是函数与视图、外键和初始数据。
+- 发布之后只追加新迁移，不修改已发布的文件。未知迁移版本或 checksum 不一致时拒绝启动。
 
-应用先完成核心迁移，再执行 Lite 迁移；任一阶段失败都中止启动。Lite 不内置 S3 自动备份或恢复工具，生产环境应直接使用 `pg_dump` 或托管 PostgreSQL 快照，并确保同时覆盖核心 `public` schema 与 `aether_lite` schema；日常配置与用户迁移可使用后台交互式 JSON 导出/导入。
+## 从 v0.3.3 升级
 
-## 历史 checksum 的例外
+v0.3.3 是基线之前的最后一个发布版本。它的数据库带有旧的迁移历史：85 个核心迁移、1 个 Lite 迁移（`aether_lite` schema）和 7 个数据回填（`schema_backfills`）。
 
-原则上已发布迁移不可改写。本次上游改写了两份已有文件：`20260403000000_baseline.sql`（保留迁移器超时、扩大 proxy_password 类型）和 `20260528010000_repair_missing_routing_profiles.sql`（仅增加末尾换行）。为保持上游当前 SQL 一致并让已有 Lite 数据库可升级，迁移器只接受 Lite 基线 `7116af3b3` 对应的两组 SHA-384 旧值；记录仍保留原 checksum，不重新执行已应用迁移，不笼统忽略 checksum 差异。
+启动时如果检测到完整的 v0.3.3 历史，迁移器会在一个事务内完成以下步骤，然后照常执行后续迁移：
 
-旧 baseline 的字段类型变更由上游新增的 `20260827040000_expand_proxy_password_ciphertext.sql` 补齐。超时设置是执行期行为，由新版迁移器控制。未知 checksum 或未知迁移版本必须拒绝启动。其他历史版本需先核验 SQL 与迁移语义，再显式增加别名和回归测试，禁止通过更改数据库迁移记录绕过校验。
+1. 执行 `crates/aether-db/upgrades/v0_3_3.sql`：删除已下线功能的表，把 `admission_policies` 移入 `public`，删除 `aether_lite` schema 和回填记录表。
+2. 把迁移历史改写为“已应用基线”。
 
-## Lite Admission Policy
+历史不完整，说明数据库早于 v0.3.3，此时拒绝启动，要求先升级到 v0.3.3。
 
-系统、用户组、用户及 API Key 的 RPM、并发、每日用量额度保存在 `aether_lite.admission_policies` 的版本化策略文档中。核心流控字段只作为兼容结构保留，Lite 不读取、写入、迁移或回退到这些值。
+升级会删除已下线功能的表：支付订单与回调、兑换码、返利与邀请、退款、套餐与权益、代理节点、视频任务等。这些表的数据当前代码已无法读取，但删除不可逆，**升级前请用 `pg_dump` 备份**。
 
-缺少规则表示继承；显式 `0` 表示无限制；多个用户组按授权语义合并，无限制优先，否则取较高额度。Provider 和 Provider Key 的容量保护仍由调度域处理。
+## 备份
+
+Lite 不内置自动备份或恢复工具，生产环境应使用 `pg_dump` 或托管 PostgreSQL 快照。日常配置与用户迁移可使用后台交互式 JSON 导出/导入。
+
+## Admission Policy
+
+系统、用户组、用户及 API Key 的 RPM、并发、每日用量额度保存在 `admission_policies` 的版本化策略文档中。缺少规则表示继承；显式 `0` 表示无限制；多个用户组按授权语义合并，无限制优先，否则取较高额度。Provider 和 Provider Key 的容量保护仍由调度域处理。
 
 ## 验收
 
-每次升级验证：新库初始化、旧库逐版本升级、已知/未知 checksum、迁移超时与失败恢复、Lite 独立记录和备份恢复。核心 SQL 与固定上游逐字节核对。任何 Lite 私有表结构变更进入 Lite 独立迁移链。
+`crates/aether-db/src/postgres/migrations/tests.rs` 在真实 PostgreSQL 上验证：
+
+- 全新安装与“v0.3.3 数据库升级”得到相同的 schema（表、列、约束、索引、触发器、函数、类型）；
+- 升级保留原有数据；
+- 不完整的旧历史会被拒绝；
+- 重复执行迁移是幂等的。
+
+v0.3.3 的数据库状态以测试固件 `v0_3_3_fixture.sql` 表示。

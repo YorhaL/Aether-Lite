@@ -91,7 +91,6 @@ pub(crate) enum ExportDomainArg {
     Endpoints,
     Models,
     GlobalModels,
-    AuthModules,
     OAuthProviders,
     UserOAuthLinks,
     UserGroups,
@@ -113,7 +112,6 @@ impl From<ExportDomainArg> for ExportDomain {
             ExportDomainArg::Endpoints => ExportDomain::Endpoints,
             ExportDomainArg::Models => ExportDomain::Models,
             ExportDomainArg::GlobalModels => ExportDomain::GlobalModels,
-            ExportDomainArg::AuthModules => ExportDomain::AuthModules,
             ExportDomainArg::OAuthProviders => ExportDomain::OAuthProviders,
             ExportDomainArg::UserOAuthLinks => ExportDomain::UserOAuthLinks,
             ExportDomainArg::UserGroups => ExportDomain::UserGroups,
@@ -927,9 +925,9 @@ pub(crate) struct DatabaseCommandArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub(crate) enum DatabaseCommand {
-    /// Show whether schema migrations and data backfills are current.
+    /// Show whether the database schema is current.
     Status,
-    /// Apply pending schema migrations and data backfills.
+    /// Apply pending schema migrations (upgrading a v0.3.3 database first).
     Prepare,
 }
 
@@ -1128,9 +1126,6 @@ pub(crate) struct Args {
 
     #[arg(long, hide = true, default_value_t = false)]
     pub(crate) migrate: bool,
-
-    #[arg(long, hide = true, default_value_t = false)]
-    pub(crate) apply_backfills: bool,
 
     /// Database startup policy. Defaults to auto when neither this nor the legacy setting is set.
     #[arg(long, env = "AETHER_GATEWAY_DATABASE_MODE", value_enum)]

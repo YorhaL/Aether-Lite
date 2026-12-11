@@ -41,7 +41,6 @@ pub enum ExportDomain {
     Endpoints,
     GlobalModels,
     Models,
-    AuthModules,
     OAuthProviders,
     UserOAuthLinks,
     UserGroups,
@@ -63,7 +62,6 @@ impl ExportDomain {
             Self::Endpoints => "endpoints",
             Self::Models => "models",
             Self::GlobalModels => "global_models",
-            Self::AuthModules => "auth_modules",
             Self::OAuthProviders => "oauth_providers",
             Self::UserOAuthLinks => "user_oauth_links",
             Self::UserGroups => "user_groups",
@@ -141,18 +139,6 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
         primary_key: &["id"],
     },
     AuxiliaryTable {
-        name: "ldap_configs",
-        primary_key: &["id"],
-    },
-    AuxiliaryTable {
-        name: "api_key_provider_mappings",
-        primary_key: &["id"],
-    },
-    AuxiliaryTable {
-        name: "gemini_file_mappings",
-        primary_key: &["id"],
-    },
-    AuxiliaryTable {
         name: "routing_groups",
         primary_key: &["id"],
     },
@@ -166,10 +152,6 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
     },
     AuxiliaryTable {
         name: "request_candidates",
-        primary_key: &["id"],
-    },
-    AuxiliaryTable {
-        name: "video_tasks",
         primary_key: &["id"],
     },
     AuxiliaryTable {
@@ -193,14 +175,6 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
         primary_key: &["id"],
     },
     AuxiliaryTable {
-        name: "usage_cost_reservations",
-        primary_key: &["reservation_token"],
-    },
-    AuxiliaryTable {
-        name: "usage_request_admissions",
-        primary_key: &["event_token"],
-    },
-    AuxiliaryTable {
         name: "background_task_runs",
         primary_key: &["id"],
     },
@@ -222,10 +196,6 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
     },
     AuxiliaryTable {
         name: "stats_hourly_user_model",
-        primary_key: &["id"],
-    },
-    AuxiliaryTable {
-        name: "user_model_usage_counts",
         primary_key: &["id"],
     },
     AuxiliaryTable {
@@ -317,7 +287,7 @@ const AUXILIARY_TABLES: &[AuxiliaryTable] = &[
         primary_key: &["id"],
     },
     AuxiliaryTable {
-        name: "aether_lite.admission_policies",
+        name: "admission_policies",
         primary_key: &["scope_kind", "subject_id"],
     },
 ];
@@ -775,7 +745,6 @@ pub fn postgres_core_export_domains() -> Vec<ExportDomain> {
         ExportDomain::Endpoints,
         ExportDomain::GlobalModels,
         ExportDomain::Models,
-        ExportDomain::AuthModules,
         ExportDomain::OAuthProviders,
         ExportDomain::UserOAuthLinks,
         ExportDomain::UserGroups,
@@ -915,9 +884,7 @@ fn payload_with_table(payload: Value, table_name: &str) -> Result<Value, DataLay
     let mut object = payload.as_object().cloned().ok_or_else(|| {
         DataLayerError::UnexpectedValue("export row payload must be a JSON object".to_string())
     })?;
-    normalize_billing_payload(table_name, &mut object)?;
     sanitize_request_candidate_auxiliary_payload(table_name, &mut object);
-    sanitize_payment_security_payload(table_name, &mut object);
     object.insert("__table".to_string(), Value::String(table_name.to_string()));
     Ok(Value::Object(object))
 }
@@ -953,21 +920,6 @@ fn sanitize_request_candidate_auxiliary_payload(
     );
 }
 
-fn sanitize_payment_security_payload(
-    table_name: &str,
-    object: &mut serde_json::Map<String, Value>,
-) {
-    match table_name {
-        "payment_orders" => {
-            object.insert("gateway_response".to_string(), Value::Null);
-        }
-        "payment_callbacks" => {
-            object.insert("payload".to_string(), Value::Null);
-        }
-        _ => {}
-    }
-}
-
 fn sanitize_request_candidate_auxiliary_string(
     object: &mut serde_json::Map<String, Value>,
     field: &str,
@@ -993,30 +945,6 @@ fn sanitize_request_candidate_auxiliary_json(
         value => Some(value),
     });
     object.insert(field.to_string(), sanitize(value).unwrap_or(Value::Null));
-}
-
-fn normalize_billing_payload(
-    table_name: &str,
-    object: &mut serde_json::Map<String, Value>,
-) -> Result<(), DataLayerError> {
-    if table_name != "billing_rules" {
-        return Ok(());
-    }
-    for field_name in ["variables", "dimension_mappings"] {
-        let Some(Value::String(raw)) = object.get(field_name) else {
-            continue;
-        };
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let parsed = serde_json::from_str::<Value>(raw).map_err(|err| {
-            DataLayerError::UnexpectedValue(format!(
-                "billing_rules.{field_name} contains invalid JSON: {err}"
-            ))
-        })?;
-        object.insert(field_name.to_string(), parsed);
-    }
-    Ok(())
 }
 
 fn billing_payload_table(row: &ExportRow) -> Result<(String, Value), DataLayerError> {
@@ -1049,61 +977,7 @@ fn domain_payload_table(
         })?,
     };
     sanitize_request_candidate_auxiliary_payload(&table_name, &mut object);
-    sanitize_payment_security_payload(&table_name, &mut object);
     Ok((table_name, Value::Object(object)))
-}
-
-#[cfg(test)]
-mod payment_export_security_tests {
-    use serde_json::json;
-
-    use super::{domain_payload_table, payload_with_table, ExportRow};
-
-    #[test]
-    fn wallet_exports_and_imports_drop_payment_capabilities_and_raw_callbacks() {
-        let order = payload_with_table(
-            json!({
-                "id": "order-1",
-                "gateway_response": {
-                    "client_secret": "pi_1_secret_replayable",
-                    "_stripe_client_secret_encrypted": "ciphertext",
-                    "customer": {"email": "payer@example.com"},
-                    "payment_url": "https://pay.example/checkout?token=secret",
-                },
-            }),
-            "payment_orders",
-        )
-        .expect("payment order export should sanitize");
-        assert!(order["gateway_response"].is_null());
-
-        let callback = ExportRow {
-            id: "payment_callbacks:callback-1".to_string(),
-            payload: json!({
-                "__table": "payment_callbacks",
-                "id": "callback-1",
-                "payload": {
-                    "client_secret": "pi_1_secret_replayable",
-                    "customer_email": "payer@example.com",
-                },
-            }),
-        };
-        let (table, callback) = domain_payload_table(&callback, "wallet", Some("wallets"))
-            .expect("payment callback import should sanitize");
-        assert_eq!(table, "payment_callbacks");
-        assert!(callback["payload"].is_null());
-
-        let encoded = format!("{order}{callback}");
-        for forbidden in [
-            "client_secret",
-            "replayable",
-            "ciphertext",
-            "customer",
-            "payer@example.com",
-            "token=secret",
-        ] {
-            assert!(!encoded.contains(forbidden), "exported {forbidden}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1301,32 +1175,6 @@ fn deactivate_imported_credentials(
                 &target_has_column,
                 "revoke_reason",
                 Value::String(IMPORTED_CREDENTIAL_REVOKE_REASON.to_string()),
-            );
-        }
-        "proxy_nodes" => {
-            set_supported_import_value(
-                object,
-                &target_has_column,
-                "tunnel_generation",
-                Value::String(uuid::Uuid::new_v4().to_string()),
-            );
-            set_supported_import_value(
-                object,
-                &target_has_column,
-                "tunnel_connected",
-                Value::Bool(false),
-            );
-            set_supported_import_value(
-                object,
-                &target_has_column,
-                "status",
-                Value::String("offline".to_string()),
-            );
-            set_supported_import_value(
-                object,
-                &target_has_column,
-                "active_connections",
-                Value::from(0),
             );
         }
         _ => {}

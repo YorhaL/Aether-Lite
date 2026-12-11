@@ -290,12 +290,7 @@ impl GatewayDataState {
         let cleaned = match self.pg().map(aether_db::PostgresBackend::provider_catalog) {
             Some(repository) => {
                 repository
-                    .cleanup_deleted_provider_refs(
-                        provider_id,
-                        provider_deleted,
-                        endpoint_ids,
-                        key_ids,
-                    )
+                    .cleanup_deleted_provider_refs(provider_id, provider_deleted, endpoint_ids)
                     .await
             }
             None => Ok(()),

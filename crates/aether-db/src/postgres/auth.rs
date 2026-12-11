@@ -304,9 +304,6 @@ const POSTGRES_ANONYMIZE_API_KEY_HISTORY_SQL: &[&str] = &[
     "UPDATE audit_logs SET description = 'deleted API key event', ip_address = NULL, user_agent = NULL, event_metadata = NULL, error_message = NULL WHERE api_key_id = $1",
 ];
 
-const POSTGRES_DELETE_API_KEY_DEPENDENTS_SQL: &[&str] =
-    &["DELETE FROM api_key_provider_mappings WHERE api_key_id = $1"];
-
 #[derive(Debug, Clone)]
 pub struct SqlxAuthApiKeySnapshotReadRepository {
     pool: PgPool,
@@ -1314,13 +1311,6 @@ impl SqlxAuthApiKeySnapshotReadRepository {
                 .await
                 .map_postgres_err()?;
         }
-        for sql in POSTGRES_DELETE_API_KEY_DEPENDENTS_SQL {
-            sqlx::query(sql)
-                .bind(api_key_id)
-                .execute(&mut *tx)
-                .await
-                .map_postgres_err()?;
-        }
         let result = sqlx::query("DELETE FROM api_keys WHERE id = $1 AND is_standalone = $2")
             .bind(api_key_id)
             .bind(is_standalone)
@@ -1474,11 +1464,17 @@ impl SqlxAuthApiKeySnapshotReadRepository {
         }
         if let Some(document) = document {
             if document.is_empty() {
-                sqlx::query("DELETE FROM aether_lite.admission_policies WHERE scope_kind='api_key' AND subject_id=$1").bind(&record.api_key_id).execute(&mut *tx).await.map_postgres_err()?;
+                sqlx::query(
+                    "DELETE FROM admission_policies WHERE scope_kind='api_key' AND subject_id=$1",
+                )
+                .bind(&record.api_key_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
             } else {
                 let value = serde_json::to_value(document)
                     .map_err(|e| DataLayerError::UnexpectedValue(e.to_string()))?;
-                sqlx::query("INSERT INTO aether_lite.admission_policies (scope_kind,subject_id,schema_version,document) VALUES ('api_key',$1,$2,$3) ON CONFLICT (scope_kind,subject_id) DO UPDATE SET document=EXCLUDED.document,schema_version=EXCLUDED.schema_version,updated_at=now()")
+                sqlx::query("INSERT INTO admission_policies (scope_kind,subject_id,schema_version,document) VALUES ('api_key',$1,$2,$3) ON CONFLICT (scope_kind,subject_id) DO UPDATE SET document=EXCLUDED.document,schema_version=EXCLUDED.schema_version,updated_at=now()")
                     .bind(&record.api_key_id).bind(i32::from(document.schema_version)).bind(value).execute(&mut *tx).await.map_postgres_err()?;
             }
         }
@@ -1493,8 +1489,7 @@ mod tests {
         datetime_from_unix_secs, i64_from_u64, DataLayerError,
         SqlxAuthApiKeySnapshotReadRepository, CREATE_STANDALONE_API_KEY_SQL,
         CREATE_USER_API_KEY_SQL, POSTGRES_ANONYMIZE_API_KEY_HISTORY_SQL,
-        POSTGRES_DELETE_API_KEY_DEPENDENTS_SQL, UPDATE_STANDALONE_API_KEY_BASIC_SQL,
-        UPDATE_USER_API_KEY_BASIC_SQL,
+        UPDATE_STANDALONE_API_KEY_BASIC_SQL, UPDATE_USER_API_KEY_BASIC_SQL,
     };
     use crate::postgres::{PostgresPoolConfig, PostgresPoolFactory};
 
@@ -1541,13 +1536,6 @@ mod tests {
             .iter()
             .any(|sql| sql
                 .starts_with("UPDATE audit_logs SET description = 'deleted API key event'")));
-        assert!(!POSTGRES_ANONYMIZE_API_KEY_HISTORY_SQL
-            .iter()
-            .any(|sql| sql.contains("payment_callbacks")));
-        assert_eq!(
-            POSTGRES_DELETE_API_KEY_DEPENDENTS_SQL,
-            &["DELETE FROM api_key_provider_mappings WHERE api_key_id = $1"]
-        );
     }
 
     #[test]

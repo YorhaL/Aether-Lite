@@ -40,10 +40,7 @@ pub use lease::{
     build_postgres_lease_renew_sql, PostgresLeaseClaimOptions, PostgresLeaseClaimSpec,
     PostgresLeaseRunner, PostgresLeaseRunnerConfig,
 };
-pub use migrations::{
-    all_up_migrations, pending_migrations, pending_migrations_from_applied,
-    prepare_database_for_startup, run_migrations, POSTGRES_MIGRATOR,
-};
+pub use migrations::{pending_migrations, run_migrations, POSTGRES_MIGRATOR};
 pub use oauth_providers::SqlxOAuthProviderRepository;
 pub use pool::{acquire_postgres_migration_connection, PostgresPool, PostgresPoolFactory};
 pub use provider_catalog::SqlxProviderCatalogReadRepository;

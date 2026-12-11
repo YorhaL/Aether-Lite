@@ -10,7 +10,7 @@ use super::{
     postgres_core_export_domains, DataExportManifest, DataExportRecord, DataImportOptions,
     ExportDomain, ExportRow, PostgresImportColumn,
 };
-use crate::lifecycle::migrate::run_migrations as run_postgres_migrations;
+use crate::postgres::run_migrations as run_postgres_migrations;
 use crate::postgres::{PostgresPoolConfig, PostgresPoolFactory};
 use crate::DatabaseDriver;
 
@@ -378,46 +378,6 @@ fn imported_identity_credentials_are_replaced_with_disabled_tombstones() {
 }
 
 #[test]
-fn imported_proxy_nodes_receive_a_new_offline_tunnel_generation() {
-    let columns = BTreeSet::from([
-        "tunnel_generation".to_string(),
-        "tunnel_connected".to_string(),
-        "status".to_string(),
-        "active_connections".to_string(),
-    ]);
-    let mut node = serde_json::Map::from_iter([
-        (
-            "tunnel_generation".to_string(),
-            json!("backup-tunnel-generation"),
-        ),
-        ("tunnel_connected".to_string(), json!(true)),
-        ("status".to_string(), json!("online")),
-        ("active_connections".to_string(), json!(42)),
-        (
-            "proxy_metadata".to_string(),
-            json!({"tunnel_security": {"encryption_key": "preserved-psk"}}),
-        ),
-    ]);
-
-    deactivate_imported_credentials("public.proxy_nodes", &mut node, |column| {
-        columns.contains(column)
-    });
-
-    let generation = node["tunnel_generation"]
-        .as_str()
-        .expect("imported node generation should be a string");
-    assert_ne!(generation, "backup-tunnel-generation");
-    assert!(uuid::Uuid::parse_str(generation).is_ok());
-    assert_eq!(node["tunnel_connected"], json!(false));
-    assert_eq!(node["status"], json!("offline"));
-    assert_eq!(node["active_connections"], json!(0));
-    assert_eq!(
-        node["proxy_metadata"]["tunnel_security"]["encryption_key"],
-        json!("preserved-psk")
-    );
-}
-
-#[test]
 fn trusted_import_preserves_stable_credentials_only_when_explicitly_requested() {
     assert!(!DataImportOptions::default().preserve_credentials);
     for (table, payload) in [
@@ -454,7 +414,7 @@ fn trusted_import_preserves_stable_credentials_only_when_explicitly_requested() 
 }
 
 #[test]
-fn trusted_import_still_revokes_imported_sessions_and_live_tunnels() {
+fn trusted_import_still_revokes_imported_sessions() {
     let options = DataImportOptions {
         preserve_credentials: true,
     };
@@ -472,19 +432,6 @@ fn trusted_import_still_revokes_imported_sessions_and_live_tunnels() {
         session["revoke_reason"],
         json!("imported_credentials_revoked")
     );
-
-    let mut node = json!({
-        "tunnel_generation": "old-generation", "tunnel_connected": true,
-        "status": "online", "active_connections": 10,
-    })
-    .as_object()
-    .unwrap()
-    .clone();
-    apply_import_credential_policy("proxy_nodes", &mut node, |_| true, options);
-    assert_ne!(node["tunnel_generation"], json!("old-generation"));
-    assert_eq!(node["tunnel_connected"], json!(false));
-    assert_eq!(node["status"], json!("offline"));
-    assert_eq!(node["active_connections"], json!(0));
 }
 
 #[tokio::test]
@@ -626,8 +573,6 @@ async fn postgres_core_export_reads_migrated_database_rows_when_url_is_set() {
     let endpoint_id = format!("export-endpoint-{suffix}");
     let global_model_id = format!("export-global-model-{suffix}");
     let model_id = format!("export-model-{suffix}");
-    let billing_rule_id = format!("export-billing-rule-{suffix}");
-    let collector_id = format!("export-collector-{suffix}");
     let config_id = format!("export-config-{suffix}");
     let config_key = format!("export.config.{suffix}");
     let wallet_id = format!("export-wallet-{suffix}");
@@ -710,22 +655,6 @@ async fn postgres_core_export_reads_migrated_database_rows_when_url_is_set() {
         .execute(&pool)
         .await
         .expect("model should seed");
-    sqlx::query(
-            "INSERT INTO billing_rules (id, global_model_id, name, task_type, expression, variables, dimension_mappings, is_enabled, created_at, updated_at) VALUES ($1, $2, 'Rule One', 'chat', 'input_tokens * 0.01', '{}', '{\"input\":\"input_tokens\"}', TRUE, to_timestamp(1), to_timestamp(2))",
-        )
-        .bind(&billing_rule_id)
-        .bind(&global_model_id)
-        .execute(&pool)
-        .await
-        .expect("billing rule should seed");
-    sqlx::query(
-            "INSERT INTO dimension_collectors (id, api_format, task_type, dimension_name, source_type, value_type, transform_expression, priority, is_enabled, created_at, updated_at) VALUES ($1, 'openai', 'chat', $2, 'computed', 'float', 'usage.input_tokens', 10, TRUE, to_timestamp(1), to_timestamp(2))",
-        )
-        .bind(&collector_id)
-        .bind(format!("input_tokens_{suffix}"))
-        .execute(&pool)
-        .await
-        .expect("dimension collector should seed");
     sqlx::query(
             "INSERT INTO system_configs (id, key, value, created_at, updated_at) VALUES ($1, $2, 'true', to_timestamp(1), to_timestamp(2))",
         )

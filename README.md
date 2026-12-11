@@ -186,7 +186,7 @@ Provider 使用管理员配置的 API 格式。运行时按原请求和响应格
 
 - **PostgreSQL 单节点**：运行时协调使用进程内存，适合个人或小团队部署。
 - **PostgreSQL + Redis**：支持多实例运行时状态协调、限流同步与缓存共享。
-- **迁移与备份**：Lite 专有表使用 `aether_lite` 独立迁移链，核心 PostgreSQL 迁移与上游保持逐字节一致。Lite 不内置 S3 自动备份或二进制自更新，生产环境建议直接使用 `pg_dump` / 托管数据库快照进行灾备，配置迁移可使用后台交互式 JSON 导出/导入，升级统一通过容器镜像与 `./update.sh` 完成。详情见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
+- **迁移与备份**：数据库从 v0.5.0 单一基线开始，启动时自动把 v0.3.3 数据库升级到基线（会删除已下线功能的表，升级前请备份）。Lite 不内置 S3 自动备份或二进制自更新，生产环境建议直接使用 `pg_dump` / 托管数据库快照进行灾备，配置迁移可使用后台交互式 JSON 导出/导入，升级统一通过容器镜像与 `./update.sh` 完成。详情见 [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)。
 
 ## 常用环境变量
 

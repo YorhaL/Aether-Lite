@@ -788,8 +788,7 @@ impl GatewayDataState {
     }
 }
 
-use aether_db::lifecycle::backfill::PendingBackfillInfo;
-use aether_db::lifecycle::migrate::PendingMigrationInfo;
+use aether_db::PendingMigrationInfo;
 use sqlx::migrate::MigrateError;
 
 macro_rules! backends_delegate {
@@ -847,14 +846,6 @@ impl GatewayDataState {
         }
     }
 
-    /// Returns whether a database was backfilled.
-    pub(crate) async fn run_database_backfills(&self) -> Result<bool, MigrateError> {
-        match self.pg() {
-            Some(postgres) => postgres.run_database_backfills().await.map(|()| true),
-            None => Ok(false),
-        }
-    }
-
     pub(crate) async fn pending_database_migrations(
         &self,
     ) -> Result<Option<Vec<PendingMigrationInfo>>, MigrateError> {
@@ -864,28 +855,10 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn prepare_database_for_startup(
-        &self,
-    ) -> Result<Option<Vec<PendingMigrationInfo>>, MigrateError> {
-        match self.pg() {
-            Some(postgres) => postgres.prepare_database_for_startup().await.map(Some),
-            None => Ok(None),
-        }
-    }
-
     pub(crate) async fn warm_database_pool(&self) -> Result<(), DataLayerError> {
         match self.pg() {
             Some(postgres) => postgres.warm_database_pool().await,
             None => Ok(()),
-        }
-    }
-
-    pub(crate) async fn pending_database_backfills(
-        &self,
-    ) -> Result<Option<Vec<PendingBackfillInfo>>, MigrateError> {
-        match self.pg() {
-            Some(postgres) => postgres.pending_database_backfills().await.map(Some),
-            None => Ok(None),
         }
     }
 

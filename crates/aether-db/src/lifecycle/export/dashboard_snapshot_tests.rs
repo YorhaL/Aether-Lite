@@ -3,10 +3,10 @@ use crate::lifecycle::postgres_test_support::ManagedPostgresServer;
 use sqlx::PgPool;
 
 async fn migrate(pool: &PgPool) {
-    crate::lifecycle::migrate::prepare_database_for_startup(pool)
+    crate::postgres::pending_migrations(pool)
         .await
         .unwrap();
-    crate::lifecycle::migrate::run_migrations(pool)
+    crate::postgres::run_migrations(pool)
         .await
         .unwrap();
 }

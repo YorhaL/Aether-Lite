@@ -225,17 +225,16 @@ async fn bootstrap_admin_only(
     // bootstrap_admin_from_env has no persistent marker and permits a configured
     // username. Recognize only its otherwise untouched single-admin/zero-wallet
     // state, never an installation with financial or request history.
-    sqlx::query("LOCK TABLE public.api_keys, public.wallets, public.payment_orders, public.wallet_transactions, public.provider_expenses IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut **tx).await.map_sql_err()?;
+    sqlx::query("LOCK TABLE public.api_keys, public.wallets IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut **tx)
+        .await
+        .map_sql_err()?;
     sqlx::query_scalar(r#"
       SELECT (SELECT count(*) FROM users)=1
         AND (SELECT count(*) FROM wallets)=1
         AND (SELECT count(*) FROM dashboard_user_events_minute)=1
         AND NOT EXISTS(SELECT 1 FROM usage)
         AND NOT EXISTS(SELECT 1 FROM api_keys)
-        AND NOT EXISTS(SELECT 1 FROM payment_orders)
-        AND NOT EXISTS(SELECT 1 FROM wallet_transactions)
-        AND NOT EXISTS(SELECT 1 FROM provider_expenses)
         AND EXISTS(
           SELECT 1 FROM users u JOIN wallets w ON w.user_id=u.id
           JOIN dashboard_user_events_minute e

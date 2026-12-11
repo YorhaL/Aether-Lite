@@ -25,7 +25,7 @@ impl PostgresAdmissionPolicyRepository {
         let row = sqlx::query(
             r#"
 SELECT p.schema_version, p.document, p.scope_kind, p.subject_id
-FROM aether_lite.admission_policies AS p
+FROM admission_policies AS p
 WHERE p.scope_kind = $1 AND p.subject_id = $2
 "#,
         )
@@ -47,7 +47,7 @@ WHERE p.scope_kind = $1 AND p.subject_id = $2
         let mut query = QueryBuilder::<Postgres>::new(
             r#"
 SELECT p.schema_version, p.document, p.scope_kind, p.subject_id
-FROM aether_lite.admission_policies AS p
+FROM admission_policies AS p
 WHERE (p.scope_kind, p.subject_id) IN
 "#,
         );
@@ -84,16 +84,16 @@ impl PostgresAdmissionPolicyRepository {
         };
         let result = match (expected, replacement) {
             (Some(expected), Some(replacement)) => sqlx::query(
-                "UPDATE aether_lite.admission_policies SET document=$4, schema_version=$5, updated_at=now() WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$6")
+                "UPDATE admission_policies SET document=$4, schema_version=$5, updated_at=now() WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$6")
                 .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(expected)?)
                 .bind(json(replacement)?).bind(i32::from(replacement.schema_version))
                 .bind(i32::from(expected.schema_version)).execute(&self.pool).await,
             (Some(expected), None) => sqlx::query(
-                "DELETE FROM aether_lite.admission_policies WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$4")
+                "DELETE FROM admission_policies WHERE scope_kind=$1 AND subject_id=$2 AND document=$3 AND schema_version=$4")
                 .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(expected)?)
                 .bind(i32::from(expected.schema_version)).execute(&self.pool).await,
             (None, Some(replacement)) => sqlx::query(
-                "INSERT INTO aether_lite.admission_policies (scope_kind, subject_id, document, schema_version, created_at, updated_at) VALUES ($1,$2,$3,$4,now(),now()) ON CONFLICT DO NOTHING")
+                "INSERT INTO admission_policies (scope_kind, subject_id, document, schema_version, created_at, updated_at) VALUES ($1,$2,$3,$4,now(),now()) ON CONFLICT DO NOTHING")
                 .bind(scope.kind.as_str()).bind(&scope.subject_id).bind(json(replacement)?)
                 .bind(i32::from(replacement.schema_version)).execute(&self.pool).await,
             (None, None) => return Ok(self.get_policy(scope).await?.is_none()),
@@ -114,7 +114,7 @@ impl PostgresAdmissionPolicyRepository {
         })?;
         sqlx::query(
             r#"
-INSERT INTO aether_lite.admission_policies (
+INSERT INTO admission_policies (
     scope_kind, subject_id, schema_version, document, created_at, updated_at
 )
 VALUES ($1, $2, $3, $4, now(), now())
@@ -143,7 +143,7 @@ SET schema_version = EXCLUDED.schema_version,
     ) -> Result<bool, DataLayerError> {
         let result = sqlx::query(
             r#"
-DELETE FROM aether_lite.admission_policies
+DELETE FROM admission_policies
 WHERE scope_kind = $1 AND subject_id = $2
 "#,
         )

@@ -48,10 +48,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         init_service_runtime(args.runtime_config()?)?;
         return run_explicit_migrations(&args).await;
     }
-    if args.apply_backfills {
-        init_service_runtime(args.runtime_config()?)?;
-        return run_explicit_backfills(&args).await;
-    }
     let app_port = validate_app_port(args.app_port)?;
     let bind_addr = gateway_bind_addr(app_port)?;
     set_gateway_frontdoor_app_port(app_port);

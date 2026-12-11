@@ -1083,63 +1083,6 @@ impl StoredRequestUsageAudit {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StoredProviderUsageWindow {
-    pub provider_id: String,
-    pub window_start_unix_secs: u64,
-    pub total_requests: u64,
-    pub successful_requests: u64,
-    pub failed_requests: u64,
-    pub avg_response_time_ms: f64,
-    pub total_cost_usd: f64,
-}
-
-impl StoredProviderUsageWindow {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        provider_id: String,
-        window_start_unix_secs: i64,
-        total_requests: i64,
-        successful_requests: i64,
-        failed_requests: i64,
-        avg_response_time_ms: f64,
-        total_cost_usd: f64,
-    ) -> Result<Self, crate::contracts::DataLayerError> {
-        if provider_id.trim().is_empty() {
-            return Err(crate::contracts::DataLayerError::UnexpectedValue(
-                "provider usage window provider_id is empty".to_string(),
-            ));
-        }
-        if !avg_response_time_ms.is_finite() || !total_cost_usd.is_finite() {
-            return Err(crate::contracts::DataLayerError::UnexpectedValue(
-                "provider usage window value is not finite".to_string(),
-            ));
-        }
-
-        Ok(Self {
-            provider_id,
-            window_start_unix_secs: parse_timestamp(
-                window_start_unix_secs,
-                "provider_usage_tracking.window_start_unix_secs",
-            )?,
-            total_requests: parse_timestamp(
-                total_requests,
-                "provider_usage_tracking.total_requests",
-            )?,
-            successful_requests: parse_timestamp(
-                successful_requests,
-                "provider_usage_tracking.successful_requests",
-            )?,
-            failed_requests: parse_timestamp(
-                failed_requests,
-                "provider_usage_tracking.failed_requests",
-            )?,
-            avg_response_time_ms,
-            total_cost_usd,
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct UsageAuditListQuery {
     #[serde(default)]

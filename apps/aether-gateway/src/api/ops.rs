@@ -177,18 +177,6 @@ fn operational_permission(method: &http::Method, path: &str) -> Option<Operation
             requires_full_admin_role: false,
         });
     }
-    if path.starts_with("/_gateway/async-tasks/video-tasks") {
-        let write = *method == http::Method::POST && path.ends_with("/cancel");
-        return Some(OperationalPermission {
-            required_permissions: if write {
-                &["admin:video_tasks:write"]
-            } else {
-                &["admin:video_tasks:read"]
-            },
-            write,
-            requires_full_admin_role: false,
-        });
-    }
     if path.starts_with("/_gateway/audit/auth/users/") {
         return Some(OperationalPermission {
             required_permissions: &["admin:api_keys:read"],
