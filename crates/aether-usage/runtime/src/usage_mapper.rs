@@ -114,13 +114,17 @@ fn apply_openai_image_response_dimensions(
 }
 
 fn openai_image_response_image_count(response: &serde_json::Value) -> i64 {
-    response
+    image_response_count(Some(response)).unwrap_or(0)
+}
+
+pub(crate) fn image_response_count(value: Option<&serde_json::Value>) -> Option<i64> {
+    let value = value?;
+    value
         .get("data")
         .and_then(serde_json::Value::as_array)
         .map(|items| items.len() as i64)
-        .filter(|value| *value > 0)
-        .or_else(|| image_result_count(response.get("result")))
-        .unwrap_or(0)
+        .filter(|count| *count > 0)
+        .or_else(|| image_result_count(value.get("result")))
 }
 
 fn image_result_count(value: Option<&serde_json::Value>) -> Option<i64> {
@@ -355,61 +359,58 @@ fn resolve_usage_value<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{map_usage, map_usage_from_response};
+    use serde_json::json;
+
+    use super::{map_usage, map_usage_from_response, StandardizedUsage};
+
+    fn assert_tokens(u: &StandardizedUsage, input: i64, output: i64, cc: i64, cr: i64, reas: i64) {
+        assert_eq!(
+            (
+                u.input_tokens,
+                u.output_tokens,
+                u.cache_creation_tokens,
+                u.cache_read_tokens,
+                u.reasoning_tokens,
+            ),
+            (input, output, cc, cr, reas)
+        );
+    }
 
     #[test]
     fn maps_openai_usage() {
         let usage = map_usage(
-            &serde_json::json!({
+            &json!({
                 "prompt_tokens": 12,
                 "completion_tokens": 8,
-                "prompt_tokens_details": {
-                    "cached_tokens": 2,
-                    "cached_creation_tokens": 1
-                },
-                "completion_tokens_details": { "reasoning_tokens": 3 }
+                "prompt_tokens_details": {"cached_tokens": 2, "cached_creation_tokens": 1},
+                "completion_tokens_details": {"reasoning_tokens": 3}
             }),
             "openai:chat",
         );
-
-        assert_eq!(usage.input_tokens, 12);
-        assert_eq!(usage.output_tokens, 8);
-        assert_eq!(usage.cache_creation_tokens, 1);
-        assert_eq!(usage.cache_read_tokens, 2);
-        assert_eq!(usage.reasoning_tokens, 3);
+        assert_tokens(&usage, 12, 8, 1, 2, 3);
     }
 
     #[test]
     fn maps_openai_responses_usage_from_response() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "usage": {
                     "input_tokens": 14,
                     "output_tokens": 6,
                     "total_tokens": 20,
-                    "input_tokens_details": {
-                        "cached_tokens": 3,
-                        "cached_creation_tokens": 2
-                    },
-                    "output_tokens_details": {
-                        "reasoning_tokens": 1
-                    }
+                    "input_tokens_details": {"cached_tokens": 3, "cached_creation_tokens": 2},
+                    "output_tokens_details": {"reasoning_tokens": 1}
                 }
             }),
             "openai:responses",
         );
-
-        assert_eq!(usage.input_tokens, 14);
-        assert_eq!(usage.output_tokens, 6);
-        assert_eq!(usage.cache_creation_tokens, 2);
-        assert_eq!(usage.cache_read_tokens, 3);
-        assert_eq!(usage.reasoning_tokens, 1);
+        assert_tokens(&usage, 14, 6, 2, 3, 1);
     }
 
     #[test]
     fn maps_openai_responses_cache_write_tokens() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "usage": {
                     "input_tokens": 32_963,
                     "input_tokens_details": {
@@ -418,64 +419,43 @@ mod tests {
                         "cached_tokens": 30_336
                     },
                     "output_tokens": 129,
-                    "output_tokens_details": {
-                        "reasoning_tokens": 8
-                    },
+                    "output_tokens_details": {"reasoning_tokens": 8},
                     "total_tokens": 33_092
                 }
             }),
             "openai:responses",
         );
-
-        assert_eq!(usage.input_tokens, 32_963);
-        assert_eq!(usage.output_tokens, 129);
-        assert_eq!(usage.cache_creation_tokens, 512);
-        assert_eq!(usage.cache_read_tokens, 30_336);
-        assert_eq!(usage.reasoning_tokens, 8);
+        assert_tokens(&usage, 32_963, 129, 512, 30_336, 8);
     }
 
     #[test]
     fn maps_openai_responses_usage_with_missing_input_from_total() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "usage": {
                     "output_tokens": 899,
                     "total_tokens": 53_499,
-                    "input_tokens_details": {
-                        "cached_tokens": 52_600
-                    }
+                    "input_tokens_details": {"cached_tokens": 52_600}
                 }
             }),
             "openai:responses",
         );
-
-        assert_eq!(usage.input_tokens, 52_600);
-        assert_eq!(usage.output_tokens, 899);
-        assert_eq!(usage.cache_read_tokens, 52_600);
+        assert_tokens(&usage, 52_600, 899, 0, 52_600, 0);
     }
 
     #[test]
     fn keeps_missing_input_derivation_scoped_to_openai() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
-                "usage": {
-                    "output_tokens": 7,
-                    "total_tokens": 17,
-                    "cache_read_input_tokens": 10
-                }
-            }),
+            &json!({"usage": {"output_tokens": 7, "total_tokens": 17, "cache_read_input_tokens": 10}}),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 0);
-        assert_eq!(usage.output_tokens, 7);
-        assert_eq!(usage.cache_read_tokens, 10);
+        assert_tokens(&usage, 0, 7, 0, 10, 0);
     }
 
     #[test]
     fn maps_openai_responses_with_top_level_cache_fields() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "usage": {
                     "input_tokens": 6,
                     "output_tokens": 20,
@@ -485,25 +465,15 @@ mod tests {
             }),
             "openai:chat",
         );
-
-        assert_eq!(usage.input_tokens, 6);
-        assert_eq!(usage.output_tokens, 20);
-        assert_eq!(usage.cache_creation_tokens, 42_262);
-        assert_eq!(usage.cache_read_tokens, 0);
+        assert_tokens(&usage, 6, 20, 42_262, 0, 0);
     }
 
     #[test]
     fn maps_openai_responses_usage_from_stream_chunks() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "chunks": [
-                    {
-                        "type": "response.created",
-                        "response": {
-                            "id": "resp_123",
-                            "object": "response"
-                        }
-                    },
+                    {"type": "response.created", "response": {"id": "resp_123", "object": "response"}},
                     {
                         "type": "response.completed",
                         "response": {
@@ -513,13 +483,8 @@ mod tests {
                                 "input_tokens": 9,
                                 "output_tokens": 4,
                                 "total_tokens": 13,
-                                "input_tokens_details": {
-                                    "cached_tokens": 5,
-                                    "cached_creation_tokens": 2
-                                },
-                                "output_tokens_details": {
-                                    "reasoning_tokens": 1
-                                }
+                                "input_tokens_details": {"cached_tokens": 5, "cached_creation_tokens": 2},
+                                "output_tokens_details": {"reasoning_tokens": 1}
                             }
                         }
                     }
@@ -527,18 +492,13 @@ mod tests {
             }),
             "openai:responses",
         );
-
-        assert_eq!(usage.input_tokens, 9);
-        assert_eq!(usage.output_tokens, 4);
-        assert_eq!(usage.cache_creation_tokens, 2);
-        assert_eq!(usage.cache_read_tokens, 5);
-        assert_eq!(usage.reasoning_tokens, 1);
+        assert_tokens(&usage, 9, 4, 2, 5, 1);
     }
 
     #[test]
     fn maps_claude_usage() {
         let usage = map_usage(
-            &serde_json::json!({
+            &json!({
                 "input_tokens": 10,
                 "output_tokens": 5,
                 "cache_creation_input_tokens": 4,
@@ -546,80 +506,47 @@ mod tests {
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 10);
-        assert_eq!(usage.output_tokens, 5);
-        assert_eq!(usage.cache_creation_tokens, 4);
-        assert_eq!(usage.cache_read_tokens, 1);
+        assert_tokens(&usage, 10, 5, 4, 1, 0);
     }
 
     #[test]
     fn maps_claude_usage_from_stream_chunks() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "chunks": [
                     {
                         "type": "message_start",
-                        "message": {
-                            "usage": {
-                                "input_tokens": 5,
-                                "cache_creation_input_tokens": 59_573,
-                                "cache_read_input_tokens": 0,
-                                "output_tokens": 0
-                            }
-                        }
+                        "message": {"usage": {"input_tokens": 5, "cache_creation_input_tokens": 59_573, "cache_read_input_tokens": 0, "output_tokens": 0}}
                     },
                     {
                         "type": "message_delta",
-                        "usage": {
-                            "input_tokens": 5,
-                            "cache_creation_input_tokens": 59_573,
-                            "cache_read_input_tokens": 0,
-                            "output_tokens": 162
-                        }
+                        "usage": {"input_tokens": 5, "cache_creation_input_tokens": 59_573, "cache_read_input_tokens": 0, "output_tokens": 162}
                     }
                 ]
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 5);
-        assert_eq!(usage.output_tokens, 162);
-        assert_eq!(usage.cache_creation_tokens, 59_573);
-        assert_eq!(usage.cache_read_tokens, 0);
+        assert_tokens(&usage, 5, 162, 59_573, 0, 0);
     }
 
     #[test]
     fn maps_claude_usage_from_message_start_chunk() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
-                "chunks": [
-                    {
-                        "type": "message_start",
-                        "message": {
-                            "usage": {
-                                "input_tokens": 5,
-                                "cache_creation_input_tokens": 59_573,
-                                "cache_read_input_tokens": 0,
-                                "output_tokens": 0
-                            }
-                        }
-                    }
-                ]
+            &json!({
+                "chunks": [{
+                    "type": "message_start",
+                    "message": {"usage": {"input_tokens": 5, "cache_creation_input_tokens": 59_573, "cache_read_input_tokens": 0, "output_tokens": 0}}
+                }]
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 5);
-        assert_eq!(usage.output_tokens, 0);
-        assert_eq!(usage.cache_creation_tokens, 59_573);
-        assert_eq!(usage.cache_read_tokens, 0);
+        assert_tokens(&usage, 5, 0, 59_573, 0, 0);
     }
 
     #[test]
     fn maps_claude_usage_with_large_cache_read_tokens_without_subtracting_input() {
         let usage = map_usage(
-            &serde_json::json!({
+            &json!({
                 "input_tokens": 4941,
                 "cache_creation_input_tokens": 687,
                 "cache_read_input_tokens": 52873,
@@ -627,156 +554,93 @@ mod tests {
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 4941);
-        assert_eq!(usage.cache_creation_tokens, 687);
-        assert_eq!(usage.cache_read_tokens, 52873);
-        assert_eq!(usage.output_tokens, 973);
+        assert_tokens(&usage, 4941, 973, 687, 52873, 0);
     }
 
     #[test]
     fn maps_claude_usage_with_cache_creation_total_and_zero_ttl_breakdown() {
         let usage = map_usage(
-            &serde_json::json!({
-                "cache_creation": {
-                    "ephemeral_1h_input_tokens": 0,
-                    "ephemeral_5m_input_tokens": 0
-                },
+            &json!({
+                "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0},
                 "cache_creation_input_tokens": 2051,
                 "cache_read_input_tokens": 2051,
                 "inference_geo": "inference_geo",
                 "input_tokens": 2095,
                 "output_tokens": 503,
-                "server_tool_use": {
-                    "web_fetch_requests": 2,
-                    "web_search_requests": 0
-                },
+                "server_tool_use": {"web_fetch_requests": 2, "web_search_requests": 0},
                 "service_tier": "standard"
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 2095);
-        assert_eq!(usage.cache_creation_tokens, 2051);
+        assert_tokens(&usage, 2095, 503, 2051, 2051, 0);
         assert_eq!(usage.cache_creation_ephemeral_5m_tokens, 0);
         assert_eq!(usage.cache_creation_ephemeral_1h_tokens, 0);
-        assert_eq!(usage.cache_read_tokens, 2051);
-        assert_eq!(usage.output_tokens, 503);
     }
 
     #[test]
     fn maps_claude_usage_with_ephemeral_cache_breakdown() {
         let usage = map_usage(
-            &serde_json::json!({
+            &json!({
                 "input_tokens": 1,
                 "output_tokens": 8,
-                "cache_creation": {
-                    "ephemeral_1h_input_tokens": 0,
-                    "ephemeral_5m_input_tokens": 5191
-                },
+                "cache_creation": {"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 5191},
                 "cache_creation_input_tokens": 5191,
                 "cache_read_input_tokens": 97634
             }),
             "claude:messages",
         );
-
-        assert_eq!(usage.input_tokens, 1);
-        assert_eq!(usage.output_tokens, 8);
-        assert_eq!(usage.cache_creation_tokens, 5191);
+        assert_tokens(&usage, 1, 8, 5191, 97634, 0);
         assert_eq!(usage.cache_creation_ephemeral_5m_tokens, 5191);
         assert_eq!(usage.cache_creation_ephemeral_1h_tokens, 0);
-        assert_eq!(usage.cache_read_tokens, 97634);
     }
 
     #[test]
     fn maps_gemini_usage_from_response() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
-                "usageMetadata": {
-                    "promptTokenCount": 14,
-                    "candidatesTokenCount": 6,
-                    "cachedContentTokenCount": 2
-                }
-            }),
+            &json!({"usageMetadata": {"promptTokenCount": 14, "candidatesTokenCount": 6, "cachedContentTokenCount": 2}}),
             "gemini:generate_content",
         );
-
-        assert_eq!(usage.input_tokens, 14);
-        assert_eq!(usage.output_tokens, 6);
-        assert_eq!(usage.cache_read_tokens, 2);
+        assert_tokens(&usage, 14, 6, 0, 2, 0);
     }
 
     #[test]
     fn maps_gemini_usage_from_stream_chunks() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "chunks": [
-                    {
-                        "candidates": [
-                            {
-                                "content": {
-                                    "parts": [{ "text": "hello" }]
-                                }
-                            }
-                        ]
-                    },
-                    {
-                        "usageMetadata": {
-                            "promptTokenCount": 14,
-                            "candidatesTokenCount": 6,
-                            "cachedContentTokenCount": 2
-                        }
-                    }
+                    {"candidates": [{"content": {"parts": [{"text": "hello"}]}}]},
+                    {"usageMetadata": {"promptTokenCount": 14, "candidatesTokenCount": 6, "cachedContentTokenCount": 2}}
                 ]
             }),
             "gemini:generate_content",
         );
-
-        assert_eq!(usage.input_tokens, 14);
-        assert_eq!(usage.output_tokens, 6);
-        assert_eq!(usage.cache_read_tokens, 2);
+        assert_tokens(&usage, 14, 6, 0, 2, 0);
     }
 
     #[test]
     fn maps_openai_image_response_dimensions_without_usage() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
+            &json!({
                 "created": 1_700_000_000,
-                "data": [
-                    { "b64_json": "abc" },
-                    { "url": "https://example.test/image.png" }
-                ]
+                "data": [{"b64_json": "abc"}, {"url": "https://example.test/image.png"}]
             }),
             "openai:image",
         );
-
         assert_eq!(usage.request_count, 2);
-        assert_eq!(
-            usage.dimensions.get("image_count"),
-            Some(&serde_json::json!(2))
-        );
+        assert_eq!(usage.dimensions.get("image_count"), Some(&json!(2)));
     }
 
     #[test]
     fn maps_openai_image_response_dimensions_with_native_usage() {
         let usage = map_usage_from_response(
-            &serde_json::json!({
-                "usage": {
-                    "input_tokens": 11,
-                    "output_tokens": 22,
-                    "total_tokens": 33
-                },
-                "data": [{ "b64_json": "abc" }]
+            &json!({
+                "usage": {"input_tokens": 11, "output_tokens": 22, "total_tokens": 33},
+                "data": [{"b64_json": "abc"}]
             }),
             "openai:image",
         );
-
-        assert_eq!(usage.input_tokens, 11);
-        assert_eq!(usage.output_tokens, 22);
+        assert_tokens(&usage, 11, 22, 0, 0, 0);
         assert_eq!(usage.request_count, 1);
-        assert_eq!(
-            usage.dimensions.get("image_count"),
-            Some(&serde_json::json!(1))
-        );
+        assert_eq!(usage.dimensions.get("image_count"), Some(&json!(1)));
     }
 }

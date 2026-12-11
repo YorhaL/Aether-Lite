@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::repository::candidates::RequestCandidateStatus;
+use aether_db::repository::candidates::RequestCandidateStatus;
 use aether_scheduler_core::SchedulerRequestCandidateStatusUpdate;
 use aether_usage_runtime::{build_lifecycle_usage_seed, build_usage_event_data_seed};
 use serde_json::{json, Map, Value};
@@ -20,7 +20,7 @@ const AUDIT_WRITE_WAIT: Duration = Duration::from_secs(5);
 
 pub(super) struct ResponsesTurnAudit {
     activity: Option<crate::execution_activity::ExecutionActivityGuard>,
-    plan: aether_contracts::ExecutionPlan,
+    plan: aether_common::contracts::ExecutionPlan,
     report_context: Option<Value>,
     lifecycle_seed: aether_usage_runtime::LifecycleUsageSeed,
     started_at: Instant,
@@ -33,7 +33,7 @@ pub(super) struct ResponsesTurnAudit {
 impl ResponsesTurnAudit {
     pub(super) async fn begin(
         state: &AppState,
-        mut plan: aether_contracts::ExecutionPlan,
+        mut plan: aether_common::contracts::ExecutionPlan,
         mut report_context: Option<Value>,
         turn_index: u64,
     ) -> Self {
@@ -83,7 +83,7 @@ impl ResponsesTurnAudit {
         }
     }
 
-    pub(super) fn plan(&self) -> &aether_contracts::ExecutionPlan {
+    pub(super) fn plan(&self) -> &aether_common::contracts::ExecutionPlan {
         &self.plan
     }
 

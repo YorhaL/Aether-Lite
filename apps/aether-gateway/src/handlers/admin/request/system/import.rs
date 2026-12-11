@@ -1,6 +1,23 @@
 use super::ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED;
 use super::{is_interactive_export_private_system_config_key, SystemExportMode};
 use super::{AdminAppState, ADMIN_SYSTEM_DATA_EXPORT_VERSION};
+use crate::admin_core::provider::endpoints as admin_provider_endpoints_pure;
+use crate::admin_core::provider::models_write as admin_provider_models_write_pure;
+use crate::admin_core::provider::redaction::{
+    admin_restore_secret_safe_body_rules, admin_restore_secret_safe_header_rules,
+    admin_restore_secret_safe_json, admin_restore_secret_safe_proxy,
+};
+use crate::admin_core::system::{
+    normalize_admin_system_config_key, parse_admin_system_config_array,
+    parse_admin_system_config_import_request, parse_admin_system_config_nested_array,
+    parse_admin_system_config_update, AdminImportMergeMode,
+    AdminSystemConfigEndpoint as ImportedEndpoint, AdminSystemConfigEntry as ImportedSystemConfig,
+    AdminSystemConfigGlobalModel as ImportedGlobalModel, AdminSystemConfigImportCounter,
+    AdminSystemConfigImportStats, AdminSystemConfigOAuthProvider as ImportedOAuthProvider,
+    AdminSystemConfigProvider as ImportedProvider,
+    AdminSystemConfigProviderKey as ImportedProviderKey,
+    AdminSystemConfigProviderModel as ImportedProviderModel, ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS,
+};
 use crate::api::ai::admin_endpoint_signature_parts;
 use crate::handlers::admin::provider::endpoints_admin::payloads::AdminProviderEndpointUpdatePatch;
 use crate::handlers::admin::provider::shared::payloads::{
@@ -23,37 +40,20 @@ use crate::handlers::admin::users::{
 use crate::handlers::public::normalize_admin_base_url;
 use crate::handlers::shared::seal_auth_api_key_secret;
 use crate::GatewayError;
-use aether_admin::provider::endpoints as admin_provider_endpoints_pure;
-use aether_admin::provider::models_write as admin_provider_models_write_pure;
-use aether_admin::provider::redaction::{
-    admin_restore_secret_safe_body_rules, admin_restore_secret_safe_header_rules,
-    admin_restore_secret_safe_json, admin_restore_secret_safe_proxy,
-};
-use aether_admin::system::{
-    normalize_admin_system_config_key, parse_admin_system_config_array,
-    parse_admin_system_config_import_request, parse_admin_system_config_nested_array,
-    parse_admin_system_config_update, AdminImportMergeMode,
-    AdminSystemConfigEndpoint as ImportedEndpoint, AdminSystemConfigEntry as ImportedSystemConfig,
-    AdminSystemConfigGlobalModel as ImportedGlobalModel, AdminSystemConfigImportCounter,
-    AdminSystemConfigImportStats, AdminSystemConfigOAuthProvider as ImportedOAuthProvider,
-    AdminSystemConfigProvider as ImportedProvider,
-    AdminSystemConfigProviderKey as ImportedProviderKey,
-    AdminSystemConfigProviderModel as ImportedProviderModel, ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS,
-};
-use aether_data::repository::admission::{
+use aether_db::repository::admission::{
     AdmissionPolicyScope, AdmissionScopeKind, StoredAdmissionPolicy,
 };
-use aether_data::repository::oauth_providers::{
+use aether_db::repository::global_models::{
+    CreateAdminGlobalModelRecord, UpdateAdminGlobalModelRecord, UpsertAdminProviderModelRecord,
+};
+use aether_db::repository::oauth_providers::{
     EncryptedSecretUpdate, UpsertOAuthProviderConfigRecord,
 };
-use aether_data::repository::system::{
+use aether_db::repository::system::{
     AdminSystemStatsUserDailyAggregate, AdminSystemUsageAggregateImportMode,
     AdminSystemUsageAggregateImportSummary, AdminSystemUsageAggregateSnapshot,
 };
-use aether_data::repository::wallet::{StoredWalletSnapshot, WalletLookupKey};
-use aether_data_contracts::repository::global_models::{
-    CreateAdminGlobalModelRecord, UpdateAdminGlobalModelRecord, UpsertAdminProviderModelRecord,
-};
+use aether_db::repository::wallet::{StoredWalletSnapshot, WalletLookupKey};
 use axum::{body::Bytes, http};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -123,10 +123,10 @@ struct ExistingWalletMutation {
 
 #[derive(Debug, Clone)]
 struct ExistingUserMutation {
-    before_auth: aether_data::repository::users::StoredUserAuthRecord,
-    after_auth: aether_data::repository::users::StoredUserAuthRecord,
-    before_export: Option<aether_data::repository::users::StoredUserExportRow>,
-    after_export: Option<aether_data::repository::users::StoredUserExportRow>,
+    before_auth: aether_db::repository::users::StoredUserAuthRecord,
+    after_auth: aether_db::repository::users::StoredUserAuthRecord,
+    before_export: Option<aether_db::repository::users::StoredUserExportRow>,
+    after_export: Option<aether_db::repository::users::StoredUserExportRow>,
     before_model_capability_settings: Option<Value>,
     after_model_capability_settings: Option<Value>,
     before_feature_settings: Option<Value>,
@@ -137,23 +137,23 @@ struct ExistingUserMutation {
 
 #[derive(Debug, Clone)]
 struct ExistingUserGroupMutation {
-    before: aether_data::repository::users::StoredUserGroup,
-    after: aether_data::repository::users::StoredUserGroup,
+    before: aether_db::repository::users::StoredUserGroup,
+    after: aether_db::repository::users::StoredUserGroup,
 }
 
 #[derive(Debug, Clone)]
 struct ExistingApiKeyMutation {
-    before: aether_data::repository::auth::StoredAuthApiKeyExportRecord,
-    after: aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    before: aether_db::repository::auth::StoredAuthApiKeyExportRecord,
+    after: aether_db::repository::auth::StoredAuthApiKeyExportRecord,
 }
 
 #[cfg(test)]
 fn synthetic_rollback_export_row(
-    auth: &aether_data::repository::users::StoredUserAuthRecord,
+    auth: &aether_db::repository::users::StoredUserAuthRecord,
     model_capability_settings: Option<Value>,
     feature_settings: Option<Value>,
-) -> Result<aether_data::repository::users::StoredUserExportRow, GatewayError> {
-    aether_data::repository::users::StoredUserExportRow::new(
+) -> Result<aether_db::repository::users::StoredUserExportRow, GatewayError> {
+    aether_db::repository::users::StoredUserExportRow::new(
         auth.id.clone(),
         auth.email.clone(),
         auth.email_verified,
@@ -243,92 +243,6 @@ fn build_admin_system_data_import_part_body(
     serde_json::to_vec(&Value::Object(part))
         .map(Bytes::from)
         .map_err(|err| invalid_request(format!("{field_name} 序列化失败: {err}")))
-}
-
-fn build_aggregate_rollback_body(
-    checkpoint: &Value,
-    is_config: bool,
-) -> Result<Bytes, GatewayError> {
-    build_aggregate_rollback_body_with_options(checkpoint, is_config)
-}
-
-/// Build the user half of an aggregate rollback without carrying wallet data.
-/// Wallet rows are compensated through the journal's owner-checked CAS path;
-/// feeding the checkpoint wallet fields back through the regular importer
-/// would otherwise perform an unconditional overwrite and could erase a
-/// concurrent recharge or adjustment.
-fn build_aggregate_users_rollback_body(checkpoint: &Value) -> Result<Bytes, GatewayError> {
-    let mut object = checkpoint.as_object().cloned().ok_or_else(|| {
-        GatewayError::Internal("aggregate rollback checkpoint must be a JSON object".to_string())
-    })?;
-    object.insert("merge_mode".to_string(), json!("overwrite"));
-
-    // Usage aggregates and denormalized counters are runtime state. Replaying them during
-    // compensation could erase requests completed while the failed import was running.
-    object.remove("usage_aggregates");
-
-    if let Some(users) = object.get_mut("users") {
-        let Value::Array(users) = users else {
-            return Err(GatewayError::Internal(
-                "aggregate users rollback checkpoint users must be an array".to_string(),
-            ));
-        };
-        for (index, user) in users.iter_mut().enumerate() {
-            let Some(user) = user.as_object_mut() else {
-                return Err(GatewayError::Internal(format!(
-                    "aggregate users rollback checkpoint users[{index}] must be an object"
-                )));
-            };
-            user.remove("request_count");
-            user.remove("total_tokens");
-            user.remove("wallet");
-            if let Some(api_keys) = user.get_mut("api_keys") {
-                let Value::Array(api_keys) = api_keys else {
-                    return Err(GatewayError::Internal(format!(
-                        "aggregate users rollback checkpoint users[{index}].api_keys must be an array"
-                    )));
-                };
-                for (key_index, api_key) in api_keys.iter_mut().enumerate() {
-                    let Some(api_key) = api_key.as_object_mut() else {
-                        return Err(GatewayError::Internal(format!(
-                            "aggregate users rollback checkpoint users[{index}].api_keys[{key_index}] must be an object"
-                        )));
-                    };
-                    api_key.remove("total_requests");
-                    api_key.remove("total_tokens");
-                    api_key.remove("total_cost_usd");
-                    api_key.remove("wallet");
-                }
-            }
-        }
-    }
-
-    if let Some(standalone_keys) = object.get_mut("standalone_keys") {
-        let Value::Array(standalone_keys) = standalone_keys else {
-            return Err(GatewayError::Internal(
-                "aggregate users rollback checkpoint standalone_keys must be an array".to_string(),
-            ));
-        };
-        for (index, key) in standalone_keys.iter_mut().enumerate() {
-            let Some(key) = key.as_object_mut() else {
-                return Err(GatewayError::Internal(format!(
-                    "aggregate users rollback checkpoint standalone_keys[{index}] must be an object"
-                )));
-            };
-            key.remove("total_requests");
-            key.remove("total_tokens");
-            key.remove("total_cost_usd");
-            key.remove("wallet");
-        }
-    }
-
-    serde_json::to_vec(&Value::Object(object))
-        .map(Bytes::from)
-        .map_err(|err| {
-            GatewayError::Internal(format!(
-                "serialize aggregate users rollback checkpoint: {err}"
-            ))
-        })
 }
 
 fn build_aggregate_rollback_body_with_options(
@@ -511,7 +425,7 @@ fn build_import_key_match_name(item: &ImportedProviderKey) -> Option<String> {
 fn build_import_provider_model_record(
     provider_id: &str,
     existing_id: Option<&str>,
-    existing: Option<&aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
+    existing: Option<&aether_db::repository::global_models::StoredAdminProviderModel>,
     global_model_id: &str,
     item: &ImportedProviderModel,
     credentials_not_exported: bool,
@@ -727,7 +641,7 @@ fn find_imported_provider_key_index(
     state: &AdminAppState<'_>,
     imported_key: &ImportedProviderKey,
     auth_type: &str,
-    existing_keys: &[aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey],
+    existing_keys: &[aether_db::repository::provider_catalog::StoredProviderCatalogKey],
 ) -> Result<Option<usize>, String> {
     if matches!(auth_type, "api_key" | "bearer") {
         let target_key = imported_key
@@ -757,7 +671,7 @@ fn prevalidate_imported_provider_key_uniqueness(
     state: &AdminAppState<'_>,
     imported_key: &ImportedProviderKey,
     auth_type: &str,
-    existing_keys: &[aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey],
+    existing_keys: &[aether_db::repository::provider_catalog::StoredProviderCatalogKey],
 ) -> Result<(), String> {
     if matches!(auth_type, "api_key" | "bearer") {
         let Some(target_key) = imported_key
@@ -879,7 +793,7 @@ fn simulated_imported_user_id_by_identifier(
 }
 
 fn simulated_imported_user_from_auth_record(
-    user: &aether_data::repository::users::StoredUserAuthRecord,
+    user: &aether_db::repository::users::StoredUserAuthRecord,
 ) -> SimulatedImportedUser {
     SimulatedImportedUser {
         id: user.id.clone(),
@@ -1054,7 +968,7 @@ fn resolve_imported_password_hash(
     }
     if password_hash
         .as_deref()
-        .is_some_and(|value| !aether_data::repository::users::is_valid_bcrypt_hash(value))
+        .is_some_and(|value| !aether_db::repository::users::is_valid_bcrypt_hash(value))
     {
         return Err("恢复备份中的 password_hash 不是有效的 bcrypt 哈希".to_string());
     }
@@ -1541,15 +1455,15 @@ fn build_imported_user_group_record(
     (
         Option<String>,
         String,
-        aether_data::repository::users::UpsertUserGroupRecord,
-        aether_data::repository::admission::AdmissionPolicyDocument,
+        aether_db::repository::users::UpsertUserGroupRecord,
+        aether_db::repository::admission::AdmissionPolicyDocument,
     ),
     String,
 > {
     let export_id = imported_optional_string(group.get("id"))?;
     let name = imported_optional_string(group.get("name"))?
         .ok_or_else(|| format!("{field_name}.name 不能为空"))?;
-    let name = aether_data::repository::users::normalize_user_group_name(&name);
+    let name = aether_db::repository::users::normalize_user_group_name(&name);
     if name.is_empty() {
         return Err(format!("{field_name}.name 不能为空"));
     }
@@ -1639,7 +1553,7 @@ fn build_imported_user_group_record(
         (concurrent_limit_mode == "custom").then_some(concurrent_limit.unwrap_or(0));
     let admission_request_limit =
         (rate_limit_mode == "custom").then_some(rate_limit.unwrap_or(0).max(0) as u32);
-    let admission_policy = aether_data::repository::admission::AdmissionPolicyDocument::default()
+    let admission_policy = aether_db::repository::admission::AdmissionPolicyDocument::default()
         .with_requests_per_minute(admission_request_limit)
         .with_daily_usage_limit_usd(admission_daily_usage_limit_usd)
         .with_concurrent_requests(admission_concurrent_limit);
@@ -1649,7 +1563,7 @@ fn build_imported_user_group_record(
     Ok((
         export_id,
         normalized_name,
-        aether_data::repository::users::UpsertUserGroupRecord {
+        aether_db::repository::users::UpsertUserGroupRecord {
             name,
             description,
             priority: 0,
@@ -1686,7 +1600,7 @@ fn resolve_imported_user_group_ids(
     }
     for raw_group_name in raw_group_names {
         let normalized_name =
-            aether_data::repository::users::normalize_user_group_name(&raw_group_name)
+            aether_db::repository::users::normalize_user_group_name(&raw_group_name)
                 .to_ascii_lowercase();
         if normalized_name.is_empty() {
             continue;
@@ -1884,12 +1798,12 @@ impl<'a> AdminAppState<'a> {
             String,
             BTreeMap<
                 String,
-                aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint,
+                aether_db::repository::provider_catalog::StoredProviderCatalogEndpoint,
             >,
         >::new();
         let mut keys_by_provider = BTreeMap::<
             String,
-            Vec<aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey>,
+            Vec<aether_db::repository::provider_catalog::StoredProviderCatalogKey>,
         >::new();
         let mut models_by_provider = BTreeMap::<
             String,
@@ -1897,9 +1811,7 @@ impl<'a> AdminAppState<'a> {
                 String,
                 (
                     String,
-                    Option<
-                        aether_data_contracts::repository::global_models::StoredAdminProviderModel,
-                    >,
+                    Option<aether_db::repository::global_models::StoredAdminProviderModel>,
                 ),
             >,
         >::new();
@@ -2464,7 +2376,7 @@ impl<'a> AdminAppState<'a> {
             .into_iter()
             .map(|group| {
                 (
-                    aether_data::repository::users::normalize_user_group_name(&group.name)
+                    aether_db::repository::users::normalize_user_group_name(&group.name)
                         .to_ascii_lowercase(),
                     group,
                 )
@@ -2521,7 +2433,7 @@ impl<'a> AdminAppState<'a> {
                 imported_group_name_map.insert(normalized_name, existing.id.clone());
             } else {
                 let synthetic_id = format!("prevalidated-group-{index}");
-                let stored = aether_data::repository::users::StoredUserGroup::new(
+                let stored = aether_db::repository::users::StoredUserGroup::new(
                     synthetic_id.clone(),
                     record.name.clone(),
                     normalized_name.clone(),
@@ -3501,7 +3413,7 @@ impl<'a> AdminAppState<'a> {
                 .await
             {
                 Ok(_) => {}
-                Err(error) => failures.push(error),
+                Err(error) => failures.push(error.into()),
             }
         }
         for key in &journal.system_config_keys {
@@ -3778,7 +3690,7 @@ impl<'a> AdminAppState<'a> {
     async fn capture_existing_user_mutation(
         &self,
         journal: &mut AggregateMutationJournal,
-        user: &aether_data::repository::users::StoredUserAuthRecord,
+        user: &aether_db::repository::users::StoredUserAuthRecord,
     ) -> Result<(), GatewayError> {
         if journal.existing_users.contains_key(&user.id) {
             return Ok(());
@@ -5310,7 +5222,7 @@ impl<'a> AdminAppState<'a> {
             .into_iter()
             .map(|group| {
                 (
-                    aether_data::repository::users::normalize_user_group_name(&group.name)
+                    aether_db::repository::users::normalize_user_group_name(&group.name)
                         .to_ascii_lowercase(),
                     group,
                 )
@@ -6057,7 +5969,7 @@ impl<'a> AdminAppState<'a> {
                             }
                             let updated = self
                                 .update_user_api_key_basic(
-                                    aether_data::repository::auth::UpdateUserApiKeyBasicRecord {
+                                    aether_db::repository::auth::UpdateUserApiKeyBasicRecord {
                                         user_id: user_id.clone(),
                                         api_key_id: existing_key.api_key_id.clone(),
                                         key_encrypted: key_encrypted.clone(),
@@ -6205,7 +6117,7 @@ impl<'a> AdminAppState<'a> {
                 ));
                 let created = self
                     .create_user_api_key(
-                        aether_data::repository::auth::CreateUserApiKeyRecord {
+                        aether_db::repository::auth::CreateUserApiKeyRecord {
                             feature_settings: feature_settings.clone(),
                             user_id: user_id.clone(),
                             api_key_id,
@@ -6422,7 +6334,7 @@ impl<'a> AdminAppState<'a> {
                             }
                             let updated = self
                             .update_standalone_api_key_basic(
-                                aether_data::repository::auth::UpdateStandaloneApiKeyBasicRecord {
+                                aether_db::repository::auth::UpdateStandaloneApiKeyBasicRecord {
                                     api_key_id: existing_key.api_key_id.clone(),
                                     key_encrypted: key_encrypted.clone(),
                                     key_encrypted_present: key_encrypted.is_some()
@@ -6559,7 +6471,7 @@ impl<'a> AdminAppState<'a> {
                 ));
                 let created = self
                     .create_standalone_api_key(
-                        aether_data::repository::auth::CreateStandaloneApiKeyRecord {
+                        aether_db::repository::auth::CreateStandaloneApiKeyRecord {
                             user_id: standalone_owner_id.clone(),
                             api_key_id,
                             key_hash: key_hash.clone(),
@@ -7227,7 +7139,7 @@ fn imported_value_contains_redacted_secret(value: &Value) -> bool {
 #[cfg(test)]
 mod lite_admission_rollback_tests {
     use super::*;
-    use aether_data::repository::admission::AdmissionPolicyDocument;
+    use aether_db::repository::admission::AdmissionPolicyDocument;
 
     #[tokio::test]
     async fn import_rolls_back_only_its_own_admission_changes() {

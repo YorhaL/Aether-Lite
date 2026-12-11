@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery;
-use aether_runtime::{AdmissionPermit, AdmissionPermitHealth};
+use aether_common::runtime::{AdmissionPermit, AdmissionPermitHealth};
+use aether_db::repository::usage::UsageDashboardAnalyticsQuery;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 

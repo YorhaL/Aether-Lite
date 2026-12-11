@@ -1510,34 +1510,37 @@ pub struct RuntimeSemaphoreSnapshot {
 }
 
 impl RuntimeSemaphoreSnapshot {
-    pub fn to_metric_samples(&self, gate: &'static str) -> Vec<aether_runtime::MetricSample> {
-        let labels = vec![aether_runtime::MetricLabel::new("gate", gate)];
+    pub fn to_metric_samples(
+        &self,
+        gate: &'static str,
+    ) -> Vec<aether_common::runtime::MetricSample> {
+        let labels = vec![aether_common::runtime::MetricLabel::new("gate", gate)];
         vec![
-            aether_runtime::MetricSample::new(
+            aether_common::runtime::MetricSample::new(
                 "concurrency_in_flight",
                 "Current number of in-flight operations guarded by the concurrency gate.",
-                aether_runtime::MetricKind::Gauge,
+                aether_common::runtime::MetricKind::Gauge,
                 self.in_flight as u64,
             )
             .with_labels(labels.clone()),
-            aether_runtime::MetricSample::new(
+            aether_common::runtime::MetricSample::new(
                 "concurrency_available_permits",
                 "Currently available permits for the concurrency gate.",
-                aether_runtime::MetricKind::Gauge,
+                aether_common::runtime::MetricKind::Gauge,
                 self.available_permits as u64,
             )
             .with_labels(labels.clone()),
-            aether_runtime::MetricSample::new(
+            aether_common::runtime::MetricSample::new(
                 "concurrency_high_watermark",
                 "Highest observed in-flight count for the concurrency gate.",
-                aether_runtime::MetricKind::Gauge,
+                aether_common::runtime::MetricKind::Gauge,
                 self.high_watermark as u64,
             )
             .with_labels(labels.clone()),
-            aether_runtime::MetricSample::new(
+            aether_common::runtime::MetricSample::new(
                 "concurrency_rejected_total",
                 "Number of operations rejected by the concurrency gate.",
-                aether_runtime::MetricKind::Counter,
+                aether_common::runtime::MetricKind::Counter,
                 self.rejected,
             )
             .with_labels(labels),
@@ -1642,7 +1645,7 @@ pub struct RuntimeSemaphorePermit {
     released: bool,
 }
 
-impl aether_runtime::AdmissionPermitHealth for RuntimeSemaphorePermit {
+impl aether_common::runtime::AdmissionPermitHealth for RuntimeSemaphorePermit {
     fn is_healthy(&self) -> bool {
         self.healthy.load(Ordering::Acquire)
     }
@@ -2478,12 +2481,16 @@ mod tests {
             )
             .expect("gate should build");
         let permit = gate.try_acquire().await.expect("permit should acquire");
-        assert!(aether_runtime::AdmissionPermitHealth::is_healthy(&permit));
+        assert!(aether_common::runtime::AdmissionPermitHealth::is_healthy(
+            &permit
+        ));
 
         std::thread::sleep(Duration::from_millis(30));
         tokio::time::sleep(Duration::from_millis(10)).await;
 
-        assert!(!aether_runtime::AdmissionPermitHealth::is_healthy(&permit));
+        assert!(!aether_common::runtime::AdmissionPermitHealth::is_healthy(
+            &permit
+        ));
     }
 
     #[tokio::test]

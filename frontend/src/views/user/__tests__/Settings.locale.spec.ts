@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App, type ComputedRef } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, type ComputedRef } from 'vue'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 
 import { getI18nLocale, setI18nLocale } from '@/i18n'
 import Settings from '../Settings.vue'
@@ -59,10 +60,7 @@ vi.mock('@/components/ui/select.vue', async () => {
     }),
   }
 })
-vi.mock('@/components/ui/select-trigger.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ setup: (_, { slots }) => () => h('button', { type: 'button' }, slots.default?.()) }) }
-})
+vi.mock('@/components/ui/select-trigger.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).ButtonStub }))
 vi.mock('@/components/ui/select-value.vue', async () => {
   const { defineComponent, h, inject } = await import('vue')
   return {
@@ -74,10 +72,7 @@ vi.mock('@/components/ui/select-value.vue', async () => {
     }),
   }
 })
-vi.mock('@/components/ui/select-content.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) }) }
-})
+vi.mock('@/components/ui/select-content.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('div') }))
 vi.mock('@/components/ui/select-item.vue', async () => {
   const { defineComponent, h, inject } = await import('vue')
   return {
@@ -97,8 +92,6 @@ vi.mock('@/components/ui/select-item.vue', async () => {
   }
 })
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
 function serverPreferences() {
   return {
     theme: 'light',
@@ -114,20 +107,8 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function flushPromises() {
-  await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
-  await nextTick()
-}
-
-function mountSettings() {
-  const root = document.createElement('div')
-  document.body.append(root)
-  const app = createApp(Settings)
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
+const flushPromises = () => settleDom()
+const mountSettings = () => mountComponent(Settings).root
 
 function languageSelect(root: HTMLElement): HTMLElement {
   const select = root.querySelector('#language')?.closest<HTMLElement>('[data-select-value]')
@@ -144,7 +125,6 @@ function chooseEnglish(root: HTMLElement) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  setI18nLocale('zh-CN')
   meApiMock.getProfile.mockResolvedValue({
     id: 'settings-user', username: 'User', role: 'user', is_active: true,
     auth_source: 'local', feature_settings: {},
@@ -152,13 +132,6 @@ beforeEach(() => {
   meApiMock.listSessions.mockResolvedValue([])
   meApiMock.getPreferences.mockResolvedValue(serverPreferences())
   meApiMock.updatePreferences.mockResolvedValue(undefined)
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('Settings language preferences', () => {

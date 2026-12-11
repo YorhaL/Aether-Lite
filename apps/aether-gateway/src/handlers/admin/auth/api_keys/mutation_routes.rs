@@ -4,6 +4,7 @@ use super::shared::{
     build_admin_api_keys_not_found_response, AdminStandaloneApiKeyCreateRequest,
     AdminStandaloneApiKeyToggleRequest, AdminStandaloneApiKeyUpdatePatch,
 };
+use crate::admin_core::system::serialize_admin_system_users_export_wallet;
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::{
     attach_admin_audit_response, mark_sensitive_admin_response_no_store,
@@ -19,7 +20,6 @@ use crate::handlers::shared::{
     normalize_optional_api_key_concurrent_limit, seal_auth_api_key_secret,
 };
 use crate::GatewayError;
-use aether_admin::system::serialize_admin_system_users_export_wallet;
 use axum::{
     body::Body,
     http,
@@ -74,7 +74,7 @@ async fn compensate_standalone_api_key_creation(
     api_key_id: &str,
 ) -> Result<(), GatewayError> {
     let wallet = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::ApiKeyId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::ApiKeyId(
             api_key_id,
         ))
         .await?;
@@ -82,12 +82,12 @@ async fn compensate_standalone_api_key_creation(
         let removed = state
             .delete_wallet_if_unreferenced(
                 &wallet.id,
-                aether_data::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id),
+                aether_db::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id),
             )
             .await?;
         if !removed
             && state
-                .find_wallet(aether_data::repository::wallet::WalletLookupKey::WalletId(
+                .find_wallet(aether_db::repository::wallet::WalletLookupKey::WalletId(
                     &wallet.id,
                 ))
                 .await?
@@ -221,7 +221,7 @@ pub(super) async fn build_admin_create_api_key_response(
 
     let Some(created) = state
         .create_standalone_api_key(
-            aether_data::repository::auth::CreateStandaloneApiKeyRecord {
+            aether_db::repository::auth::CreateStandaloneApiKeyRecord {
                 user_id: operator_id,
                 api_key_id,
                 key_hash,
@@ -469,7 +469,7 @@ pub(super) async fn build_admin_update_api_key_response(
     }
 
     let mut wallet = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::ApiKeyId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::ApiKeyId(
             &api_key_id,
         ))
         .await?;
@@ -506,7 +506,7 @@ pub(super) async fn build_admin_update_api_key_response(
 
     let Some(updated) = state
         .update_standalone_api_key_basic(
-            aether_data::repository::auth::UpdateStandaloneApiKeyBasicRecord {
+            aether_db::repository::auth::UpdateStandaloneApiKeyBasicRecord {
                 api_key_id: api_key_id.clone(),
                 key_encrypted: None,
                 key_encrypted_present: false,
@@ -549,7 +549,7 @@ pub(super) async fn build_admin_update_api_key_response(
 
     if wallet.is_none() {
         wallet = state
-            .find_wallet(aether_data::repository::wallet::WalletLookupKey::ApiKeyId(
+            .find_wallet(aether_db::repository::wallet::WalletLookupKey::ApiKeyId(
                 &api_key_id,
             ))
             .await?;
@@ -648,125 +648,5 @@ pub(super) async fn build_admin_delete_api_key_response(
             &api_key_id,
         )),
         false => Ok(build_admin_api_keys_not_found_response()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::compensate_standalone_api_key_creation;
-    use crate::data::GatewayDataState;
-    use crate::handlers::admin::request::AdminAppState;
-    use crate::state::AppState;
-    use aether_data::repository::auth::{
-        AuthApiKeyReadRepository, AuthApiKeyWriteRepository, CreateStandaloneApiKeyRecord,
-        InMemoryAuthApiKeySnapshotRepository,
-    };
-    use aether_data::repository::wallet::{StoredWalletSnapshot, WalletLookupKey};
-    use std::sync::Arc;
-
-    async fn seed_standalone_key(
-        repository: &InMemoryAuthApiKeySnapshotRepository,
-        api_key_id: &str,
-    ) {
-        repository
-            .create_standalone_api_key(CreateStandaloneApiKeyRecord {
-                user_id: "admin-user".to_string(),
-                api_key_id: api_key_id.to_string(),
-                key_hash: format!("hash-{api_key_id}"),
-                key_encrypted: None,
-                name: Some("test-key".to_string()),
-                allowed_providers: None,
-                allowed_api_formats: None,
-                allowed_models: None,
-                ip_rules: None,
-                rate_limit: None,
-                concurrent_limit: None,
-                force_capabilities: None,
-                is_active: true,
-                expires_at_unix_secs: None,
-                auto_delete_on_expiry: false,
-                total_requests: 0,
-                total_tokens: 0,
-                total_cost_usd: 0.0,
-            })
-            .await
-            .expect("key creation should succeed")
-            .expect("key should be returned");
-    }
-
-    fn wallet_for_key(api_key_id: &str, balance: f64) -> StoredWalletSnapshot {
-        StoredWalletSnapshot::new(
-            format!("wallet-{api_key_id}"),
-            None,
-            Some(api_key_id.to_string()),
-            balance,
-            "finite".to_string(),
-            "USD".to_string(),
-            "active".to_string(),
-            0.0,
-            1,
-        )
-        .expect("wallet should build")
-    }
-
-    #[tokio::test]
-    async fn standalone_key_compensation_removes_unreferenced_wallet_and_key() {
-        let api_key_id = "compensate-key";
-        let repository = Arc::new(InMemoryAuthApiKeySnapshotRepository::default());
-        seed_standalone_key(&repository, api_key_id).await;
-        let wallet = wallet_for_key(api_key_id, 0.0);
-        let state = AppState::new()
-            .expect("state should build")
-            .with_auth_wallets_for_tests([wallet])
-            .with_data_state_for_tests(GatewayDataState::with_auth_api_key_repository_for_tests(
-                Arc::clone(&repository),
-            ));
-        let admin_state = AdminAppState::new(&state);
-
-        compensate_standalone_api_key_creation(&admin_state, api_key_id)
-            .await
-            .expect("compensation should succeed");
-
-        assert!(state
-            .find_wallet(WalletLookupKey::ApiKeyId(api_key_id))
-            .await
-            .expect("wallet lookup should succeed")
-            .is_none());
-        assert!(repository
-            .find_export_standalone_api_key_by_id(api_key_id)
-            .await
-            .expect("key lookup should succeed")
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn standalone_key_compensation_preserves_funded_wallet_and_key() {
-        let api_key_id = "funded-compensate-key";
-        let repository = Arc::new(InMemoryAuthApiKeySnapshotRepository::default());
-        seed_standalone_key(&repository, api_key_id).await;
-        let wallet = wallet_for_key(api_key_id, 5.0);
-        let state = AppState::new()
-            .expect("state should build")
-            .with_auth_wallets_for_tests([wallet])
-            .with_data_state_for_tests(GatewayDataState::with_auth_api_key_repository_for_tests(
-                Arc::clone(&repository),
-            ));
-        let admin_state = AdminAppState::new(&state);
-
-        assert!(
-            compensate_standalone_api_key_creation(&admin_state, api_key_id)
-                .await
-                .is_err()
-        );
-        assert!(state
-            .find_wallet(WalletLookupKey::ApiKeyId(api_key_id))
-            .await
-            .expect("wallet lookup should succeed")
-            .is_some());
-        assert!(repository
-            .find_export_standalone_api_key_by_id(api_key_id)
-            .await
-            .expect("key lookup should succeed")
-            .is_some());
     }
 }

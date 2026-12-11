@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { defineComponent, h, nextTick, ref, type Component } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import ModelMappingDialog, { type AliasGroup } from '../ModelMappingDialog.vue'
 import type { Model, ProviderEndpoint } from '@/api/endpoints'
@@ -9,47 +10,7 @@ const upstreamModelMocks = vi.hoisted(() => ({
   fetchModels: vi.fn(),
 }))
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-
-  const passthrough = (name: string, tag = 'div') => defineComponent({
-    name,
-    setup(_, { slots }) {
-      return () => h(tag, [slots.default?.(), slots.footer?.()])
-    },
-  })
-
-  return {
-    Button: defineComponent({
-      name: 'ButtonStub',
-      setup(_, { attrs, slots }) {
-        return () => h('button', { ...attrs, type: 'button' }, slots.default?.())
-      },
-    }),
-    Dialog: passthrough('DialogStub'),
-    Input: defineComponent({
-      name: 'InputStub',
-      props: { modelValue: String },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('input', {
-          ...attrs,
-          value: props.modelValue ?? '',
-          onInput: (event: Event) => emit(
-            'update:modelValue',
-            (event.target as HTMLInputElement).value,
-          ),
-        })
-      },
-    }),
-    Label: passthrough('LabelStub', 'label'),
-    Select: passthrough('SelectStub'),
-    SelectContent: passthrough('SelectContentStub'),
-    SelectItem: passthrough('SelectItemStub'),
-    SelectTrigger: passthrough('SelectTriggerStub'),
-    SelectValue: passthrough('SelectValueStub', 'span'),
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 vi.mock('@/components/common/MultiSelect.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -76,25 +37,9 @@ vi.mock('@/components/common/MultiSelect.vue', async () => {
   }
 })
 
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
-  return {
-    Check: Icon,
-    ChevronDown: Icon,
-    Loader2: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    Search: Icon,
-    Tag: Icon,
-    Zap: Icon,
-  }
-})
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'Check', 'ChevronDown', 'Loader2', 'Plus', 'RefreshCw', 'Search', 'Tag', 'Zap',
+]))
 
 vi.mock('@/api/endpoints/models', () => ({
   updateModel: vi.fn().mockResolvedValue(undefined),
@@ -114,15 +59,23 @@ vi.mock('../../composables/useUpstreamModelsCache', () => ({
   }),
 }))
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+function mountControlledDialog(props: Record<string, unknown>) {
+  const open = ref(false)
+  const { root } = mountComponent(defineComponent({
+    setup() {
+      return () => h(ModelMappingDialog as Component, {
+        ...props,
+        open: open.value,
+        'onUpdate:open': (value: boolean) => { open.value = value },
+      })
+    },
+  }))
+  return { root, open }
+}
 
 afterEach(() => {
   vi.mocked(updateModel).mockClear()
   upstreamModelMocks.fetchModels.mockReset()
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('ModelMappingDialog', () => {
@@ -143,20 +96,14 @@ describe('ModelMappingDialog', () => {
       provider_model_name: 'provider-model-1',
       provider_model_mappings: [],
     }
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(ModelMappingDialog, {
-          open: true,
-          providerId: 'provider-1',
-          models: [model],
-          hasAutoFetchKey: true,
-        })
+    const { root } = mountComponent(ModelMappingDialog, {
+      props: {
+        open: true,
+        providerId: 'provider-1',
+        models: [model],
+        hasAutoFetchKey: true,
       },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    })
 
     await vi.waitFor(() => expect(upstreamModelMocks.fetchModels).toHaveBeenCalledTimes(1))
     expect(upstreamModelMocks.fetchModels).toHaveBeenCalledWith('provider-1', undefined, false)
@@ -204,23 +151,12 @@ describe('ModelMappingDialog', () => {
       global_model_display_name: 'GPT-5.6 Sol',
       provider_model_mappings: [],
     }
-    const open = ref(false)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(ModelMappingDialog, {
-          open: open.value,
-          providerId: 'provider-1',
-          endpoints: [chatEndpoint, responsesEndpoint],
-          models: [model],
-          preselectedModelId: model.id,
-          'onUpdate:open': (value: boolean) => { open.value = value },
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root, open } = mountControlledDialog({
+      providerId: 'provider-1',
+      endpoints: [chatEndpoint, responsesEndpoint],
+      models: [model],
+      preselectedModelId: model.id,
+    })
 
     open.value = true
     await nextTick()
@@ -278,23 +214,12 @@ describe('ModelMappingDialog', () => {
       operations: ['compact'],
       aliases: model.provider_model_mappings ?? [],
     }
-    const open = ref(false)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(ModelMappingDialog, {
-          open: open.value,
-          providerId: 'provider-1',
-          endpoints: [responsesEndpoint, chatEndpoint],
-          models: [model],
-          editingGroup,
-          'onUpdate:open': (value: boolean) => { open.value = value },
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root, open } = mountControlledDialog({
+      providerId: 'provider-1',
+      endpoints: [responsesEndpoint, chatEndpoint],
+      models: [model],
+      editingGroup,
+    })
 
     open.value = true
     await nextTick()
@@ -349,23 +274,12 @@ describe('ModelMappingDialog', () => {
       operations: ['compact'],
       aliases: model.provider_model_mappings ?? [],
     }
-    const open = ref(false)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(ModelMappingDialog, {
-          open: open.value,
-          providerId: 'provider-1',
-          endpoints: [],
-          models: [model],
-          editingGroup,
-          'onUpdate:open': (value: boolean) => { open.value = value },
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root, open } = mountControlledDialog({
+      providerId: 'provider-1',
+      endpoints: [],
+      models: [model],
+      editingGroup,
+    })
 
     open.value = true
     await nextTick()
@@ -420,23 +334,12 @@ describe('ModelMappingDialog', () => {
       operations: ['Compact'],
       aliases: model.provider_model_mappings ?? [],
     }
-    const open = ref(false)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(ModelMappingDialog, {
-          open: open.value,
-          providerId: 'provider-1',
-          endpoints: [endpoint],
-          models: [model],
-          editingGroup,
-          'onUpdate:open': (value: boolean) => { open.value = value },
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root, open } = mountControlledDialog({
+      providerId: 'provider-1',
+      endpoints: [endpoint],
+      models: [model],
+      editingGroup,
+    })
 
     open.value = true
     await nextTick()

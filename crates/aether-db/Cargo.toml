@@ -1,0 +1,30 @@
+[package]
+name = "aether-db"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified PostgreSQL persistence, contracts, migrations, and maintenance for Aether-Lite"
+
+[features]
+default = ["postgres"]
+postgres = []
+
+[dependencies]
+aether-common.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bcrypt.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { workspace = true, features = ["postgres", "runtime-tokio-rustls", "chrono", "bigdecimal", "migrate", "macros"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

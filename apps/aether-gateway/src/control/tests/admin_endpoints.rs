@@ -5,22 +5,12 @@ use crate::handlers::shared::local_proxy_route_requires_buffered_body;
 use super::{classify_control_route, headers, GatewayPublicRequestContext};
 
 #[test]
-fn classifies_admin_endpoint_health_summary_as_admin_proxy_route() {
+fn does_not_classify_removed_v1_admin_endpoint_health_summary_route() {
     let headers = headers(&[]);
     let uri: Uri = "/api/admin/endpoints/health/summary"
         .parse()
         .expect("uri should parse");
-    let decision =
-        classify_control_route(&http::Method::GET, &uri, &headers).expect("route should classify");
-
-    assert_eq!(decision.route_class.as_deref(), Some("admin_proxy"));
-    assert_eq!(decision.route_family.as_deref(), Some("endpoints_health"));
-    assert_eq!(decision.route_kind.as_deref(), Some("health_summary"));
-    assert_eq!(
-        decision.auth_endpoint_signature.as_deref(),
-        Some("admin:endpoints_health")
-    );
-    assert!(!decision.is_execution_runtime_candidate());
+    assert!(classify_control_route(&http::Method::GET, &uri, &headers).is_none());
 }
 
 #[test]

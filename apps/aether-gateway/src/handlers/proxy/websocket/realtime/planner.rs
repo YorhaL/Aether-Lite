@@ -13,7 +13,7 @@ use crate::{AppState, GatewayError};
 
 pub(super) struct PlannedRealtimeCandidate {
     pub(super) execution: AiExecutionDecision,
-    pub(super) admission_plan: aether_contracts::ExecutionPlan,
+    pub(super) admission_plan: aether_common::contracts::ExecutionPlan,
     pub(super) provider_id: String,
     pub(super) endpoint_id: String,
     pub(super) key_id: String,

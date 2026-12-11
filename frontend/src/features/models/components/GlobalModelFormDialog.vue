@@ -192,13 +192,21 @@
           </section>
 
           <!-- 价格配置 -->
-          <section
-            class="space-y-3 rounded-lg border bg-card p-4"
+          <ModelBillingSection
+            ref="billingSectionRef"
+            :billing-mode="billingMode"
+            :tiered-pricing="tieredPricing"
+            :price-per-request="form.default_price_per_request"
+            :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
+            :show-image-pricing="isImageGenerationEnabled"
+            :show-processing-tier-controls="false"
+            :request-price-placeholder="t('ui.eG001')"
+            :request-price-hint="t('ui.chargeAFixedAmountPerApiRequestOptionallyCombinedWith')"
+            @update:billing-mode="handleBillingModeChange"
+            @update:tiered-pricing="tieredPricing = $event"
+            @update:price-per-request="(v) => form.default_price_per_request = parseNumberInput(v, { allowFloat: true })"
           >
-            <div class="flex items-center justify-between gap-2">
-              <h4 class="font-medium text-sm">
-                {{ t('ui.selectBillingMode') }}
-              </h4>
+            <template #header-actions>
               <Popover
                 v-if="isEditMode"
                 :open="onlinePricingSourcePopoverOpen"
@@ -364,58 +372,8 @@
                   </div>
                 </PopoverContent>
               </Popover>
-            </div>
-            <Tabs
-              v-model="billingMode"
-              @update:model-value="handleBillingModeChange"
-            >
-              <TabsList class="grid w-full grid-cols-3">
-                <TabsTrigger value="token">
-                  Token
-                </TabsTrigger>
-                <TabsTrigger value="request">
-                  {{ t('ui.perRequest') }}
-                </TabsTrigger>
-                <TabsTrigger value="image">
-                  {{ t('ui.image') }}
-                </TabsTrigger>
-              </TabsList>
-
-              <TieredPricingEditor
-                v-show="billingMode === 'token' || billingMode === 'image'"
-                ref="tieredPricingEditorRef"
-                v-model="tieredPricing"
-                class="mt-3"
-                :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
-                :show-token-pricing="billingMode === 'token'"
-                :show-image-pricing="isImageGenerationEnabled"
-                :show-image-editor="billingMode === 'image'"
-                :show-processing-tier-controls="false"
-                :show-processing-tier-multiplier-controls="true"
-              />
-
-              <TabsContent
-                value="request"
-                class="pt-2"
-              >
-                <div class="rounded-lg border bg-muted/20 p-4 space-y-2">
-                  <Label class="text-xs">{{ t('ui.pricePerRequestUsd') }}</Label>
-                  <Input
-                    :model-value="form.default_price_per_request ?? ''"
-                    type="number"
-                    step="0.001"
-                    min="0"
-                    class="max-w-48"
-                    :placeholder="t('ui.eG001')"
-                    @update:model-value="(v) => form.default_price_per_request = parseNumberInput(v, { allowFloat: true })"
-                  />
-                  <p class="text-xs text-muted-foreground">
-                    {{ t('ui.chargeAFixedAmountPerApiRequestOptionallyCombinedWith') }}
-                  </p>
-                </div>
-              </TabsContent>
-            </Tabs>
-          </section>
+            </template>
+          </ModelBillingSection>
         </form>
       </div>
     </div>
@@ -469,7 +427,6 @@ import {
 } from 'lucide-vue-next'
 import {
   Dialog, Button, Input, Label, Checkbox,
-  Tabs, TabsContent, TabsList, TabsTrigger,
   Popover, PopoverTrigger, PopoverContent,
 } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
@@ -477,7 +434,7 @@ import { useFormDialog } from '@/composables/useFormDialog'
 import { parseNumberInput } from '@/utils/form'
 import { log } from '@/utils/logger'
 import { parseApiError } from '@/utils/errorParser'
-import TieredPricingEditor from './TieredPricingEditor.vue'
+import ModelBillingSection from './ModelBillingSection.vue'
 import ModelCatalogPresetPanel from './ModelCatalogPresetPanel.vue'
 import { formatModelPrice, hideBrokenImage } from '../utils/modelsDevCatalog'
 import {
@@ -528,7 +485,7 @@ const { t } = useI18n()
 const { getSource, setSource } = useModelsDevPricingSources()
 const submitting = ref(false)
 const syncingOnlinePricing = ref(false)
-const tieredPricingEditorRef = ref<InstanceType<typeof TieredPricingEditor> | null>(null)
+const billingSectionRef = ref<InstanceType<typeof ModelBillingSection> | null>(null)
 const basicInfoSection = ref<HTMLElement | null>(null)
 
 // 模型列表相关
@@ -1149,13 +1106,13 @@ async function handleSubmit() {
     return
   }
 
-  const pricingValidationError = tieredPricingEditorRef.value?.getValidationError()
+  const pricingValidationError = billingSectionRef.value?.getValidationError()
   if (pricingValidationError) {
     showError(pricingValidationError, t('ui.invalidPricingConfiguration'))
     return
   }
 
-  const finalTieredPricing = tieredPricingEditorRef.value?.getFinalPricing() ?? tieredPricing.value
+  const finalTieredPricing = billingSectionRef.value?.getFinalPricing() ?? tieredPricing.value
 
   if (!finalTieredPricing?.tiers?.length) {
     showError(t('ui.configureAtLeastOnePricingTier'))

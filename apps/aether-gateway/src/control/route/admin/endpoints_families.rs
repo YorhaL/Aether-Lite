@@ -35,15 +35,7 @@ pub(super) fn classify_admin_endpoints_family_route(
             false,
         ));
     }
-    if method == http::Method::GET && normalized_path == "/api/admin/endpoints/health/summary" {
-        Some(classified(
-            "admin_proxy",
-            "endpoints_health",
-            "health_summary",
-            "admin:endpoints_health",
-            false,
-        ))
-    } else if method == http::Method::GET
+    if method == http::Method::GET
         && normalized_path.starts_with("/api/admin/endpoints/health/key/")
     {
         Some(classified(

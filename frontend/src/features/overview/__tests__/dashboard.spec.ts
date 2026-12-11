@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
-import { createPinia, disposePinia, type Pinia } from 'pinia'
+import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 import AdminDashboard from '@/views/admin/AdminDashboard.vue'
 import type { OverviewDashboardCharts, OverviewDashboardChartMetrics } from '@/api/overview'
 import type { DateRangeParams } from '@/features/usage/types'
@@ -30,15 +30,7 @@ vi.mock('@/components/common', async () => {
     setup: (props, { emit }) => () => h('button', { 'data-period-control': '', onClick: () => emit('update:modelValue', picker.next ?? { ...props.modelValue, preset: 'last30days' }) }, 'Last 30 days'),
   }) }
 })
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const passthrough = (name: string, tag = 'div') => defineComponent({ name, setup: (_, { slots }) => () => h(tag, slots.default?.()) })
-  return {
-    Card: passthrough('CardStub', 'section'), Badge: passthrough('BadgeStub', 'span'), Button: passthrough('ButtonStub', 'button'),
-    Skeleton: passthrough('SkeletonStub'),
-    Table: passthrough('TableStub', 'table'), TableHeader: passthrough('TableHeaderStub', 'thead'), TableBody: passthrough('TableBodyStub', 'tbody'), TableRow: passthrough('TableRowStub', 'tr'), TableHead: passthrough('TableHeadStub', 'th'), TableCell: passthrough('TableCellStub', 'td'),
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 const amount = (value: string | null, status = value === null ? 'unknown' : 'known') => ({ value, status, currency: 'USD', basis: 'billable' })
 const metrics = (request_count = 0): OverviewDashboardChartMetrics => ({
@@ -51,13 +43,8 @@ const charts = (): OverviewDashboardCharts => ({
   summary: metrics(777), series: [{ ...metrics(9), bucket_start: '2026-09-05T00:00:00Z' }],
   models: [{ ...metrics(9), id: 'gpt-example', label: 'gpt-example', bucket_start: '2026-09-05T00:00:00Z' }], providers: [{ ...metrics(9), id: 'provider-1', label: 'Provider 1' }],
 })
-const mounted: { app: App; root: HTMLElement; pinia: Pinia }[] = []
-async function settle() { for (let i = 0; i < 12; i++) { await Promise.resolve(); await nextTick() } await new Promise(resolve => setTimeout(resolve, 0)) }
+const settle = () => settleDom(12)
 async function mount() {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(AdminDashboard)
-  const pinia = createPinia()
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -65,12 +52,13 @@ async function mount() {
       { path: '/admin/announcements', component: { render: () => null } },
     ],
   })
-  app.use(pinia)
-  app.use(router)
-  useAnnouncementStore(pinia).resetSession('dashboard-admin')
-  mounted.push({ app, root, pinia })
+  await router.push('/')
   await router.isReady()
-  app.mount(root)
+  const { root } = mountComponent(AdminDashboard, {
+    withPinia: true,
+    plugins: [router],
+    beforeMount: ({ pinia }) => { useAnnouncementStore(pinia!).resetSession('dashboard-admin') },
+  })
   await settle()
   return { root }
 }
@@ -103,7 +91,7 @@ beforeEach(() => {
     provider_summary: [{ provider: 'Primary', requests: 777, tokens: 8888, cost: 3.5 }], model_summary: [], period: { start_date: '2026-09-05', end_date: '2026-09-11', days: 7 },
   })
 })
-afterEach(() => { for (const { app, root, pinia } of mounted.splice(0)) { app.unmount(); disposePinia(pinia); root.remove() } vi.unstubAllGlobals() })
+afterEach(() => { vi.unstubAllGlobals() })
 
 function metric(root: HTMLElement, key: string) {
   return root.querySelector(`[data-request-metric="${key}"]`)

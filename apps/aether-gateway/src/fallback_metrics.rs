@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use aether_runtime::{MetricKind, MetricLabel, MetricSample};
+use aether_common::runtime::{MetricKind, MetricLabel, MetricSample};
 
 use crate::control::GatewayControlDecision;
 

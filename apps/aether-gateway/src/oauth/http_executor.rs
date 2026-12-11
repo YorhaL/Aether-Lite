@@ -1,10 +1,10 @@
 use crate::admin_api::AdminAppState;
-use crate::AppState;
-use aether_contracts::EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER;
-use aether_oauth::core::OAuthError;
-use aether_oauth::network::{
+use crate::oauth_core::core::OAuthError;
+use crate::oauth_core::network::{
     OAuthHttpExecutor, OAuthHttpRequest, OAuthHttpResponse, OAuthTimeouts,
 };
+use crate::AppState;
+use aether_common::contracts::EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER;
 use async_trait::async_trait;
 use flate2::read::{DeflateDecoder, GzDecoder};
 use futures_util::StreamExt;
@@ -158,8 +158,9 @@ fn validate_identity_oauth_resolved_addrs(
     let allows_benchmarking_dns = policy == IdentityOAuthEndpointPolicy::PublicHttps
         && identity_oauth_origin_allows_benchmarking_dns(url);
     if addrs.iter().any(|addr| {
-        aether_http::is_private_or_reserved_ip(addr.ip())
-            && !(allows_benchmarking_dns && aether_http::is_ipv4_benchmarking_fake_ip(addr.ip()))
+        aether_common::http::is_private_or_reserved_ip(addr.ip())
+            && !(allows_benchmarking_dns
+                && aether_common::http::is_ipv4_benchmarking_fake_ip(addr.ip()))
     }) {
         return Err(OAuthError::transport(
             "identity OAuth endpoint resolves to a private or reserved address",
@@ -190,10 +191,10 @@ async fn resolve_identity_oauth_endpoint(
     let addrs = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        aether_http::lookup_host_with_limits(
+        aether_common::http::lookup_host_with_limits(
             host.as_str(),
             port,
-            aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT,
+            aether_common::http::DEFAULT_DNS_LOOKUP_TIMEOUT,
         )
         .await
         .map_err(|_| OAuthError::transport("identity OAuth endpoint DNS resolution failed"))?

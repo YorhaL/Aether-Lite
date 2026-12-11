@@ -1,1 +1,1 @@
-pub use aether_contracts::StandardizedUsage;
+pub use aether_common::contracts::StandardizedUsage;

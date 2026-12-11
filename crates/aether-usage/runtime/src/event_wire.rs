@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     resolve_provider_cache_ttl_minutes, UsageBodyCaptureState,
     PROVIDER_CACHE_TTL_MINUTES_METADATA_KEY, PROVIDER_REASONING_EFFORT_METADATA_KEY,
     PROVIDER_SERVICE_TIER_METADATA_KEY, REQUESTED_REASONING_EFFORT_METADATA_KEY,
 };
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use serde::ser::{Impossible, SerializeMap, SerializeStruct};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn event_wire_preserves_raw_body_cache_ttl_across_capture_states() {
-        use aether_data_contracts::repository::usage::extract_provider_cache_ttl_minutes_from_metadata;
+        use aether_db::repository::usage::extract_provider_cache_ttl_minutes_from_metadata;
 
         for state in [
             None,
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn event_wire_non_object_bodies_match_full_consumer_facts() {
-        use aether_data_contracts::repository::usage::{
+        use aether_db::repository::usage::{
             extract_provider_cache_ttl_minutes_from_metadata,
             resolve_provider_service_tier_from_request_capture,
         };

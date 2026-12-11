@@ -4,12 +4,7 @@ use super::range::{
     resolve_precise_time_bounds,
 };
 use super::resolve_admin_usage_time_range;
-use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
-use crate::handlers::admin::shared::{
-    build_admin_usage_counter_health_payload, query_param_optional_bool, query_param_value,
-};
-use crate::GatewayError;
-use aether_admin::observability::stats::{
+use crate::admin_core::observability::stats::{
     admin_stats_bad_request_response, admin_stats_comparison_empty_response,
     admin_stats_error_distribution_empty_response,
     admin_stats_performance_percentiles_empty_response,
@@ -21,7 +16,12 @@ use aether_admin::observability::stats::{
     build_admin_stats_time_series_response_from_summaries, AdminStatsAggregate,
     AdminStatsComparisonType, AdminStatsGranularity, AdminStatsTimeRange, AdminStatsUsageFilter,
 };
-use aether_data_contracts::repository::usage::{
+use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::handlers::admin::shared::{
+    build_admin_usage_counter_health_payload, query_param_optional_bool, query_param_value,
+};
+use crate::GatewayError;
+use aether_db::repository::usage::{
     UsageAuditSummaryQuery, UsageErrorDistributionQuery, UsagePerformancePercentilesQuery,
     UsageProviderPerformanceQuery, UsageTimeSeriesGranularity, UsageTimeSeriesQuery,
 };
@@ -43,7 +43,7 @@ async fn build_usage_counter_health_payload(
 }
 
 fn usage_summary_to_admin_stats_aggregate(
-    summary: &aether_data_contracts::repository::usage::StoredUsageAuditSummary,
+    summary: &aether_db::repository::usage::StoredUsageAuditSummary,
 ) -> AdminStatsAggregate {
     AdminStatsAggregate {
         total_requests: summary.total_requests,

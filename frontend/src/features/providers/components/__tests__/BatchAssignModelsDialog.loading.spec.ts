@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, ref } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import BatchAssignModelsDialog from '../BatchAssignModelsDialog.vue'
 
@@ -59,38 +60,10 @@ vi.mock('@/features/models/components/GlobalModelFormDialog.vue', async () => {
     }),
   }
 })
-vi.mock('@/components/ui/dialog/Dialog.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'DialogStub',
-      setup: (_props, { slots }) => () => h('section', [slots.default?.(), slots.footer?.()]),
-    }),
-  }
-})
-vi.mock('@/components/ui', async () => {
-  const { defineComponent } = await import('vue')
-  const passthrough = (name: string) => defineComponent({
-    name,
-    inheritAttrs: false,
-    setup: (_props, { slots }) => () => slots.default?.(),
-  })
-  return {
-    DropdownMenu: passthrough('DropdownMenuStub'),
-    DropdownMenuTrigger: passthrough('DropdownMenuTriggerStub'),
-    DropdownMenuContent: passthrough('DropdownMenuContentStub'),
-    DropdownMenuItem: passthrough('DropdownMenuItemStub'),
-  }
-})
+vi.mock('@/components/ui/dialog/Dialog.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).DialogStub }))
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(5)
 
 beforeEach(() => {
   globalModelMocks.getGlobalModels.mockReset()
@@ -101,13 +74,6 @@ beforeEach(() => {
   endpointMocks.getProviderKeys.mockResolvedValue([])
   endpointMocks.batchAssignModelsToProvider.mockReset()
   endpointMocks.deleteModel.mockReset()
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 function createGlobalModel(id: string, name: string, displayName = name) {
@@ -142,19 +108,13 @@ function visibleModelIds(root: HTMLElement): string[] {
 
 describe('BatchAssignModelsDialog loading', () => {
   it('loads model choices when lazily mounted in the open state', async () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(BatchAssignModelsDialog, {
-          open: true,
-          providerId: 'provider-1',
-          providerName: 'Provider One',
-        })
+    mountComponent(BatchAssignModelsDialog, {
+      props: {
+        open: true,
+        providerId: 'provider-1',
+        providerName: 'Provider One',
       },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    })
 
     await settle()
 
@@ -177,18 +137,9 @@ describe('BatchAssignModelsDialog loading', () => {
       createProviderModel('pm-mu', 'gm-mu'),
     ])
 
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(BatchAssignModelsDialog, {
-          open: true,
-          providerId: 'provider-1',
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root } = mountComponent(BatchAssignModelsDialog, {
+      props: { open: true, providerId: 'provider-1' },
+    })
     await settle()
 
     expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
@@ -207,18 +158,9 @@ describe('BatchAssignModelsDialog loading', () => {
       createProviderModel('pm-beta', 'gm-beta'),
     ])
 
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(BatchAssignModelsDialog, {
-          open: true,
-          providerId: 'provider-1',
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root } = mountComponent(BatchAssignModelsDialog, {
+      props: { open: true, providerId: 'provider-1' },
+    })
     await settle()
 
     const search = root.querySelector('input') as HTMLInputElement
@@ -245,9 +187,7 @@ describe('BatchAssignModelsDialog selection ordering', () => {
     ])
 
     const open = ref(true)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
+    const { root } = mountComponent(defineComponent({
       setup() {
         return () => open.value ? h(BatchAssignModelsDialog, {
           open: true,
@@ -256,8 +196,6 @@ describe('BatchAssignModelsDialog selection ordering', () => {
         }) : null
       },
     }))
-    app.mount(root)
-    mountedApps.push({ app, root })
     await settle()
     return { root, open }
   }
@@ -338,18 +276,9 @@ describe('BatchAssignModelsDialog selection ordering', () => {
 
 describe('BatchAssignModelsDialog create model entry', () => {
   async function mountDialog() {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({
-      setup() {
-        return () => h(BatchAssignModelsDialog, {
-          open: true,
-          providerId: 'provider-1',
-        })
-      },
-    }))
-    app.mount(root)
-    mountedApps.push({ app, root })
+    const { root } = mountComponent(BatchAssignModelsDialog, {
+      props: { open: true, providerId: 'provider-1' },
+    })
     await settle()
     return root
   }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
+use aether_common::cache::ExpiringMap;
 
 const MAX_ENTRIES: usize = 256;
 

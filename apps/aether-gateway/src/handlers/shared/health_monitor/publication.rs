@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::usage::HealthObservationObjectKind;
+use aether_db::repository::usage::HealthObservationObjectKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

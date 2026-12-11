@@ -1,5 +1,5 @@
-use aether_ai_serving::{AiExecutionAttempt, STICKY_KEY_ATTEMPTS_REPORT_FIELD};
-use aether_routing_core::DEFAULT_STICKY_KEY_ATTEMPTS;
+use aether_ai::serving::{AiExecutionAttempt, STICKY_KEY_ATTEMPTS_REPORT_FIELD};
+use aether_common::routing::DEFAULT_STICKY_KEY_ATTEMPTS;
 use aether_scheduler_core::parse_request_candidate_report_context;
 use serde_json::Value;
 use uuid::Uuid;
@@ -28,11 +28,6 @@ pub(crate) struct LocalExecutionCandidateMetadata {
 }
 
 pub(crate) const SCHEDULER_AFFINITY_EPOCH_REPORT_FIELD: &str = "scheduler_affinity_epoch";
-
-/// Pool-expanded keys encode `pool_key_index * STRIDE + retry_index` into the
-/// persisted `retry_index` so a pool group's keys stay ordered in one candidate
-/// slot. Same-key retries on a pool key are therefore bounded by the stride.
-pub(crate) const POOL_KEY_RETRY_INDEX_STRIDE: u32 = 100;
 
 pub(crate) fn attempt_identity_from_report_context(
     report_context: Option<&Value>,
@@ -94,7 +89,7 @@ pub(crate) fn next_same_key_retry_index(
 #[cfg(test)]
 mod tests {
     use crate::ai_serving::AiSyncAttempt;
-    use aether_ai_serving::AiExecutionAttempt;
+    use aether_ai::serving::AiExecutionAttempt;
     use serde_json::json;
 
     use super::{
@@ -154,7 +149,7 @@ mod tests {
     #[test]
     fn next_same_key_retry_attempt_rewrites_candidate_id_and_retry_index() {
         let attempt = AiSyncAttempt {
-            plan: aether_contracts::ExecutionPlan {
+            plan: aether_common::contracts::ExecutionPlan {
                 request_id: "trace-1".to_string(),
                 candidate_id: Some("candidate-a".to_string()),
                 provider_name: None,
@@ -166,7 +161,7 @@ mod tests {
                 headers: Default::default(),
                 content_type: None,
                 content_encoding: None,
-                body: aether_contracts::RequestBody {
+                body: aether_common::contracts::RequestBody {
                     json_body: None,
                     body_bytes_b64: None,
                     body_ref: None,

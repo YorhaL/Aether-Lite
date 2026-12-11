@@ -13,7 +13,7 @@ use crate::handlers::shared::{
     system_config_bool, system_config_string, unix_secs_to_rfc3339,
 };
 use crate::{AppState, GatewayError};
-use aether_data_contracts::repository::global_models::PublicGlobalModelQuery;
+use aether_db::repository::global_models::PublicGlobalModelQuery;
 use axum::body::{Body, Bytes};
 use axum::http::{self, Response};
 use axum::response::IntoResponse;

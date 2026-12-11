@@ -20,7 +20,7 @@ pub(in super::super) async fn build_admin_wallet_detail_response(
     };
 
     let Some(wallet) = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::WalletId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::WalletId(
             &wallet_id,
         ))
         .await?

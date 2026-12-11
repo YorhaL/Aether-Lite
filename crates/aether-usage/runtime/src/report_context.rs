@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::candidates::StoredRequestCandidate;
+use aether_db::repository::candidates::StoredRequestCandidate;
 use serde_json::{Map, Value};
 
 pub fn report_context_is_locally_actionable(report_context: Option<&Value>) -> bool {
@@ -80,9 +80,7 @@ fn has_u64(value: &Value, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateStatus, StoredRequestCandidate,
-    };
+    use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
     use serde_json::{json, Value};
 
     use super::{

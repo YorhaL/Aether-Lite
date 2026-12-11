@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use aether_data_contracts::repository::candidates::StoredRequestCandidate;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::candidates::StoredRequestCandidate;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 
 use super::types::SchedulerMinimalCandidateSelectionCandidate;
 

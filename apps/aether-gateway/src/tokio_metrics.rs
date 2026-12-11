@@ -1,4 +1,4 @@
-use aether_runtime::{MetricKind, MetricSample};
+use aether_common::runtime::{MetricKind, MetricSample};
 
 pub(crate) fn gateway_tokio_runtime_metric_samples() -> Vec<MetricSample> {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {

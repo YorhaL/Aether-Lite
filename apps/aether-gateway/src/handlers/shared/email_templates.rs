@@ -1,9 +1,9 @@
 use super::system_config_string;
-use crate::{AppState, GatewayError};
-use aether_admin::system::{
+use crate::admin_core::system::{
     admin_email_template_html_is_valid, admin_email_template_subject_is_valid,
     ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES, ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES,
 };
+use crate::{AppState, GatewayError};
 use regex::Regex;
 use serde_json::json;
 

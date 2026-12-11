@@ -1,7 +1,7 @@
 use super::value::build_admin_provider_summary_value;
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
 };
 use serde_json::json;

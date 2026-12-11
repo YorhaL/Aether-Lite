@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use aether_contracts::ExecutionPlan;
+use aether_common::contracts::ExecutionPlan;
 use serde_json::{Map, Value};
 use tracing::warn;
 

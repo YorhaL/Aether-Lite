@@ -9,17 +9,6 @@ use std::time::Duration;
 const USER_GROUPS_FOR_USER_CACHE_TTL: Duration = Duration::from_secs(30);
 
 impl AppState {
-    pub(crate) async fn record_user_privacy_policy_acceptance(
-        &self,
-        user_id: &str,
-        version: &str,
-    ) -> Result<bool, GatewayError> {
-        self.data
-            .record_user_privacy_policy_acceptance(user_id, version)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn assign_default_group_to_self_registered_user(
         &self,
         user_id: &str,
@@ -113,7 +102,7 @@ impl AppState {
     pub(crate) async fn resolve_auth_user_summaries_by_ids(
         &self,
         user_ids: &[String],
-    ) -> Result<BTreeMap<String, aether_data::repository::users::StoredUserSummary>, GatewayError>
+    ) -> Result<BTreeMap<String, aether_db::repository::users::StoredUserSummary>, GatewayError>
     {
         let user_ids = user_ids
             .iter()
@@ -153,7 +142,7 @@ impl AppState {
     pub(crate) async fn search_auth_user_summaries_by_username(
         &self,
         username_search: &str,
-    ) -> Result<Vec<aether_data::repository::users::StoredUserSummary>, GatewayError> {
+    ) -> Result<Vec<aether_db::repository::users::StoredUserSummary>, GatewayError> {
         let username_search = username_search.trim();
         if username_search.is_empty() {
             return Ok(Vec::new());
@@ -194,7 +183,7 @@ impl AppState {
     pub(crate) async fn find_user_auth_by_id(
         &self,
         user_id: &str,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             if let Some(user) = store
@@ -215,7 +204,7 @@ impl AppState {
     pub(crate) async fn find_user_auth_by_identifier(
         &self,
         identifier: &str,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             let identifier = identifier.trim();
@@ -239,39 +228,10 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn list_user_groups(
-        &self,
-    ) -> Result<Vec<crate::data::GatewayUserGroup>, GatewayError> {
-        self.data
-            .list_user_groups()
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn find_user_group_by_id(
-        &self,
-        group_id: &str,
-    ) -> Result<Option<crate::data::GatewayUserGroup>, GatewayError> {
-        self.data
-            .find_user_group_by_id(group_id)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn list_user_groups_by_ids(
-        &self,
-        group_ids: &[String],
-    ) -> Result<Vec<crate::data::GatewayUserGroup>, GatewayError> {
-        self.data
-            .list_user_groups_by_ids(group_ids)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn create_user_group(
         &self,
-        record: aether_data::repository::users::UpsertUserGroupRecord,
-        admission_policy: aether_data::repository::admission::AdmissionPolicyDocument,
+        record: aether_db::repository::users::UpsertUserGroupRecord,
+        admission_policy: aether_db::repository::admission::AdmissionPolicyDocument,
     ) -> Result<Option<crate::data::GatewayUserGroup>, GatewayError> {
         let group = self
             .data
@@ -287,8 +247,8 @@ impl AppState {
     pub(crate) async fn update_user_group(
         &self,
         group_id: &str,
-        record: aether_data::repository::users::UpsertUserGroupRecord,
-        admission_policy: aether_data::repository::admission::AdmissionPolicyDocument,
+        record: aether_db::repository::users::UpsertUserGroupRecord,
+        admission_policy: aether_db::repository::admission::AdmissionPolicyDocument,
     ) -> Result<Option<crate::data::GatewayUserGroup>, GatewayError> {
         let group = self
             .data
@@ -303,8 +263,8 @@ impl AppState {
 
     pub(crate) async fn restore_user_group_if_matches(
         &self,
-        expected: &aether_data::repository::users::StoredUserGroup,
-        restored: &aether_data::repository::users::StoredUserGroup,
+        expected: &aether_db::repository::users::StoredUserGroup,
+        restored: &aether_db::repository::users::StoredUserGroup,
     ) -> Result<bool, GatewayError> {
         let restored = self
             .data
@@ -329,21 +289,11 @@ impl AppState {
         Ok(deleted)
     }
 
-    pub(crate) async fn list_user_group_members(
-        &self,
-        group_id: &str,
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMember>, GatewayError> {
-        self.data
-            .list_user_group_members(group_id)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn replace_user_group_members(
         &self,
         group_id: &str,
         user_ids: &[String],
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMember>, GatewayError> {
+    ) -> Result<Vec<aether_db::repository::users::StoredUserGroupMember>, GatewayError> {
         let members = self
             .data
             .replace_user_group_members(group_id, user_ids)
@@ -372,37 +322,6 @@ impl AppState {
             })
             .await
             .map(|value| value.unwrap_or_default())
-    }
-
-    pub(crate) async fn user_group_policy_sets_for_user(
-        &self,
-        user_id: &str,
-    ) -> Result<crate::data::state::GatewayUserGroupPolicySets, GatewayError> {
-        self.data
-            .user_group_policy_sets_for_user(user_id)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn user_group_policy_sets_for_users(
-        &self,
-        user_ids: &[String],
-    ) -> Result<BTreeMap<String, crate::data::state::GatewayUserGroupPolicySets>, GatewayError>
-    {
-        self.data
-            .user_group_policy_sets_for_users(user_ids)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn list_user_group_memberships_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMembership>, GatewayError> {
-        self.data
-            .list_user_group_memberships_by_user_ids(user_ids)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
     pub(crate) async fn replace_user_groups_for_user(
@@ -505,7 +424,7 @@ impl AppState {
         email: Option<String>,
         email_verified: Option<bool>,
         username: Option<String>,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             let existing = {
@@ -557,10 +476,10 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn restore_local_auth_user_state_if_matches(
         &self,
-        expected_auth: &aether_data::repository::users::StoredUserAuthRecord,
-        restored_auth: &aether_data::repository::users::StoredUserAuthRecord,
-        expected_export: &aether_data::repository::users::StoredUserExportRow,
-        restored_export: &aether_data::repository::users::StoredUserExportRow,
+        expected_auth: &aether_db::repository::users::StoredUserAuthRecord,
+        restored_auth: &aether_db::repository::users::StoredUserAuthRecord,
+        expected_export: &aether_db::repository::users::StoredUserExportRow,
+        restored_export: &aether_db::repository::users::StoredUserExportRow,
         expected_model_capability_settings: Option<&serde_json::Value>,
         restored_model_capability_settings: Option<serde_json::Value>,
         expected_feature_settings: Option<&serde_json::Value>,
@@ -705,49 +624,6 @@ impl AppState {
             self.invalidate_auth_context_cache();
         }
         Ok(restored)
-    }
-
-    pub(crate) async fn update_local_auth_user_password_hash(
-        &self,
-        user_id: &str,
-        password_hash: String,
-        updated_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
-        #[cfg(test)]
-        if let Some(store) = self.auth_user_store.as_ref() {
-            let existing = {
-                store
-                    .lock()
-                    .expect("auth user store should lock")
-                    .get(user_id)
-                    .cloned()
-            };
-            let existing = match existing {
-                Some(user) => Some(user),
-                None => self
-                    .data
-                    .find_user_auth_by_id(user_id)
-                    .await
-                    .map_err(|err| GatewayError::Internal(err.to_string()))?,
-            };
-            let Some(mut user) = existing else {
-                return Ok(None);
-            };
-            user.password_hash = Some(password_hash);
-            user.security_version = user.security_version.checked_add(1).ok_or_else(|| {
-                GatewayError::Internal("users.security_version overflow".to_string())
-            })?;
-            store
-                .lock()
-                .expect("auth user store should lock")
-                .insert(user.id.clone(), user.clone());
-            return Ok(Some(user));
-        }
-
-        self.data
-            .update_local_auth_user_password_hash(user_id, password_hash, updated_at)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
     pub(crate) async fn restore_local_auth_user_password_hash_if_matches(
@@ -937,52 +813,6 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn create_local_auth_user(
-        &self,
-        email: Option<String>,
-        email_verified: bool,
-        username: String,
-        password_hash: String,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
-        #[cfg(test)]
-        if let Some(store) = self.auth_user_store.as_ref() {
-            let now = chrono::Utc::now();
-            let user = aether_data::repository::users::StoredUserAuthRecord::new(
-                uuid::Uuid::new_v4().to_string(),
-                email,
-                email_verified,
-                username,
-                Some(password_hash),
-                "user".to_string(),
-                "local".to_string(),
-                None,
-                None,
-                None,
-                true,
-                false,
-                Some(now),
-                None,
-            )
-            .map_err(|err| GatewayError::Internal(err.to_string()))?
-            .with_policy_modes(
-                "inherit".to_string(),
-                "inherit".to_string(),
-                "inherit".to_string(),
-            )
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-            store
-                .lock()
-                .expect("auth user store should lock")
-                .insert(user.id.clone(), user.clone());
-            return Ok(Some(user));
-        }
-
-        self.data
-            .create_local_auth_user(email, email_verified, username, password_hash)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_local_auth_user_with_settings(
         &self,
@@ -995,11 +825,11 @@ impl AppState {
         allowed_api_formats: Option<Vec<String>>,
         allowed_models: Option<Vec<String>>,
         rate_limit: Option<i32>,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             let now = chrono::Utc::now();
-            let user = aether_data::repository::users::StoredUserAuthRecord::new(
+            let user = aether_db::repository::users::StoredUserAuthRecord::new(
                 uuid::Uuid::new_v4().to_string(),
                 email,
                 email_verified,
@@ -1054,7 +884,7 @@ impl AppState {
         rate_limit_present: bool,
         rate_limit: Option<i32>,
         is_active: Option<bool>,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             let mut users = store.lock().expect("auth user store should lock");
@@ -1125,7 +955,7 @@ impl AppState {
             )
             .await
             .map_err(|err| {
-                if aether_data::repository::users::is_last_active_admin_update_denied(&err) {
+                if aether_db::repository::users::is_last_active_admin_update_denied(&err) {
                     GatewayError::LastActiveAdminUpdateDenied
                 } else {
                     GatewayError::Internal(err.to_string())
@@ -1144,7 +974,7 @@ impl AppState {
         allowed_api_formats_mode: Option<String>,
         allowed_models_mode: Option<String>,
         rate_limit_mode: Option<String>,
-    ) -> Result<Option<aether_data::repository::users::StoredUserAuthRecord>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::users::StoredUserAuthRecord>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_user_store.as_ref() {
             let mut guard = store.lock().expect("auth user store should lock");
@@ -1235,7 +1065,7 @@ impl AppState {
             .delete_local_auth_user(user_id)
             .await
             .map_err(|err| {
-                if aether_data::repository::users::is_last_active_admin_delete_denied(&err) {
+                if aether_db::repository::users::is_last_active_admin_delete_denied(&err) {
                     GatewayError::LastActiveAdminDeleteDenied
                 } else {
                     GatewayError::Internal(err.to_string())
@@ -1253,8 +1083,8 @@ impl AppState {
         unlimited: bool,
     ) -> Result<
         Option<(
-            aether_data::repository::users::StoredUserAuthRecord,
-            aether_data::repository::wallet::StoredWalletSnapshot,
+            aether_db::repository::users::StoredUserAuthRecord,
+            aether_db::repository::wallet::StoredWalletSnapshot,
             bool,
         )>,
         GatewayError,
@@ -1265,7 +1095,7 @@ impl AppState {
             self.auth_wallet_store.as_ref(),
         ) {
             let now = chrono::Utc::now();
-            let user = aether_data::repository::users::StoredUserAuthRecord::new(
+            let user = aether_db::repository::users::StoredUserAuthRecord::new(
                 uuid::Uuid::new_v4().to_string(),
                 email,
                 email_verified,
@@ -1293,7 +1123,7 @@ impl AppState {
             } else {
                 initial_balance_usd.max(0.0)
             };
-            let wallet = aether_data::repository::wallet::StoredWalletSnapshot::new(
+            let wallet = aether_db::repository::wallet::StoredWalletSnapshot::new(
                 uuid::Uuid::new_v4().to_string(),
                 Some(user.id.clone()),
                 None,
@@ -1332,34 +1162,6 @@ impl AppState {
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
-
-    pub(crate) async fn register_local_auth_user(
-        &self,
-        email: Option<String>,
-        email_verified: bool,
-        username: String,
-        password_hash: String,
-        initial_gift_usd: f64,
-        unlimited: bool,
-    ) -> Result<
-        Option<(
-            aether_data::repository::users::StoredUserAuthRecord,
-            aether_data::repository::wallet::StoredWalletSnapshot,
-        )>,
-        GatewayError,
-    > {
-        Ok(self
-            .register_local_auth_user_with_wallet_outcome(
-                email,
-                email_verified,
-                username,
-                password_hash,
-                initial_gift_usd,
-                unlimited,
-            )
-            .await?
-            .map(|(user, wallet, _created)| (user, wallet)))
-    }
 }
 
 fn normalized_user_group_ids(group_ids: &[String]) -> BTreeSet<String> {
@@ -1369,100 +1171,4 @@ fn normalized_user_group_ids(group_ids: &[String]) -> BTreeSet<String> {
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use aether_data::repository::users::{InMemoryUserReadRepository, UpsertUserGroupRecord};
-
-    use crate::control::GatewayControlAuthContext;
-    use crate::data::GatewayDataState;
-    use crate::AppState;
-
-    fn user_group_record(
-        allowed_models: Option<Vec<&str>>,
-        allowed_models_mode: &str,
-    ) -> UpsertUserGroupRecord {
-        UpsertUserGroupRecord {
-            name: "Team".to_string(),
-            description: None,
-            priority: 0,
-            allowed_providers: None,
-            allowed_providers_mode: "unrestricted".to_string(),
-            allowed_api_formats: None,
-            allowed_api_formats_mode: "unrestricted".to_string(),
-            allowed_models: allowed_models.map(|values| {
-                values
-                    .into_iter()
-                    .map(ToOwned::to_owned)
-                    .collect::<Vec<_>>()
-            }),
-            allowed_models_mode: allowed_models_mode.to_string(),
-            rate_limit: None,
-            rate_limit_mode: "inherit".to_string(),
-        }
-    }
-
-    fn cached_auth_context() -> GatewayControlAuthContext {
-        GatewayControlAuthContext {
-            user_id: "user-1".to_string(),
-            api_key_id: "key-1".to_string(),
-            username: Some("alice".to_string()),
-            api_key_name: Some("default".to_string()),
-            balance_remaining: None,
-            access_allowed: true,
-            admission_policy: Default::default(),
-            api_key_is_standalone: false,
-            admin_bypass_limits: false,
-            ip_bypass_limits: false,
-            local_rejection: None,
-            allowed_models: Some(vec!["gpt-4.1".to_string()]),
-            ip_rules: None,
-            verified_api_key_hash: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn updating_user_group_invalidates_cached_auth_context() {
-        let repository = Arc::new(InMemoryUserReadRepository::default());
-        let state = AppState::new()
-            .expect("state should build")
-            .with_data_state_for_tests(GatewayDataState::with_user_reader_for_tests(repository));
-        let group = state
-            .create_user_group(
-                user_group_record(Some(vec!["gpt-4.1"]), "specific"),
-                Default::default(),
-            )
-            .await
-            .expect("group should create")
-            .expect("group should exist");
-
-        let cache_key = "auth-context-cache-key".to_string();
-        let ttl = Duration::from_secs(60);
-        state
-            .auth_context_cache
-            .insert(cache_key.clone(), cached_auth_context(), ttl, 10);
-        assert!(state
-            .auth_context_cache
-            .get_fresh(&cache_key, ttl)
-            .is_some());
-
-        state
-            .update_user_group(
-                &group.id,
-                user_group_record(None, "unrestricted"),
-                Default::default(),
-            )
-            .await
-            .expect("group should update")
-            .expect("group should exist after update");
-
-        assert!(state
-            .auth_context_cache
-            .get_fresh(&cache_key, ttl)
-            .is_none());
-    }
 }

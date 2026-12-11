@@ -14,34 +14,15 @@ jemalloc = [
     "tikv-jemallocator/stats",
     "tikv-jemalloc-sys/stats",
 ]
-testkit = []
 
 [dependencies]
-aether-admin.workspace = true
-aether-ai-formats.workspace = true
-aether-ai-serving.workspace = true
+aether-ai.workspace = true
 aether-billing.workspace = true
-aether-cache.workspace = true
-aether-contracts.workspace = true
-aether-crypto.workspace = true
-aether-data = { workspace = true, features = ["postgres"] }
-aether-data-contracts.workspace = true
-aether-dispatch-core.workspace = true
-aether-gateway-frontdoor.workspace = true
-aether-gateway-control.workspace = true
-aether-gateway-execution.workspace = true
-aether-http.workspace = true
-aether-gateway-workers.workspace = true
-aether-model-fetch.workspace = true
-aether-oauth.workspace = true
-aether-provider-transport.workspace = true
-aether-routing-core.workspace = true
+aether-common.workspace = true
+aether-db.workspace = true
 aether-scheduler-core.workspace = true
-aether-runtime.workspace = true
 aether-runtime-state.workspace = true
-aether-task-runtime.workspace = true
 aether-usage-runtime.workspace = true
-aether-wallet.workspace = true
 aes-gcm.workspace = true
 async-stream.workspace = true
 async-trait.workspace = true
@@ -70,6 +51,7 @@ reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 sha1 = "0.10"
 sha2 = { workspace = true, features = ["oid"] }
 socket2.workspace = true
@@ -92,5 +74,5 @@ tikv-jemalloc-sys = { version = "0.6", optional = true }
 
 [dev-dependencies]
 aether-testkit = { workspace = true, features = ["postgres"] }
-aether-test-support.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

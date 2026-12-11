@@ -652,26 +652,6 @@ export interface ErrorDistributionResponse {
   trend: ErrorTrendItem[]
 }
 
-export interface ComparisonMetric {
-  total_requests: number
-  total_tokens: number
-  total_cost: number
-  actual_total_cost: number
-  avg_response_time_ms: number
-  error_requests: number
-}
-
-export interface ComparisonResponse {
-  current: ComparisonMetric
-  comparison: ComparisonMetric
-  change_percent: Record<string, number | null>
-  current_start: string
-  current_end: string
-  comparison_start: string
-  comparison_end: string
-}
-
-
 export interface ApiKeyToggleResponse {
   id: string // UUID
   is_active: boolean
@@ -684,9 +664,46 @@ export interface ApiKeyLockResponse {
   message: string
 }
 
+export interface AdminDateRangeParams {
+  from?: string
+  to?: string
+  start_date?: string
+  end_date?: string
+  preset?: string
+  timezone?: string
+  tz_offset_minutes?: number
+}
+
+export interface AdminLeaderboardParams extends AdminDateRangeParams {
+  metric?: 'requests' | 'tokens' | 'cost'
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  provider_name?: string
+  model?: string
+  include_inactive?: boolean
+  exclude_admin?: boolean
+  user_group_id?: string
+}
+
 async function purge<T>(target: string): Promise<T> {
   const response = await apiClient.post<T>(`/api/admin/system/purge/${target}`)
   return response.data
+}
+
+function cachedAdminGet<T>(
+  cachePrefix: string,
+  url: string,
+  params?: Record<string, unknown>,
+  ttlMs = 20 * 1000,
+  options?: AdminAnalyticsRequestOptions,
+): Promise<T> {
+  const cacheKey = buildCacheKey(cachePrefix, params)
+  return cachedRequest(
+    cacheKey,
+    async () => (await apiClient.get<T>(url, { params })).data,
+    options?.skipCache ? 0 : ttlMs,
+  )
 }
 
 // 管理员API密钥管理相关API
@@ -745,15 +762,6 @@ export const adminApi = {
   async toggleUserApiKeyLock(userId: string, keyId: string): Promise<ApiKeyLockResponse> {
     const response = await apiClient.patch<ApiKeyLockResponse>(
       `/api/admin/users/${userId}/api-keys/${keyId}/lock`
-    )
-    return response.data
-  },
-
-  // 获取API密钥详情（可选包含完整密钥）
-  async getApiKeyDetail(keyId: string, includeKey: boolean = false): Promise<AdminApiKey & { key?: string }> {
-    const response = await apiClient.get<AdminApiKey & { key?: string }>(
-      `/api/admin/api-keys/${keyId}`,
-      { params: { include_key: includeKey } }
     )
     return response.data
   },
@@ -829,22 +837,6 @@ export const adminApi = {
     )
     cache.delete(ALL_SYSTEM_CONFIGS_CACHE_KEY)
     cache.delete(buildCacheKey('admin:system:config', { key }))
-    return response.data
-  },
-
-  // 删除系统配置
-  async deleteSystemConfig(key: string): Promise<{ message: string }> {
-    const response = await apiClient.delete<{ message: string }>(
-      `/api/admin/system/configs/${key}`
-    )
-    cache.delete(ALL_SYSTEM_CONFIGS_CACHE_KEY)
-    cache.delete(buildCacheKey('admin:system:config', { key }))
-    return response.data
-  },
-
-  // 获取系统统计
-  async getSystemStats(): Promise<Record<string, unknown>> {
-    const response = await apiClient.get<Record<string, unknown>>('/api/admin/system/stats')
     return response.data
   },
 
@@ -939,14 +931,6 @@ export const adminApi = {
     return response.data
   },
 
-  // 获取指定类型的邮件模板
-  async getEmailTemplate(templateType: string): Promise<EmailTemplateInfo> {
-    const response = await apiClient.get<EmailTemplateInfo>(
-      `/api/admin/system/email/templates/${templateType}`
-    )
-    return response.data
-  },
-
   // 更新邮件模板
   async updateEmailTemplate(
     templateType: string,
@@ -988,196 +972,26 @@ export const adminApi = {
   },
 
   // Stats / Leaderboards
-  async getLeaderboardUsers(params?: {
-    from?: string
-    to?: string
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    metric?: 'requests' | 'tokens' | 'cost'
-    order?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
-    provider_name?: string
-    model?: string
-    include_inactive?: boolean
-    exclude_admin?: boolean
-    user_group_id?: string
-  }, options?: AdminAnalyticsRequestOptions): Promise<LeaderboardResponse> {
-    const cacheKey = buildCacheKey('admin:stats:leaderboard:users', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<LeaderboardResponse>('/api/admin/stats/leaderboard/users', {
-          params
-        })
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
+  getLeaderboardUsers: (params?: AdminLeaderboardParams, options?: AdminAnalyticsRequestOptions) =>
+    cachedAdminGet<LeaderboardResponse>('admin:stats:leaderboard:users', '/api/admin/stats/leaderboard/users', params as Record<string, unknown>, 20 * 1000, options),
 
-  async getLeaderboardUserGroups(params?: {
-    from?: string
-    to?: string
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    metric?: 'requests' | 'tokens' | 'cost'
-    order?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
-    provider_name?: string
-    model?: string
-    include_inactive?: boolean
-    exclude_admin?: boolean
-  }, options?: AdminAnalyticsRequestOptions): Promise<LeaderboardResponse> {
-    const cacheKey = buildCacheKey('admin:stats:leaderboard:user-groups', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<LeaderboardResponse>(
-          '/api/admin/stats/leaderboard/user-groups',
-          { params }
-        )
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
+  getLeaderboardUserGroups: (params?: Omit<AdminLeaderboardParams, 'user_group_id'>, options?: AdminAnalyticsRequestOptions) =>
+    cachedAdminGet<LeaderboardResponse>('admin:stats:leaderboard:user-groups', '/api/admin/stats/leaderboard/user-groups', params as Record<string, unknown>, 20 * 1000, options),
 
-  async getLeaderboardApiKeys(params?: {
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    metric?: 'requests' | 'tokens' | 'cost'
-    order?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
-    provider_name?: string
-    model?: string
-    include_inactive?: boolean
-    exclude_admin?: boolean
-  }): Promise<LeaderboardResponse> {
-    const cacheKey = buildCacheKey('admin:stats:leaderboard:api-keys', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<LeaderboardResponse>('/api/admin/stats/leaderboard/api-keys', {
-          params
-        })
-        return response.data
-      },
-      20 * 1000
-    )
-  },
+  getLeaderboardApiKeys: (params?: Omit<AdminLeaderboardParams, 'from' | 'to' | 'user_group_id'>) =>
+    cachedAdminGet<LeaderboardResponse>('admin:stats:leaderboard:api-keys', '/api/admin/stats/leaderboard/api-keys', params as Record<string, unknown>, 20 * 1000),
 
-  async getLeaderboardModels(params?: {
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    metric?: 'requests' | 'tokens' | 'cost'
-    order?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
-    provider_name?: string
-    model?: string
-  }): Promise<LeaderboardResponse> {
-    const cacheKey = buildCacheKey('admin:stats:leaderboard:models', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<LeaderboardResponse>('/api/admin/stats/leaderboard/models', {
-          params
-        })
-        return response.data
-      },
-      20 * 1000
-    )
-  },
+  getCostForecast: (params?: AdminDateRangeParams & { days?: number; forecast_days?: number }) =>
+    cachedAdminGet<CostForecastResponse>('admin:stats:cost:forecast', '/api/admin/stats/cost/forecast', params as Record<string, unknown>, 30 * 1000),
 
-  async getCostForecast(params?: {
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    days?: number
-    forecast_days?: number
-  }): Promise<CostForecastResponse> {
-    const cacheKey = buildCacheKey('admin:stats:cost:forecast', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<CostForecastResponse>('/api/admin/stats/cost/forecast', {
-          params
-        })
-        return response.data
-      },
-      30 * 1000
-    )
-  },
+  getCostSavings: (params?: AdminDateRangeParams & { provider_name?: string; model?: string }) =>
+    cachedAdminGet<CostSavingsResponse>('admin:stats:cost:savings', '/api/admin/stats/cost/savings', params as Record<string, unknown>, 30 * 1000),
 
-  async getCostSavings(params?: {
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    provider_name?: string
-    model?: string
-  }): Promise<CostSavingsResponse> {
-    const cacheKey = buildCacheKey('admin:stats:cost:savings', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<CostSavingsResponse>('/api/admin/stats/cost/savings', {
-          params
-        })
-        return response.data
-      },
-      30 * 1000
-    )
-  },
+  getPercentiles: (params?: AdminDateRangeParams, options?: AdminAnalyticsRequestOptions) =>
+    cachedAdminGet<PercentileItem[]>('admin:stats:performance:percentiles', '/api/admin/stats/performance/percentiles', params as Record<string, unknown>, 20 * 1000, options),
 
-  async getPercentiles(
-    params?: {
-      start_date?: string
-      end_date?: string
-      preset?: string
-      timezone?: string
-      tz_offset_minutes?: number
-    },
-    options?: AdminAnalyticsRequestOptions
-  ): Promise<PercentileItem[]> {
-    const cacheKey = buildCacheKey('admin:stats:performance:percentiles', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<PercentileItem[]>('/api/admin/stats/performance/percentiles', {
-          params
-        })
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
-
-  async getProviderPerformance(
-    params?: {
-      start_date?: string
-      end_date?: string
-      preset?: string
-      timezone?: string
-      tz_offset_minutes?: number
+  getProviderPerformance: (
+    params?: AdminDateRangeParams & {
       granularity?: 'day' | 'hour'
       include_timeline?: boolean
       limit?: number
@@ -1188,73 +1002,19 @@ export const adminApi = {
       is_stream?: boolean
       slow_threshold_ms?: number
     },
-    options?: AdminAnalyticsRequestOptions
-  ): Promise<ProviderPerformanceResponse> {
-    const cacheKey = buildCacheKey('admin:stats:performance:providers', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<ProviderPerformanceResponse>('/api/admin/stats/performance/providers', {
-          params
-        })
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
+    options?: AdminAnalyticsRequestOptions,
+  ) =>
+    cachedAdminGet<ProviderPerformanceResponse>('admin:stats:performance:providers', '/api/admin/stats/performance/providers', params as Record<string, unknown>, 20 * 1000, options),
 
-  async getErrorDistribution(
-    params?: {
-      start_date?: string
-      end_date?: string
-      preset?: string
-      timezone?: string
-      tz_offset_minutes?: number
-    },
-    options?: AdminAnalyticsRequestOptions
-  ): Promise<ErrorDistributionResponse> {
-    const cacheKey = buildCacheKey('admin:stats:errors:distribution', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<ErrorDistributionResponse>('/api/admin/stats/errors/distribution', {
-          params
-        })
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
-
-  async getComparison(params: {
-    current_start: string
-    current_end: string
-    comparison_type?: 'period' | 'year'
-    timezone?: string
-    tz_offset_minutes?: number
-  }): Promise<ComparisonResponse> {
-    const response = await apiClient.get<ComparisonResponse>('/api/admin/stats/comparison', {
-      params
-    })
-    return response.data
-  },
+  getErrorDistribution: (params?: AdminDateRangeParams, options?: AdminAnalyticsRequestOptions) =>
+    cachedAdminGet<ErrorDistributionResponse>('admin:stats:errors:distribution', '/api/admin/stats/errors/distribution', params as Record<string, unknown>, 20 * 1000, options),
 
   // 数据清空
   purgeConfig: () => purge<CleanupTaskResponse>('config'),
   purgeUsers: () => purge<CleanupTaskResponse>('users'),
-  async purgeUsage(): Promise<CleanupTaskResponse> {
-    const response = await apiClient.post<CleanupTaskResponse>('/api/admin/system/purge/usage')
-    return response.data
-  },
-  purgeRequestBodies: () => purge<CleanupTaskResponse>('request-bodies'),
-  async purgeRequestBodiesAsync(): Promise<CleanupTaskResponse> {
-    const response = await apiClient.post<CleanupTaskResponse>('/api/admin/system/purge/request-bodies/task')
-    return response.data
-  },
-  async purgeStats(): Promise<CleanupTaskResponse> {
-    const response = await apiClient.post<CleanupTaskResponse>('/api/admin/system/purge/stats')
-    return response.data
-  },
+  purgeUsage: () => purge<CleanupTaskResponse>('usage'),
+  purgeRequestBodiesAsync: () => purge<CleanupTaskResponse>('request-bodies/task'),
+  purgeStats: () => purge<CleanupTaskResponse>('stats'),
   async getCleanupRuns(): Promise<CleanupRunListResponse> {
     const response = await apiClient.get<CleanupRunListResponse>('/api/admin/system/cleanup/runs')
     return response.data
@@ -1308,32 +1068,15 @@ export const adminApi = {
     return response.data
   },
 
-  async getTimeSeries(
-    params?: {
-      from?: string
-      to?: string
-      start_date?: string
-      end_date?: string
-      preset?: string
+  getTimeSeries: (
+    params?: AdminDateRangeParams & {
       granularity?: 'hour' | 'day' | 'week' | 'month'
-      timezone?: string
-      tz_offset_minutes?: number
       user_id?: string
       user_group_id?: string
       model?: string
       provider_name?: string
     },
-    options?: AdminAnalyticsRequestOptions
-  ): Promise<AdminTimeSeriesPoint[]> {
-    const cacheKey = buildCacheKey('admin:stats:time-series', params)
-    return cachedRequest(
-      cacheKey,
-      async () => {
-        const response = await apiClient.get<AdminTimeSeriesPoint[]>('/api/admin/stats/time-series', { params })
-        return response.data
-      },
-      options?.skipCache ? 0 : 20 * 1000
-    )
-  },
-
+    options?: AdminAnalyticsRequestOptions,
+  ) =>
+    cachedAdminGet<AdminTimeSeriesPoint[]>('admin:stats:time-series', '/api/admin/stats/time-series', params as Record<string, unknown>, 20 * 1000, options),
 }

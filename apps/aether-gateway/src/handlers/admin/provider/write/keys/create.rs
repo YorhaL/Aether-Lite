@@ -6,7 +6,7 @@ use crate::handlers::admin::provider::write::normalize::{
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::{normalize_json_object, normalize_string_list};
 use crate::handlers::shared::normalize_optional_api_key_concurrent_limit;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use serde_json::json;

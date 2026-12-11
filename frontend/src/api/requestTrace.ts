@@ -118,17 +118,6 @@ export interface RequestTrace {
   candidates: CandidateRecord[]
 }
 
-export interface ProviderStats {
-  total_attempts: number
-  success_count: number
-  failed_count: number
-  cancelled_count: number
-  skipped_count: number
-  pending_count: number
-  available_count: number
-  failure_rate: number
-}
-
 export const requestTraceApi = {
   /**
    * 获取特定请求的完整追踪信息
@@ -143,14 +132,4 @@ export const requestTraceApi = {
     })
     return { ...response.data, gateway_version: response.headers?.['x-aether-build-version'] ?? response.data.gateway_version ?? null }
   },
-
-  /**
-   * 获取某个 Provider 的失败率统计
-   */
-  async getProviderStats(providerId: string, limit: number = 100): Promise<ProviderStats> {
-    const response = await apiClient.get<ProviderStats>(`/api/admin/monitoring/trace/stats/provider/${providerId}`, {
-      params: { limit }
-    })
-    return response.data
-  }
 }

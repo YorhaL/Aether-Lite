@@ -1,0 +1,2674 @@
+use async_trait::async_trait;
+use futures_util::TryStreamExt;
+use sqlx::{
+    postgres::{PgArguments, PgRow},
+    query::Query,
+    PgPool, Postgres, QueryBuilder, Row,
+};
+
+use crate::contracts::repository::provider_catalog::{
+    ProviderCatalogKeyAdaptiveStateUpdate, ProviderCatalogKeyHealthStateUpdate,
+    ProviderCatalogKeyListOrder, ProviderCatalogKeyListQuery,
+    ProviderCatalogKeyRuntimeMetadataUpdate, ProviderCatalogReadRepository,
+    ProviderCatalogUpstreamMetadataNamespaceUpdate, StoredProviderCatalogEndpoint,
+    StoredProviderCatalogKey, StoredProviderCatalogKeyMaintenanceSummary,
+    StoredProviderCatalogKeyPage, StoredProviderCatalogKeyStats, StoredProviderCatalogProvider,
+};
+use crate::contracts::DataLayerError;
+
+use crate::postgres::error::{postgres_error, SqlxResultExt};
+use crate::postgres::query::{
+    push_ci_contains_any, push_eq, push_in, push_limit_offset, push_optional_eq, SqlDialect,
+    WhereClause,
+};
+
+const LIST_PROVIDERS_BY_IDS_PREFIX: &str = r#"
+SELECT
+  id,
+  name,
+  description,
+  website,
+  provider_priority,
+  is_active,
+  concurrent_limit,
+  max_retries,
+  request_timeout,
+  stream_first_byte_timeout,
+  config,
+  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
+  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
+FROM providers
+WHERE id IN (
+"#;
+
+macro_rules! endpoint_list_prefix_sql {
+    ($health_col:literal, $where_col:literal) => {
+        concat!(
+            "SELECT\n",
+            "  id, provider_id, api_format, api_family, endpoint_kind, is_active,\n",
+            $health_col,
+            "  base_url, header_rules, body_rules, max_retries, custom_path, config,\n",
+            "  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,\n",
+            "  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs\n",
+            "FROM provider_endpoints\nWHERE ",
+            $where_col,
+            " IN (\n",
+        )
+    };
+}
+
+macro_rules! key_list_prefix_sql {
+    ($where_col:literal) => {
+        concat!(
+            "SELECT\n",
+            "  id, provider_id, name, auth_type, capabilities, is_active, api_formats,\n",
+            "  COALESCE(api_key, encrypted_key) AS api_key, note, internal_priority,\n",
+            "  rate_multipliers, global_priority_by_format, allowed_models,\n",
+            "  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,\n",
+            "  cache_ttl_minutes, max_probe_interval_minutes, fingerprint,\n",
+            "  rpm_limit, concurrent_limit, learned_rpm_limit,\n",
+            "  concurrent_429_count, rpm_429_count,\n",
+            "  EXTRACT(EPOCH FROM last_429_at)::bigint AS last_429_at_unix_secs,\n",
+            "  last_429_type, adjustment_history, utilization_samples,\n",
+            "  EXTRACT(EPOCH FROM last_probe_increase_at)::bigint AS last_probe_increase_at_unix_secs,\n",
+            "  last_rpm_peak, request_count, total_tokens,\n",
+            "  CAST(total_cost_usd AS DOUBLE PRECISION) AS total_cost_usd,\n",
+            "  success_count, error_count, total_response_time_ms,\n",
+            "  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,\n",
+            "  auto_fetch_models,\n",
+            "  EXTRACT(EPOCH FROM last_models_fetch_at)::bigint AS last_models_fetch_at_unix_secs,\n",
+            "  last_models_fetch_error, locked_models, model_include_patterns,\n",
+            "  model_exclude_patterns, upstream_metadata, status_snapshot,\n",
+            "  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,\n",
+            "  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs,\n",
+            "  health_by_format, circuit_breaker_by_format\n",
+            "FROM provider_api_keys\nWHERE ", $where_col, " IN (\n",
+        )
+    };
+}
+
+const LIST_ENDPOINTS_BY_IDS_PREFIX: &str = endpoint_list_prefix_sql!("  health_score,\n", "id");
+const LIST_ENDPOINTS_BY_IDS_PREFIX_LEGACY: &str = endpoint_list_prefix_sql!("", "id");
+const LIST_ENDPOINTS_BY_PROVIDER_IDS_PREFIX: &str =
+    endpoint_list_prefix_sql!("  health_score,\n", "provider_id");
+const LIST_ENDPOINTS_BY_PROVIDER_IDS_PREFIX_LEGACY: &str =
+    endpoint_list_prefix_sql!("", "provider_id");
+
+const LIST_KEYS_BY_IDS_PREFIX: &str = key_list_prefix_sql!("id");
+const LIST_KEYS_BY_PROVIDER_IDS_PREFIX: &str = key_list_prefix_sql!("provider_id");
+
+const LIST_KEY_SUMMARIES_BY_PROVIDER_IDS_PREFIX: &str = r#"
+SELECT
+  id,
+  provider_id,
+  COALESCE(NULLIF(name, ''), id) AS name,
+  COALESCE(NULLIF(auth_type, ''), 'summary') AS auth_type,
+  NULL::jsonb AS capabilities,
+  is_active,
+  api_formats,
+  'summary' AS api_key,
+  NULL::text AS note,
+  NULL::integer AS internal_priority,
+  NULL::jsonb AS rate_multipliers,
+  NULL::jsonb AS global_priority_by_format,
+  NULL::jsonb AS allowed_models,
+  NULL::bigint AS expires_at_unix_secs,
+  NULL::integer AS cache_ttl_minutes,
+  NULL::integer AS max_probe_interval_minutes,
+  NULL::jsonb AS fingerprint,
+  NULL::integer AS rpm_limit,
+  NULL::integer AS concurrent_limit,
+  NULL::integer AS learned_rpm_limit,
+  NULL::integer AS concurrent_429_count,
+  NULL::integer AS rpm_429_count,
+  NULL::bigint AS last_429_at_unix_secs,
+  NULL::text AS last_429_type,
+  NULL::jsonb AS adjustment_history,
+  NULL::jsonb AS utilization_samples,
+  NULL::bigint AS last_probe_increase_at_unix_secs,
+  NULL::integer AS last_rpm_peak,
+  NULL::bigint AS request_count,
+  0::bigint AS total_tokens,
+  0::double precision AS total_cost_usd,
+  NULL::bigint AS success_count,
+  NULL::bigint AS error_count,
+  NULL::bigint AS total_response_time_ms,
+  NULL::bigint AS last_used_at_unix_secs,
+  FALSE AS auto_fetch_models,
+  NULL::bigint AS last_models_fetch_at_unix_secs,
+  NULL::text AS last_models_fetch_error,
+  NULL::jsonb AS locked_models,
+  NULL::jsonb AS model_include_patterns,
+  NULL::jsonb AS model_exclude_patterns,
+  NULL::jsonb AS upstream_metadata,
+  NULL::jsonb AS status_snapshot,
+  NULL::bigint AS created_at_unix_ms,
+  NULL::bigint AS updated_at_unix_secs,
+  health_by_format,
+  NULL::jsonb AS circuit_breaker_by_format
+FROM provider_api_keys
+WHERE provider_id IN (
+"#;
+
+const LIST_KEY_STATS_BY_PROVIDER_IDS_PREFIX: &str = r#"
+SELECT
+  provider_id,
+  COUNT(*)::BIGINT AS total_keys,
+  COUNT(*) FILTER (WHERE is_active = TRUE)::BIGINT AS active_keys
+FROM provider_api_keys
+WHERE provider_id IN (
+"#;
+
+const LIST_KEY_MAINTENANCE_SUMMARIES_BY_PROVIDER_IDS_PREFIX: &str = r#"
+SELECT
+  id,
+  provider_id,
+  is_active,
+  upstream_metadata
+FROM provider_api_keys
+WHERE provider_id IN (
+"#;
+
+const KEY_UPDATE_SQL: &str = r#"
+UPDATE provider_api_keys
+SET
+  provider_id = $2,
+  api_formats = $3,
+  auth_type = $4,
+  api_key = $5,
+  name = $6,
+  note = $7,
+  rate_multipliers = $8,
+  internal_priority = $9,
+  global_priority_by_format = $10,
+  rpm_limit = $11,
+  concurrent_limit = $12,
+  allowed_models = $13,
+  capabilities = $14,
+  cache_ttl_minutes = $15,
+  max_probe_interval_minutes = $16,
+  auto_fetch_models = $17,
+  locked_models = $18,
+  model_include_patterns = $19,
+  model_exclude_patterns = $20,
+  fingerprint = $21,
+  expires_at = CASE
+    WHEN $22::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($22::double precision)
+  END,
+  is_active = $23,
+  updated_at = CASE
+    WHEN $24::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($24::double precision)
+  END
+WHERE id = $1
+  AND provider_id = $2
+  AND auth_type = $4
+  AND api_key IS NOT DISTINCT FROM $5
+"#;
+
+const KEY_RUNTIME_HEALTH_CAS_SQL: &str = r#"
+UPDATE provider_api_keys
+SET
+  health_by_format = $2,
+  circuit_breaker_by_format = $3,
+  updated_at = NOW()
+WHERE id = $1
+  AND health_by_format::jsonb IS NOT DISTINCT FROM $4::jsonb
+  AND circuit_breaker_by_format::jsonb IS NOT DISTINCT FROM $5::jsonb
+"#;
+
+const KEY_RUNTIME_METADATA_NAMESPACE_LOCK_SQL: &str = r#"
+SELECT
+  jsonb_typeof(COALESCE(upstream_metadata, '{}'::jsonb)) = 'object'
+    AS metadata_is_object,
+  COALESCE(upstream_metadata, '{}'::jsonb) ? $2 AS namespace_exists,
+  COALESCE(upstream_metadata, '{}'::jsonb) -> $2 AS namespace_value
+FROM provider_api_keys
+WHERE id = $1
+FOR UPDATE
+"#;
+
+const KEY_RUNTIME_METADATA_UPDATE_SQL: &str = r#"
+UPDATE provider_api_keys
+SET
+  upstream_metadata = COALESCE(upstream_metadata, '{}'::jsonb)
+    || jsonb_build_object($2, $3::jsonb),
+  status_snapshot = (COALESCE(status_snapshot::jsonb, '{}'::jsonb) || $4::jsonb)::json,
+  updated_at = CASE
+    WHEN $5::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($5::double precision)
+  END
+WHERE id = $1
+  AND jsonb_typeof(COALESCE(upstream_metadata, '{}'::jsonb)) = 'object'
+"#;
+
+fn runtime_metadata_namespace_matches(
+    metadata_is_object: bool,
+    namespace_exists: bool,
+    current: Option<&serde_json::Value>,
+    expected: Option<&serde_json::Value>,
+) -> bool {
+    metadata_is_object
+        && match expected {
+            Some(expected) => namespace_exists && current == Some(expected),
+            None => !namespace_exists,
+        }
+}
+
+async fn lock_runtime_metadata_namespace_matches(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    key_id: &str,
+    namespace: &str,
+    expected: Option<&serde_json::Value>,
+) -> Result<bool, DataLayerError> {
+    let Some(row) = sqlx::query(KEY_RUNTIME_METADATA_NAMESPACE_LOCK_SQL)
+        .bind(key_id)
+        .bind(namespace)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_postgres_err()?
+    else {
+        return Ok(false);
+    };
+    let metadata_is_object = row
+        .try_get::<bool, _>("metadata_is_object")
+        .map_postgres_err()?;
+    let namespace_exists = row
+        .try_get::<bool, _>("namespace_exists")
+        .map_postgres_err()?;
+    let current = row
+        .try_get::<Option<serde_json::Value>, _>("namespace_value")
+        .map_postgres_err()?;
+
+    // PostgreSQL jsonb retains decimal lexemes that serde_json's default
+    // Number representation rounds to f64. Re-read and compare while holding
+    // the row lock instead of binding that rounded value back into a jsonb
+    // equality predicate, which would report a false CAS conflict.
+    Ok(runtime_metadata_namespace_matches(
+        metadata_is_object,
+        namespace_exists,
+        current.as_ref(),
+        expected,
+    ))
+}
+
+fn validate_key_for_update(key: &StoredProviderCatalogKey) -> Result<(), DataLayerError> {
+    if key.id.trim().is_empty() {
+        return Err(DataLayerError::InvalidInput(
+            "provider catalog key.id is empty".to_string(),
+        ));
+    }
+    if key.provider_id.trim().is_empty() {
+        return Err(DataLayerError::InvalidInput(
+            "provider catalog key.provider_id is empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn adaptive_status_snapshot_patch(
+    patch: &serde_json::Value,
+) -> Result<serde_json::Value, DataLayerError> {
+    const OWNED_FIELDS: [&str; 6] = [
+        "observation_count",
+        "header_observation_count",
+        "latest_upstream_limit",
+        "learning_confidence",
+        "enforcement_active",
+        "known_boundary",
+    ];
+    let object = patch.as_object().ok_or_else(|| {
+        DataLayerError::InvalidInput(
+            "provider catalog adaptive status snapshot patch must be an object".to_string(),
+        )
+    })?;
+    Ok(serde_json::Value::Object(
+        OWNED_FIELDS
+            .into_iter()
+            .filter_map(|field| {
+                object
+                    .get(field)
+                    .cloned()
+                    .map(|value| (field.to_string(), value))
+            })
+            .collect(),
+    ))
+}
+
+fn validate_runtime_metadata_update(
+    update: &ProviderCatalogKeyRuntimeMetadataUpdate,
+) -> Result<(), DataLayerError> {
+    if update.key_id.trim().is_empty() || update.namespace.trim().is_empty() {
+        return Err(DataLayerError::InvalidInput(
+            "provider catalog key_id and runtime metadata namespace are required".to_string(),
+        ));
+    }
+    if !update.status_snapshot_patch.is_object() {
+        return Err(DataLayerError::InvalidInput(
+            "provider catalog runtime status snapshot patch must be an object".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn key_update_query(key: &StoredProviderCatalogKey) -> Query<'_, Postgres, PgArguments> {
+    sqlx::query(KEY_UPDATE_SQL)
+        .bind(&key.id)
+        .bind(&key.provider_id)
+        .bind(&key.api_formats)
+        .bind(&key.auth_type)
+        .bind(&key.encrypted_api_key)
+        .bind(&key.name)
+        .bind(&key.note)
+        .bind(&key.rate_multipliers)
+        .bind(key.internal_priority)
+        .bind(&key.global_priority_by_format)
+        .bind(key.rpm_limit.map(|value| value as i32))
+        .bind(key.concurrent_limit)
+        .bind(&key.allowed_models)
+        .bind(&key.capabilities)
+        .bind(key.cache_ttl_minutes)
+        .bind(key.max_probe_interval_minutes)
+        .bind(key.auto_fetch_models)
+        .bind(&key.locked_models)
+        .bind(&key.model_include_patterns)
+        .bind(&key.model_exclude_patterns)
+        .bind(&key.fingerprint)
+        .bind(key.expires_at_unix_secs.map(|value| value as f64))
+        .bind(key.is_active)
+        .bind(key.updated_at_unix_secs.map(|value| value as f64))
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlxProviderCatalogReadRepository {
+    pool: PgPool,
+}
+
+impl SqlxProviderCatalogReadRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub async fn list_providers_by_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogProvider>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_PROVIDERS_BY_IDS_PREFIX,
+                provider_ids,
+                " ORDER BY name ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_provider_row,
+        )
+        .await
+    }
+
+    pub async fn list_providers(
+        &self,
+        active_only: bool,
+    ) -> Result<Vec<StoredProviderCatalogProvider>, DataLayerError> {
+        let mut builder =
+            QueryBuilder::<Postgres>::new(select_prefix_for_in(LIST_PROVIDERS_BY_IDS_PREFIX));
+        let mut where_clause = WhereClause::new();
+        if active_only {
+            push_eq(&mut builder, &mut where_clause, "is_active", true);
+        }
+        builder.push(" ORDER BY provider_priority ASC, name ASC");
+        collect_query_rows(builder.build().fetch(&self.pool), map_provider_row).await
+    }
+
+    pub async fn list_endpoints_by_ids(
+        &self,
+        endpoint_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogEndpoint>, DataLayerError> {
+        if endpoint_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows = match collect_query_rows(
+            build_list_query(
+                LIST_ENDPOINTS_BY_IDS_PREFIX,
+                endpoint_ids,
+                " ORDER BY api_format ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_endpoint_row,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) if is_missing_endpoint_health_score_column_sql(&error) => {
+                collect_query_rows(
+                    build_list_query(
+                        LIST_ENDPOINTS_BY_IDS_PREFIX_LEGACY,
+                        endpoint_ids,
+                        " ORDER BY api_format ASC, id ASC",
+                    )
+                    .build()
+                    .fetch(&self.pool),
+                    map_endpoint_row,
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(rows)
+    }
+
+    pub async fn list_endpoints_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogEndpoint>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let rows = match collect_query_rows(
+            build_list_query(
+                LIST_ENDPOINTS_BY_PROVIDER_IDS_PREFIX,
+                provider_ids,
+                " ORDER BY provider_id ASC, api_format ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_endpoint_row,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) if is_missing_endpoint_health_score_column_sql(&error) => {
+                collect_query_rows(
+                    build_list_query(
+                        LIST_ENDPOINTS_BY_PROVIDER_IDS_PREFIX_LEGACY,
+                        provider_ids,
+                        " ORDER BY provider_id ASC, api_format ASC, id ASC",
+                    )
+                    .build()
+                    .fetch(&self.pool),
+                    map_endpoint_row,
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(rows)
+    }
+
+    pub async fn list_keys_by_ids(
+        &self,
+        key_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        if key_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_KEYS_BY_IDS_PREFIX,
+                key_ids,
+                " ORDER BY name ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_key_row,
+        )
+        .await
+    }
+
+    pub async fn list_keys_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_KEYS_BY_PROVIDER_IDS_PREFIX,
+                provider_ids,
+                " ORDER BY provider_id ASC, name ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_key_row,
+        )
+        .await
+    }
+
+    pub async fn list_key_summaries_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_KEY_SUMMARIES_BY_PROVIDER_IDS_PREFIX,
+                provider_ids,
+                " ORDER BY provider_id ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_key_row,
+        )
+        .await
+    }
+
+    pub async fn list_key_maintenance_summaries_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKeyMaintenanceSummary>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_KEY_MAINTENANCE_SUMMARIES_BY_PROVIDER_IDS_PREFIX,
+                provider_ids,
+                " ORDER BY provider_id ASC, id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_key_maintenance_summary_row,
+        )
+        .await
+    }
+
+    pub async fn list_keys_page(
+        &self,
+        query: &ProviderCatalogKeyListQuery,
+    ) -> Result<StoredProviderCatalogKeyPage, DataLayerError> {
+        if query.provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider_id is empty".to_string(),
+            ));
+        }
+
+        let offset = i64::try_from(query.offset).map_err(|_| {
+            DataLayerError::InvalidInput(format!(
+                "invalid provider catalog key offset: {}",
+                query.offset
+            ))
+        })?;
+        let limit = i64::try_from(query.limit).map_err(|_| {
+            DataLayerError::InvalidInput(format!(
+                "invalid provider catalog key limit: {}",
+                query.limit
+            ))
+        })?;
+        let order_by = match query.order {
+            ProviderCatalogKeyListOrder::Name => "internal_priority ASC, name ASC, id ASC",
+            ProviderCatalogKeyListOrder::CreatedAt => {
+                "internal_priority ASC, COALESCE(created_at, TO_TIMESTAMP(0)) ASC, id ASC"
+            }
+            ProviderCatalogKeyListOrder::CreatedAtAsc => {
+                "created_at ASC NULLS LAST, name ASC, id ASC"
+            }
+            ProviderCatalogKeyListOrder::CreatedAtDesc => {
+                "created_at DESC NULLS LAST, name ASC, id ASC"
+            }
+            ProviderCatalogKeyListOrder::LastUsedAtAsc => {
+                "last_used_at ASC NULLS LAST, name ASC, id ASC"
+            }
+            ProviderCatalogKeyListOrder::LastUsedAtDesc => {
+                "last_used_at DESC NULLS LAST, name ASC, id ASC"
+            }
+        };
+
+        let mut count_builder = QueryBuilder::<Postgres>::new(
+            "SELECT COUNT(*)::BIGINT AS total FROM provider_api_keys",
+        );
+        let mut count_where = WhereClause::new();
+        apply_key_page_filters(&mut count_builder, &mut count_where, query);
+        let total = count_builder
+            .build_query_scalar::<i64>()
+            .fetch_one(&self.pool)
+            .await
+            .map_postgres_err()?
+            .max(0) as usize;
+
+        let mut list_builder =
+            QueryBuilder::<Postgres>::new(select_prefix_for_in(LIST_KEYS_BY_IDS_PREFIX));
+        let mut list_where = WhereClause::new();
+        apply_key_page_filters(&mut list_builder, &mut list_where, query);
+        list_builder.push(" ORDER BY ").push(order_by);
+        push_limit_offset(&mut list_builder, limit, offset);
+        let items = collect_query_rows(list_builder.build().fetch(&self.pool), map_key_row).await?;
+
+        Ok(StoredProviderCatalogKeyPage { items, total })
+    }
+
+    pub async fn list_key_stats_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKeyStats>, DataLayerError> {
+        if provider_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        collect_query_rows(
+            build_list_query(
+                LIST_KEY_STATS_BY_PROVIDER_IDS_PREFIX,
+                provider_ids,
+                "\nGROUP BY provider_id\nORDER BY provider_id ASC",
+            )
+            .build()
+            .fetch(&self.pool),
+            map_key_stats_row,
+        )
+        .await
+    }
+
+    pub async fn create_provider(
+        &self,
+        provider: &StoredProviderCatalogProvider,
+        shift_existing_priorities_from: Option<i32>,
+    ) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+        self.create_provider_with_routing_group(provider, shift_existing_priorities_from, None)
+            .await
+    }
+
+    async fn create_provider_with_routing_group(
+        &self,
+        provider: &StoredProviderCatalogProvider,
+        shift_existing_priorities_from: Option<i32>,
+        routing_group_id: Option<&str>,
+    ) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+        if provider.id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider.id is empty".to_string(),
+            ));
+        }
+        if provider.name.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider.name is empty".to_string(),
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+
+        if let Some(group_id) = routing_group_id {
+            // Group edits use the same lock: validation, exclusions, and provider
+            // creation are committed together, including concurrent deletions.
+            sqlx::query("LOCK TABLE routing_groups IN SHARE ROW EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routing_groups WHERE id = $1)")
+                    .bind(group_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_postgres_err()?;
+            if !exists {
+                return Err(DataLayerError::InvalidInput(
+                    "routing_group_not_found".to_string(),
+                ));
+            }
+            sqlx::query(r#"
+UPDATE routing_groups
+SET config_json = jsonb_set(config_json::jsonb, '{disabled_providers}',
+      CASE WHEN id = $1
+        THEN COALESCE(config_json::jsonb -> 'disabled_providers', '[]'::jsonb) - $2::text
+        ELSE (COALESCE(config_json::jsonb -> 'disabled_providers', '[]'::jsonb) - $2::text) || jsonb_build_array($2::text)
+      END),
+    version = version + 1,
+    updated_at = EXTRACT(EPOCH FROM NOW())::bigint
+WHERE (id <> $1 AND NOT (COALESCE(config_json::jsonb -> 'disabled_providers', '[]'::jsonb) ? $2::text))
+   OR (id = $1 AND (COALESCE(config_json::jsonb -> 'disabled_providers', '[]'::jsonb) ? $2::text))
+"#)
+                .bind(group_id).bind(&provider.id)
+                .execute(&mut *tx).await.map_postgres_err()?;
+        }
+
+        if let Some(target_priority) = shift_existing_priorities_from {
+            sqlx::query(
+                r#"
+UPDATE providers
+SET provider_priority = provider_priority + 1
+WHERE provider_priority IS NOT NULL
+  AND provider_priority >= $1
+"#,
+            )
+            .bind(target_priority)
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?;
+        }
+
+        sqlx::query(
+            r#"
+INSERT INTO providers (
+  id,
+  name,
+  description,
+  website,
+  provider_type,
+  billing_type,
+  provider_priority,
+  is_active,
+  keep_priority_on_conversion,
+  enable_format_conversion,
+  concurrent_limit,
+  max_retries,
+  request_timeout,
+  stream_first_byte_timeout,
+  config,
+  created_at,
+  updated_at
+) VALUES (
+  $1,
+  $2,
+  $3,
+  $4,
+  'custom',
+  'pay_as_you_go',
+  $5,
+  $6,
+  FALSE,
+  FALSE,
+  $7,
+  $8,
+  $9,
+  $10,
+  $11,
+  CASE
+    WHEN $12::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($12::double precision)
+  END,
+  CASE
+    WHEN $13::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($13::double precision)
+  END
+)
+"#,
+        )
+        .bind(&provider.id)
+        .bind(&provider.name)
+        .bind(&provider.description)
+        .bind(&provider.website)
+        .bind(provider.provider_priority)
+        .bind(provider.is_active)
+        .bind(provider.concurrent_limit)
+        .bind(provider.max_retries)
+        .bind(provider.request_timeout_secs)
+        .bind(provider.stream_first_byte_timeout_secs)
+        .bind(&provider.config)
+        .bind(provider.created_at_unix_ms.map(|value| value as f64))
+        .bind(provider.updated_at_unix_secs.map(|value| value as f64))
+        .execute(&mut *tx)
+        .await
+        .map_postgres_err()?;
+
+        tx.commit().await.map_err(postgres_error)?;
+
+        self.list_providers_by_ids(std::slice::from_ref(&provider.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "created provider catalog provider {} could not be reloaded",
+                    provider.id
+                ))
+            })
+    }
+
+    pub async fn update_provider(
+        &self,
+        provider: &StoredProviderCatalogProvider,
+    ) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+        if provider.id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider.id is empty".to_string(),
+            ));
+        }
+        if provider.name.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider.name is empty".to_string(),
+            ));
+        }
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE providers
+SET
+  name = $2,
+  description = $3,
+  website = $4,
+  provider_priority = $5,
+  is_active = $6,
+  concurrent_limit = $7,
+  max_retries = $8,
+  request_timeout = $9,
+  stream_first_byte_timeout = $10,
+  config = $11,
+  updated_at = CASE
+    WHEN $12::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($12::double precision)
+  END
+WHERE id = $1
+"#,
+        )
+        .bind(&provider.id)
+        .bind(&provider.name)
+        .bind(&provider.description)
+        .bind(&provider.website)
+        .bind(provider.provider_priority)
+        .bind(provider.is_active)
+        .bind(provider.concurrent_limit)
+        .bind(provider.max_retries)
+        .bind(provider.request_timeout_secs)
+        .bind(provider.stream_first_byte_timeout_secs)
+        .bind(&provider.config)
+        .bind(provider.updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+
+        if rows_affected == 0 {
+            return Err(DataLayerError::UnexpectedValue(format!(
+                "provider catalog provider {} not found",
+                provider.id
+            )));
+        }
+
+        self.list_providers_by_ids(std::slice::from_ref(&provider.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "updated provider catalog provider {} could not be reloaded",
+                    provider.id
+                ))
+            })
+    }
+
+    pub async fn delete_provider(&self, provider_id: &str) -> Result<bool, DataLayerError> {
+        if provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider_id is empty".to_string(),
+            ));
+        }
+
+        let rows_affected = sqlx::query(
+            r#"
+DELETE FROM providers
+WHERE id = $1
+"#,
+        )
+        .bind(provider_id)
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn cleanup_deleted_provider_refs(
+        &self,
+        provider_id: &str,
+        provider_deleted: bool,
+        endpoint_ids: &[String],
+        key_ids: &[String],
+    ) -> Result<(), DataLayerError> {
+        if provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog provider_id is empty".to_string(),
+            ));
+        }
+
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+
+        if provider_deleted {
+            sqlx::query(
+                "UPDATE user_preferences SET default_provider_id = NULL WHERE default_provider_id = $1",
+            )
+            .bind(provider_id)
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?;
+            sqlx::query("UPDATE video_tasks SET provider_id = NULL WHERE provider_id = $1")
+                .bind(provider_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+            sqlx::query("DELETE FROM request_candidates WHERE provider_id = $1")
+                .bind(provider_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+
+        for endpoint_id in endpoint_ids {
+            sqlx::query("UPDATE video_tasks SET endpoint_id = NULL WHERE endpoint_id = $1")
+                .bind(endpoint_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+            sqlx::query("DELETE FROM request_candidates WHERE endpoint_id = $1")
+                .bind(endpoint_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+
+        for key_id in key_ids {
+            sqlx::query("UPDATE video_tasks SET key_id = NULL WHERE key_id = $1")
+                .bind(key_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+
+        if provider_deleted {
+            sqlx::query("DELETE FROM api_key_provider_mappings WHERE provider_id = $1")
+                .bind(provider_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+            sqlx::query("DELETE FROM provider_usage_tracking WHERE provider_id = $1")
+                .bind(provider_id)
+                .execute(&mut *tx)
+                .await
+                .map_postgres_err()?;
+        }
+
+        tx.commit().await.map_err(postgres_error)?;
+        Ok(())
+    }
+
+    pub async fn create_key(
+        &self,
+        key: &StoredProviderCatalogKey,
+    ) -> Result<StoredProviderCatalogKey, DataLayerError> {
+        if key.id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key.id is empty".to_string(),
+            ));
+        }
+        if key.provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key.provider_id is empty".to_string(),
+            ));
+        }
+
+        sqlx::query(
+            r#"
+INSERT INTO provider_api_keys (
+  id,
+  provider_id,
+  api_formats,
+  auth_type,
+  api_key,
+  name,
+  note,
+  rate_multipliers,
+  internal_priority,
+  global_priority_by_format,
+  rpm_limit,
+  concurrent_limit,
+  learned_rpm_limit,
+  allowed_models,
+  capabilities,
+  cache_ttl_minutes,
+  max_probe_interval_minutes,
+  auto_fetch_models,
+  locked_models,
+  model_include_patterns,
+  model_exclude_patterns,
+  fingerprint,
+  upstream_metadata,
+  expires_at,
+  status_snapshot,
+  concurrent_429_count,
+  rpm_429_count,
+  last_429_at,
+  last_429_type,
+  adjustment_history,
+  utilization_samples,
+  last_probe_increase_at,
+  last_rpm_peak,
+  request_count,
+  total_tokens,
+  total_cost_usd,
+  success_count,
+  error_count,
+  total_response_time_ms,
+  last_used_at,
+  last_models_fetch_at,
+  last_models_fetch_error,
+  health_by_format,
+  circuit_breaker_by_format,
+  is_active,
+  created_at,
+  updated_at
+) VALUES (
+  $1,
+  $2,
+  $3,
+  $4,
+  $5,
+  $6,
+  $7,
+  $8,
+  $9,
+  $10,
+  $11,
+  $12,
+  $13,
+  $14,
+  $15,
+  $16,
+  $17,
+  $18,
+  $19,
+  $20,
+  $21,
+  $22,
+  $23,
+  CASE
+    WHEN $24::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($24::double precision)
+  END,
+  $25,
+  COALESCE($26, 0),
+  COALESCE($27, 0),
+  CASE
+    WHEN $28::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($28::double precision)
+  END,
+  $29,
+  $30,
+  $31,
+  CASE
+    WHEN $32::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($32::double precision)
+  END,
+  COALESCE($33, 0),
+  COALESCE($34, 0),
+  COALESCE($35, 0),
+  COALESCE($36, 0),
+  COALESCE($37, 0),
+  COALESCE($38, 0),
+  COALESCE($39, 0),
+  CASE
+    WHEN $40::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($40::double precision)
+  END,
+  CASE
+    WHEN $41::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($41::double precision)
+  END,
+  $42,
+  $43,
+  $44,
+  $45,
+  CASE
+    WHEN $46::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($46::double precision)
+  END,
+  CASE
+    WHEN $47::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($47::double precision)
+  END
+)
+"#,
+        )
+        .bind(&key.id)
+        .bind(&key.provider_id)
+        .bind(&key.api_formats)
+        .bind(&key.auth_type)
+        .bind(&key.encrypted_api_key)
+        .bind(&key.name)
+        .bind(&key.note)
+        .bind(&key.rate_multipliers)
+        .bind(key.internal_priority)
+        .bind(&key.global_priority_by_format)
+        .bind(key.rpm_limit.map(|value| value as i32))
+        .bind(key.concurrent_limit)
+        .bind(key.learned_rpm_limit.map(|value| value as i32))
+        .bind(&key.allowed_models)
+        .bind(&key.capabilities)
+        .bind(key.cache_ttl_minutes)
+        .bind(key.max_probe_interval_minutes)
+        .bind(key.auto_fetch_models)
+        .bind(&key.locked_models)
+        .bind(&key.model_include_patterns)
+        .bind(&key.model_exclude_patterns)
+        .bind(&key.fingerprint)
+        .bind(&key.upstream_metadata)
+        .bind(key.expires_at_unix_secs.map(|value| value as f64))
+        .bind(&key.status_snapshot)
+        .bind(key.concurrent_429_count.map(|value| value as i32))
+        .bind(key.rpm_429_count.map(|value| value as i32))
+        .bind(key.last_429_at_unix_secs.map(|value| value as f64))
+        .bind(&key.last_429_type)
+        .bind(&key.adjustment_history)
+        .bind(&key.utilization_samples)
+        .bind(
+            key.last_probe_increase_at_unix_secs
+                .map(|value| value as f64),
+        )
+        .bind(key.last_rpm_peak.map(|value| value as i32))
+        .bind(key.request_count.map(i64::from))
+        .bind(Some(i64::try_from(key.total_tokens).map_err(|_| {
+            DataLayerError::InvalidInput(format!(
+                "provider catalog key.total_tokens exceeds i64: {}",
+                key.total_tokens
+            ))
+        })?))
+        .bind(key.total_cost_usd)
+        .bind(key.success_count.map(i64::from))
+        .bind(key.error_count.map(i64::from))
+        .bind(
+            key.total_response_time_ms
+                .map(|value| {
+                    i64::try_from(value).map_err(|_| {
+                        DataLayerError::InvalidInput(format!(
+                            "provider catalog key.total_response_time_ms exceeds i64: {value}"
+                        ))
+                    })
+                })
+                .transpose()?,
+        )
+        .bind(key.last_used_at_unix_secs.map(|value| value as f64))
+        .bind(key.last_models_fetch_at_unix_secs.map(|value| value as f64))
+        .bind(&key.last_models_fetch_error)
+        .bind(&key.health_by_format)
+        .bind(&key.circuit_breaker_by_format)
+        .bind(key.is_active)
+        .bind(key.created_at_unix_ms.map(|value| value as f64))
+        .bind(key.updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?;
+
+        self.list_keys_by_ids(std::slice::from_ref(&key.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "created provider catalog key {} could not be reloaded",
+                    key.id
+                ))
+            })
+    }
+
+    pub async fn create_endpoint(
+        &self,
+        endpoint: &StoredProviderCatalogEndpoint,
+    ) -> Result<StoredProviderCatalogEndpoint, DataLayerError> {
+        if endpoint.id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog endpoint.id is empty".to_string(),
+            ));
+        }
+        if endpoint.provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog endpoint.provider_id is empty".to_string(),
+            ));
+        }
+
+        match sqlx::query(
+            r#"
+INSERT INTO provider_endpoints (
+  id,
+  provider_id,
+  api_format,
+  api_family,
+  endpoint_kind,
+  is_active,
+  health_score,
+  base_url,
+  header_rules,
+  body_rules,
+  max_retries,
+  custom_path,
+  config,
+  created_at,
+  updated_at
+) VALUES (
+  $1,
+  $2,
+  $3,
+  $4,
+  $5,
+  $6,
+  $7,
+  $8,
+  $9,
+  $10,
+  $11,
+  $12,
+  $13,
+  CASE
+    WHEN $14::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($14::double precision)
+  END,
+  CASE
+    WHEN $15::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($15::double precision)
+  END
+)
+"#,
+        )
+        .bind(&endpoint.id)
+        .bind(&endpoint.provider_id)
+        .bind(&endpoint.api_format)
+        .bind(&endpoint.api_family)
+        .bind(&endpoint.endpoint_kind)
+        .bind(endpoint.is_active)
+        .bind(endpoint.health_score)
+        .bind(&endpoint.base_url)
+        .bind(&endpoint.header_rules)
+        .bind(&endpoint.body_rules)
+        .bind(endpoint.max_retries)
+        .bind(&endpoint.custom_path)
+        .bind(&endpoint.config)
+        .bind(endpoint.created_at_unix_ms.map(|value| value as f64))
+        .bind(endpoint.updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        {
+            Ok(_) => {}
+            Err(error) if is_missing_endpoint_health_score_column(&error) => {
+                sqlx::query(
+                    r#"
+INSERT INTO provider_endpoints (
+  id,
+  provider_id,
+  api_format,
+  api_family,
+  endpoint_kind,
+  is_active,
+  base_url,
+  header_rules,
+  body_rules,
+  max_retries,
+  custom_path,
+  config,
+  created_at,
+  updated_at
+) VALUES (
+  $1,
+  $2,
+  $3,
+  $4,
+  $5,
+  $6,
+  $7,
+  $8,
+  $9,
+  $10,
+  $11,
+  $12,
+  CASE
+    WHEN $13::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($13::double precision)
+  END,
+  CASE
+    WHEN $14::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($14::double precision)
+  END
+)
+"#,
+                )
+                .bind(&endpoint.id)
+                .bind(&endpoint.provider_id)
+                .bind(&endpoint.api_format)
+                .bind(&endpoint.api_family)
+                .bind(&endpoint.endpoint_kind)
+                .bind(endpoint.is_active)
+                .bind(&endpoint.base_url)
+                .bind(&endpoint.header_rules)
+                .bind(&endpoint.body_rules)
+                .bind(endpoint.max_retries)
+                .bind(&endpoint.custom_path)
+                .bind(&endpoint.config)
+                .bind(endpoint.created_at_unix_ms.map(|value| value as f64))
+                .bind(endpoint.updated_at_unix_secs.map(|value| value as f64))
+                .execute(&self.pool)
+                .await
+                .map_postgres_err()?;
+            }
+            Err(error) => return Err(postgres_error(error)),
+        }
+
+        self.list_endpoints_by_ids(std::slice::from_ref(&endpoint.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "created provider catalog endpoint {} could not be reloaded",
+                    endpoint.id
+                ))
+            })
+    }
+
+    pub async fn update_endpoint(
+        &self,
+        endpoint: &StoredProviderCatalogEndpoint,
+    ) -> Result<StoredProviderCatalogEndpoint, DataLayerError> {
+        if endpoint.id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog endpoint.id is empty".to_string(),
+            ));
+        }
+        if endpoint.provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog endpoint.provider_id is empty".to_string(),
+            ));
+        }
+
+        let rows_affected = match sqlx::query(
+            r#"
+UPDATE provider_endpoints
+SET
+  provider_id = $2,
+  api_format = $3,
+  api_family = $4,
+  endpoint_kind = $5,
+  is_active = $6,
+  health_score = $7,
+  base_url = $8,
+  header_rules = $9,
+  body_rules = $10,
+  max_retries = $11,
+  custom_path = $12,
+  config = $13,
+  updated_at = CASE
+    WHEN $14::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($14::double precision)
+  END
+WHERE id = $1
+"#,
+        )
+        .bind(&endpoint.id)
+        .bind(&endpoint.provider_id)
+        .bind(&endpoint.api_format)
+        .bind(&endpoint.api_family)
+        .bind(&endpoint.endpoint_kind)
+        .bind(endpoint.is_active)
+        .bind(endpoint.health_score)
+        .bind(&endpoint.base_url)
+        .bind(&endpoint.header_rules)
+        .bind(&endpoint.body_rules)
+        .bind(endpoint.max_retries)
+        .bind(&endpoint.custom_path)
+        .bind(&endpoint.config)
+        .bind(endpoint.updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        {
+            Ok(result) => result.rows_affected(),
+            Err(error) if is_missing_endpoint_health_score_column(&error) => sqlx::query(
+                r#"
+UPDATE provider_endpoints
+SET
+  provider_id = $2,
+  api_format = $3,
+  api_family = $4,
+  endpoint_kind = $5,
+  is_active = $6,
+  base_url = $7,
+  header_rules = $8,
+  body_rules = $9,
+  max_retries = $10,
+  custom_path = $11,
+  config = $12,
+  updated_at = CASE
+    WHEN $13::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($13::double precision)
+  END
+WHERE id = $1
+"#,
+            )
+            .bind(&endpoint.id)
+            .bind(&endpoint.provider_id)
+            .bind(&endpoint.api_format)
+            .bind(&endpoint.api_family)
+            .bind(&endpoint.endpoint_kind)
+            .bind(endpoint.is_active)
+            .bind(&endpoint.base_url)
+            .bind(&endpoint.header_rules)
+            .bind(&endpoint.body_rules)
+            .bind(endpoint.max_retries)
+            .bind(&endpoint.custom_path)
+            .bind(&endpoint.config)
+            .bind(endpoint.updated_at_unix_secs.map(|value| value as f64))
+            .execute(&self.pool)
+            .await
+            .map_postgres_err()?
+            .rows_affected(),
+            Err(error) => return Err(postgres_error(error)),
+        };
+
+        if rows_affected == 0 {
+            return Err(DataLayerError::UnexpectedValue(format!(
+                "provider catalog endpoint {} not found",
+                endpoint.id
+            )));
+        }
+
+        self.list_endpoints_by_ids(std::slice::from_ref(&endpoint.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "updated provider catalog endpoint {} could not be reloaded",
+                    endpoint.id
+                ))
+            })
+    }
+
+    pub async fn delete_endpoint(&self, endpoint_id: &str) -> Result<bool, DataLayerError> {
+        if endpoint_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog endpoint_id is empty".to_string(),
+            ));
+        }
+
+        let rows_affected = sqlx::query(
+            r#"
+DELETE FROM provider_endpoints
+WHERE id = $1
+"#,
+        )
+        .bind(endpoint_id)
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn update_key(
+        &self,
+        key: &StoredProviderCatalogKey,
+    ) -> Result<StoredProviderCatalogKey, DataLayerError> {
+        validate_key_for_update(key)?;
+        let rows_affected = key_update_query(key)
+            .execute(&self.pool)
+            .await
+            .map_postgres_err()?
+            .rows_affected();
+
+        if rows_affected == 0 {
+            return Err(DataLayerError::UnexpectedValue(format!(
+                "provider catalog key {} not found",
+                key.id
+            )));
+        }
+
+        self.list_keys_by_ids(std::slice::from_ref(&key.id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                DataLayerError::UnexpectedValue(format!(
+                    "updated provider catalog key {} could not be reloaded",
+                    key.id
+                ))
+            })
+    }
+
+    pub async fn delete_key(&self, key_id: &str) -> Result<bool, DataLayerError> {
+        if key_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id is empty".to_string(),
+            ));
+        }
+
+        let rows_affected = sqlx::query(
+            r#"
+DELETE FROM provider_api_keys
+WHERE id = $1
+"#,
+        )
+        .bind(key_id)
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn upsert_key_upstream_metadata_namespace(
+        &self,
+        key_id: &str,
+        namespace: &str,
+        value: &serde_json::Value,
+        updated_at_unix_secs: Option<u64>,
+    ) -> Result<bool, DataLayerError> {
+        if key_id.trim().is_empty() || namespace.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id and upstream metadata namespace are required".to_string(),
+            ));
+        }
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE provider_api_keys
+SET
+  upstream_metadata = COALESCE(upstream_metadata, '{}'::jsonb) || jsonb_build_object($2, $3::jsonb),
+  updated_at = CASE
+    WHEN $4::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($4::double precision)
+  END
+WHERE id = $1
+"#,
+        )
+        .bind(key_id)
+        .bind(namespace)
+        .bind(value)
+        .bind(updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn update_key_model_fetch_state(
+        &self,
+        key_id: &str,
+        allowed_models: Option<&serde_json::Value>,
+        last_models_fetch_at_unix_secs: Option<u64>,
+        last_models_fetch_error: Option<&str>,
+        updated_at_unix_secs: Option<u64>,
+    ) -> Result<bool, DataLayerError> {
+        if key_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id is empty".to_string(),
+            ));
+        }
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE provider_api_keys
+SET
+  allowed_models = $2,
+  last_models_fetch_at = CASE
+    WHEN $3::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($3::double precision)
+  END,
+  last_models_fetch_error = $4,
+  updated_at = CASE
+    WHEN $5::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($5::double precision)
+  END
+WHERE id = $1
+"#,
+        )
+        .bind(key_id)
+        .bind(allowed_models)
+        .bind(last_models_fetch_at_unix_secs.map(|value| value as f64))
+        .bind(last_models_fetch_error)
+        .bind(updated_at_unix_secs.map(|value| value as f64))
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn update_key_model_fetch_success(
+        &self,
+        key_id: &str,
+        allowed_models: Option<&serde_json::Value>,
+        last_models_fetch_at_unix_secs: u64,
+        upstream_metadata_updates: &[ProviderCatalogUpstreamMetadataNamespaceUpdate],
+        updated_at_unix_secs: Option<u64>,
+    ) -> Result<bool, DataLayerError> {
+        if key_id.trim().is_empty()
+            || upstream_metadata_updates
+                .iter()
+                .any(|update| update.namespace.trim().is_empty())
+        {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id and upstream metadata namespaces are required".to_string(),
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE provider_api_keys
+SET
+  allowed_models = $2,
+  last_models_fetch_at = TO_TIMESTAMP($3::double precision),
+  last_models_fetch_error = NULL,
+  updated_at = CASE
+    WHEN $4::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($4::double precision)
+  END
+WHERE id = $1
+"#,
+        )
+        .bind(key_id)
+        .bind(allowed_models)
+        .bind(last_models_fetch_at_unix_secs as f64)
+        .bind(updated_at_unix_secs.map(|value| value as f64))
+        .execute(&mut *tx)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+        if rows_affected == 0 {
+            tx.rollback().await.map_postgres_err()?;
+            return Ok(false);
+        }
+        for update in upstream_metadata_updates {
+            sqlx::query(
+                r#"
+UPDATE provider_api_keys
+SET upstream_metadata = COALESCE(upstream_metadata, '{}'::jsonb)
+      || jsonb_build_object($2, $3::jsonb)
+WHERE id = $1
+"#,
+            )
+            .bind(key_id)
+            .bind(&update.namespace)
+            .bind(&update.value)
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?;
+        }
+        tx.commit().await.map_postgres_err()?;
+        Ok(true)
+    }
+
+    pub async fn update_key_health_state(
+        &self,
+        key_id: &str,
+        is_active: bool,
+        health_by_format: Option<&serde_json::Value>,
+        circuit_breaker_by_format: Option<&serde_json::Value>,
+    ) -> Result<bool, DataLayerError> {
+        if key_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id is empty".to_string(),
+            ));
+        }
+
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE provider_api_keys
+SET
+  is_active = $2,
+  health_by_format = $3,
+  circuit_breaker_by_format = $4,
+  updated_at = NOW()
+WHERE id = $1
+"#,
+        )
+        .bind(key_id)
+        .bind(is_active)
+        .bind(health_by_format)
+        .bind(circuit_breaker_by_format)
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn compare_and_update_key_adaptive_state(
+        &self,
+        update: &ProviderCatalogKeyAdaptiveStateUpdate,
+    ) -> Result<bool, DataLayerError> {
+        if update.key_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id is empty".to_string(),
+            ));
+        }
+        let status_snapshot_patch = adaptive_status_snapshot_patch(&update.status_snapshot_patch)?;
+        let expected = update.expected.canonicalized();
+        let next = update.next.canonicalized();
+        let rows_affected = sqlx::query(
+            r#"
+UPDATE provider_api_keys
+SET
+  learned_rpm_limit = $2,
+  rpm_429_count = $3,
+  last_429_at = CASE
+    WHEN $4::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($4::double precision)
+  END,
+  last_429_type = $5,
+  adjustment_history = $6,
+  utilization_samples = $7,
+  last_probe_increase_at = CASE
+    WHEN $8::double precision IS NULL THEN NULL
+    ELSE TO_TIMESTAMP($8::double precision)
+  END,
+  last_rpm_peak = $9,
+  concurrent_429_count = $10,
+  status_snapshot = (COALESCE(status_snapshot::jsonb, '{}'::jsonb) || $11::jsonb)::json,
+  updated_at = CASE
+    WHEN $12::double precision IS NULL THEN NOW()
+    ELSE TO_TIMESTAMP($12::double precision)
+  END
+WHERE id = $1
+  AND learned_rpm_limit IS NOT DISTINCT FROM $13
+  AND rpm_429_count IS NOT DISTINCT FROM $14
+  AND CAST(EXTRACT(EPOCH FROM last_429_at) AS BIGINT) IS NOT DISTINCT FROM $15
+  AND last_429_type IS NOT DISTINCT FROM $16
+  AND adjustment_history::jsonb IS NOT DISTINCT FROM $17::jsonb
+  AND utilization_samples::jsonb IS NOT DISTINCT FROM $18::jsonb
+  AND CAST(EXTRACT(EPOCH FROM last_probe_increase_at) AS BIGINT) IS NOT DISTINCT FROM $19
+  AND last_rpm_peak IS NOT DISTINCT FROM $20
+  AND concurrent_429_count IS NOT DISTINCT FROM $21
+"#,
+        )
+        .bind(&update.key_id)
+        .bind(next.learned_rpm_limit.map(|value| value as i32))
+        .bind(next.rpm_429_count.map(|value| value as i32))
+        .bind(next.last_429_at_unix_secs.map(|value| value as f64))
+        .bind(&next.last_429_type)
+        .bind(&next.adjustment_history)
+        .bind(&next.utilization_samples)
+        .bind(
+            next.last_probe_increase_at_unix_secs
+                .map(|value| value as f64),
+        )
+        .bind(next.last_rpm_peak.map(|value| value as i32))
+        .bind(next.concurrent_429_count.map(|value| value as i32))
+        .bind(&status_snapshot_patch)
+        .bind(update.updated_at_unix_secs.map(|value| value as f64))
+        .bind(expected.learned_rpm_limit.map(|value| value as i32))
+        .bind(expected.rpm_429_count.map(|value| value as i32))
+        .bind(
+            expected
+                .last_429_at_unix_secs
+                .and_then(|value| i64::try_from(value).ok()),
+        )
+        .bind(&expected.last_429_type)
+        .bind(&expected.adjustment_history)
+        .bind(&expected.utilization_samples)
+        .bind(
+            expected
+                .last_probe_increase_at_unix_secs
+                .and_then(|value| i64::try_from(value).ok()),
+        )
+        .bind(expected.last_rpm_peak.map(|value| value as i32))
+        .bind(expected.concurrent_429_count.map(|value| value as i32))
+        .execute(&self.pool)
+        .await
+        .map_postgres_err()?
+        .rows_affected();
+        Ok(rows_affected > 0)
+    }
+
+    pub async fn update_key_runtime_metadata(
+        &self,
+        update: &ProviderCatalogKeyRuntimeMetadataUpdate,
+    ) -> Result<bool, DataLayerError> {
+        validate_runtime_metadata_update(update)?;
+        let mut tx = self.pool.begin().await.map_postgres_err()?;
+        if !lock_runtime_metadata_namespace_matches(
+            &mut tx,
+            &update.key_id,
+            &update.namespace,
+            update.expected_upstream_metadata_value.as_ref(),
+        )
+        .await?
+        {
+            tx.rollback().await.map_postgres_err()?;
+            return Ok(false);
+        }
+        let rows_affected = sqlx::query(KEY_RUNTIME_METADATA_UPDATE_SQL)
+            .bind(&update.key_id)
+            .bind(&update.namespace)
+            .bind(&update.upstream_metadata_value)
+            .bind(&update.status_snapshot_patch)
+            .bind(update.updated_at_unix_secs.map(|value| value as f64))
+            .execute(&mut *tx)
+            .await
+            .map_postgres_err()?
+            .rows_affected();
+        if rows_affected == 0 {
+            tx.rollback().await.map_postgres_err()?;
+            return Ok(false);
+        }
+        tx.commit().await.map_postgres_err()?;
+        Ok(true)
+    }
+
+    pub async fn compare_and_update_key_health_state(
+        &self,
+        update: &ProviderCatalogKeyHealthStateUpdate,
+    ) -> Result<bool, DataLayerError> {
+        if update.key_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "provider catalog key_id is empty".to_string(),
+            ));
+        }
+        let rows_affected = sqlx::query(KEY_RUNTIME_HEALTH_CAS_SQL)
+            .bind(&update.key_id)
+            .bind(&update.health_by_format)
+            .bind(&update.circuit_breaker_by_format)
+            .bind(&update.expected_health_by_format)
+            .bind(&update.expected_circuit_breaker_by_format)
+            .execute(&self.pool)
+            .await
+            .map_postgres_err()?
+            .rows_affected();
+        Ok(rows_affected > 0)
+    }
+}
+
+#[async_trait]
+impl ProviderCatalogReadRepository for SqlxProviderCatalogReadRepository {
+    async fn list_providers(
+        &self,
+        active_only: bool,
+    ) -> Result<Vec<StoredProviderCatalogProvider>, DataLayerError> {
+        Self::list_providers(self, active_only).await
+    }
+
+    async fn list_providers_by_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogProvider>, DataLayerError> {
+        Self::list_providers_by_ids(self, provider_ids).await
+    }
+
+    async fn list_endpoints_by_ids(
+        &self,
+        endpoint_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogEndpoint>, DataLayerError> {
+        Self::list_endpoints_by_ids(self, endpoint_ids).await
+    }
+
+    async fn list_endpoints_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogEndpoint>, DataLayerError> {
+        Self::list_endpoints_by_provider_ids(self, provider_ids).await
+    }
+
+    async fn list_keys_by_ids(
+        &self,
+        key_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        Self::list_keys_by_ids(self, key_ids).await
+    }
+
+    async fn list_keys_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        Self::list_keys_by_provider_ids(self, provider_ids).await
+    }
+
+    async fn list_key_summaries_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKey>, DataLayerError> {
+        Self::list_key_summaries_by_provider_ids(self, provider_ids).await
+    }
+
+    async fn list_key_maintenance_summaries_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKeyMaintenanceSummary>, DataLayerError> {
+        Self::list_key_maintenance_summaries_by_provider_ids(self, provider_ids).await
+    }
+
+    async fn list_keys_page(
+        &self,
+        query: &ProviderCatalogKeyListQuery,
+    ) -> Result<StoredProviderCatalogKeyPage, DataLayerError> {
+        Self::list_keys_page(self, query).await
+    }
+
+    async fn list_key_stats_by_provider_ids(
+        &self,
+        provider_ids: &[String],
+    ) -> Result<Vec<StoredProviderCatalogKeyStats>, DataLayerError> {
+        Self::list_key_stats_by_provider_ids(self, provider_ids).await
+    }
+}
+
+impl SqlxProviderCatalogReadRepository {
+    pub async fn compare_and_swap_key_credentials(
+        &self,
+        update: &crate::contracts::repository::provider_catalog::ProviderCatalogKeyCredentialsCasUpdate,
+    ) -> Result<bool, DataLayerError> {
+        if update.key_id.trim().is_empty() || update.expected_provider_id.trim().is_empty() {
+            return Err(DataLayerError::InvalidInput(
+                "credential CAS requires key_id and provider_id".into(),
+            ));
+        }
+        Ok(sqlx::query("UPDATE provider_api_keys SET api_key = $4, encrypted_key = NULL WHERE id = $1 AND provider_id = $2 AND COALESCE(api_key, encrypted_key) IS NOT DISTINCT FROM $3")
+            .bind(&update.key_id).bind(&update.expected_provider_id).bind(&update.expected_encrypted_api_key).bind(&update.encrypted_api_key)
+            .execute(&self.pool).await.map_postgres_err()?.rows_affected() == 1)
+    }
+
+    pub async fn create_provider_in_routing_group(
+        &self,
+        provider: &StoredProviderCatalogProvider,
+        shift_existing_priorities_from: Option<i32>,
+        routing_group_id: &str,
+    ) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+        self.create_provider_with_routing_group(
+            provider,
+            shift_existing_priorities_from,
+            Some(routing_group_id),
+        )
+        .await
+    }
+}
+
+fn build_list_query<'a>(
+    prefix: &'static str,
+    ids: &'a [String],
+    suffix: &'static str,
+) -> QueryBuilder<'a, Postgres> {
+    let mut builder = QueryBuilder::<Postgres>::new(select_prefix_for_in(prefix));
+    let mut where_clause = WhereClause::new();
+    push_in(
+        &mut builder,
+        &mut where_clause,
+        in_column_for_prefix(prefix),
+        ids,
+    );
+    builder.push(suffix);
+    builder
+}
+
+fn select_prefix_for_in(prefix: &'static str) -> &'static str {
+    prefix
+        .rsplit_once("\nWHERE ")
+        .map(|(select_prefix, _)| select_prefix)
+        .expect("provider catalog IN query prefix must contain WHERE")
+}
+
+fn in_column_for_prefix(prefix: &'static str) -> &'static str {
+    prefix
+        .rsplit_once("\nWHERE ")
+        .and_then(|(_, predicate)| predicate.trim().strip_suffix("IN ("))
+        .map(str::trim)
+        .expect("provider catalog IN query prefix must end with IN (")
+}
+
+fn apply_key_page_filters<'a>(
+    builder: &mut QueryBuilder<'a, Postgres>,
+    where_clause: &mut WhereClause,
+    query: &'a ProviderCatalogKeyListQuery,
+) {
+    push_eq(
+        builder,
+        where_clause,
+        "provider_id",
+        query.provider_id.clone(),
+    );
+    if let Some(search) = query.search.as_deref() {
+        push_ci_contains_any(
+            builder,
+            where_clause,
+            SqlDialect::Postgres,
+            &["name", "id"],
+            search,
+        );
+    }
+    push_optional_eq(builder, where_clause, "is_active", query.is_active);
+}
+
+fn row_get<T>(row: &PgRow, column: &str) -> Result<T, DataLayerError>
+where
+    for<'r> T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get(column).map_postgres_err()
+}
+
+fn optional_u64(value: Option<i64>, field_name: &str) -> Result<Option<u64>, DataLayerError> {
+    value
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!("invalid {field_name}: {value}"))
+            })
+        })
+        .transpose()
+}
+
+fn map_provider_row(row: &PgRow) -> Result<StoredProviderCatalogProvider, DataLayerError> {
+    let created_at_unix_ms = row_get::<Option<i64>>(row, "created_at_unix_ms")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid providers.created_at_unix_ms: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let updated_at_unix_secs = row_get::<Option<i64>>(row, "updated_at_unix_secs")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid providers.updated_at_unix_secs: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    Ok(StoredProviderCatalogProvider::new(
+        row_get(row, "id")?,
+        row_get(row, "name")?,
+        row_get(row, "website")?,
+    )?
+    .with_description(row_get(row, "description")?)
+    .with_routing_fields(row_get(row, "provider_priority")?)
+    .with_transport_fields(
+        row_get(row, "is_active")?,
+        row_get(row, "concurrent_limit")?,
+        row_get(row, "max_retries")?,
+        row_get(row, "request_timeout")?,
+        row_get(row, "stream_first_byte_timeout")?,
+        row_get(row, "config")?,
+    )
+    .with_timestamps(created_at_unix_ms, updated_at_unix_secs))
+}
+
+fn map_endpoint_row(row: &PgRow) -> Result<StoredProviderCatalogEndpoint, DataLayerError> {
+    let created_at_unix_ms = row_get::<Option<i64>>(row, "created_at_unix_ms")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_endpoints.created_at_unix_ms: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let updated_at_unix_secs = row_get::<Option<i64>>(row, "updated_at_unix_secs")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_endpoints.updated_at_unix_secs: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    StoredProviderCatalogEndpoint::new(
+        row_get(row, "id")?,
+        row_get(row, "provider_id")?,
+        row_get(row, "api_format")?,
+        row_get(row, "api_family")?,
+        row_get(row, "endpoint_kind")?,
+        row_get(row, "is_active")?,
+    )?
+    .with_timestamps(created_at_unix_ms, updated_at_unix_secs)
+    .with_health_score(
+        row.try_get::<Option<f64>, _>("health_score")
+            .ok()
+            .flatten()
+            .unwrap_or(1.0),
+    )
+    .with_transport_fields(
+        row_get(row, "base_url")?,
+        row_get(row, "header_rules")?,
+        row_get(row, "body_rules")?,
+        row_get(row, "max_retries")?,
+        row_get(row, "custom_path")?,
+        row_get(row, "config")?,
+    )
+}
+
+fn is_missing_endpoint_health_score_column(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .is_some_and(|code| code == "42703")
+        && error
+            .as_database_error()
+            .map(|db| db.message().contains("health_score"))
+            .unwrap_or(false)
+}
+
+fn is_missing_endpoint_health_score_column_sql(error: &DataLayerError) -> bool {
+    match error {
+        DataLayerError::Postgres(message) => {
+            message.contains("endpoint_health_score") && message.contains("does not exist")
+        }
+        _ => false,
+    }
+}
+
+async fn collect_query_rows<T, S>(
+    mut rows: S,
+    mapper: fn(&PgRow) -> Result<T, DataLayerError>,
+) -> Result<Vec<T>, DataLayerError>
+where
+    S: futures_util::TryStream<Ok = PgRow, Error = sqlx::Error> + Unpin,
+{
+    let mut items = Vec::new();
+    while let Some(row) = rows.try_next().await.map_postgres_err()? {
+        items.push(mapper(&row)?);
+    }
+    Ok(items)
+}
+
+fn map_key_stats_row(row: &PgRow) -> Result<StoredProviderCatalogKeyStats, DataLayerError> {
+    StoredProviderCatalogKeyStats::new(
+        row_get(row, "provider_id")?,
+        row_get(row, "total_keys")?,
+        row_get(row, "active_keys")?,
+    )
+}
+
+fn map_key_maintenance_summary_row(
+    row: &PgRow,
+) -> Result<StoredProviderCatalogKeyMaintenanceSummary, DataLayerError> {
+    Ok(StoredProviderCatalogKeyMaintenanceSummary {
+        id: row_get(row, "id")?,
+        provider_id: row_get(row, "provider_id")?,
+        is_active: row_get(row, "is_active")?,
+        upstream_metadata: row_get(row, "upstream_metadata")?,
+    })
+}
+
+fn map_key_row(row: &PgRow) -> Result<StoredProviderCatalogKey, DataLayerError> {
+    let _expires_at_unix_secs = optional_u64(
+        row_get(row, "expires_at_unix_secs")?,
+        "provider_api_keys.expires_at",
+    )?;
+    let rpm_limit = row_get::<Option<i32>>(row, "rpm_limit")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.rpm_limit: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let concurrent_limit = row_get::<Option<i32>>(row, "concurrent_limit")?;
+    let learned_rpm_limit = row_get::<Option<i32>>(row, "learned_rpm_limit")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.learned_rpm_limit: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let concurrent_429_count = row_get::<Option<i32>>(row, "concurrent_429_count")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.concurrent_429_count: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let rpm_429_count = row_get::<Option<i32>>(row, "rpm_429_count")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.rpm_429_count: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let request_count = row_get::<Option<i64>>(row, "request_count")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.request_count: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let total_tokens = row_get::<Option<i64>>(row, "total_tokens")?
+        .unwrap_or(0)
+        .try_into()
+        .map_err(|_| {
+            DataLayerError::UnexpectedValue("invalid provider_api_keys.total_tokens".to_string())
+        })?;
+    let total_cost_usd = row_get::<Option<f64>>(row, "total_cost_usd")?.unwrap_or(0.0);
+    if !total_cost_usd.is_finite() {
+        return Err(DataLayerError::UnexpectedValue(
+            "invalid provider_api_keys.total_cost_usd".to_string(),
+        ));
+    }
+    let success_count = row_get::<Option<i64>>(row, "success_count")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.success_count: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let error_count = row_get::<Option<i64>>(row, "error_count")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.error_count: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let total_response_time_ms = row_get::<Option<i64>>(row, "total_response_time_ms")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.total_response_time_ms: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let last_probe_increase_at_unix_secs =
+        row_get::<Option<i64>>(row, "last_probe_increase_at_unix_secs")?
+            .map(|value| {
+                u64::try_from(value).map_err(|_| {
+                    DataLayerError::UnexpectedValue(format!(
+                        "invalid provider_api_keys.last_probe_increase_at_unix_secs: {value}"
+                    ))
+                })
+            })
+            .transpose()?;
+    let last_rpm_peak = row_get::<Option<i32>>(row, "last_rpm_peak")?
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.last_rpm_peak: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let last_models_fetch_at_unix_secs =
+        row_get::<Option<i64>>(row, "last_models_fetch_at_unix_secs")?
+            .map(|value| {
+                u64::try_from(value).map_err(|_| {
+                    DataLayerError::UnexpectedValue(format!(
+                        "invalid provider_api_keys.last_models_fetch_at_unix_secs: {value}"
+                    ))
+                })
+            })
+            .transpose()?;
+    let last_used_at_unix_secs = row_get::<Option<i64>>(row, "last_used_at_unix_secs")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.last_used_at_unix_secs: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let created_at_unix_ms = row_get::<Option<i64>>(row, "created_at_unix_ms")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.created_at_unix_ms: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+    let updated_at_unix_secs = row_get::<Option<i64>>(row, "updated_at_unix_secs")?
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                DataLayerError::UnexpectedValue(format!(
+                    "invalid provider_api_keys.updated_at_unix_secs: {value}"
+                ))
+            })
+        })
+        .transpose()?;
+
+    StoredProviderCatalogKey::new(
+        row_get(row, "id")?,
+        row_get(row, "provider_id")?,
+        row_get(row, "name")?,
+        row_get(row, "auth_type")?,
+        row_get(row, "capabilities")?,
+        row_get(row, "is_active")?,
+    )?
+    .with_transport_fields(
+        row_get(row, "api_formats")?,
+        row_get::<Option<String>>(row, "api_key")?,
+        row_get(row, "rate_multipliers")?,
+        row_get(row, "global_priority_by_format")?,
+        row_get(row, "allowed_models")?,
+        row_get::<Option<i64>>(row, "expires_at_unix_secs")?
+            .and_then(|value| u64::try_from(value).ok()),
+        row_get(row, "fingerprint")?,
+    )
+    .map(|key| {
+        let mut key = key
+            .with_rate_limit_fields(
+                rpm_limit,
+                concurrent_limit,
+                learned_rpm_limit,
+                concurrent_429_count,
+                rpm_429_count,
+                row.try_get::<Option<i64>, _>("last_429_at_unix_secs")
+                    .ok()
+                    .flatten()
+                    .and_then(|value| u64::try_from(value).ok()),
+                row.try_get("adjustment_history").ok(),
+                request_count,
+                success_count,
+            )
+            .with_usage_fields(error_count, total_response_time_ms)
+            .with_usage_totals(total_tokens, total_cost_usd)
+            .with_health_fields(
+                row.try_get("health_by_format").ok(),
+                row.try_get("circuit_breaker_by_format").ok(),
+            );
+        key.note = row.try_get("note").ok();
+        key.internal_priority = row.try_get("internal_priority").unwrap_or(50);
+        key.cache_ttl_minutes = row.try_get("cache_ttl_minutes").unwrap_or(5);
+        key.max_probe_interval_minutes = row.try_get("max_probe_interval_minutes").unwrap_or(32);
+        key.last_429_type = row.try_get("last_429_type").ok();
+        key.utilization_samples = row.try_get("utilization_samples").ok();
+        key.last_probe_increase_at_unix_secs = last_probe_increase_at_unix_secs;
+        key.last_rpm_peak = last_rpm_peak;
+        key.last_used_at_unix_secs = last_used_at_unix_secs;
+        key.auto_fetch_models = row.try_get("auto_fetch_models").unwrap_or(false);
+        key.last_models_fetch_at_unix_secs = last_models_fetch_at_unix_secs;
+        key.last_models_fetch_error = row.try_get("last_models_fetch_error").ok();
+        key.locked_models = row.try_get("locked_models").ok();
+        key.model_include_patterns = row.try_get("model_include_patterns").ok();
+        key.model_exclude_patterns = row.try_get("model_exclude_patterns").ok();
+        key.upstream_metadata = row.try_get("upstream_metadata").ok();
+        key.status_snapshot = row.try_get("status_snapshot").ok();
+        key.created_at_unix_ms = created_at_unix_ms;
+        key.updated_at_unix_secs = updated_at_unix_secs;
+        key
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::contracts::repository::provider_catalog::ProviderCatalogKeyRuntimeMetadataUpdate;
+    use serde_json::json;
+
+    use super::{optional_u64, SqlxProviderCatalogReadRepository};
+    use crate::postgres::{PostgresPoolConfig, PostgresPoolFactory};
+
+    #[tokio::test]
+    async fn repository_constructs_from_lazy_pool() {
+        let factory = PostgresPoolFactory::new(PostgresPoolConfig {
+            database_url: "postgres://localhost/aether".to_string(),
+            min_connections: 1,
+            max_connections: 4,
+            acquire_timeout_ms: 1_000,
+            idle_timeout_ms: 5_000,
+            max_lifetime_ms: 30_000,
+            statement_cache_capacity: 64,
+            require_ssl: false,
+        })
+        .expect("factory should build");
+
+        let pool = factory.connect_lazy().expect("pool should build");
+        let repository = SqlxProviderCatalogReadRepository::new(pool);
+        let _ = repository.pool();
+    }
+
+    #[test]
+    fn provider_catalog_negative_security_timestamps_fail_closed() {
+        assert!(optional_u64(Some(-1), "provider_api_keys.expires_at").is_err());
+        assert_eq!(
+            optional_u64(None, "provider_api_keys.expires_at")
+                .expect("SQL NULL should remain optional"),
+            None
+        );
+    }
+
+    #[test]
+    fn key_queries_include_usage_totals() {
+        for sql in [
+            super::LIST_KEYS_BY_IDS_PREFIX,
+            super::LIST_KEYS_BY_PROVIDER_IDS_PREFIX,
+        ] {
+            assert!(sql.contains("total_tokens"));
+            assert!(sql.contains("total_cost_usd"));
+        }
+    }
+
+    #[test]
+    fn provider_api_keys_concurrent_limit_queries_include_field() {
+        for sql in [
+            super::LIST_KEYS_BY_IDS_PREFIX,
+            super::LIST_KEYS_BY_PROVIDER_IDS_PREFIX,
+            super::LIST_KEY_SUMMARIES_BY_PROVIDER_IDS_PREFIX,
+        ] {
+            assert!(sql.contains("concurrent_limit"));
+        }
+
+        let source = include_str!("provider_catalog.rs").replace("\r\n", "\n");
+        assert!(source.contains("concurrent_limit,"));
+        assert!(source.contains("concurrent_limit = $13"));
+        assert!(source.contains(".bind(key.concurrent_limit)"));
+        assert!(source.contains("row_get::<Option<i32>>(row, \"concurrent_limit\")"));
+    }
+
+    #[test]
+    fn provider_api_keys_concurrent_limit_schema_is_nullable_without_default() {
+        let migration = include_str!(
+            "../../migrations/20260502000000_add_provider_key_auth_channel_mismatch_formats.sql"
+        );
+        let concurrent_limit_line = migration
+            .lines()
+            .find(|line| line.contains("ADD COLUMN IF NOT EXISTS concurrent_limit"))
+            .expect("concurrent_limit migration line should exist")
+            .to_ascii_lowercase();
+        assert_eq!(
+            concurrent_limit_line.trim(),
+            "add column if not exists concurrent_limit integer;"
+        );
+
+        let baseline = include_str!("../../migrations/20260403000000_baseline.sql");
+        assert!(baseline.contains("CREATE TABLE IF NOT EXISTS public.provider_api_keys"));
+        assert!(baseline.contains("concurrent_limit integer,"));
+    }
+
+    #[test]
+    fn provider_api_keys_create_key_insert_placeholders_match_bind_order() {
+        let source = include_str!("provider_catalog.rs").replace("\r\n", "\n");
+        assert!(source.contains(
+            "  $21,\n  $22,\n  $23,\n  CASE\n    WHEN $24::double precision IS NULL THEN NULL"
+        ));
+        assert!(source.contains("  $25,\n  COALESCE($26, 0),\n  COALESCE($27, 0),"));
+        assert!(source.contains(
+            "  COALESCE($37, 0),\n  COALESCE($38, 0),\n  COALESCE($39, 0),\n  CASE\n    WHEN $40::double precision IS NULL THEN NULL"
+        ));
+        assert!(source.contains(
+            "  CASE\n    WHEN $46::double precision IS NULL THEN NOW()\n    ELSE TO_TIMESTAMP($46::double precision)\n  END,\n  CASE\n    WHEN $47::double precision IS NULL THEN NOW()"
+        ));
+    }
+
+    #[test]
+    fn runtime_health_cas_never_updates_admin_activation() {
+        let sql = super::KEY_RUNTIME_HEALTH_CAS_SQL.to_ascii_lowercase();
+        assert!(sql.contains("health_by_format = $2"));
+        assert!(sql.contains("circuit_breaker_by_format = $3"));
+        assert!(sql.contains("health_by_format::jsonb is not distinct from $4::jsonb"));
+        assert!(!sql.contains("is_active"));
+    }
+
+    #[test]
+    fn runtime_metadata_cas_locks_only_the_requested_namespace() {
+        let lock_sql = super::KEY_RUNTIME_METADATA_NAMESPACE_LOCK_SQL.to_ascii_lowercase();
+        let update_sql = super::KEY_RUNTIME_METADATA_UPDATE_SQL.to_ascii_lowercase();
+
+        assert!(lock_sql.contains("upstream_metadata, '{}'::jsonb) -> $2"));
+        assert!(lock_sql.contains("upstream_metadata, '{}'::jsonb) ? $2"));
+        assert!(lock_sql.contains("for update"));
+        assert!(update_sql
+            .contains("jsonb_typeof(coalesce(upstream_metadata, '{}'::jsonb)) = 'object'"));
+        assert!(update_sql.contains("status_snapshot::jsonb"));
+        assert!(!update_sql.contains("is_active"));
+    }
+
+    #[test]
+    fn runtime_metadata_namespace_cas_distinguishes_missing_from_json_null() {
+        assert!(super::runtime_metadata_namespace_matches(
+            true, false, None, None,
+        ));
+        assert!(!super::runtime_metadata_namespace_matches(
+            true,
+            true,
+            Some(&serde_json::Value::Null),
+            None,
+        ));
+        assert!(super::runtime_metadata_namespace_matches(
+            true,
+            true,
+            Some(&serde_json::Value::Null),
+            Some(&serde_json::Value::Null),
+        ));
+        assert!(!super::runtime_metadata_namespace_matches(
+            false, false, None, None,
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AETHER_TEST_DATABASE_URL and PostgreSQL migrations"]
+    async fn live_runtime_metadata_cas_handles_high_precision_jsonb_numbers() {
+        let database_url = std::env::var("AETHER_TEST_DATABASE_URL")
+            .expect("AETHER_TEST_DATABASE_URL must point at the test database");
+        let factory = PostgresPoolFactory::new(PostgresPoolConfig {
+            database_url,
+            min_connections: 1,
+            max_connections: 2,
+            acquire_timeout_ms: 10_000,
+            idle_timeout_ms: 30_000,
+            max_lifetime_ms: 60_000,
+            statement_cache_capacity: 64,
+            require_ssl: false,
+        })
+        .expect("factory should build");
+        let repository = SqlxProviderCatalogReadRepository::new(
+            factory.connect_lazy().expect("lazy pool should build"),
+        );
+        crate::postgres::run_migrations(repository.pool())
+            .await
+            .expect("test database migrations should succeed");
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let provider_id = uuid::Uuid::new_v4().to_string();
+        let key_id = uuid::Uuid::new_v4().to_string();
+        let provider_name = format!("provider-metadata-cas-{suffix}");
+        let key_name = format!("key-metadata-cas-{suffix}");
+        sqlx::query(
+            "INSERT INTO providers (id, name, provider_type) VALUES ($1, $2, 'antigravity')",
+        )
+        .bind(&provider_id)
+        .bind(&provider_name)
+        .execute(repository.pool())
+        .await
+        .expect("provider fixture should insert");
+        sqlx::query(
+            r#"
+INSERT INTO provider_api_keys (
+  id, name, provider_id, total_tokens, total_cost_usd, upstream_metadata
+)
+VALUES ($1, $2, $3, 0, 0, $4::jsonb)
+"#,
+        )
+        .bind(&key_id)
+        .bind(&key_name)
+        .bind(&provider_id)
+        .bind(r#"{"antigravity":{"used_percent":0.123456789012345678901234567890}}"#)
+        .execute(repository.pool())
+        .await
+        .expect("provider key fixture should insert");
+
+        let observed = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT upstream_metadata -> 'antigravity' FROM provider_api_keys WHERE id = $1",
+        )
+        .bind(&key_id)
+        .fetch_one(repository.pool())
+        .await
+        .expect("metadata namespace should load");
+        assert_ne!(
+            serde_json::to_string(&observed).expect("metadata should serialize"),
+            r#"{"used_percent":0.123456789012345678901234567890}"#,
+            "the fixture must exercise precision loss in serde_json's default number representation",
+        );
+
+        let updated = repository
+            .update_key_runtime_metadata(&ProviderCatalogKeyRuntimeMetadataUpdate {
+                key_id: key_id.clone(),
+                namespace: "antigravity".to_string(),
+                expected_upstream_metadata_value: Some(observed),
+                upstream_metadata_value: json!({"used_percent": 12.5}),
+                status_snapshot_patch: json!({"quota": {"used_percent": 12.5}}),
+                updated_at_unix_secs: Some(1_700_000_000),
+            })
+            .await
+            .expect("runtime metadata CAS should execute");
+        assert!(
+            updated,
+            "matching metadata must not report a false CAS conflict"
+        );
+
+        let stored = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT upstream_metadata -> 'antigravity' FROM provider_api_keys WHERE id = $1",
+        )
+        .bind(&key_id)
+        .fetch_one(repository.pool())
+        .await
+        .expect("updated metadata namespace should load");
+        assert_eq!(stored, json!({"used_percent": 12.5}));
+
+        sqlx::query("DELETE FROM provider_api_keys WHERE id = $1")
+            .bind(&key_id)
+            .execute(repository.pool())
+            .await
+            .expect("provider key fixture should delete");
+        sqlx::query("DELETE FROM providers WHERE id = $1")
+            .bind(&provider_id)
+            .execute(repository.pool())
+            .await
+            .expect("provider fixture should delete");
+    }
+
+    #[test]
+    fn ordinary_key_update_does_not_own_runtime_observation_fields() {
+        let sql = super::KEY_UPDATE_SQL.to_ascii_lowercase();
+        for runtime_assignment in [
+            "learned_rpm_limit =",
+            "rpm_429_count =",
+            "last_429_at =",
+            "last_429_type =",
+            "adjustment_history =",
+            "utilization_samples =",
+            "last_probe_increase_at =",
+            "last_rpm_peak =",
+            "upstream_metadata =",
+            "status_snapshot =",
+            "health_by_format =",
+            "circuit_breaker_by_format =",
+        ] {
+            assert!(
+                !sql.contains(runtime_assignment),
+                "ordinary key update unexpectedly owns {runtime_assignment}"
+            );
+        }
+        assert!(sql.contains("is_active = $23"));
+        assert!(sql.contains("rpm_limit = $11"));
+        assert!(sql.contains("api_key is not distinct from $5"));
+    }
+}

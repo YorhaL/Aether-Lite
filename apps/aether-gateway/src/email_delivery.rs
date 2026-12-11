@@ -331,10 +331,10 @@ async fn connect_tcp_stream(
     config: &SmtpDeliveryConfig,
 ) -> Result<std::net::TcpStream, GatewayError> {
     connect_tcp_stream_with_dns(
-        aether_http::lookup_host_with_limits(
+        aether_common::http::lookup_host_with_limits(
             &config.host,
             config.port,
-            aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT,
+            aether_common::http::DEFAULT_DNS_LOOKUP_TIMEOUT,
         ),
         std::time::Duration::from_secs(SMTP_TIMEOUT_SECS),
     )

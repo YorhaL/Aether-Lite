@@ -21,39 +21,11 @@ export interface CapabilityDefinition {
 }
 
 /**
- * 模型支持的能力响应类型
- */
-export interface ModelCapabilitiesResponse {
-  model: string
-  global_model_id?: string
-  global_model_name?: string
-  supported_capabilities: string[]
-  capability_details: CapabilityDefinition[]
-  error?: string
-}
-
-/**
  * 获取所有能力定义
  */
 export async function getAllCapabilities(): Promise<CapabilityDefinition[]> {
   const response = await client.get<{ capabilities: CapabilityDefinition[] }>('/api/capabilities')
   return response.data.capabilities
-}
-
-/**
- * 获取用户可配置的能力列表
- */
-export async function getUserConfigurableCapabilities(): Promise<CapabilityDefinition[]> {
-  const response = await client.get<{ capabilities: CapabilityDefinition[] }>('/api/capabilities/user-configurable')
-  return response.data.capabilities
-}
-
-/**
- * 获取指定模型支持的能力列表
- */
-export async function getModelCapabilities(modelName: string): Promise<ModelCapabilitiesResponse> {
-  const response = await client.get<ModelCapabilitiesResponse>(`/api/capabilities/model/${encodeURIComponent(modelName)}`)
-  return response.data
 }
 
 /**
@@ -76,21 +48,6 @@ export async function deleteEndpointKey(keyId: string): Promise<{ message: strin
   const response = await client.delete<{ message: string }>(`/api/admin/endpoints/keys/${keyId}`)
   return response.data
 }
-
-/**
- * 批量删除 Keys
- */
-export interface BatchDeleteKeysResult {
-  success_count: number
-  failed_count: number
-  failed: Array<{ id: string; error: string }>
-}
-
-export async function batchDeleteEndpointKeys(ids: string[]): Promise<BatchDeleteKeysResult> {
-  const response = await client.post<BatchDeleteKeysResult>('/api/admin/endpoints/keys/batch-delete', { ids })
-  return response.data
-}
-
 
 // ========== Provider 级别的 Keys API ==========
 

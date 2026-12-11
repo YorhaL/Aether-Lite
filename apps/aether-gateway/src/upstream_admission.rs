@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aether_contracts::ExecutionPlan;
-use aether_runtime::{
+use aether_common::contracts::ExecutionPlan;
+use aether_common::runtime::{
     ConcurrencyError, ConcurrencyGate, ConcurrencyPermit, MetricKind, MetricLabel, MetricSample,
 };
 use dashmap::DashMap;
@@ -51,14 +51,6 @@ impl UpstreamTargetGate {
             selected_total: AtomicU64::new(0),
             saturated_total: AtomicU64::new(0),
         }
-    }
-
-    fn raw_seen(&self) {
-        self.raw_seen_total.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn preselected(&self) {
-        self.preselect_total.fetch_add(1, Ordering::Relaxed);
     }
 
     fn selected(&self) {
@@ -137,68 +129,6 @@ impl UpstreamTargetAdmission {
         Ok(Some(UpstreamTargetAdmissionPermit { _permit: permit }))
     }
 
-    pub(crate) fn try_acquire_for_plan(
-        &self,
-        plan: &ExecutionPlan,
-    ) -> Result<Option<UpstreamTargetAdmissionPermit>, GatewayError> {
-        let Some(limit) = self.limit else {
-            return Ok(None);
-        };
-        let key = upstream_target_key(plan);
-        let gate = self
-            .gates
-            .entry(key)
-            .or_insert_with(|| Arc::new(UpstreamTargetGate::new(limit)))
-            .clone();
-        gate.selected();
-        match gate.gate.try_acquire() {
-            Ok(permit) => Ok(Some(UpstreamTargetAdmissionPermit { _permit: permit })),
-            Err(ConcurrencyError::Saturated { .. }) => {
-                gate.saturated();
-                Ok(None)
-            }
-            Err(err) => Err(GatewayError::Internal(err.to_string())),
-        }
-    }
-
-    pub(crate) fn snapshot_for_plan(
-        &self,
-        plan: &ExecutionPlan,
-    ) -> Option<UpstreamTargetAdmissionSnapshot> {
-        let key = upstream_target_key(plan);
-        self.snapshot_for_target_key(&key)
-    }
-
-    pub(crate) fn snapshot_for_target_key(
-        &self,
-        target: &str,
-    ) -> Option<UpstreamTargetAdmissionSnapshot> {
-        let entry = self.gates.get(target)?;
-        Some(snapshot_for_gate(target.to_string(), entry.value()))
-    }
-
-    pub(crate) fn record_preselect_for_target_key(&self, target: &str) {
-        let Some(limit) = self.limit else {
-            return;
-        };
-        let gate = self
-            .gates
-            .entry(target.to_string())
-            .or_insert_with(|| Arc::new(UpstreamTargetGate::new(limit)));
-        gate.preselected();
-    }
-
-    pub(crate) fn record_raw_seen_for_target_key(&self, target: &str) {
-        let Some(limit) = self.limit else {
-            return;
-        };
-        let gate = self
-            .gates
-            .entry(target.to_string())
-            .or_insert_with(|| Arc::new(UpstreamTargetGate::new(limit)));
-        gate.raw_seen();
-    }
-
     pub(crate) fn limit(&self) -> Option<usize> {
         self.limit
     }
@@ -237,97 +167,20 @@ impl UpstreamTargetAdmission {
 
         let metric_target_limit = upstream_target_metric_limit();
         for snapshot in snapshots.into_iter().take(metric_target_limit) {
-            let labels = vec![MetricLabel::new("target", snapshot.target)];
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_gate_in_flight",
-                    "Current number of in-flight operations for an upstream target admission gate.",
-                    MetricKind::Gauge,
-                    snapshot.in_flight as u64,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_gate_available_permits",
-                    "Currently available permits for an upstream target admission gate.",
-                    MetricKind::Gauge,
-                    snapshot.available_permits as u64,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_gate_high_watermark",
-                    "Highest observed in-flight count for an upstream target admission gate.",
-                    MetricKind::Gauge,
-                    snapshot.high_watermark as u64,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_gate_rejected_total",
-                    "Number of operations rejected by an upstream target admission gate.",
-                    MetricKind::Counter,
-                    snapshot.rejected,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_selected_total",
-                    "Number of selections for an upstream target.",
-                    MetricKind::Counter,
-                    snapshot.selected_total,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_raw_seen_total",
-                    "Number of lightweight target-selection windows where an upstream target appeared.",
-                    MetricKind::Counter,
-                    snapshot.raw_seen_total,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_preselect_total",
-                    "Number of lightweight pre-first-byte selections for an upstream target.",
-                    MetricKind::Counter,
-                    snapshot.preselect_total,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_in_flight",
-                    "Current number of pre-first-byte in-flight operations for an upstream target.",
-                    MetricKind::Gauge,
-                    snapshot.in_flight as u64,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_max_in_flight",
-                    "Highest observed pre-first-byte in-flight count for an upstream target.",
-                    MetricKind::Gauge,
-                    snapshot.high_watermark as u64,
-                )
-                .with_labels(labels.clone()),
-            );
-            samples.push(
-                MetricSample::new(
-                    "upstream_target_saturated_total",
-                    "Number of saturated selections for an upstream target.",
-                    MetricKind::Counter,
-                    snapshot.saturated_total,
-                )
-                .with_labels(labels),
-            );
+            let labels = [MetricLabel::new("target", snapshot.target)];
+            aether_common::push_metric_samples! {
+                samples, labels = &labels;
+                Gauge "upstream_target_gate_in_flight" => snapshot.in_flight as u64, "Current number of in-flight operations for an upstream target admission gate.";
+                Gauge "upstream_target_gate_available_permits" => snapshot.available_permits as u64, "Currently available permits for an upstream target admission gate.";
+                Gauge "upstream_target_gate_high_watermark" => snapshot.high_watermark as u64, "Highest observed in-flight count for an upstream target admission gate.";
+                Counter "upstream_target_gate_rejected_total" => snapshot.rejected, "Number of operations rejected by an upstream target admission gate.";
+                Counter "upstream_target_selected_total" => snapshot.selected_total, "Number of selections for an upstream target.";
+                Counter "upstream_target_raw_seen_total" => snapshot.raw_seen_total, "Number of lightweight target-selection windows where an upstream target appeared.";
+                Counter "upstream_target_preselect_total" => snapshot.preselect_total, "Number of lightweight pre-first-byte selections for an upstream target.";
+                Gauge "upstream_target_in_flight" => snapshot.in_flight as u64, "Current number of pre-first-byte in-flight operations for an upstream target.";
+                Gauge "upstream_target_max_in_flight" => snapshot.high_watermark as u64, "Highest observed pre-first-byte in-flight count for an upstream target.";
+                Counter "upstream_target_saturated_total" => snapshot.saturated_total, "Number of saturated selections for an upstream target.";
+            };
         }
 
         samples
@@ -380,36 +233,6 @@ fn fallback_target_key(plan: &ExecutionPlan) -> String {
         short_target_hash(&plan.endpoint_id),
         short_target_hash(&plan.url)
     )
-}
-
-/// Return a proxy identity suitable for an in-memory key and a Prometheus
-/// label.  Proxy URLs frequently contain credentials, query-string tokens, or
-/// fragments; none of those are relevant to target admission and must never be
-/// copied into a metric label or log message.
-fn safe_proxy_origin(raw_proxy: &str) -> String {
-    let Ok(proxy) = Url::parse(raw_proxy) else {
-        return "invalid".to_string();
-    };
-    let Some(host) = proxy.host_str() else {
-        return "invalid".to_string();
-    };
-    let scheme = proxy.scheme().trim().to_ascii_lowercase();
-    if scheme.is_empty() {
-        return "invalid".to_string();
-    }
-    let port = proxy
-        .port_or_known_default()
-        .map(|port| port.to_string())
-        .unwrap_or_else(|| "-".to_string());
-    format!("{scheme}://{}:{port}", format_target_host(host))
-}
-
-fn format_target_host(host: &str) -> String {
-    if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    }
 }
 
 fn short_target_hash(value: &str) -> String {

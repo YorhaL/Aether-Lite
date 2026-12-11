@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
+use aether_db::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SchedulerPriorityMode {

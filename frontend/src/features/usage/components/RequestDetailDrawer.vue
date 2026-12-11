@@ -44,37 +44,11 @@
           >
             {{ detail.status_code }}
           </Badge>
-          <Badge
-            v-if="detail && isUsageWebSocket(detail)"
-            variant="outline"
-            data-usage-transport="websocket"
-            :title="formatUsageWebSocketTransportTitle(detail)"
-            class="border-sky-500/50 text-xs text-sky-600 dark:text-sky-400"
-          >
-            WS
-          </Badge>
-          <Badge
-            v-else-if="detail && resolveUsageStreamLabelSegments(detail).hasConversion"
-            data-usage-transport="http"
-            :variant="streamBadgeVariant(resolveUsageStreamLabelSegments(detail).client === '流式')"
-            :class="streamBadgeVariant(resolveUsageStreamLabelSegments(detail).client === '流式') === 'secondary'
-              ? 'text-xs inline-flex items-center gap-1'
-              : 'text-xs inline-flex items-center gap-1 border-border/60 text-muted-foreground'"
-          >
-            <span>HTTP {{ resolveUsageStreamLabelSegments(detail).client }}</span>
-            <span class="opacity-60">→</span>
-            <span>HTTP {{ resolveUsageStreamLabelSegments(detail).upstream }}</span>
-          </Badge>
-          <Badge
-            v-else-if="detail"
-            data-usage-transport="http"
-            :variant="streamBadgeVariant(isUsageUpstreamStream(detail))"
-            :class="streamBadgeVariant(isUsageUpstreamStream(detail)) === 'secondary'
-              ? 'text-xs'
-              : 'text-xs border-border/60 text-muted-foreground'"
-          >
-            HTTP {{ formatUsageStreamLabel(detail) }}
-          </Badge>
+          <UsageRecordStatusBadge
+            v-if="detail"
+            :record="detail"
+            transport-only
+          />
         </div>
         <div class="flex items-center gap-1 shrink-0">
           <Button
@@ -321,17 +295,17 @@
                 </TabsContent>
 
                 <TabsContent
-                  v-if="activeTab === 'request-body'"
-                  value="request-body"
+                  v-if="activeTab === 'request-body' || activeTab === 'response-body'"
+                  :value="activeTab"
                 >
                   <div
-                    v-if="isRequestBodyLoading"
+                    v-if="isActiveBodyLoading"
                     class="p-4"
                   >
                     <Skeleton class="h-32 w-full" />
                   </div>
                   <div
-                    v-else-if="requestBodyLoadErrorVisible"
+                    v-else-if="activeBodyLoadErrorVisible"
                     class="m-4 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
                   >
                     <div class="flex items-start gap-2">
@@ -350,20 +324,20 @@
                   </div>
                   <BodyConversationContent
                     v-else-if="contentViewMode === 'conversation'"
-                    :body-document="currentRequestBody"
-                    kind="request"
-                    :api-format="currentRequestBodyApiFormat"
-                    :empty-message="t('ui.noRequestBodyInformation')"
+                    :body-document="activeBodyDocument"
+                    :kind="activeTab === 'request-body' ? 'request' : 'response'"
+                    :api-format="currentBodyApiFormat"
+                    :empty-message="activeBodyEmptyMessage"
                     @load-error="handleBodyDocumentError"
                   />
                   <JsonContent
                     v-else
                     :data="null"
-                    :body-document="currentRequestBody"
+                    :body-document="activeBodyDocument"
                     :view-mode="viewMode"
                     :expand-depth="currentExpandDepth"
                     :is-dark="isDark"
-                    :empty-message="t('ui.noRequestBodyInformation')"
+                    :empty-message="activeBodyEmptyMessage"
                     @load-error="handleBodyDocumentError"
                   />
                 </TabsContent>
@@ -395,54 +369,6 @@
                     :expand-depth="currentExpandDepth"
                     :is-dark="isDark"
                     :empty-message="t('ui.noResponseHeadersaf5d1b5')"
-                  />
-                </TabsContent>
-
-                <TabsContent
-                  v-if="activeTab === 'response-body'"
-                  value="response-body"
-                >
-                  <div
-                    v-if="isResponseBodyLoading"
-                    class="p-4"
-                  >
-                    <Skeleton class="h-32 w-full" />
-                  </div>
-                  <div
-                    v-else-if="responseBodyLoadErrorVisible"
-                    class="m-4 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
-                  >
-                    <div class="flex items-start gap-2">
-                      <AlertTriangle class="mt-0.5 h-4 w-4 flex-shrink-0" />
-                      <span>{{ bodyLoadErrorMessage }}</span>
-                    </div>
-                    <Button
-                      v-if="canRetryBodyContentLoad"
-                      variant="outline"
-                      size="sm"
-                      class="mt-3 h-8 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      @click="retryBodyContentLoad"
-                    >
-                      <RefreshCw class="mr-1.5 h-3.5 w-3.5" /> {{ t('common.retry') }}
-                    </Button>
-                  </div>
-                  <BodyConversationContent
-                    v-else-if="contentViewMode === 'conversation'"
-                    :body-document="currentResponseBody"
-                    kind="response"
-                    :api-format="currentResponseBodyApiFormat"
-                    :empty-message="t('ui.noResponseBodyInformation')"
-                    @load-error="handleBodyDocumentError"
-                  />
-                  <JsonContent
-                    v-else
-                    :data="null"
-                    :body-document="currentResponseBody"
-                    :view-mode="viewMode"
-                    :expand-depth="currentExpandDepth"
-                    :is-dark="isDark"
-                    :empty-message="t('ui.noResponseBodyInformation')"
-                    @load-error="handleBodyDocumentError"
                   />
                 </TabsContent>
 
@@ -518,14 +444,7 @@ import { getEffectiveInputTokens } from '../token-normalization'
 import {
   getDisplayOutputRate,
 } from '../performance'
-import {
-  formatUsageStreamLabel,
-  isUsageUpstreamStream,
-  isUsageWebSocket,
-  resolveDisplayRequestStatus,
-  resolveUsageStreamLabelSegments,
-} from '../utils/status'
-import { formatUsageWebSocketTransportTitle } from '../utils/websocketTransport'
+import { resolveDisplayRequestStatus } from '../utils/status'
 import { isCyberPolicyError } from '../utils/cyberError'
 import {
   mergeUsageRecordErrorMessage,
@@ -544,6 +463,7 @@ import HorizontalRequestTimeline from './HorizontalRequestTimeline.vue'
 import ReplayDialog from './ReplayDialog.vue'
 import RequestCostOverviewCard from './RequestCostOverviewCard.vue'
 import UsageModelDisplay from './UsageModelDisplay.vue'
+import UsageRecordStatusBadge from './UsageRecordStatusBadge.vue'
 
 const props = defineProps<{
   isOpen: boolean
@@ -613,8 +533,6 @@ const detailTotalCostForDisplay = computed(() => (
   detail.value ? (detailTotalCost(detail.value) ?? 0) : 0
 ))
 const timelineRef = ref<InstanceType<typeof HorizontalRequestTimeline> | null>(null)
-const timelineLoaded = ref(false)
-const timelineHasTrace = ref(false)
 const activeTab = ref('request-body')
 const copiedStates = ref<Record<string, boolean>>({})
 const viewMode = ref<'compare' | 'formatted' | 'raw'>('formatted')
@@ -623,13 +541,6 @@ const dataSource = ref<'client' | 'provider'>('provider')
 const contentViewMode = ref<'json' | 'conversation'>('json')
 const { copyToClipboard } = useClipboard()
 const { error: showBodyError } = useToast()
-const historicalPricing = ref<{
-  input_price: string
-  output_price: string
-  cache_creation_price: string
-  cache_read_price: string
-  request_price: string
-} | null>(null)
 
 type HeaderModelTextField =
   | 'model'
@@ -813,8 +724,6 @@ function handleTraceState(state: {
   imageProgress?: ImageProgress | null
   errorMessage?: string | null
 }) {
-  timelineLoaded.value = state.loaded
-  timelineHasTrace.value = state.hasTrace
   const id = props.requestId
   if (!id) return
 
@@ -904,13 +813,6 @@ watch(activeTab, (newTab) => {
 
 const { isDark } = useDarkMode()
 
-function streamBadgeVariant(isStream: boolean): 'secondary' | 'outline' {
-  if (isDark.value) {
-    return isStream ? 'outline' : 'secondary'
-  }
-  return isStream ? 'secondary' : 'outline'
-}
-
 const traceRequestMetadata = computed<Record<string, unknown> | null>(() => {
   const meta = detail.value?.metadata
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null
@@ -932,24 +834,12 @@ const traceTimelineRequestId = computed(() =>
 
 const metadataPanelData = computed<Record<string, unknown> | null>(() => {
   if (!detail.value) return null
-
-  const merged: Record<string, unknown> = {}
-  if (hasContent(detail.value.metadata)) {
-    Object.assign(merged, detail.value.metadata || {})
+  const merged: Record<string, unknown> = hasContent(detail.value.metadata)
+    ? { ...(detail.value.metadata || {}) }
+    : {}
+  for (const key of ['routing', 'body_capture', 'trace', 'settlement'] as const) {
+    if (hasContent(detail.value[key])) merged[key] = detail.value[key]
   }
-  if (hasContent(detail.value.routing)) {
-    merged.routing = detail.value.routing
-  }
-  if (hasContent(detail.value.body_capture)) {
-    merged.body_capture = detail.value.body_capture
-  }
-  if (hasContent(detail.value.trace)) {
-    merged.trace = detail.value.trace
-  }
-  if (hasContent(detail.value.settlement)) {
-    merged.settlement = detail.value.settlement
-  }
-
   return Object.keys(merged).length > 0
     ? formatMetadataDisplayValue(merged) as Record<string, unknown>
     : null
@@ -1096,50 +986,34 @@ watch([activeBodyField, () => props.isOpen, () => detail.value?.id], () => {
   void ensureBodyContentLoaded()
 })
 
-const isRequestBodyLoading = computed(() => {
-  return bodyLoading.value && activeTab.value === 'request-body' && !currentRequestBody.value
-})
+const activeBodyDocument = computed(() => (
+  activeBodyField.value ? (bodyDocuments.value.get(activeBodyField.value) ?? null) : null
+))
 
-const isResponseBodyLoading = computed(() => {
-  return bodyLoading.value && activeTab.value === 'response-body' && !currentResponseBody.value
-})
+const isActiveBodyLoading = computed(() => (
+  bodyLoading.value && activeBodyField.value !== null && !activeBodyDocument.value
+))
 
-const requestBodyLoadFailed = computed(() => {
-  const errors = detail.value?.body_load_errors
-  return Boolean(errors?.[requestBodyField.value])
-})
-
-const responseBodyLoadFailed = computed(() => {
-  const errors = detail.value?.body_load_errors
-  return Boolean(errors?.[responseBodyField.value])
-})
-
-const bodyLoadErrorMessage = computed(() => {
-  return bodyLoadError.value || formatStoredBodyLoadError(
+const bodyLoadErrorMessage = computed(() => (
+  bodyLoadError.value || formatStoredBodyLoadError(
     activeBodyField.value ? detail.value?.body_load_error_codes?.[activeBodyField.value] : undefined,
   )
-})
+))
 
 const canRetryBodyContentLoad = computed(() => {
   const code = activeBodyField.value ? detail.value?.body_load_error_codes?.[activeBodyField.value] : undefined
   return code !== 'too_large' && code !== 'decode_failed'
 })
 
-const requestBodyLoadErrorVisible = computed(() => {
-  return Boolean(
-    (bodyLoadError.value || requestBodyLoadFailed.value) &&
-    activeTab.value === 'request-body' &&
-    !currentRequestBody.value
-  )
-})
+const activeBodyLoadErrorVisible = computed(() => Boolean(
+  activeBodyField.value
+  && !activeBodyDocument.value
+  && (bodyLoadError.value || detail.value?.body_load_errors?.[activeBodyField.value]),
+))
 
-const responseBodyLoadErrorVisible = computed(() => {
-  return Boolean(
-    (bodyLoadError.value || responseBodyLoadFailed.value) &&
-    activeTab.value === 'response-body' &&
-    !currentResponseBody.value
-  )
-})
+const activeBodyEmptyMessage = computed(() => (
+  activeTab.value === 'request-body' ? t('ui.noRequestBodyInformation') : t('ui.noResponseBodyInformation')
+))
 
 function clearTimelineMountTimer() {
   if (timelineMountTimer) {
@@ -1191,28 +1065,39 @@ const canCompare = computed(() => {
   return false
 })
 
-// 响应头 diff 统计（用于对比模式标题栏）
-const responseHeaderStats = computed(() => {
+function computeHeaderDiffStats(
+  clientHeaders: Record<string, unknown> | null | undefined,
+  providerHeaders: Record<string, unknown> | null | undefined,
+  requireBoth = false,
+) {
   const counts = { added: 0, modified: 0, removed: 0, unchanged: 0 }
-  if (!detail.value?.client_response_headers || !detail.value?.response_headers) return counts
-
-  const clientHeaders = detail.value.client_response_headers as Record<string, unknown>
-  const providerHeaders = detail.value.response_headers as Record<string, unknown>
-  const clientKeys = new Set(Object.keys(clientHeaders))
-  const providerKeys = new Set(Object.keys(providerHeaders))
-  const allKeys = new Set([...clientKeys, ...providerKeys])
-
-  for (const key of allKeys) {
-    if (clientKeys.has(key) && providerKeys.has(key)) {
-      counts[clientHeaders[key] === providerHeaders[key] ? 'unchanged' : 'modified']++
-    } else if (clientKeys.has(key)) {
+  if (requireBoth ? (!clientHeaders || !providerHeaders) : (!clientHeaders && !providerHeaders)) return counts
+  const left = clientHeaders || {}
+  const right = providerHeaders || {}
+  const leftKeys = new Set(Object.keys(left))
+  const rightKeys = new Set(Object.keys(right))
+  for (const key of new Set([...leftKeys, ...rightKeys])) {
+    if (leftKeys.has(key) && rightKeys.has(key)) {
+      counts[left[key] === right[key] ? 'unchanged' : 'modified']++
+    } else if (leftKeys.has(key)) {
       counts.removed++
     } else {
       counts.added++
     }
   }
   return counts
-})
+}
+
+const headerStats = computed(() => computeHeaderDiffStats(
+  detail.value?.request_headers as Record<string, unknown> | undefined,
+  detail.value?.provider_request_headers as Record<string, unknown> | undefined,
+))
+
+const responseHeaderStats = computed(() => computeHeaderDiffStats(
+  detail.value?.client_response_headers as Record<string, unknown> | undefined,
+  detail.value?.response_headers as Record<string, unknown> | undefined,
+  true,
+))
 
 // 是否显示客户端/提供商切换按钮
 const showDataSourceToggle = computed(() => {
@@ -1237,62 +1122,36 @@ function setDataSource(source: 'client' | 'provider') {
   }
 }
 
-// 获取当前数据源的请求体数据
-const currentRequestBody = computed(() => {
-  return bodyDocuments.value.get(requestBodyField.value) ?? null
-})
-
-// 获取当前数据源的响应体数据
-const currentResponseBody = computed(() => {
-  return bodyDocuments.value.get(responseBodyField.value) ?? null
-})
-
-const currentRequestBodyApiFormat = computed(() => {
+const currentBodyApiFormat = computed(() => {
   if (!detail.value) return undefined
-  if (dataSource.value === 'provider') {
-    return detail.value.endpoint_api_format || detail.value.api_format
-  }
-  return detail.value.api_format || detail.value.endpoint_api_format
+  return dataSource.value === 'provider'
+    ? (detail.value.endpoint_api_format || detail.value.api_format)
+    : (detail.value.api_format || detail.value.endpoint_api_format)
 })
 
-const currentResponseBodyApiFormat = computed(() => {
-  if (!detail.value) return undefined
-  if (dataSource.value === 'provider') {
-    return detail.value.endpoint_api_format || detail.value.api_format
-  }
-  return detail.value.api_format || detail.value.endpoint_api_format
-})
-
-// 获取当前数据源的请求头数据
-const currentHeaderData = computed(() => {
+function pickHeaderData<T>(clientHeaders: T | null | undefined, providerHeaders: T | null | undefined): T | null | undefined {
   if (!detail.value) return null
-  if (dataSource.value === 'client' && hasContent(detail.value.request_headers)) {
-    return detail.value.request_headers
-  }
-  if (dataSource.value === 'provider' && hasContent(detail.value.provider_request_headers)) {
-    return detail.value.provider_request_headers
-  }
-  // 回退：优先 client，再 provider
-  if (hasContent(detail.value.request_headers)) {
-    return detail.value.request_headers
-  }
-  return detail.value.provider_request_headers
-})
+  if (dataSource.value === 'client' && hasContent(clientHeaders)) return clientHeaders
+  if (dataSource.value === 'provider' && hasContent(providerHeaders)) return providerHeaders
+  return hasContent(clientHeaders) ? clientHeaders : providerHeaders
+}
+
+const currentHeaderData = computed(() => pickHeaderData(
+  detail.value?.request_headers,
+  detail.value?.provider_request_headers,
+))
+
+const currentResponseHeaderData = computed(() => pickHeaderData(
+  detail.value?.client_response_headers,
+  detail.value?.response_headers,
+))
 
 const activeJsonPanelData = computed(() => {
   switch (activeTab.value) {
-    case 'request-headers':
-      return currentHeaderData.value
-    case 'request-body':
-      return null
-    case 'response-headers':
-      return currentResponseHeaderData.value
-    case 'response-body':
-      return null
-    case 'metadata':
-      return metadataPanelData.value
-    default:
-      return null
+    case 'request-headers': return currentHeaderData.value
+    case 'response-headers': return currentResponseHeaderData.value
+    case 'metadata': return metadataPanelData.value
+    default: return null
   }
 })
 
@@ -1303,21 +1162,12 @@ const activeJsonPanelTitle = computed(() => {
 })
 
 // 当前 Tab 是否支持对话视图
-const supportsConversationView = computed(() => {
-  return ['request-body', 'response-body'].includes(activeTab.value)
-})
+const supportsConversationView = computed(() => (
+  activeTab.value === 'request-body' || activeTab.value === 'response-body'
+))
 
 // 当前对话数据是否有效（用于禁用按钮）
-// 不依赖带 tab/mode 守卫的 renderResult，直接检查 body 数据是否存在
-const hasValidConversation = computed(() => {
-  if (activeTab.value === 'request-body') {
-    return !!currentRequestBody.value
-  }
-  if (activeTab.value === 'response-body') {
-    return !!currentResponseBody.value
-  }
-  return false
-})
+const hasValidConversation = computed(() => supportsConversationView.value && Boolean(activeBodyDocument.value))
 
 const tabs = [
   { name: 'request-headers', get label() { return t('ui.requestHeaders') } },
@@ -1328,54 +1178,21 @@ const tabs = [
 ]
 
 function getDefaultDataSourceForTab(tab: string): 'client' | 'provider' {
-  if (!detail.value) {
-    if (['request-headers', 'request-body'].includes(tab)) return 'provider'
-    if (['response-headers', 'response-body'].includes(tab)) return 'client'
-    return dataSource.value
-  }
+  const isRequestTab = tab === 'request-headers' || tab === 'request-body'
+  const isResponseTab = tab === 'response-headers' || tab === 'response-body'
+  if (!isRequestTab && !isResponseTab) return dataSource.value
+  const d = detail.value
+  if (!d) return isRequestTab ? 'provider' : 'client'
 
-  if (tab === 'request-headers') {
-    if (hasContent(detail.value.provider_request_headers)) return 'provider'
-    if (hasContent(detail.value.request_headers)) return 'client'
-    return 'provider'
-  }
-
+  if (tab === 'request-headers') return hasContent(d.provider_request_headers) || !hasContent(d.request_headers) ? 'provider' : 'client'
   if (tab === 'request-body') {
-    if (hasBodyContent(detail.value.has_provider_request_body, detail.value.provider_request_body)) return 'provider'
-    if (hasBodyContent(detail.value.has_request_body, detail.value.request_body)) return 'client'
-    return 'provider'
+    return hasBodyContent(d.has_provider_request_body, d.provider_request_body)
+      || !hasBodyContent(d.has_request_body, d.request_body) ? 'provider' : 'client'
   }
-
-  if (tab === 'response-headers') {
-    if (hasContent(detail.value.client_response_headers)) return 'client'
-    if (hasContent(detail.value.response_headers)) return 'provider'
-    return 'client'
-  }
-
-  if (tab === 'response-body') {
-    if (hasBodyContent(detail.value.has_client_response_body, detail.value.client_response_body)) return 'client'
-    if (hasBodyContent(detail.value.has_response_body, detail.value.response_body)) return 'provider'
-    return 'client'
-  }
-
-  return dataSource.value
+  if (tab === 'response-headers') return hasContent(d.client_response_headers) || !hasContent(d.response_headers) ? 'client' : 'provider'
+  return hasBodyContent(d.has_client_response_body, d.client_response_body)
+    || !hasBodyContent(d.has_response_body, d.response_body) ? 'client' : 'provider'
 }
-
-// 获取当前数据源的响应头数据
-const currentResponseHeaderData = computed(() => {
-  if (!detail.value) return null
-  if (dataSource.value === 'client' && hasContent(detail.value.client_response_headers)) {
-    return detail.value.client_response_headers
-  }
-  if (dataSource.value === 'provider' && hasContent(detail.value.response_headers)) {
-    return detail.value.response_headers
-  }
-  // 回退：优先 client，再 provider
-  if (hasContent(detail.value.client_response_headers)) {
-    return detail.value.client_response_headers
-  }
-  return detail.value.response_headers
-})
 
 // 根据实际数据决定显示哪些 Tab
 const visibleTabs = computed(() => {
@@ -1530,9 +1347,6 @@ async function loadDetail(id: string, silent = false) {
       detail.value = null
     }
     loading.value = true
-    historicalPricing.value = null
-    timelineLoaded.value = false
-    timelineHasTrace.value = false
     showTimeline.value = false
     clearTimelineMountTimer()
     resetBodyContentState()
@@ -1561,13 +1375,6 @@ async function loadDetail(id: string, silent = false) {
       client_response_body: preserveBodies ? previousDetail?.client_response_body : undefined,
       body_load_errors: preserveBodies ? previousDetail?.body_load_errors : response.body_load_errors,
       body_load_error_codes: preserveBodies ? previousDetail?.body_load_error_codes : response.body_load_error_codes,
-      request_error: response.request_error,
-      upstream_error: response.upstream_error,
-      client_error: response.client_error,
-      failure_summary: response.failure_summary,
-      errors: response.errors,
-      error_flow: response.error_flow,
-      scheduling_failure: response.scheduling_failure,
     }
     detailModelRevision.value = ++modelSnapshotRevision
     detail.value = nextDetail
@@ -1577,18 +1384,10 @@ async function loadDetail(id: string, silent = false) {
     // 首次加载时优先停留在轻量 tab，避免默认触发大 body 加载
     if (!silent) {
       const visibleTabNames = visibleTabs.value.map(t => t.name)
-      if (visibleTabNames.includes('request-headers')) {
-        activeTab.value = 'request-headers'
-      } else if (visibleTabNames.includes('response-headers')) {
-        activeTab.value = 'response-headers'
-      } else if (visibleTabNames.includes('metadata')) {
-        activeTab.value = 'metadata'
-      } else if (visibleTabNames.includes('request-body')) {
-        activeTab.value = 'request-body'
-      } else if (visibleTabNames.includes('response-body')) {
-        activeTab.value = 'response-body'
-      } else if (visibleTabNames.length > 0) {
-        activeTab.value = visibleTabNames[0]
+      const preferred = ['request-headers', 'response-headers', 'metadata', 'request-body', 'response-body']
+        .find(name => visibleTabNames.includes(name))
+      if (preferred || visibleTabNames.length > 0) {
+        activeTab.value = preferred ?? visibleTabNames[0]
       }
       scheduleTimelineMount()
     }
@@ -1596,17 +1395,6 @@ async function loadDetail(id: string, silent = false) {
     // 根据当前 Tab 的数据可用性自动选择默认数据源
     if (!silent || !sameRequest) dataSource.value = getDefaultDataSourceForTab(activeTab.value)
     if (bodySnapshotChanged) void nextTick().then(ensureBodyContentLoaded)
-
-    // 使用请求记录中保存的历史价格
-    if (detail.value.input_price_per_1m || detail.value.output_price_per_1m || detail.value.price_per_request) {
-      historicalPricing.value = {
-        input_price: detail.value.input_price_per_1m ? detail.value.input_price_per_1m.toFixed(4) : 'N/A',
-        output_price: detail.value.output_price_per_1m ? detail.value.output_price_per_1m.toFixed(4) : 'N/A',
-        cache_creation_price: detail.value.cache_creation_price_per_1m ? detail.value.cache_creation_price_per_1m.toFixed(4) : 'N/A',
-        cache_read_price: detail.value.cache_read_price_per_1m ? detail.value.cache_read_price_per_1m.toFixed(4) : 'N/A',
-        request_price: detail.value.price_per_request ? detail.value.price_per_request.toFixed(4) : 'N/A'
-      }
-    }
 
     // 静默刷新时同步刷新链路追踪
     if (silent) {
@@ -1727,15 +1515,14 @@ onBeforeUnmount(() => {
 async function copyContent(tabName: string) {
   if (!detail.value || viewMode.value === 'compare' || bodyCopying.value) return
   const usageId = detail.value.id
-  const document = tabName === 'request-body' ? currentRequestBody.value
-    : tabName === 'response-body' ? currentResponseBody.value : null
+  const document = tabName === 'request-body' || tabName === 'response-body' ? activeBodyDocument.value : null
   bodyCopying.value = true
   try {
     let text: string
     if (document) {
       text = await document.copy(contentViewMode.value === 'conversation' ? {
         kind: tabName === 'request-body' ? 'request' : 'response',
-        apiFormat: tabName === 'request-body' ? currentRequestBodyApiFormat.value : currentResponseBodyApiFormat.value,
+        apiFormat: currentBodyApiFormat.value,
       } : undefined)
     } else {
       const data = tabName === 'request-headers' ? (dataSource.value === 'provider' ? detail.value.provider_request_headers : detail.value.request_headers)
@@ -1791,69 +1578,6 @@ async function copyCurlCommand() {
 function openReplayDialog() {
   replayDialogOpen.value = true
 }
-
-// 请求头合并对比逻辑
-interface HeaderEntry {
-  key: string
-  status: 'added' | 'modified' | 'removed' | 'unchanged'
-  originalValue?: unknown
-  newValue?: unknown
-}
-
-const mergedHeaderEntries = computed(() => {
-  if (!detail.value?.request_headers && !detail.value?.provider_request_headers) {
-    return []
-  }
-
-  const clientHeaders = detail.value?.request_headers || {}
-  const providerHeaders = detail.value?.provider_request_headers || {}
-
-  const clientKeys = new Set(Object.keys(clientHeaders))
-  const providerKeys = new Set(Object.keys(providerHeaders))
-  const allKeys = new Set([...clientKeys, ...providerKeys])
-
-  const entries: HeaderEntry[] = []
-
-  for (const key of Array.from(allKeys).sort()) {
-    const entry: HeaderEntry = { key, status: 'unchanged' }
-
-    if (clientKeys.has(key) && providerKeys.has(key)) {
-      if (clientHeaders[key] !== providerHeaders[key]) {
-        entry.status = 'modified'
-        entry.originalValue = clientHeaders[key]
-        entry.newValue = providerHeaders[key]
-      } else {
-        entry.status = 'unchanged'
-        entry.originalValue = clientHeaders[key]
-      }
-    } else if (clientKeys.has(key)) {
-      entry.status = 'removed'
-      entry.originalValue = clientHeaders[key]
-    } else {
-      entry.status = 'added'
-      entry.newValue = providerHeaders[key]
-    }
-
-    entries.push(entry)
-  }
-
-  return entries
-})
-
-const headerStats = computed(() => {
-  const counts = {
-    added: 0,
-    modified: 0,
-    removed: 0,
-    unchanged: 0
-  }
-
-  for (const entry of mergedHeaderEntries.value) {
-    counts[entry.status]++
-  }
-
-  return counts
-})
 
 </script>
 

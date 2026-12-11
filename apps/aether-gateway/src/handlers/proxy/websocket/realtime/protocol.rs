@@ -72,17 +72,6 @@ fn query_parameter_is_sensitive(name: &str) -> bool {
     )
 }
 
-pub(super) fn error_event(code: &str, message: &str) -> Value {
-    json!({
-        "type": "error",
-        "error": {
-            "type": "server_error",
-            "code": code,
-            "message": message,
-        }
-    })
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RealtimeUsageTotals {
     pub(super) responses: u64,

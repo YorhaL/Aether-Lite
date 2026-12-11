@@ -1,10 +1,15 @@
 use super::ADMIN_SYSTEM_DATA_EXPORT_VERSION;
+use crate::admin_core::system::{
+    serialize_admin_system_users_export_wallet, AdminSystemConfigDocument, AdminSystemConfigEntry,
+    AdminSystemConfigGlobalModel, AdminSystemConfigOAuthProvider,
+    ADMIN_SYSTEM_CONFIG_EXPORT_VERSION, ADMIN_SYSTEM_USERS_EXPORT_VERSION,
+};
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::system::shared::configs::is_sensitive_admin_system_config_key;
 use crate::handlers::admin::system::shared::export::{
-    build_admin_system_export_providers_payload, decrypt_admin_system_export_secret,
-    project_admin_system_export_json, project_admin_system_export_optional_url,
-    project_admin_system_export_url, ADMIN_SYSTEM_EXPORT_PAGE_LIMIT,
+    build_admin_system_export_providers_payload, project_admin_system_export_json,
+    project_admin_system_export_optional_url, project_admin_system_export_url,
+    ADMIN_SYSTEM_EXPORT_PAGE_LIMIT,
 };
 use crate::handlers::shared::{
     decrypt_or_migrate_auth_api_key_secret,
@@ -13,12 +18,7 @@ use crate::handlers::shared::{
     system_config_string, unix_secs_to_rfc3339,
 };
 use crate::GatewayError;
-use aether_admin::system::{
-    serialize_admin_system_users_export_wallet, AdminSystemConfigDocument, AdminSystemConfigEntry,
-    AdminSystemConfigGlobalModel, AdminSystemConfigOAuthProvider,
-    ADMIN_SYSTEM_CONFIG_EXPORT_VERSION, ADMIN_SYSTEM_USERS_EXPORT_VERSION,
-};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     AdminGlobalModelListQuery, AdminProviderModelListQuery, StoredAdminGlobalModel,
     StoredAdminProviderModel,
 };
@@ -488,10 +488,8 @@ impl<'a> AdminAppState<'a> {
                 .or_default()
                 .push(key);
         }
-        let mut memberships_by_user_id = BTreeMap::<
-            String,
-            Vec<aether_data::repository::users::StoredUserGroupMembership>,
-        >::new();
+        let mut memberships_by_user_id =
+            BTreeMap::<String, Vec<aether_db::repository::users::StoredUserGroupMembership>>::new();
         for membership in memberships {
             memberships_by_user_id
                 .entry(membership.user_id.clone())
@@ -628,8 +626,8 @@ impl<'a> AdminAppState<'a> {
 
     fn build_admin_system_users_export_api_key_payload(
         &self,
-        key: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
-        wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+        key: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
+        wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
         include_is_standalone: bool,
         mode: SystemExportMode,
         recovery_plaintext: Option<&str>,
@@ -718,10 +716,7 @@ pub(crate) fn is_interactive_export_private_system_config_key(key: &str) -> bool
 #[cfg(test)]
 mod tests {
     use super::{is_interactive_export_private_system_config_key, AdminAppState, SystemExportMode};
-    use aether_data::repository::global_models::InMemoryGlobalModelReadRepository;
-    use aether_data_contracts::repository::global_models::{
-        StoredAdminGlobalModel, StoredAdminProviderModel,
-    };
+    use aether_db::repository::global_models::{StoredAdminGlobalModel, StoredAdminProviderModel};
     use std::sync::Arc;
 
     #[test]
@@ -747,94 +742,5 @@ mod tests {
         assert!(!is_interactive_export_private_system_config_key(
             "site_name"
         ));
-    }
-
-    #[tokio::test]
-    async fn system_transfer_model_queries_read_every_page() {
-        let global_models = (0..3)
-            .map(|index| {
-                StoredAdminGlobalModel::new(
-                    format!("global-{index}"),
-                    format!("model-{index}"),
-                    format!("Model {index}"),
-                    true,
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                    0,
-                    0,
-                    Some(index),
-                    None,
-                )
-                .expect("test global model should be valid")
-            })
-            .collect::<Vec<_>>();
-        let provider_models = (0..3)
-            .map(|index| StoredAdminProviderModel {
-                id: format!("provider-model-{index}"),
-                provider_id: "provider-1".to_string(),
-                global_model_id: format!("global-{index}"),
-                provider_model_name: format!("upstream-model-{index}"),
-                provider_model_mappings: None,
-                price_per_request: None,
-                tiered_pricing: None,
-                supports_vision: None,
-                supports_function_calling: None,
-                supports_streaming: None,
-                supports_extended_thinking: None,
-                supports_image_generation: None,
-                is_active: true,
-                is_available: true,
-                config: None,
-                created_at_unix_ms: Some(index),
-                updated_at_unix_secs: None,
-                global_model_name: Some(format!("model-{index}")),
-                global_model_display_name: Some(format!("Model {index}")),
-                global_model_default_price_per_request: None,
-                global_model_default_tiered_pricing: None,
-                global_model_supported_capabilities: None,
-                global_model_config: None,
-            })
-            .collect::<Vec<_>>();
-        let repository = Arc::new(
-            InMemoryGlobalModelReadRepository::seed(Vec::new())
-                .with_admin_global_models(global_models)
-                .with_admin_provider_models(provider_models),
-        );
-        let app = crate::AppState::new()
-            .expect("test app state should build")
-            .with_data_state_for_tests(
-                crate::data::GatewayDataState::disabled()
-                    .with_global_model_repository_for_tests(repository),
-            );
-        let state = AdminAppState::new(&app);
-
-        let global_models = state
-            .list_all_admin_global_models_for_system_transfer_with_page_limit(2)
-            .await
-            .expect("all global-model pages should load");
-        let provider_models = state
-            .list_all_admin_provider_models_for_system_transfer_with_page_limit("provider-1", 2)
-            .await
-            .expect("all provider-model pages should load");
-
-        assert_eq!(global_models.len(), 3);
-        assert_eq!(provider_models.len(), 3);
-        assert_eq!(
-            global_models
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["global-0", "global-1", "global-2"]
-        );
-        assert_eq!(
-            provider_models
-                .iter()
-                .map(|model| model.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["provider-model-2", "provider-model-1", "provider-model-0"]
-        );
     }
 }

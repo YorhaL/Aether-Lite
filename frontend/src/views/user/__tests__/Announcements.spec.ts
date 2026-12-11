@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { nextTick } from 'vue'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 import Announcements from '../Announcements.vue'
 import type { Announcement } from '@/api/announcements'
-import { setI18nLocale } from '@/i18n'
 
 const api = vi.hoisted(() => ({ getAnnouncements: vi.fn(), getUserAnnouncements: vi.fn(), createAnnouncement: vi.fn(), updateAnnouncement: vi.fn(), deleteAnnouncement: vi.fn() }))
 const store = vi.hoisted(() => ({ markRead: vi.fn(), refresh: vi.fn(), items: [] as Announcement[], unreadCount: null as number | null }))
@@ -18,18 +18,7 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => auth }))
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => router }))
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/utils/logger', () => ({ log: { error: vi.fn() } }))
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const wrapper = (tag = 'div') => defineComponent({ setup: (_, { slots }) => () => h(tag, slots.default?.()) })
-  const input = (tag: string) => defineComponent({ props: { modelValue: { type: [String, Number], default: '' } }, emits: ['update:modelValue'], setup: (props, { emit }) => () => h(tag, { value: props.modelValue, onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value) }) })
-  return {
-    Card: wrapper('section'), Button: wrapper('button'), Badge: wrapper('span'), Label: wrapper('label'), Input: input('input'), Textarea: input('textarea'),
-    Table: wrapper('table'), TableHeader: wrapper('thead'), TableBody: wrapper('tbody'), TableRow: wrapper('tr'), TableHead: wrapper('th'), TableCell: wrapper('td'),
-    Pagination: wrapper(), RefreshButton: wrapper('button'),
-    Dialog: defineComponent({ props: { modelValue: Boolean }, setup: (props, { slots }) => () => props.modelValue ? h('div', { role: 'dialog' }, [slots.header?.(), slots.default?.(), slots.footer?.()]) : null }),
-    Switch: defineComponent({ props: { modelValue: Boolean }, emits: ['update:modelValue'], setup: (props, { emit }) => () => h('button', { role: 'switch', 'aria-checked': props.modelValue, onClick: () => emit('update:modelValue', !props.modelValue) }) }),
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 vi.mock('@/components/common', async () => {
   const { defineComponent, h } = await import('vue')
   return { AlertDialog: defineComponent({ props: { modelValue: Boolean }, emits: ['confirm'], setup: (props, { emit }) => () => props.modelValue ? h('button', { 'data-confirm-delete': '', onClick: () => emit('confirm') }, '删除') : null }) }
@@ -40,14 +29,9 @@ const notice = (overrides: Partial<Announcement> = {}): Announcement => ({
   priority: 0, is_pinned: false, is_active: true, requires_ack: false, is_read: false,
   author: { id: 'admin', username: 'Admin' }, created_at: '2026-09-14T00:00:00Z', updated_at: '2026-09-14T00:00:00Z', ...overrides,
 })
-const mounted: Array<{ app: App; root: HTMLElement }> = []
-async function settle() { await nextTick(); await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
+const settle = () => settleDom()
 async function mount() {
-  const root = document.createElement('div')
-  document.body.append(root)
-  const app = createApp(Announcements)
-  app.mount(root)
-  mounted.push({ app, root })
+  const { root } = mountComponent(Announcements)
   await settle()
   return root
 }
@@ -70,7 +54,6 @@ function fixture(items: Announcement[]) {
 beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-15T12:00:00Z'))
-  setI18nLocale('zh-CN')
   auth.isAdmin = true
   auth.canAccessAdmin = true
   route.query = {}
@@ -80,7 +63,6 @@ beforeEach(() => {
   for (const action of [api.createAnnouncement, api.updateAnnouncement, api.deleteAnnouncement, store.markRead, store.refresh, router.replace]) action.mockResolvedValue(undefined)
 })
 afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) { app.unmount(); root.remove() }
   vi.restoreAllMocks()
 })
 

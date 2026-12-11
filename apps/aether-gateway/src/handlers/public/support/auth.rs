@@ -59,17 +59,6 @@ fn system_config_f64(value: Option<&serde_json::Value>, default: f64) -> f64 {
     }
 }
 
-fn system_config_u16(value: Option<&serde_json::Value>, default: u16) -> u16 {
-    match value {
-        Some(serde_json::Value::Number(value)) => value
-            .as_u64()
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(default),
-        Some(serde_json::Value::String(value)) => value.trim().parse::<u16>().unwrap_or(default),
-        _ => default,
-    }
-}
-
 fn system_config_string_list(value: Option<&serde_json::Value>) -> Vec<String> {
     match value {
         Some(serde_json::Value::Array(items)) => items

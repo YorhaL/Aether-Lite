@@ -189,36 +189,14 @@
           </span>
         </div>
         <div class="image-progress-grid">
-          <div class="image-progress-item">
-            <span class="image-progress-label">{{ t('ui.upstreamTtfb') }}</span>
-            <span class="image-progress-value mono">{{ formatLatency(currentImageProgress.upstream_ttfb_ms) }}</span>
+          <div
+            v-for="metric in imageProgressMetrics"
+            :key="metric.label"
+            class="image-progress-item"
+          >
+            <span class="image-progress-label">{{ metric.label }}</span>
+            <span class="image-progress-value mono">{{ metric.value }}</span>
           </div>
-          <div class="image-progress-item">
-            <span class="image-progress-label">{{ t('ui.sseFrames') }}</span>
-            <span class="image-progress-value mono">{{ formatProgressCount(currentImageProgress.upstream_sse_frame_count) }}</span>
-          </div>
-          <div class="image-progress-item">
-            <span class="image-progress-label">{{ t('ui.partialImages') }}</span>
-            <span class="image-progress-value mono">{{ formatProgressCount(currentImageProgress.partial_image_count) }}</span>
-          </div>
-          <div class="image-progress-item">
-            <span class="image-progress-label">{{ t('ui.lastFrame') }}</span>
-            <span class="image-progress-value mono">{{ formatProgressFrameTime(currentImageProgress.last_upstream_frame_at_unix_ms) }}</span>
-          </div>
-          <template v-if="hasDownstreamHeartbeatProgress">
-            <div class="image-progress-item">
-              <span class="image-progress-label">{{ t('ui.downstreamHeartbeat') }}</span>
-              <span class="image-progress-value mono">{{ formatProgressCount(currentImageProgress.downstream_heartbeat_count) }}</span>
-            </div>
-            <div class="image-progress-item">
-              <span class="image-progress-label">{{ t('ui.heartbeatInterval') }}</span>
-              <span class="image-progress-value mono">{{ formatLatency(currentImageProgress.downstream_heartbeat_interval_ms) }}</span>
-            </div>
-            <div class="image-progress-item">
-              <span class="image-progress-label">{{ t('ui.lastHeartbeat') }}</span>
-              <span class="image-progress-value mono">{{ formatProgressFrameTime(currentImageProgress.last_downstream_heartbeat_at_unix_ms) }}</span>
-            </div>
-          </template>
           <div
             v-if="currentImageProgress.last_upstream_event"
             class="image-progress-item full-width"
@@ -242,35 +220,21 @@
         class="usage-section"
       >
         <div class="usage-grid">
-          <!-- 输入 输出 -->
-          <div class="usage-row">
-            <div class="usage-item">
-              <span class="usage-label">{{ t('ui.enter') }}</span>
-              <span class="usage-tokens">{{ formatTokens(usageData.tokens.input) }}</span>
-              <span class="usage-cost">${{ usageData.cost.input.toFixed(6) }}</span>
-            </div>
-            <div class="usage-divider" />
-            <div class="usage-item">
-              <span class="usage-label">{{ t('ui.outputfb04add') }}</span>
-              <span class="usage-tokens">{{ formatTokens(usageData.tokens.output) }}</span>
-              <span class="usage-cost">${{ usageData.cost.output.toFixed(6) }}</span>
-            </div>
-          </div>
-          <!-- 缓存创建 缓存读取（仅在有缓存数据时显示） -->
           <div
-            v-if="usageData.tokens.cache_creation || usageData.tokens.cache_read"
+            v-for="(row, rowIndex) in usageMetricRows"
+            :key="rowIndex"
             class="usage-row"
           >
             <div class="usage-item">
-              <span class="usage-label">{{ t('ui.cacheCreation') }}</span>
-              <span class="usage-tokens">{{ formatTokens(usageData.tokens.cache_creation || 0) }}</span>
-              <span class="usage-cost">${{ (usageData.cost.cache_creation || 0).toFixed(6) }}</span>
+              <span class="usage-label">{{ row.left.label }}</span>
+              <span class="usage-tokens">{{ row.left.tokens }}</span>
+              <span class="usage-cost">{{ row.left.cost }}</span>
             </div>
             <div class="usage-divider" />
             <div class="usage-item">
-              <span class="usage-label">{{ t('ui.cacheRead1ded655') }}</span>
-              <span class="usage-tokens">{{ formatTokens(usageData.tokens.cache_read || 0) }}</span>
-              <span class="usage-cost">${{ (usageData.cost.cache_read || 0).toFixed(6) }}</span>
+              <span class="usage-label">{{ row.right.label }}</span>
+              <span class="usage-tokens">{{ row.right.tokens }}</span>
+              <span class="usage-cost">{{ row.right.cost }}</span>
             </div>
           </div>
         </div>
@@ -490,11 +454,43 @@ const currentImageProgress = computed<ImageProgress | null>(() => {
     ?? normalizeImageProgress(extractObject(attempt.extra_data)?.image_progress)
 })
 
-const hasDownstreamHeartbeatProgress = computed(() => {
+const imageProgressMetrics = computed(() => {
   const progress = currentImageProgress.value
-  return typeof progress?.downstream_heartbeat_count === 'number' ||
-    typeof progress?.last_downstream_heartbeat_at_unix_ms === 'number' ||
-    typeof progress?.downstream_heartbeat_interval_ms === 'number'
+  if (!progress) return []
+  const items = [
+    { label: t('ui.upstreamTtfb'), value: formatLatency(progress.upstream_ttfb_ms) },
+    { label: t('ui.sseFrames'), value: formatProgressCount(progress.upstream_sse_frame_count) },
+    { label: t('ui.partialImages'), value: formatProgressCount(progress.partial_image_count) },
+    { label: t('ui.lastFrame'), value: formatProgressFrameTime(progress.last_upstream_frame_at_unix_ms) },
+  ]
+  if (
+    typeof progress.downstream_heartbeat_count === 'number' ||
+    typeof progress.last_downstream_heartbeat_at_unix_ms === 'number' ||
+    typeof progress.downstream_heartbeat_interval_ms === 'number'
+  ) {
+    items.push(
+      { label: t('ui.downstreamHeartbeat'), value: formatProgressCount(progress.downstream_heartbeat_count) },
+      { label: t('ui.heartbeatInterval'), value: formatLatency(progress.downstream_heartbeat_interval_ms) },
+      { label: t('ui.lastHeartbeat'), value: formatProgressFrameTime(progress.last_downstream_heartbeat_at_unix_ms) },
+    )
+  }
+  return items
+})
+
+const usageMetricRows = computed(() => {
+  const u = props.usageData
+  if (!u) return []
+  const rows = [{
+    left: { label: t('ui.enter'), tokens: formatTokens(u.tokens.input), cost: `$${u.cost.input.toFixed(6)}` },
+    right: { label: t('ui.outputfb04add'), tokens: formatTokens(u.tokens.output), cost: `$${u.cost.output.toFixed(6)}` },
+  }]
+  if (u.tokens.cache_creation || u.tokens.cache_read) {
+    rows.push({
+      left: { label: t('ui.cacheCreation'), tokens: formatTokens(u.tokens.cache_creation || 0), cost: `$${(u.cost.cache_creation || 0).toFixed(6)}` },
+      right: { label: t('ui.cacheRead1ded655'), tokens: formatTokens(u.tokens.cache_read || 0), cost: `$${(u.cost.cache_read || 0).toFixed(6)}` },
+    })
+  }
+  return rows
 })
 
 const currentAttemptFormatDisplay = computed(() => {
@@ -678,8 +674,6 @@ const currentAttemptRequestError = computed<{
   }
 })
 
-const diagnosticFieldPathFromMessage = diagnosticPathFromMessage
-
 function resolveAttemptDiagnosticBreakpoint(attempt: CandidateRecord, rawMessageOverride = ''): string {
   const extra = extractObject(attempt.extra_data)
   const failureDiagnostic = extractVisibleFailureDiagnostic(extra)
@@ -699,7 +693,7 @@ function resolveAttemptDiagnosticBreakpoint(attempt: CandidateRecord, rawMessage
   return diagnosticPathFromObject(failureDiagnostic)
     || diagnosticPathFromObject(requestConversionError)
     || diagnosticPathFromObject(requestBodyBuildError)
-    || diagnosticFieldPathFromMessage(rawMessage)
+    || diagnosticPathFromMessage(rawMessage)
     || streamFinishReasonPath
     || '$'
 }
@@ -762,6 +756,8 @@ function buildAttemptDiagnosticPayload(
     return t('ui.startReplayingFromTheBreakpointFieldIfTheBreakpointIsb754dc3')
   })()
 
+  const hideUnsafeConversionErrors = rawFailureDiagnostic?.safe_to_show === false
+    || extractObject(extra?.failure_diagnostic)?.safe_to_show === false
   const payload = {
     summary,
     breakpoint,
@@ -789,8 +785,8 @@ function buildAttemptDiagnosticPayload(
     },
     raw: {
       failure_diagnostic: rawFailureDiagnostic,
-      request_conversion_error: rawFailureDiagnostic?.safe_to_show === false || extractObject(extra?.failure_diagnostic)?.safe_to_show === false ? null : rawRequestConversionError,
-      request_body_build_error: rawFailureDiagnostic?.safe_to_show === false || extractObject(extra?.failure_diagnostic)?.safe_to_show === false ? null : rawRequestBodyBuildError,
+      request_conversion_error: hideUnsafeConversionErrors ? null : rawRequestConversionError,
+      request_body_build_error: hideUnsafeConversionErrors ? null : rawRequestBodyBuildError,
       error_flow: extractObject(extra?.error_flow),
       upstream_response: upstreamResponseDisplay ?? normalizeUpstreamResponseDisplay(extra?.upstream_response),
     },
@@ -1078,10 +1074,6 @@ const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(
   gap: 0.25rem;
 }
 
-.info-item.full-width {
-  grid-column: 1 / -1;
-}
-
 .info-label {
   font-size: 0.7rem;
   color: hsl(var(--muted-foreground));
@@ -1096,13 +1088,6 @@ const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(
   display: flex;
   align-items: center;
   gap: 0.5rem;
-}
-
-.info-value.highlight {
-  font-size: 1.1rem;
-  font-weight: 600;
-  font-family: ui-monospace, monospace;
-  color: hsl(var(--primary));
 }
 
 .info-value code {
@@ -1121,21 +1106,7 @@ const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(
   gap: 0.2rem;
 }
 
-/* 格式代码 */
-.format-code {
-  font-size: 0.75rem;
-  padding: 0.1rem 0.3rem;
-  background: hsl(var(--muted));
-  border-radius: 3px;
-  color: hsl(var(--muted-foreground));
-  font-family: ui-monospace, monospace;
-}
-
-/* Key 信息 */
-.key-name {
-  font-weight: 500;
-}
-
+.format-code,
 .key-preview {
   font-size: 0.75rem;
   padding: 0.1rem 0.3rem;
@@ -1143,6 +1114,11 @@ const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(
   border-radius: 3px;
   color: hsl(var(--muted-foreground));
   font-family: ui-monospace, monospace;
+}
+
+.key-name,
+.proxy-name {
+  font-weight: 500;
 }
 
 /* 认证类型标签 */
@@ -1159,61 +1135,10 @@ const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(
   border-radius: 3px;
 }
 
-/* 代理信息 */
-.proxy-name {
-  font-weight: 500;
-}
-
 .proxy-detail {
   display: flex;
   align-items: center;
   gap: 0.375rem;
-}
-
-/* 号池调度 */
-.pool-reason {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.pool-reason-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.15rem 0.5rem;
-  font-size: 0.7rem;
-  font-weight: 500;
-  border-radius: 4px;
-  white-space: nowrap;
-  border: 1px solid hsl(var(--border));
-}
-
-.pool-reason-tag.pool-sticky {
-  color: hsl(var(--chart-4));
-  border-color: hsl(var(--chart-4) / 0.3);
-  background: hsl(var(--chart-4) / 0.08);
-}
-
-.pool-reason-tag.pool-lru {
-  color: hsl(var(--chart-2));
-  border-color: hsl(var(--chart-2) / 0.3);
-  background: hsl(var(--chart-2) / 0.08);
-}
-
-.pool-reason-tag.pool-random,
-.pool-reason-tag.pool-tiebreak {
-  color: hsl(var(--muted-foreground));
-}
-
-.pool-cost-warn {
-  font-size: 0.65rem;
-  color: hsl(var(--chart-5));
-  font-weight: 500;
-}
-
-.pool-skip-type {
-  font-weight: 500;
-  color: hsl(var(--muted-foreground));
 }
 
 .image-progress-block {

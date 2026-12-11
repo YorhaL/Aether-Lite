@@ -1,17 +1,7 @@
 use crate::{AppState, GatewayError};
-use aether_data_contracts::repository::{candidate_selection, candidates};
+use aether_db::repository::{candidate_selection, candidates};
 
 impl AppState {
-    pub(crate) async fn list_minimal_candidate_selection_rows_for_api_format(
-        &self,
-        api_format: &str,
-    ) -> Result<Vec<candidate_selection::StoredMinimalCandidateSelectionRow>, GatewayError> {
-        self.data
-            .list_minimal_candidate_selection_rows_for_api_format(api_format)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn list_minimal_candidate_selection_rows_for_api_format_and_global_model(
         &self,
         api_format: &str,
@@ -23,47 +13,12 @@ impl AppState {
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
-    pub(crate) async fn list_minimal_candidate_selection_rows_for_api_format_and_requested_model(
-        &self,
-        api_format: &str,
-        requested_model_name: &str,
-    ) -> Result<Vec<candidate_selection::StoredMinimalCandidateSelectionRow>, GatewayError> {
-        self.data
-            .list_minimal_candidate_selection_rows_for_requested_model(
-                api_format,
-                requested_model_name,
-            )
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn list_minimal_candidate_selection_rows_for_api_format_and_requested_model_page(
-        &self,
-        query: &candidate_selection::StoredRequestedModelCandidateRowsQuery,
-    ) -> Result<Vec<candidate_selection::StoredMinimalCandidateSelectionRow>, GatewayError> {
-        self.data
-            .list_minimal_candidate_selection_rows_for_requested_model_page(query)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn read_recent_request_candidates(
         &self,
         limit: usize,
     ) -> Result<Vec<candidates::StoredRequestCandidate>, GatewayError> {
         self.data
             .list_recent_request_candidates(limit)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn count_active_request_candidates_for_user_since(
-        &self,
-        user_id: &str,
-        active_since_unix_secs: u64,
-    ) -> Result<u64, GatewayError> {
-        self.data
-            .count_active_request_candidates_for_user_since(user_id, active_since_unix_secs)
             .await
             .map_err(|err| GatewayError::Internal(err.to_string()))
     }

@@ -117,14 +117,6 @@ impl FrontdoorUserRpmLimiter {
         format!("rpm:user:{user_id}:{bucket}")
     }
 
-    pub(crate) fn key_scope_key(&self, api_key_id: &str, bucket: u64) -> String {
-        format!("rpm:key:{api_key_id}:{bucket}")
-    }
-
-    pub(crate) fn standalone_scope_key(&self, api_key_id: &str, bucket: u64) -> String {
-        format!("rpm:ukey:{api_key_id}:{bucket}")
-    }
-
     pub(crate) async fn get_scope_count(
         &self,
         state: &AppState,
@@ -391,9 +383,7 @@ mod tests {
     use crate::control::GatewayControlAuthContext;
     use crate::control::GatewayControlDecision;
     use crate::AppState;
-    use aether_data_contracts::repository::admission::{
-        AdmissionPolicyDocument, ResolvedAdmissionPolicy,
-    };
+    use aether_db::repository::admission::{AdmissionPolicyDocument, ResolvedAdmissionPolicy};
 
     fn sample_decision(auth_context: GatewayControlAuthContext) -> GatewayControlDecision {
         GatewayControlDecision {

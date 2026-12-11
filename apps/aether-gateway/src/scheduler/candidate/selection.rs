@@ -5,9 +5,7 @@ use crate::scheduler::config::{SchedulerOrderingConfig, SchedulerSchedulingMode}
 use crate::GatewayError;
 use aether_scheduler_core::ClientSessionAffinity;
 
-use super::affinity::{
-    build_scheduler_affinity_cache_key, has_explicit_session_affinity, remember_scheduler_affinity,
-};
+use super::affinity::{build_scheduler_affinity_cache_key, has_explicit_session_affinity};
 use super::enumeration::enumerate_scheduler_candidates;
 use super::ranking::rank_scheduler_candidates;
 use super::resolution::resolve_scheduler_candidate_selectability;
@@ -92,40 +90,6 @@ pub(super) async fn select_minimal_candidate(
     .0
     .into_iter()
     .next())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn collect_selectable_candidates(
-    selection_row_source: &(impl MinimalCandidateSelectionRowSource + Sync),
-    runtime_state: &impl SchedulerRuntimeState,
-    api_format: &str,
-    global_model_name: &str,
-    require_streaming: bool,
-    required_capabilities: Option<&serde_json::Value>,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    now_unix_secs: u64,
-    enable_model_directives: bool,
-    ordering_config: SchedulerOrderingConfig,
-) -> Result<Vec<SchedulerMinimalCandidateSelectionCandidate>, GatewayError> {
-    Ok(
-        collect_selectable_candidates_with_skip_reasons_and_ordering(
-            selection_row_source,
-            runtime_state,
-            api_format,
-            global_model_name,
-            require_streaming,
-            required_capabilities,
-            auth_snapshot,
-            client_session_affinity,
-            now_unix_secs,
-            enable_model_directives,
-            None,
-            ordering_config,
-        )
-        .await?
-        .0,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

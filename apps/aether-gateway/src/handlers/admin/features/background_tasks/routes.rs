@@ -5,7 +5,7 @@ use crate::handlers::admin::shared::{
 };
 use crate::task_runtime::{self, set_cancel_signal, TASK_KEY_PROVIDER_DELETE};
 use crate::GatewayError;
-use aether_data_contracts::repository::background_tasks::{
+use aether_db::repository::background_tasks::{
     BackgroundTaskKind, BackgroundTaskListQuery, BackgroundTaskStatus, StoredBackgroundTaskRun,
 };
 use axum::{
@@ -367,7 +367,7 @@ fn parse_json_payload(request_body: Option<&Bytes>) -> Result<serde_json::Value,
 #[cfg(test)]
 mod tests {
     use super::build_background_task_list_item;
-    use aether_data_contracts::repository::background_tasks::{
+    use aether_db::repository::background_tasks::{
         BackgroundTaskKind, BackgroundTaskStatus, StoredBackgroundTaskRun,
     };
     use serde_json::json;

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use aether_ai_serving::{run_ai_authenticated_decision_input, AiAuthenticatedDecisionInputPort};
-use aether_routing_core::{
+use aether_ai::serving::{run_ai_authenticated_decision_input, AiAuthenticatedDecisionInputPort};
+use aether_common::routing::{
     rank_vector_for_candidate, CandidateKind, ResolvedRoutingPolicy, RoutingCandidateFacts,
     RoutingCandidateTrace, RoutingDecisionTrace, RoutingRulePhase,
 };
@@ -567,17 +567,6 @@ fn try_attach_static_default_routing_policy_to_input(
     Ok(true)
 }
 
-pub(crate) fn build_local_authenticated_decision_input(
-    resolved_input: ResolvedLocalDecisionAuthInput,
-) -> LocalAuthenticatedDecisionInput {
-    LocalAuthenticatedDecisionInput {
-        auth_context: resolved_input.auth_context,
-        auth_snapshot: resolved_input.auth_snapshot,
-        required_capabilities: resolved_input.required_capabilities,
-        client_session_affinity: None,
-    }
-}
-
 pub(crate) async fn resolve_local_authenticated_decision_input(
     state: &AppState,
     auth_context: ExecutionRuntimeAuthContext,
@@ -630,13 +619,6 @@ fn routing_selection_error(error: GatewayRoutingSelectionError) -> GatewayError 
             status: StatusCode::FORBIDDEN,
             message: "requested routing group is not allowed for this principal".to_string(),
         },
-    }
-}
-
-fn invalid_routing_provider_contract() -> GatewayError {
-    GatewayError::Client {
-        status: StatusCode::BAD_REQUEST,
-        message: INVALID_ROUTING_PROVIDER_CONTRACT_MESSAGE.to_string(),
     }
 }
 
@@ -843,9 +825,6 @@ fn ensure_report_context_routing_trace(
 
     object.insert("routing_trace".to_string(), serde_json::json!(trace));
 }
-
-const INVALID_ROUTING_PROVIDER_CONTRACT_MESSAGE: &str =
-    "routing provider request violates provider contract";
 
 const INVALID_ROUTING_PROVIDER_HEADERS_MESSAGE: &str =
     "invalid provider request headers in routing mutation";

@@ -2,9 +2,7 @@ use super::super::super::shared::json_string_list;
 use super::super::payloads::timestamp_or_now;
 use super::helpers::{admin_global_models_now_unix_secs, build_admin_global_model_price_range};
 use crate::handlers::admin::request::AdminAppState;
-use aether_data_contracts::repository::global_models::{
-    AdminGlobalModelListQuery, StoredAdminGlobalModel,
-};
+use aether_db::repository::global_models::{AdminGlobalModelListQuery, StoredAdminGlobalModel};
 use serde_json::json;
 
 pub(crate) fn build_admin_global_model_response(
@@ -97,7 +95,7 @@ pub(crate) async fn build_admin_global_model_payload(
 #[cfg(test)]
 mod tests {
     use super::build_admin_global_model_response;
-    use aether_data_contracts::repository::global_models::StoredAdminGlobalModel;
+    use aether_db::repository::global_models::StoredAdminGlobalModel;
     use serde_json::json;
 
     #[test]

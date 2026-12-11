@@ -1,8 +1,8 @@
-import { createApp, nextTick, type App } from 'vue'
+import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanupMounted, mountComponent } from '@/tests/helpers/mount'
 import AdminOperationsDashboard from '../AdminOperationsDashboard.vue'
-import { setI18nLocale } from '@/i18n'
 
 const api = vi.hoisted(() => ({ summary: vi.fn(), timeseries: vi.fn(), live: vi.fn(), performance: vi.fn(), resources: vi.fn() }))
 vi.mock('@/api/overview', () => ({ overviewApi: api }))
@@ -32,7 +32,6 @@ vi.mock('@/features/overview/components/OverviewMetrics.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({ props: { metrics: { type: Object, required: true } }, setup: props => () => h('p', { 'data-request-count': '' }, String(props.metrics.request_count)) }) }
 })
-vi.mock('@/features/overview/components/OverviewTrend.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/features/overview/operations/LiveMetrics.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return { default: defineComponent({ props: { snapshot: { type: Object, required: true }, resources: Boolean }, setup: props => () => h('p', { 'data-live-node': props.resources ? 'resources' : 'runtime' }, props.snapshot.node_id) }) }
@@ -42,17 +41,14 @@ vi.mock('@/features/overview/components/OverviewStatus.vue', async () => {
   return { default: defineComponent({ props: { error: String }, setup: props => () => props.error ? h('p', { role: 'alert' }, props.error) : null }) }
 })
 
-const mounted: App[] = []
 async function settle() { await vi.advanceTimersByTimeAsync(0); await nextTick() }
 async function mount(url = '/admin/operations?timezone=UTC') {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/operations', component: AdminOperationsDashboard }, { path: '/admin/usage', component: { render: () => null } }] })
   await router.push(url)
-  const root = document.createElement('div')
-  const app = createApp(AdminOperationsDashboard).use(router)
-  app.mount(root)
-  mounted.push(app)
+  await router.isReady()
+  const { root } = mountComponent(AdminOperationsDashboard, { plugins: [router], attachToBody: false })
   await settle()
-  return { root, router, app }
+  return { root, router }
 }
 function change(root: HTMLElement, selector: string, value: string) {
   const input = root.querySelector<HTMLInputElement | HTMLSelectElement>(selector)!
@@ -75,7 +71,6 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-09-18T08:00:00Z'))
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-  setI18nLocale('zh-CN')
   vi.clearAllMocks()
   api.summary.mockResolvedValue({ data: { request_count: 42 } })
   api.timeseries.mockResolvedValue({ data: { items: [] } })
@@ -83,7 +78,7 @@ beforeEach(() => {
   api.performance.mockResolvedValue({ data: { summary: { request_count: 42 }, timeseries: [], providers: null, errors: [] } })
   api.resources.mockResolvedValue({ data: { node_id: 'resource-node' } })
 })
-afterEach(() => { for (const app of mounted.splice(0)) app.unmount(); vi.restoreAllMocks(); vi.useRealTimers() })
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
 
 describe('operations refresh behavior', () => {
   it('passes grouped live load into both analysis tables and updates it using the existing two refresh queries', async () => {
@@ -181,12 +176,11 @@ describe('operations refresh behavior', () => {
   it('clears the active interval when leaving the page', async () => {
     const interval = vi.spyOn(globalThis, 'setInterval')
     const clear = vi.spyOn(globalThis, 'clearInterval')
-    const { root, app } = await mount()
+    const { root } = await mount()
     enableAutoRefresh(root)
     await settle()
     const activeTimer = interval.mock.results[interval.mock.results.length - 1]?.value
-    app.unmount()
-    mounted.splice(mounted.indexOf(app), 1)
+    cleanupMounted()
     expect(clear).toHaveBeenCalledWith(activeTimer)
     await vi.advanceTimersByTimeAsync(30_000)
     for (const method of [api.live, api.performance]) expect(method).toHaveBeenCalledTimes(2)

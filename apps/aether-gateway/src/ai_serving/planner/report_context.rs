@@ -1,16 +1,16 @@
-use aether_ai_serving::STICKY_KEY_ATTEMPTS_REPORT_FIELD;
-use aether_data_contracts::repository::usage::BillingMultiplierSnapshot;
-use aether_data_contracts::repository::usage::BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY;
-use aether_data_contracts::repository::usage::CHAT_PII_REDACTION_METADATA_KEY;
-use aether_data_contracts::repository::usage::ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY;
-use aether_data_contracts::repository::usage::ROUTING_GROUP_ID_METADATA_KEY;
-use aether_data_contracts::repository::usage::ROUTING_GROUP_NAME_METADATA_KEY;
+use aether_ai::serving::STICKY_KEY_ATTEMPTS_REPORT_FIELD;
+use aether_db::repository::usage::BillingMultiplierSnapshot;
+use aether_db::repository::usage::BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY;
+use aether_db::repository::usage::CHAT_PII_REDACTION_METADATA_KEY;
+use aether_db::repository::usage::ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY;
+use aether_db::repository::usage::ROUTING_GROUP_ID_METADATA_KEY;
+use aether_db::repository::usage::ROUTING_GROUP_NAME_METADATA_KEY;
 use std::collections::BTreeMap;
 
-use aether_ai_serving::{
+use aether_ai::serving::{
     build_ai_execution_report_context, AiExecutionReportContextParts, AiRequestOrigin,
 };
-use aether_routing_core::ResolvedRoutingPolicy;
+use aether_common::routing::ResolvedRoutingPolicy;
 use aether_scheduler_core::{ClientSessionAffinity, SchedulerRankingOutcome};
 use serde_json::{Map, Value};
 
@@ -301,11 +301,11 @@ mod tests {
             Some("codex".to_string()),
             Some("account=account-1;session=session-1".to_string()),
         );
-        let mut routing_policy = aether_routing_core::resolve_routing_policy(
-            &aether_routing_core::RoutingGroupConfig {
+        let mut routing_policy = aether_common::routing::resolve_routing_policy(
+            &aether_common::routing::RoutingGroupConfig {
                 ..Default::default()
             },
-            aether_routing_core::RoutingPolicyInput {
+            aether_common::routing::RoutingPolicyInput {
                 group_id: Some("group-1"),
                 group_version: Some(7),
                 selection_source: "system_default",
@@ -316,7 +316,7 @@ mod tests {
                 api_key_id: None,
                 headers: &json!({}),
                 body: &json!({}),
-                phase: aether_routing_core::RoutingRulePhase::ClientRequest,
+                phase: aether_common::routing::RoutingRulePhase::ClientRequest,
             },
         )
         .expect("routing policy should resolve");

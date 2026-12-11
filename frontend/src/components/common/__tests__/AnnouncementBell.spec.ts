@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive, type App, type ComputedRef } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick, reactive, type ComputedRef } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import AnnouncementBell from '../AnnouncementBell.vue'
 import type { Announcement } from '@/api/announcements'
 import { setI18nLocale } from '@/i18n'
@@ -25,11 +26,7 @@ vi.mock('@/components/ui/popover', async () => {
     } }),
   }
 })
-vi.mock('@/components/ui/tooltip', async () => {
-  const { defineComponent, h } = await import('vue')
-  const passthrough = defineComponent({ setup: (_, { slots }) => () => h('div', slots.default?.()) })
-  return { Tooltip: passthrough, TooltipProvider: passthrough, TooltipTrigger: passthrough, TooltipContent: defineComponent({ setup: () => () => null }) }
-})
+vi.mock('@/components/ui/tooltip', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 const announcement = (is_read = false): Announcement => ({
   id: is_read ? 'read' : 'unread', title: is_read ? 'Earlier notice' : 'Service update',
@@ -38,20 +35,15 @@ const announcement = (is_read = false): Announcement => ({
   author: { id: 'admin', username: 'Admin' }, created_at: '2026-09-15T02:00:00Z', updated_at: '2026-09-15T02:00:00Z',
 })
 type Props = InstanceType<typeof AnnouncementBell>['$props']
-const mounted: Array<{ app: App; root: HTMLElement }> = []
 function mount(overrides: Partial<Props> = {}) {
   const props = reactive({ open: true, items: [] as Announcement[], unreadCount: 0 as number | null, loading: false, error: null as string | null, hasMore: false, markingAll: false, canManage: false, ...overrides })
   const events = { select: vi.fn(), refresh: vi.fn(), loadMore: vi.fn(), readAll: vi.fn(), create: vi.fn(), open: vi.fn() }
-  const root = document.createElement('div')
-  document.body.append(root)
-  const app = createApp(() => h(AnnouncementBell, {
+  const { root } = mountComponent(() => h(AnnouncementBell, {
     ...props,
     'onUpdate:open': value => { events.open(value); props.open = value },
     onSelect: events.select, onRefresh: events.refresh, onLoadMore: events.loadMore,
     onReadAll: events.readAll, onCreate: events.create,
   }))
-  app.mount(root)
-  mounted.push({ app, root })
   return { root, props, events }
 }
 function button(root: HTMLElement, label: string) {
@@ -60,7 +52,6 @@ function button(root: HTMLElement, label: string) {
   return result
 }
 beforeEach(() => setI18nLocale('zh-CN'))
-afterEach(() => { for (const { app, root } of mounted.splice(0)) { app.unmount(); root.remove() } })
 
 describe('AnnouncementBell presentation', () => {
   it('keeps unknown and zero counts hidden, caps the visible badge, and emits controlled open changes', async () => {

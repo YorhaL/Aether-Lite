@@ -53,13 +53,6 @@ pub fn set_gateway_frontdoor_app_port(app_port: u16) {
     let _ = GATEWAY_FRONTDOOR_APP_PORT.set(app_port);
 }
 
-pub(crate) fn configured_gateway_frontdoor_base_url() -> String {
-    format!(
-        "http://127.0.0.1:{}",
-        configured_gateway_frontdoor_app_port()
-    )
-}
-
 pub(crate) fn gateway_frontdoor_self_loop_guard_error(url: &str) -> Option<String> {
     gateway_frontdoor_self_loop_guard_error_with_port(configured_gateway_frontdoor_app_port(), url)
 }

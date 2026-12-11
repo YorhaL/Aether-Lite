@@ -1,6 +1,6 @@
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     StoredUsageCacheAffinityIntervalRow, UsageCacheAffinityIntervalGroupBy,
     UsageCacheAffinityIntervalQuery,
 };
@@ -22,4 +22,5 @@ pub(in super::super) async fn list_usage_cache_affinity_intervals(
             api_key_id: api_key_id.map(ToOwned::to_owned),
         })
         .await
+        .map_err(GatewayError::from)
 }

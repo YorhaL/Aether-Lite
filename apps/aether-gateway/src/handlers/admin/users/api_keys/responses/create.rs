@@ -172,7 +172,7 @@ pub(crate) async fn build_admin_create_user_api_key_response(
 
     let Some(created) = state
         .create_user_api_key(
-            aether_data::repository::auth::CreateUserApiKeyRecord {
+            aether_db::repository::auth::CreateUserApiKeyRecord {
                 feature_settings: feature_settings.clone(),
                 user_id: target_user_id.clone(),
                 api_key_id,

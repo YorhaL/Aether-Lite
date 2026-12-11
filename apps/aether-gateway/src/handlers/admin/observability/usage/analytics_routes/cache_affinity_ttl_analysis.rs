@@ -1,15 +1,15 @@
 use super::super::super::stats::round_to;
 use super::super::analytics::list_usage_cache_affinity_intervals;
-use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
-use crate::handlers::admin::shared::query_param_value;
-use crate::GatewayError;
-use aether_admin::observability::usage::{
+use crate::admin_core::observability::usage::{
     admin_usage_bad_request_response, admin_usage_calculate_recommended_ttl,
     admin_usage_data_unavailable_response, admin_usage_parse_recent_hours,
     admin_usage_percentile_cont, admin_usage_ttl_recommendation_reason,
     ADMIN_USAGE_DATA_UNAVAILABLE_DETAIL,
 };
-use aether_data_contracts::repository::usage::UsageCacheAffinityIntervalGroupBy;
+use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::handlers::admin::shared::query_param_value;
+use crate::GatewayError;
+use aether_db::repository::usage::UsageCacheAffinityIntervalGroupBy;
 use axum::{
     body::Body,
     response::{IntoResponse, Response},
@@ -59,7 +59,7 @@ pub(super) async fn build_admin_usage_cache_affinity_ttl_analysis_response(
                 grouped
             });
 
-    let user_map: BTreeMap<String, aether_data::repository::users::StoredUserSummary> =
+    let user_map: BTreeMap<String, aether_db::repository::users::StoredUserSummary> =
         if !group_by_api_key && state.has_user_data_reader() {
             let user_ids = grouped.keys().cloned().collect::<Vec<_>>();
             state

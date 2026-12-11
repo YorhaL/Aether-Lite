@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::repository::usage::StoredUsageDashboardAnalytics;
+use aether_db::repository::usage::StoredUsageDashboardAnalytics;
 
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const FAILURE_BACKOFF: Duration = Duration::from_secs(10);

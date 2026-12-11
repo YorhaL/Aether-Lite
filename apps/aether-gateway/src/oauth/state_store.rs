@@ -1,5 +1,5 @@
+use crate::oauth_core::core::{current_unix_secs, generate_oauth_nonce};
 use crate::{AppState, GatewayError};
-use aether_oauth::core::{current_unix_secs, generate_oauth_nonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -256,7 +256,7 @@ mod tests {
         decode_identity_oauth_state, identity_oauth_state_secret_purpose, StoredIdentityOAuthState,
     };
     use crate::{data::GatewayDataState, AppState};
-    use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
+    use aether_common::crypto::DEVELOPMENT_ENCRYPTION_KEY;
 
     fn state_with_encryption_key() -> AppState {
         AppState::new()

@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::candidate_selection::{
+use aether_db::repository::candidate_selection::{
     StoredMinimalCandidateSelectionRow, StoredProviderModelMapping,
 };
 use aether_scheduler_core::matches_model_mapping;

@@ -11,12 +11,12 @@ use super::response::{
 use crate::handlers::admin::request::AdminAppState;
 use crate::model_fetch::safe_model_fetch_error;
 use crate::model_fetch::ModelFetchRuntimeState;
-use crate::{AppState, GatewayError};
-use aether_data_contracts::repository::provider_catalog::{
-    StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
-};
-use aether_model_fetch::{
+use crate::model_fetch_core::{
     aggregate_models_for_cache, fetch_models_from_transports, selected_models_fetch_endpoints,
+};
+use crate::{AppState, GatewayError};
+use aether_db::repository::provider_catalog::{
+    StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use axum::{
     body::Body,
@@ -305,7 +305,7 @@ fn provider_query_project_model_fetch_errors(
 mod tests {
     use super::provider_query_project_model_fetch_errors;
     use super::select_model_keys;
-    use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+    use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
     use std::collections::BTreeSet;
 
     fn key(id: &str, active: bool) -> StoredProviderCatalogKey {

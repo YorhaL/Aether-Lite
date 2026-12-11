@@ -1,9 +1,9 @@
 use crate::{AppState, GatewayError};
-use aether_data::repository::wallet::AdjustWalletBalanceInBatchInput;
-use aether_data::repository::wallet::AdminUserWalletBalanceBatchUserOutcome;
-use aether_data::repository::wallet::PrepareAdminUserWalletBalanceBatchInput;
-use aether_data::repository::wallet::PrepareAdminUserWalletBalanceBatchOutcome;
-use aether_data::repository::wallet::StoredAdminUserWalletBalanceBatch;
+use aether_db::repository::wallet::AdjustWalletBalanceInBatchInput;
+use aether_db::repository::wallet::AdminUserWalletBalanceBatchUserOutcome;
+use aether_db::repository::wallet::PrepareAdminUserWalletBalanceBatchInput;
+use aether_db::repository::wallet::PrepareAdminUserWalletBalanceBatchOutcome;
+use aether_db::repository::wallet::StoredAdminUserWalletBalanceBatch;
 use std::collections::BTreeMap;
 
 impl AppState {
@@ -18,22 +18,6 @@ impl AppState {
             .ok_or_else(|| {
                 GatewayError::Internal("admin wallet batch storage is unavailable".to_string())
             })
-    }
-
-    pub(crate) async fn get_admin_user_wallet_balance_batch(
-        &self,
-        admin_user_id: &str,
-        idempotency_key: &str,
-        request_fingerprint: &str,
-    ) -> Result<Option<PrepareAdminUserWalletBalanceBatchOutcome>, GatewayError> {
-        self.data
-            .get_admin_user_wallet_balance_batch(
-                admin_user_id,
-                idempotency_key,
-                request_fingerprint,
-            )
-            .await
-            .map_err(|error| GatewayError::Internal(error.to_string()))
     }
 
     pub(crate) async fn adjust_admin_user_wallet_balance_batch_user(
@@ -74,7 +58,7 @@ impl AppState {
         &self,
         wallet_id: &str,
         amount_usd: f64,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let mut guard = store.lock().expect("auth wallet store should lock");
@@ -91,7 +75,7 @@ impl AppState {
 
         let result = self
             .data
-            .adjust_wallet_balance(aether_data::repository::wallet::AdjustWalletBalanceInput {
+            .adjust_wallet_balance(aether_db::repository::wallet::AdjustWalletBalanceInput {
                 clamp_deduction_to_available_balance: false,
                 batch_context: None,
                 wallet_id: wallet_id.to_string(),

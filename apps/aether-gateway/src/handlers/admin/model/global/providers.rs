@@ -4,7 +4,7 @@ use super::super::payloads::{
 };
 use super::helpers::build_admin_global_model_price_range;
 use crate::handlers::admin::request::AdminAppState;
-use aether_data_contracts::repository::global_models::AdminGlobalModelListQuery;
+use aether_db::repository::global_models::AdminGlobalModelListQuery;
 use serde_json::json;
 use std::collections::BTreeMap;
 

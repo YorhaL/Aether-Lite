@@ -1,15 +1,13 @@
 use std::collections::BTreeMap;
 
-pub(crate) use aether_ai_serving::{
+pub(crate) use aether_ai::serving::{
     build_ai_execution_plan_from_decision, resolve_ai_passthrough_sync_request_body,
     take_ai_decision_plan_core, take_ai_non_empty_string as take_non_empty_string,
     take_ai_upstream_auth_pair, AiExecutionPlanFromDecisionParts,
 };
 
 use crate::ai_serving::augment_sync_report_context as augment_sync_report_context_impl;
-pub(crate) use crate::ai_serving::{
-    generic_decision_missing_exact_provider_request, AiStreamAttempt, AiSyncAttempt,
-};
+pub(crate) use crate::ai_serving::{AiStreamAttempt, AiSyncAttempt};
 use crate::{AiExecutionDecision, GatewayError};
 
 #[path = "passthrough/plan_builders.rs"]

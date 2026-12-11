@@ -2,14 +2,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aether_data_contracts::repository::provider_catalog::{
-    StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
-};
-use aether_model_fetch::{
+use crate::model_fetch_core::{
     apply_model_filters, fetch_models_from_transports, json_string_list,
     model_fetch_interval_minutes, model_fetch_startup_delay_seconds, model_fetch_startup_enabled,
     selected_models_fetch_endpoints, sync_provider_model_whitelist_associations,
     ModelFetchAssociationStore, ModelFetchRunSummary,
+};
+use aether_db::repository::provider_catalog::{
+    StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
@@ -69,12 +69,6 @@ pub(crate) fn spawn_model_fetch_worker(state: AppState) -> Option<tokio::task::J
     ))
 }
 
-pub(crate) async fn perform_model_fetch_once(
-    state: &AppState,
-) -> Result<ModelFetchRunSummary, GatewayError> {
-    perform_model_fetch_once_with_state(state).await
-}
-
 pub(crate) async fn perform_model_fetch_for_key(
     state: &AppState,
     provider_id: &str,
@@ -82,14 +76,6 @@ pub(crate) async fn perform_model_fetch_for_key(
 ) -> Result<ModelFetchRunSummary, GatewayError> {
     let key_ids = BTreeSet::from([key_id.to_string()]);
     perform_model_fetch_for_keys_with_state(state, provider_id, &key_ids).await
-}
-
-pub(crate) async fn perform_model_fetch_for_keys(
-    state: &AppState,
-    provider_id: &str,
-    key_ids: &BTreeSet<String>,
-) -> Result<ModelFetchRunSummary, GatewayError> {
-    perform_model_fetch_for_keys_with_state(state, provider_id, key_ids).await
 }
 
 async fn perform_model_fetch_once_with_state<S>(

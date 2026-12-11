@@ -1,19 +1,17 @@
 use std::time::Duration;
 
-use aether_contracts::{ExecutionPlan, ExecutionResult};
-use aether_data_contracts::repository::candidates::{
-    StoredRequestCandidate, UpsertRequestCandidateRecord,
+use crate::model_fetch_core::{
+    aggregate_models_for_cache, model_fetch_interval_minutes, ModelFetchAssociationStore,
+    ModelFetchTransportRuntime,
 };
-use aether_data_contracts::repository::global_models::{
+use aether_common::contracts::{ExecutionPlan, ExecutionResult};
+use aether_db::repository::candidates::{StoredRequestCandidate, UpsertRequestCandidateRecord};
+use aether_db::repository::global_models::{
     AdminGlobalModelListQuery, AdminProviderModelListQuery, StoredAdminGlobalModelPage,
     StoredAdminProviderModel, UpsertAdminProviderModelRecord,
 };
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
-};
-use aether_model_fetch::{
-    aggregate_models_for_cache, model_fetch_interval_minutes, ModelFetchAssociationStore,
-    ModelFetchTransportRuntime,
 };
 use aether_scheduler_core::SchedulerAffinityTarget;
 use async_trait::async_trait;
@@ -103,13 +101,6 @@ impl ModelFetchRuntimeState for AppState {
         key_id: &str,
     ) -> Result<Option<GatewayProviderTransportSnapshot>, GatewayError> {
         AppState::read_provider_transport_snapshot(self, provider_id, endpoint_id, key_id).await
-    }
-
-    async fn execute_execution_runtime_sync_plan(
-        &self,
-        plan: &ExecutionPlan,
-    ) -> Result<ExecutionResult, GatewayError> {
-        execution_runtime::execute_execution_runtime_sync_plan(self, None, plan).await
     }
 
     async fn update_provider_catalog_key_model_fetch_state(
@@ -333,23 +324,5 @@ impl SchedulerRuntimeState for AppState {
         max_entries: usize,
     ) {
         AppState::remember_scheduler_affinity_target(self, cache_key, target, ttl, max_entries);
-    }
-
-    fn remember_scheduler_affinity_target_for_epoch(
-        &self,
-        cache_key: &str,
-        target: SchedulerAffinityTarget,
-        ttl: Duration,
-        max_entries: usize,
-        expected_epoch: Option<u64>,
-    ) -> bool {
-        AppState::remember_scheduler_affinity_target_for_epoch(
-            self,
-            cache_key,
-            target,
-            ttl,
-            max_entries,
-            expected_epoch,
-        )
     }
 }

@@ -4,8 +4,8 @@ use std::sync::{Arc, LazyLock};
 use serde_json::Value;
 
 #[doc(hidden)]
-pub use aether_data_contracts::repository::usage::UsageCaptureRetention as UsageEventCaptureRetention;
-pub(crate) use aether_data_contracts::repository::usage::{
+pub use aether_db::repository::usage::UsageCaptureRetention as UsageEventCaptureRetention;
+pub(crate) use aether_db::repository::usage::{
     usage_json_heap_estimate as json_heap_estimate,
     UsageCaptureMemoryBudget as EventCaptureMemoryBudget,
 };

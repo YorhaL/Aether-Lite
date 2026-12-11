@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use aether_data_contracts::repository::usage::{StoredRequestUsageAudit, UpsertUsageRecord};
-use aether_data_contracts::DataLayerError;
+use aether_db::repository::usage::{StoredRequestUsageAudit, UpsertUsageRecord};
+use aether_db::DataLayerError;
 use aether_runtime_state::{RuntimeQueueEntry, RuntimeQueueStore};
 use async_trait::async_trait;
 use tokio::sync::{mpsc, Notify};
@@ -201,7 +201,7 @@ impl UsageWorkerControl {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct UsageWorkerObservation {
     pub worker_index: Option<usize>,
     pub entries_read: usize,
@@ -212,106 +212,6 @@ pub(crate) struct UsageWorkerObservation {
     pub process_failures: usize,
     pub read_failures: usize,
     pub reclaim_failures: usize,
-}
-
-impl UsageWorkerObservation {
-    fn read(worker_index: Option<usize>, entries_read: usize, batch_size: usize) -> Self {
-        Self {
-            worker_index,
-            entries_read,
-            batch_size,
-            reclaimed_entries: 0,
-            acked_entries: 0,
-            dead_lettered_entries: 0,
-            process_failures: 0,
-            read_failures: 0,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn reclaimed(worker_index: Option<usize>, reclaimed_entries: usize) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries,
-            acked_entries: 0,
-            dead_lettered_entries: 0,
-            process_failures: 0,
-            read_failures: 0,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn acked(worker_index: Option<usize>, acked_entries: usize) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries: 0,
-            acked_entries,
-            dead_lettered_entries: 0,
-            process_failures: 0,
-            read_failures: 0,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn dead_lettered(worker_index: Option<usize>, dead_lettered_entries: usize) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries: 0,
-            acked_entries: 0,
-            dead_lettered_entries,
-            process_failures: 0,
-            read_failures: 0,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn process_failed(worker_index: Option<usize>) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries: 0,
-            acked_entries: 0,
-            dead_lettered_entries: 0,
-            process_failures: 1,
-            read_failures: 0,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn read_failed(worker_index: Option<usize>) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries: 0,
-            acked_entries: 0,
-            dead_lettered_entries: 0,
-            process_failures: 0,
-            read_failures: 1,
-            reclaim_failures: 0,
-        }
-    }
-
-    fn reclaim_failed(worker_index: Option<usize>) -> Self {
-        Self {
-            worker_index,
-            entries_read: 0,
-            batch_size: 0,
-            reclaimed_entries: 0,
-            acked_entries: 0,
-            dead_lettered_entries: 0,
-            process_failures: 0,
-            read_failures: 0,
-            reclaim_failures: 1,
-        }
-    }
 }
 
 impl UsageQueueWorker {
@@ -405,14 +305,21 @@ impl UsageQueueWorker {
 
             match result {
                 Ok(batch) => {
-                    self.report_read(batch.entries.len(), batch.requested_count);
+                    self.report(UsageWorkerObservation {
+                        entries_read: batch.entries.len(),
+                        batch_size: batch.requested_count,
+                        ..UsageWorkerObservation::default()
+                    });
                     let reservation = batch.reservation;
                     let result = self.process_entries(batch.entries).await;
                     // The raw fields and decoded event must be gone, and ACK must finish,
                     // before another worker can reuse this batch's receive allowance.
                     drop(reservation);
                     if let Err(err) = result {
-                        self.report_process_failed();
+                        self.report(UsageWorkerObservation {
+                            process_failures: 1,
+                            ..UsageWorkerObservation::default()
+                        });
                         warn!(
                             event_name = "usage_worker_process_failed",
                             log_type = "ops",
@@ -425,7 +332,10 @@ impl UsageQueueWorker {
                     }
                 }
                 Err(err) => {
-                    self.report_read_failed();
+                    self.report(UsageWorkerObservation {
+                        read_failures: 1,
+                        ..UsageWorkerObservation::default()
+                    });
                     warn!(
                         event_name = "usage_worker_read_failed",
                         log_type = "ops",
@@ -469,12 +379,18 @@ impl UsageQueueWorker {
                 // An empty page can still advance past a large active PEL prefix.
                 // Failed writes remain pending and are revisited after the scan wraps.
                 *cursor = page.next_start_id;
-                self.report_reclaimed(page.entries.len());
+                self.report(UsageWorkerObservation {
+                    reclaimed_entries: page.entries.len(),
+                    ..UsageWorkerObservation::default()
+                });
                 let result = self.process_entries(page.entries).await;
                 drop(page.deleted_ids);
                 drop(reservation);
                 if let Err(err) = result {
-                    self.report_process_failed();
+                    self.report(UsageWorkerObservation {
+                        process_failures: 1,
+                        ..UsageWorkerObservation::default()
+                    });
                     warn!(
                         event_name = "usage_worker_reclaim_process_failed",
                         log_type = "ops",
@@ -486,7 +402,10 @@ impl UsageQueueWorker {
                 }
             }
             Err(err) => {
-                self.report_reclaim_failed();
+                self.report(UsageWorkerObservation {
+                    reclaim_failures: 1,
+                    ..UsageWorkerObservation::default()
+                });
                 warn!(
                     event_name = "usage_worker_reclaim_failed",
                     log_type = "ops",
@@ -505,51 +424,11 @@ impl UsageQueueWorker {
             .is_some_and(UsageWorkerControl::should_shutdown)
     }
 
-    fn report_read(&self, entries_read: usize, requested_count: usize) {
-        self.report(UsageWorkerObservation::read(
-            self.worker_index,
-            entries_read,
-            requested_count,
-        ));
-    }
-
-    fn report_reclaimed(&self, reclaimed_entries: usize) {
-        self.report(UsageWorkerObservation::reclaimed(
-            self.worker_index,
-            reclaimed_entries,
-        ));
-    }
-
-    fn report_acked(&self, acked_entries: usize) {
-        self.report(UsageWorkerObservation::acked(
-            self.worker_index,
-            acked_entries,
-        ));
-    }
-
-    fn report_dead_lettered(&self, dead_lettered_entries: usize) {
-        self.report(UsageWorkerObservation::dead_lettered(
-            self.worker_index,
-            dead_lettered_entries,
-        ));
-    }
-
-    fn report_process_failed(&self) {
-        self.report(UsageWorkerObservation::process_failed(self.worker_index));
-    }
-
-    fn report_read_failed(&self) {
-        self.report(UsageWorkerObservation::read_failed(self.worker_index));
-    }
-
-    fn report_reclaim_failed(&self) {
-        self.report(UsageWorkerObservation::reclaim_failed(self.worker_index));
-    }
-
-    fn report(&self, observation: UsageWorkerObservation) {
+    fn report(&self, mut observation: UsageWorkerObservation) {
         let Some(telemetry) = &self.telemetry else {
             return;
         };
+        observation.worker_index = self.worker_index;
         let _ = telemetry.try_send(observation);
     }
 
@@ -599,7 +478,10 @@ impl UsageQueueWorker {
     async fn acknowledge_entries(&self, ids: &[String]) -> Result<(), DataLayerError> {
         let acked = self.queue.ack_and_delete_counted(ids).await?;
         if acked > 0 {
-            self.report_acked(acked);
+            self.report(UsageWorkerObservation {
+                acked_entries: acked,
+                ..UsageWorkerObservation::default()
+            });
         }
         Ok(())
     }
@@ -621,7 +503,10 @@ impl UsageQueueWorker {
                 acked,
             } => {
                 if acked > 0 {
-                    self.report_acked(acked);
+                    self.report(UsageWorkerObservation {
+                        acked_entries: acked,
+                        ..UsageWorkerObservation::default()
+                    });
                 }
                 (destination_id, EntryDisposition::Complete)
             }
@@ -653,7 +538,10 @@ impl UsageQueueWorker {
                 return Ok(EntryDisposition::Deferred(error));
             }
         };
-        self.report_dead_lettered(1);
+        self.report(UsageWorkerObservation {
+            dead_lettered_entries: 1,
+            ..UsageWorkerObservation::default()
+        });
         warn!(
             event_name,
             log_type = "ops",
@@ -841,13 +729,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use aether_data_contracts::repository::settlement::{
-        StoredUsageSettlement, UsageSettlementInput,
-    };
-    use aether_data_contracts::repository::usage::{
+    use aether_db::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
+    use aether_db::repository::usage::{
         StoredRequestUsageAudit, UpsertUsageRecord, UsageBodyCaptureState,
     };
-    use aether_data_contracts::DataLayerError;
+    use aether_db::DataLayerError;
     use aether_runtime_state::{
         MemoryRuntimeStateConfig, RuntimeQueueEntry, RuntimeQueueReclaimConfig,
         RuntimeQueueReclaimPage, RuntimeQueueStats, RuntimeQueueStore, RuntimeState,
@@ -969,8 +855,7 @@ mod tests {
         UsageQueueWorker,
         Arc<CaptureBudgetRecorder>,
     ) {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue_runner: Arc<dyn RuntimeQueueStore> = runner.clone();
+        let runner = mem_runner();
         let budget = Arc::new(EventCaptureMemoryBudget::new(budget_bytes));
         let recorder = Arc::new(CaptureBudgetRecorder {
             budget: Arc::clone(&budget),
@@ -978,17 +863,13 @@ mod tests {
             calls: AtomicUsize::new(0),
             entered: Notify::new(),
         });
-        let config = UsageRuntimeConfig {
-            enabled: true,
-            stream_key: "usage:test:worker:capture".to_string(),
-            consumer_group: "usage:test:worker:capture-group".to_string(),
-            dlq_stream_key: "usage:test:worker:capture-dlq".to_string(),
-            consumer_batch_size: 1,
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
-        };
-        let mut worker = UsageQueueWorker::new(queue_runner, recorder.clone(), config, None)
-            .expect("worker should build");
+        let mut worker = UsageQueueWorker::new(
+            runner.clone(),
+            recorder.clone(),
+            worker_test_config("capture", 1, 1),
+            None,
+        )
+        .expect("worker should build");
         worker.capture_memory_budget = budget;
         worker.queue =
             worker
@@ -1003,6 +884,134 @@ mod tests {
             .await
             .expect("consumer group");
         (runner, worker, recorder)
+    }
+
+    fn mem_runner() -> Arc<RuntimeState> {
+        Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()))
+    }
+
+    fn worker_test_config(name: &str, batch_size: usize, block_ms: u64) -> UsageRuntimeConfig {
+        UsageRuntimeConfig {
+            enabled: true,
+            stream_key: format!("usage:test:worker:{name}"),
+            consumer_group: format!("usage:test:worker:{name}-group"),
+            dlq_stream_key: format!("usage:test:worker:{name}-dlq"),
+            consumer_batch_size: batch_size,
+            consumer_block_ms: block_ms,
+            ..UsageRuntimeConfig::default()
+        }
+    }
+
+    fn sample_event_with_id(request_id: &str) -> UsageEvent {
+        let mut event = sample_event();
+        event.request_id = request_id.to_string();
+        event
+    }
+
+    fn probe_entry(id: &str, event: &UsageEvent) -> RuntimeQueueEntry {
+        RuntimeQueueEntry {
+            id: id.to_string(),
+            fields: event.to_stream_fields().expect("event fields"),
+        }
+    }
+
+    fn probe_queue(id: &str) -> Arc<ReadReclaimRaceProbeQueue> {
+        Arc::new(ReadReclaimRaceProbeQueue::new(probe_entry(
+            id,
+            &sample_event(),
+        )))
+    }
+
+    fn reclaim_page(
+        next_start_id: &str,
+        entries: Vec<RuntimeQueueEntry>,
+        deleted_ids: Vec<&str>,
+    ) -> RuntimeQueueReclaimPage {
+        RuntimeQueueReclaimPage {
+            next_start_id: next_start_id.to_string(),
+            entries,
+            deleted_ids: deleted_ids.into_iter().map(str::to_string).collect(),
+        }
+    }
+
+    fn supervised_worker(
+        runner: Arc<dyn RuntimeQueueStore>,
+        recorder: Arc<dyn UsageEventRecorder>,
+        config: UsageRuntimeConfig,
+        worker_index: Option<usize>,
+        read_budget: Option<Arc<QueueReadBudget>>,
+    ) -> (
+        UsageQueueWorker,
+        UsageWorkerControl,
+        tokio::sync::mpsc::Receiver<super::UsageWorkerObservation>,
+    ) {
+        let control = UsageWorkerControl::default();
+        let (telemetry, observations) = tokio::sync::mpsc::channel(32);
+        let mut worker = UsageQueueWorker::new(runner, recorder, config, worker_index)
+            .expect("worker")
+            .with_supervisor(control.clone(), telemetry);
+        if let Some(budget) = read_budget {
+            worker.queue = worker.queue.with_read_budget(budget);
+        }
+        (worker, control, observations)
+    }
+
+    async fn timeout_1s<T>(msg: &str, fut: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(1), fut)
+            .await
+            .expect(msg)
+    }
+
+    async fn wait_until(msg: &str, cond: impl Fn() -> bool) {
+        timeout_1s(msg, async {
+            while !cond() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    async fn poll_once_pending<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>) {
+        std::future::poll_fn(|cx| {
+            assert!(fut.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    async fn assert_queue_counts(queue: &UsageQueue, stream: u64, pending: u64, dlq: Option<u64>) {
+        let stats = queue.stats().await.expect("stats");
+        assert_eq!(
+            (stats.stream_length, stats.group_pending),
+            (stream, pending)
+        );
+        if let Some(expected_dlq) = dlq {
+            assert_eq!(
+                queue.dlq_stats().await.expect("dlq stats").stream_length,
+                expected_dlq
+            );
+        }
+    }
+
+    async fn read_dlq_payload_raw(runner: &RuntimeState, dlq_key: &str) -> String {
+        runner
+            .ensure_consumer_group(dlq_key, "dlq-inspect", "0-0")
+            .await
+            .expect("dlq group");
+        let dlq = runner
+            .read_group(dlq_key, "dlq-inspect", "dlq-inspector", 10, Some(1))
+            .await
+            .expect("read dlq");
+        assert_eq!(dlq.len(), 1);
+        dlq[0]
+            .fields
+            .get("payload")
+            .cloned()
+            .expect("dlq payload should exist")
+    }
+
+    async fn read_dlq_payload(runner: &RuntimeState, dlq_key: &str) -> serde_json::Value {
+        serde_json::from_str(&read_dlq_payload_raw(runner, dlq_key).await).expect("dlq json")
     }
 
     fn captured_worker_event() -> UsageEvent {
@@ -1023,8 +1032,8 @@ mod tests {
 
     #[derive(Default)]
     struct SlowUsageStore {
-        active: std::sync::atomic::AtomicUsize,
-        max_active: std::sync::atomic::AtomicUsize,
+        active: AtomicUsize,
+        max_active: AtomicUsize,
         db_pressure: AtomicBool,
         records: Mutex<Vec<String>>,
     }
@@ -1219,8 +1228,7 @@ mod tests {
         async fn upsert_usage_record(
             &self,
             record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, aether_data_contracts::DataLayerError>
-        {
+        ) -> Result<Option<StoredRequestUsageAudit>, aether_db::DataLayerError> {
             self.records
                 .lock()
                 .expect("records lock")
@@ -1279,7 +1287,7 @@ mod tests {
         async fn settle_usage(
             &self,
             input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, aether_data_contracts::DataLayerError> {
+        ) -> Result<Option<StoredUsageSettlement>, aether_db::DataLayerError> {
             self.settlements
                 .lock()
                 .expect("settlements lock")
@@ -1337,19 +1345,14 @@ mod tests {
             &self,
             record: UpsertUsageRecord,
         ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            let active = self
-                .active
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                + 1;
-            self.max_active
-                .fetch_max(active, std::sync::atomic::Ordering::AcqRel);
+            let active = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+            self.max_active.fetch_max(active, Ordering::AcqRel);
             tokio::time::sleep(Duration::from_millis(30)).await;
             self.records
                 .lock()
                 .expect("records lock")
                 .push(record.request_id.clone());
-            self.active
-                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            self.active.fetch_sub(1, Ordering::AcqRel);
             Ok(None)
         }
     }
@@ -1480,7 +1483,7 @@ mod tests {
 
     #[tokio::test]
     async fn data_event_recorder_pricing_timeout_stays_pending_until_successful_reclaim() {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
+        let runner = mem_runner();
         let store = Arc::new(TestUsageStore::default());
         store
             .enrich_outcomes
@@ -1534,21 +1537,11 @@ mod tests {
             .lock()
             .expect("settlements lock")
             .is_empty());
-        let stats = worker.queue.stats().await.expect("pending stats");
-        assert_eq!((stats.stream_length, stats.group_pending), (1, 1));
-        assert_eq!(
-            worker
-                .queue
-                .dlq_stats()
-                .await
-                .expect("dlq stats")
-                .stream_length,
-            0
-        );
+        assert_queue_counts(&worker.queue, 1, 1, Some(0)).await;
         assert_eq!(budget.snapshot().reserved_bytes, 0);
 
         let mut cursor = "0-0".to_string();
-        tokio::time::timeout(Duration::from_secs(1), async {
+        timeout_1s("pending entry should become reclaimable", async {
             loop {
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 worker.reclaim_stale_entries(&mut cursor).await;
@@ -1557,8 +1550,7 @@ mod tests {
                 }
             }
         })
-        .await
-        .expect("pending entry should become reclaimable");
+        .await;
 
         {
             let records = store.records.lock().expect("records lock");
@@ -1581,17 +1573,7 @@ mod tests {
             store.enrich_calls.lock().expect("enrich calls lock").len(),
             2
         );
-        let stats = worker.queue.stats().await.expect("acked stats");
-        assert_eq!((stats.stream_length, stats.group_pending), (0, 0));
-        assert_eq!(
-            worker
-                .queue
-                .dlq_stats()
-                .await
-                .expect("dlq stats")
-                .stream_length,
-            0
-        );
+        assert_queue_counts(&worker.queue, 0, 0, Some(0)).await;
         assert_eq!(budget.snapshot().reserved_bytes, 0);
     }
 
@@ -1640,25 +1622,18 @@ mod tests {
     async fn data_event_recorder_serializes_same_request_id_writes() {
         let store = Arc::new(SlowUsageStore::default());
         let recorder = Arc::new(super::UsageDataEventRecorder::new(Arc::clone(&store)));
-        let mut first = sample_event();
-        first.request_id = "req-same".to_string();
+        let mut first = sample_event_with_id("req-same");
         first.event_type = UsageEventType::Pending;
-        let mut second = sample_event();
-        second.request_id = "req-same".to_string();
-        second.event_type = UsageEventType::Completed;
+        let second = sample_event_with_id("req-same");
 
-        let first_recorder = Arc::clone(&recorder);
-        let second_recorder = Arc::clone(&recorder);
+        let (first_recorder, second_recorder) = (Arc::clone(&recorder), Arc::clone(&recorder));
         tokio::try_join!(
             async move { first_recorder.record_usage_event(&first).await },
             async move { second_recorder.record_usage_event(&second).await }
         )
         .expect("same request writes should both succeed");
 
-        assert_eq!(
-            store.max_active.load(std::sync::atomic::Ordering::Acquire),
-            1
-        );
+        assert_eq!(store.max_active.load(Ordering::Acquire), 1);
         assert_eq!(store.records.lock().expect("records lock").len(), 2);
     }
 
@@ -1683,19 +1658,12 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_record_gate_limits_concurrent_record_writes() {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue_runner: Arc<dyn RuntimeQueueStore> = runner.clone();
+        let queue_runner: Arc<dyn RuntimeQueueStore> = mem_runner();
         let store = Arc::new(SlowUsageStore::default());
         let gate = Arc::new(UsageWorkerRecordConcurrencyGate::new(2));
         let config = UsageRuntimeConfig {
-            enabled: true,
-            stream_key: "usage:test:worker:record-gate".to_string(),
-            consumer_group: "usage:test:worker:record-gate-group".to_string(),
-            dlq_stream_key: "usage:test:worker:record-gate-dlq".to_string(),
-            consumer_batch_size: 1,
-            consumer_block_ms: 1,
             worker_record_concurrency_limit: Some(2),
-            ..UsageRuntimeConfig::default()
+            ..worker_test_config("record-gate", 1, 1)
         };
         let mut handles = Vec::new();
         for worker_index in 0..4 {
@@ -1725,12 +1693,11 @@ mod tests {
             }));
         }
 
+        let enqueue_queue =
+            UsageQueue::new(queue_runner.clone(), config.clone()).expect("queue should build");
         for index in 0..4 {
-            let mut event = sample_event();
-            event.request_id = format!("req-record-gate-{index}");
-            UsageQueue::new(queue_runner.clone(), config.clone())
-                .expect("queue should build")
-                .enqueue(&event)
+            enqueue_queue
+                .enqueue(&sample_event_with_id(&format!("req-record-gate-{index}")))
                 .await
                 .expect("event should enqueue");
         }
@@ -1739,10 +1706,7 @@ mod tests {
             handle.await.expect("worker should complete");
         }
 
-        assert_eq!(
-            store.max_active.load(std::sync::atomic::Ordering::Acquire),
-            2
-        );
+        assert_eq!(store.max_active.load(Ordering::Acquire), 2);
         assert_eq!(gate.max_in_flight(), 2);
         assert!(gate.wait_total() > 0);
         assert_eq!(store.records.lock().expect("records lock").len(), 4);
@@ -1751,22 +1715,14 @@ mod tests {
     #[tokio::test]
     async fn usage_worker_reclaim_cursor_advances_on_empty_pages_and_retries_read_errors() {
         let event = sample_event();
-        let entry = RuntimeQueueEntry {
-            id: "43-0".to_string(),
-            fields: event.to_stream_fields().expect("event fields"),
-        };
+        let entry = probe_entry("43-0", &event);
         let runner = Arc::new(ReadReclaimRaceProbeQueue::new(entry.clone()));
-        let page = |next_start_id: &str, entries, deleted_ids| RuntimeQueueReclaimPage {
-            next_start_id: next_start_id.to_string(),
-            entries,
-            deleted_ids,
-        };
         *runner.reclaim_pages.lock().expect("reclaim pages lock") = Some(VecDeque::from([
-            Ok(page("11-0", Vec::new(), vec!["9-0".to_string()])),
+            Ok(reclaim_page("11-0", Vec::new(), vec!["9-0"])),
             Err(DataLayerError::Redis("temporary reclaim error".to_string())),
-            Ok(page("42-0", Vec::new(), Vec::new())),
-            Ok(page("0-0", vec![entry], Vec::new())),
-            Ok(page("0-0", Vec::new(), Vec::new())),
+            Ok(reclaim_page("42-0", Vec::new(), Vec::new())),
+            Ok(reclaim_page("0-0", vec![entry], Vec::new())),
+            Ok(reclaim_page("0-0", Vec::new(), Vec::new())),
         ]));
         let recorder = Arc::new(SelectiveFailingRecorder::default());
         let worker = UsageQueueWorker::new(
@@ -1814,27 +1770,12 @@ mod tests {
             }
         }
 
-        let entry = RuntimeQueueEntry {
-            id: "43-0".to_string(),
-            fields: sample_event().to_stream_fields().expect("event fields"),
-        };
+        let entry = probe_entry("43-0", &sample_event());
         let runner = Arc::new(ReadReclaimRaceProbeQueue::new(entry.clone()));
         *runner.reclaim_pages.lock().expect("reclaim pages lock") = Some(VecDeque::from([
-            Ok(RuntimeQueueReclaimPage {
-                next_start_id: "50-0".to_string(),
-                entries: vec![entry.clone()],
-                deleted_ids: Vec::new(),
-            }),
-            Ok(RuntimeQueueReclaimPage {
-                next_start_id: "0-0".to_string(),
-                entries: Vec::new(),
-                deleted_ids: Vec::new(),
-            }),
-            Ok(RuntimeQueueReclaimPage {
-                next_start_id: "0-0".to_string(),
-                entries: vec![entry],
-                deleted_ids: Vec::new(),
-            }),
+            Ok(reclaim_page("50-0", vec![entry.clone()], Vec::new())),
+            Ok(reclaim_page("0-0", Vec::new(), Vec::new())),
+            Ok(reclaim_page("0-0", vec![entry], Vec::new())),
         ]));
         let recorder = Arc::new(FailOnceRecorder(AtomicUsize::new(0)));
         let worker = UsageQueueWorker::new(
@@ -1866,41 +1807,22 @@ mod tests {
     #[tokio::test]
     async fn usage_worker_defers_reclaim_until_inflight_read_is_processed() {
         let event = sample_event();
-        let queue = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "1-0".to_string(),
-            fields: event
-                .to_stream_fields()
-                .expect("usage event should serialize"),
-        }));
-        let queue_runner: Arc<dyn RuntimeQueueStore> = queue.clone();
+        let queue = Arc::new(ReadReclaimRaceProbeQueue::new(probe_entry("1-0", &event)));
         let config = UsageRuntimeConfig {
-            enabled: true,
-            stream_key: "usage:test:worker:read-reclaim-race".to_string(),
-            consumer_group: "usage:test:worker:read-reclaim-race-group".to_string(),
-            dlq_stream_key: "usage:test:worker:read-reclaim-race-dlq".to_string(),
-            consumer_batch_size: 1,
-            consumer_block_ms: 1_000,
             reclaim_interval_ms: 10,
             reclaim_idle_ms: 1,
             reclaim_count: 1,
-            ..UsageRuntimeConfig::default()
+            ..worker_test_config("read-reclaim-race", 1, 1_000)
         };
         let recorder = Arc::new(SelectiveFailingRecorder::default());
-        let worker_recorder: Arc<dyn UsageEventRecorder> = recorder.clone();
-        let control = UsageWorkerControl::default();
-        let (telemetry_tx, _telemetry_rx) = tokio::sync::mpsc::channel(8);
-        let worker = UsageQueueWorker::new(queue_runner, worker_recorder, config, None)
-            .expect("worker should build")
-            .with_supervisor(control.clone(), telemetry_tx);
+        let (worker, control, _rx) =
+            supervised_worker(queue.clone(), recorder.clone(), config, None, None);
         let handle = tokio::spawn(worker.run());
 
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while queue.read_calls.load(Ordering::Acquire) == 0 {
-                tokio::task::yield_now().await;
-            }
+        wait_until("worker should start the blocking read", || {
+            queue.read_calls.load(Ordering::Acquire) > 0
         })
-        .await
-        .expect("worker should start the blocking read");
+        .await;
 
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
@@ -1911,15 +1833,14 @@ mod tests {
         assert!(recorder.calls.lock().expect("calls lock").is_empty());
 
         queue.release_read.notify_one();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !queue.acked.load(Ordering::Acquire)
-                || queue.reclaim_calls.load(Ordering::Acquire) == 0
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("read entry should be processed before deferred reclaim runs");
+        wait_until(
+            "read entry should be processed before deferred reclaim runs",
+            || {
+                queue.acked.load(Ordering::Acquire)
+                    && queue.reclaim_calls.load(Ordering::Acquire) > 0
+            },
+        )
+        .await;
 
         assert_eq!(
             recorder.calls.lock().expect("calls lock").as_slice(),
@@ -1930,54 +1851,37 @@ mod tests {
         assert!(!queue.first_read_cancelled.load(Ordering::Acquire));
 
         control.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(1), handle)
+        timeout_1s("worker should stop promptly", handle)
             .await
-            .expect("worker should stop promptly")
             .expect("worker task should not panic");
     }
 
     #[tokio::test]
     async fn usage_worker_shutdown_cancels_blocking_read_promptly() {
-        let event = sample_event();
-        let queue = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "2-0".to_string(),
-            fields: event
-                .to_stream_fields()
-                .expect("usage event should serialize"),
-        }));
-        let queue_runner: Arc<dyn RuntimeQueueStore> = queue.clone();
+        let queue = probe_queue("2-0");
         let config = UsageRuntimeConfig {
-            enabled: true,
-            stream_key: "usage:test:worker:shutdown-read".to_string(),
-            consumer_group: "usage:test:worker:shutdown-read-group".to_string(),
-            dlq_stream_key: "usage:test:worker:shutdown-read-dlq".to_string(),
-            consumer_batch_size: 1,
-            consumer_block_ms: 60_000,
             reclaim_interval_ms: 10,
             reclaim_idle_ms: 1,
             reclaim_count: 1,
-            ..UsageRuntimeConfig::default()
+            ..worker_test_config("shutdown-read", 1, 60_000)
         };
-        let recorder: Arc<dyn UsageEventRecorder> = Arc::new(SelectiveFailingRecorder::default());
-        let control = UsageWorkerControl::default();
-        let (telemetry_tx, _telemetry_rx) = tokio::sync::mpsc::channel(8);
-        let worker = UsageQueueWorker::new(queue_runner, recorder, config, None)
-            .expect("worker should build")
-            .with_supervisor(control.clone(), telemetry_tx);
+        let (worker, control, _rx) = supervised_worker(
+            queue.clone(),
+            Arc::new(SelectiveFailingRecorder::default()),
+            config,
+            None,
+            None,
+        );
         let handle = tokio::spawn(worker.run());
 
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while queue.read_calls.load(Ordering::Acquire) == 0 {
-                tokio::task::yield_now().await;
-            }
+        wait_until("worker should start the blocking read", || {
+            queue.read_calls.load(Ordering::Acquire) > 0
         })
-        .await
-        .expect("worker should start the blocking read");
+        .await;
 
         control.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(1), handle)
+        timeout_1s("shutdown should interrupt the blocking read", handle)
             .await
-            .expect("shutdown should interrupt the blocking read")
             .expect("worker task should not panic");
 
         assert!(queue.first_read_cancelled.load(Ordering::Acquire));
@@ -1997,58 +1901,57 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_shared_read_budget_waits_for_slow_recorder_and_releases_on_cancel() {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
+        let runner = mem_runner();
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
         let config = receive_budget_worker_config();
         let first_recorder = Arc::new(ControlledRecorder::default());
         let second_recorder = Arc::new(ControlledRecorder::default());
-        let first_control = UsageWorkerControl::default();
-        let (telemetry, _observations) = tokio::sync::mpsc::channel(16);
-        let mut first = UsageQueueWorker::new(
+        let (first, first_control, _obs) = supervised_worker(
             runner.clone(),
             first_recorder.clone(),
             config.clone(),
             Some(0),
-        )
-        .expect("first worker")
-        .with_supervisor(first_control.clone(), telemetry);
-        first.queue = first.queue.with_read_budget(Arc::clone(&budget));
+            Some(Arc::clone(&budget)),
+        );
         let queue = first.queue.clone();
         let mut second = UsageQueueWorker::new(runner, second_recorder.clone(), config, Some(1))
             .expect("second worker");
         second.queue = second.queue.with_read_budget(Arc::clone(&budget));
         for index in 0..2 {
-            let mut event = sample_event();
-            event.request_id = format!("receive-budget-{index}");
-            queue.enqueue(&event).await.expect("enqueue");
+            queue
+                .enqueue(&sample_event_with_id(&format!("receive-budget-{index}")))
+                .await
+                .expect("enqueue");
         }
 
         let first_handle = tokio::spawn(first.run());
-        tokio::time::timeout(Duration::from_secs(1), first_recorder.entered.notified())
-            .await
-            .expect("first recorder should hold a batch");
+        timeout_1s(
+            "first recorder should hold a batch",
+            first_recorder.entered.notified(),
+        )
+        .await;
         assert!(budget.snapshot().reserved_bytes > 0);
         let second_handle = tokio::spawn(second.run());
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while budget.snapshot().waiters == 0 {
-                tokio::task::yield_now().await;
-            }
+        wait_until("second worker should wait before reading", || {
+            budget.snapshot().waiters > 0
         })
-        .await
-        .expect("second worker should wait before reading");
+        .await;
         assert_eq!(second_recorder.calls.load(Ordering::Acquire), 0);
-        let stats = queue.stats().await.expect("blocked stats");
-        assert_eq!((stats.stream_length, stats.group_pending), (2, 1));
+        assert_queue_counts(&queue, 2, 1, None).await;
 
         first_control.request_shutdown();
         first_recorder.release.notify_one();
-        tokio::time::timeout(Duration::from_secs(1), first_handle)
-            .await
-            .expect("first worker should finish its acquired batch")
-            .expect("first worker task");
-        tokio::time::timeout(Duration::from_secs(1), second_recorder.entered.notified())
-            .await
-            .expect("second worker should acquire released allowance");
+        timeout_1s(
+            "first worker should finish its acquired batch",
+            first_handle,
+        )
+        .await
+        .expect("first worker task");
+        timeout_1s(
+            "second worker should acquire released allowance",
+            second_recorder.entered.notified(),
+        )
+        .await;
         assert!(budget.snapshot().reserved_bytes > 0);
         second_handle.abort();
         assert!(second_handle
@@ -2057,34 +1960,24 @@ mod tests {
             .is_cancelled());
         assert_eq!(budget.snapshot().reserved_bytes, 0);
         assert_eq!(budget.snapshot().waiters, 0);
-        let stats = queue.stats().await.expect("cancelled stats");
-        assert_eq!((stats.stream_length, stats.group_pending), (1, 1));
+        assert_queue_counts(&queue, 1, 1, None).await;
     }
 
     #[tokio::test]
     async fn usage_worker_read_budget_survives_ack_and_reports_actual_requested_count() {
-        let runner = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "7-0".to_string(),
-            fields: sample_event().to_stream_fields().expect("event fields"),
-        }));
+        let runner = probe_queue("7-0");
         runner.block_ack.store(true, Ordering::Release);
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
-        let control = UsageWorkerControl::default();
-        let (telemetry, mut observations) = tokio::sync::mpsc::channel(16);
-        let mut worker = UsageQueueWorker::new(
+        let (worker, control, mut observations) = supervised_worker(
             runner.clone(),
             Arc::new(SelectiveFailingRecorder::default()),
             receive_budget_worker_config(),
             Some(3),
-        )
-        .expect("worker")
-        .with_supervisor(control.clone(), telemetry);
-        worker.queue = worker.queue.with_read_budget(Arc::clone(&budget));
+            Some(Arc::clone(&budget)),
+        );
         runner.release_read.notify_one();
         let handle = tokio::spawn(worker.run());
-        tokio::time::timeout(Duration::from_secs(1), runner.ack_entered.notified())
-            .await
-            .expect("worker should reach ACK");
+        timeout_1s("worker should reach ACK", runner.ack_entered.notified()).await;
         assert!(budget.snapshot().reserved_bytes > 0);
         assert!(!runner.acked.load(Ordering::Acquire));
         let observation = observations.recv().await.expect("read observation");
@@ -2102,9 +1995,8 @@ mod tests {
 
         control.request_shutdown();
         runner.release_ack.notify_one();
-        tokio::time::timeout(Duration::from_secs(1), handle)
+        timeout_1s("worker should finish ACK before shutdown", handle)
             .await
-            .expect("worker should finish ACK before shutdown")
             .expect("worker task");
         assert!(runner.acked.load(Ordering::Acquire));
         assert_eq!(budget.snapshot().reserved_bytes, 0);
@@ -2112,33 +2004,19 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_shutdown_cancels_reclaim_budget_wait_without_reading() {
-        use std::future::Future;
-        use std::task::Poll;
-
-        let runner = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "8-0".to_string(),
-            fields: sample_event().to_stream_fields().expect("event fields"),
-        }));
+        let runner = probe_queue("8-0");
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
         let (_, occupied) = budget.reserve(1, 4096).await.expect("occupy budget");
-        let control = UsageWorkerControl::default();
-        let (telemetry, _observations) = tokio::sync::mpsc::channel(16);
-        let mut worker = UsageQueueWorker::new(
+        let (worker, control, _obs) = supervised_worker(
             runner.clone(),
             Arc::new(SelectiveFailingRecorder::default()),
             receive_budget_worker_config(),
             None,
-        )
-        .expect("worker")
-        .with_supervisor(control.clone(), telemetry);
-        worker.queue = worker.queue.with_read_budget(Arc::clone(&budget));
+            Some(Arc::clone(&budget)),
+        );
         let mut cursor = "8-0".to_string();
         let mut reclaim = Box::pin(worker.reclaim_stale_entries(&mut cursor));
-        std::future::poll_fn(|cx| {
-            assert!(reclaim.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        poll_once_pending(reclaim.as_mut()).await;
         assert_eq!(budget.snapshot().waiters, 1);
         assert!(runner
             .reclaim_cursors
@@ -2146,9 +2024,7 @@ mod tests {
             .expect("cursors lock")
             .is_empty());
         control.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(1), &mut reclaim)
-            .await
-            .expect("shutdown should cancel budget wait");
+        timeout_1s("shutdown should cancel budget wait", &mut reclaim).await;
         drop(reclaim);
         assert_eq!(cursor, "8-0");
         assert_eq!(budget.snapshot().waiters, 0);
@@ -2159,33 +2035,19 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_shutdown_cancels_inflight_reclaim_and_releases_budget() {
-        use std::future::Future;
-        use std::task::Poll;
-
-        let runner = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "9-0".to_string(),
-            fields: sample_event().to_stream_fields().expect("event fields"),
-        }));
+        let runner = probe_queue("9-0");
         runner.block_reclaim.store(true, Ordering::Release);
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
-        let control = UsageWorkerControl::default();
-        let (telemetry, _observations) = tokio::sync::mpsc::channel(16);
-        let mut worker = UsageQueueWorker::new(
+        let (worker, control, _obs) = supervised_worker(
             runner.clone(),
             Arc::new(SelectiveFailingRecorder::default()),
             receive_budget_worker_config(),
             None,
-        )
-        .expect("worker")
-        .with_supervisor(control.clone(), telemetry);
-        worker.queue = worker.queue.with_read_budget(Arc::clone(&budget));
+            Some(Arc::clone(&budget)),
+        );
         let mut cursor = "9-0".to_string();
         let mut reclaim = Box::pin(worker.reclaim_stale_entries(&mut cursor));
-        std::future::poll_fn(|cx| {
-            assert!(reclaim.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        poll_once_pending(reclaim.as_mut()).await;
         assert_eq!(budget.snapshot().reserved_bytes, 4096);
         assert_eq!(
             runner
@@ -2196,9 +2058,7 @@ mod tests {
             ["9-0"]
         );
         control.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(1), &mut reclaim)
-            .await
-            .expect("shutdown should cancel reclaim I/O");
+        timeout_1s("shutdown should cancel reclaim I/O", &mut reclaim).await;
         drop(reclaim);
         assert_eq!(cursor, "9-0");
         assert!(runner.reclaim_cancelled.load(Ordering::Acquire));
@@ -2208,40 +2068,34 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_shutdown_finishes_acquired_reclaim_before_releasing_budget() {
-        let runner = Arc::new(ReadReclaimRaceProbeQueue::new(RuntimeQueueEntry {
-            id: "10-0".to_string(),
-            fields: sample_event().to_stream_fields().expect("event fields"),
-        }));
+        let runner = probe_queue("10-0");
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
         let recorder = Arc::new(ControlledRecorder::default());
-        let control = UsageWorkerControl::default();
-        let (telemetry, _observations) = tokio::sync::mpsc::channel(16);
-        let mut worker = UsageQueueWorker::new(
+        let (worker, control, _obs) = supervised_worker(
             runner.clone(),
             recorder.clone(),
             receive_budget_worker_config(),
             None,
-        )
-        .expect("worker")
-        .with_supervisor(control.clone(), telemetry);
-        worker.queue = worker.queue.with_read_budget(Arc::clone(&budget));
+            Some(Arc::clone(&budget)),
+        );
         let handle = tokio::spawn(async move {
             let mut cursor = "10-0".to_string();
             worker.reclaim_stale_entries(&mut cursor).await;
             cursor
         });
-        tokio::time::timeout(Duration::from_secs(1), recorder.entered.notified())
-            .await
-            .expect("reclaimed entry should reach recorder");
+        timeout_1s(
+            "reclaimed entry should reach recorder",
+            recorder.entered.notified(),
+        )
+        .await;
         control.request_shutdown();
         tokio::task::yield_now().await;
         assert!(!handle.is_finished());
         assert!(budget.snapshot().reserved_bytes > 0);
         assert!(!runner.acked.load(Ordering::Acquire));
         recorder.release.notify_one();
-        let cursor = tokio::time::timeout(Duration::from_secs(1), handle)
+        let cursor = timeout_1s("acquired page should finish processing", handle)
             .await
-            .expect("acquired page should finish processing")
             .expect("reclaim task");
         assert_eq!(cursor, "0-0");
         assert!(runner.acked.load(Ordering::Acquire));
@@ -2250,7 +2104,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_worker_read_budget_processes_oversized_historical_payload() {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
+        let runner = mem_runner();
         let store = Arc::new(TestUsageStore::default());
         let budget = Arc::new(QueueReadBudget::new(4096, 4096));
         let control = UsageWorkerControl::default();
@@ -2276,7 +2130,7 @@ mod tests {
             .await
             .expect("append pre-limit message");
         let handle = tokio::spawn(worker.run());
-        tokio::time::timeout(Duration::from_secs(1), async {
+        timeout_1s("oversized message should be recorded and ACKed", async {
             while observations
                 .recv()
                 .await
@@ -2285,12 +2139,10 @@ mod tests {
                 == 0
             {}
         })
-        .await
-        .expect("oversized message should be recorded and ACKed");
+        .await;
         control.request_shutdown();
-        tokio::time::timeout(Duration::from_secs(1), handle)
+        timeout_1s("worker should stop", handle)
             .await
-            .expect("worker should stop")
             .expect("worker task");
         {
             let records = store.records.lock().expect("records lock");
@@ -2302,9 +2154,7 @@ mod tests {
         assert_eq!(snapshot.reserved_bytes, 0);
         assert_eq!(snapshot.oversized_entries_total, 1);
         assert_eq!(snapshot.oversized_batches_total, 1);
-        let stats = queue.stats().await.expect("acked stats");
-        assert_eq!((stats.stream_length, stats.group_pending), (0, 0));
-        assert_eq!(queue.dlq_stats().await.expect("dlq stats").stream_length, 0);
+        assert_queue_counts(&queue, 0, 0, Some(0)).await;
     }
 
     #[test]
@@ -2347,18 +2197,7 @@ mod tests {
             Err(DataLayerError::TimedOut(_))
         ));
         assert_eq!(recorder.budget.retained_bytes(), 0);
-        let stats = worker.queue.stats().await.expect("pending stats");
-        assert_eq!(stats.stream_length, 1);
-        assert_eq!(stats.group_pending, 1);
-        assert_eq!(
-            worker
-                .queue
-                .dlq_stats()
-                .await
-                .expect("dlq stats")
-                .stream_length,
-            0
-        );
+        assert_queue_counts(&worker.queue, 1, 1, Some(0)).await;
 
         // Replay the same pending entry, as reclamation does, without a timing-dependent idle wait.
         worker
@@ -2367,9 +2206,7 @@ mod tests {
             .expect("retry should succeed");
         assert_eq!(recorder.calls.load(Ordering::Acquire), 2);
         assert_eq!(recorder.budget.retained_bytes(), 0);
-        let stats = worker.queue.stats().await.expect("ack stats");
-        assert_eq!(stats.stream_length, 0);
-        assert_eq!(stats.group_pending, 0);
+        assert_queue_counts(&worker.queue, 0, 0, None).await;
     }
 
     #[tokio::test]
@@ -2399,30 +2236,8 @@ mod tests {
         assert_eq!(recorder.calls.load(Ordering::Acquire), 1);
         assert_eq!(recorder.budget.retained_bytes(), 0);
         assert_eq!(recorder.budget.downgraded_total(), 1);
-        let stats = worker.queue.stats().await.expect("ack stats");
-        assert_eq!(stats.stream_length, 0);
-        assert_eq!(stats.group_pending, 0);
-        runner
-            .ensure_consumer_group(
-                &worker.config.dlq_stream_key,
-                "capture-dlq-inspection",
-                "0-0",
-            )
-            .await
-            .expect("dlq group");
-        let dlq = runner
-            .read_group(
-                &worker.config.dlq_stream_key,
-                "capture-dlq-inspection",
-                "capture-inspector",
-                1,
-                Some(1),
-            )
-            .await
-            .expect("read dlq");
-        assert_eq!(dlq.len(), 1);
-        let payload: serde_json::Value =
-            serde_json::from_str(&dlq[0].fields["payload"]).expect("dlq json");
+        assert_queue_counts(&worker.queue, 0, 0, None).await;
+        let payload = read_dlq_payload(&runner, &worker.config.dlq_stream_key).await;
         assert_eq!(
             payload["fields"],
             serde_json::to_value(original).expect("original fields json")
@@ -2457,30 +2272,8 @@ mod tests {
         assert_eq!(recorder.calls.load(Ordering::Acquire), 0);
         assert_eq!(recorder.budget.retained_bytes(), 0);
         assert_eq!(recorder.budget.downgraded_total(), 0);
-        let stats = worker.queue.stats().await.expect("ack stats");
-        assert_eq!(stats.stream_length, 0);
-        assert_eq!(stats.group_pending, 0);
-        runner
-            .ensure_consumer_group(
-                &worker.config.dlq_stream_key,
-                "capture-dlq-inspection",
-                "0-0",
-            )
-            .await
-            .expect("dlq group");
-        let dlq = runner
-            .read_group(
-                &worker.config.dlq_stream_key,
-                "capture-dlq-inspection",
-                "capture-inspector",
-                1,
-                Some(1),
-            )
-            .await
-            .expect("read dlq");
-        assert_eq!(dlq.len(), 1);
-        let payload: serde_json::Value =
-            serde_json::from_str(&dlq[0].fields["payload"]).expect("dlq json");
+        assert_queue_counts(&worker.queue, 0, 0, None).await;
+        let payload = read_dlq_payload(&runner, &worker.config.dlq_stream_key).await;
         assert_eq!(
             payload["fields"],
             serde_json::to_value(original).expect("original fields json")
@@ -2504,9 +2297,7 @@ mod tests {
         let worker = Arc::new(worker);
         let task_worker = Arc::clone(&worker);
         let task = tokio::spawn(async move { task_worker.process_entries(entries).await });
-        tokio::time::timeout(Duration::from_secs(1), recorder.entered.notified())
-            .await
-            .expect("recorder should start");
+        timeout_1s("recorder should start", recorder.entered.notified()).await;
         assert!(recorder.budget.retained_bytes() > 0);
         task.abort();
         assert!(task
@@ -2514,27 +2305,20 @@ mod tests {
             .expect_err("task should be cancelled")
             .is_cancelled());
         assert_eq!(recorder.budget.retained_bytes(), 0);
-        let stats = worker.queue.stats().await.expect("pending stats");
-        assert_eq!(stats.stream_length, 1);
-        assert_eq!(stats.group_pending, 1);
+        assert_queue_counts(&worker.queue, 1, 1, None).await;
     }
 
     #[tokio::test]
     async fn process_entries_dead_letters_permanent_record_error_and_continues() {
-        let runner = Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue_runner: Arc<dyn RuntimeQueueStore> = runner.clone();
+        let runner = mem_runner();
         let recorder = Arc::new(SelectiveFailingRecorder::default());
-        let config = UsageRuntimeConfig {
-            enabled: true,
-            stream_key: "usage:test:worker:events".to_string(),
-            consumer_group: "usage:test:worker:group".to_string(),
-            dlq_stream_key: "usage:test:worker:dlq".to_string(),
-            consumer_batch_size: 10,
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
-        };
-        let mut worker = UsageQueueWorker::new(queue_runner, recorder.clone(), config, None)
-            .expect("worker should build");
+        let mut worker = UsageQueueWorker::new(
+            runner.clone(),
+            recorder.clone(),
+            worker_test_config("events", 10, 1),
+            None,
+        )
+        .expect("worker should build");
         worker.queue =
             worker
                 .queue
@@ -2548,20 +2332,13 @@ mod tests {
             .await
             .expect("group should initialize");
 
-        let mut poison = sample_event();
-        poison.request_id = "req-worker-poison".to_string();
-        let mut ok = sample_event();
-        ok.request_id = "req-worker-ok".to_string();
-        worker
-            .queue
-            .enqueue(&poison)
-            .await
-            .expect("poison event should enqueue");
-        worker
-            .queue
-            .enqueue(&ok)
-            .await
-            .expect("ok event should enqueue");
+        for request_id in ["req-worker-poison", "req-worker-ok"] {
+            worker
+                .queue
+                .enqueue(&sample_event_with_id(request_id))
+                .await
+                .expect("event should enqueue");
+        }
 
         let entries = worker
             .queue
@@ -2580,29 +2357,7 @@ mod tests {
             ["req-worker-poison", "req-worker-ok"]
         );
 
-        runner
-            .ensure_consumer_group(
-                "usage:test:worker:dlq",
-                "usage:test:worker:dlq-group",
-                "0-0",
-            )
-            .await
-            .expect("dlq group should initialize");
-        let dlq_entries = runner
-            .read_group(
-                "usage:test:worker:dlq",
-                "usage:test:worker:dlq-group",
-                "usage-test-dlq-consumer",
-                10,
-                Some(1),
-            )
-            .await
-            .expect("dlq should read");
-        assert_eq!(dlq_entries.len(), 1);
-        let payload = dlq_entries[0]
-            .fields
-            .get("payload")
-            .expect("dlq payload should exist");
+        let payload = read_dlq_payload_raw(&runner, &worker.config.dlq_stream_key).await;
         assert!(payload.contains("req-worker-poison"));
         assert!(payload.contains("permanent test error"));
     }

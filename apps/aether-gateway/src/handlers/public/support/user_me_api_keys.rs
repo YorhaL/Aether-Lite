@@ -160,7 +160,7 @@ pub(super) fn users_me_api_key_capabilities_path_matches(request_path: &str) -> 
 
 fn users_me_masked_api_key_display(
     state: &AppState,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
 ) -> String {
     let Ok(projection) = open_auth_api_key_secret(state, record) else {
         return api_key_placeholder_display();
@@ -669,7 +669,7 @@ pub(super) async fn handle_users_me_api_key_create(
             false,
         );
     };
-    let record = aether_data::repository::auth::CreateUserApiKeyRecord {
+    let record = aether_db::repository::auth::CreateUserApiKeyRecord {
         user_id: auth.user.id.clone(),
         api_key_id,
         key_hash,
@@ -861,7 +861,7 @@ pub(super) async fn handle_users_me_api_key_update(
 
     let Some(updated) = (match state
         .update_user_api_key_basic_if_unlocked(
-            aether_data::repository::auth::UpdateUserApiKeyBasicRecord {
+            aether_db::repository::auth::UpdateUserApiKeyBasicRecord {
                 key_encrypted: None,
                 key_encrypted_present: false,
                 name_present,
@@ -869,7 +869,7 @@ pub(super) async fn handle_users_me_api_key_update(
                 concurrent_limit_present,
                 feature_settings,
                 routing_group_selection: Some(
-                    aether_data::repository::auth::UpdateApiKeyRoutingGroupSelection {
+                    aether_db::repository::auth::UpdateApiKeyRoutingGroupSelection {
                         group_id: routing_group_patch,
                     },
                 ),

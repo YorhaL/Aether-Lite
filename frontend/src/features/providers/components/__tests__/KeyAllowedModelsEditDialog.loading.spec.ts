@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import KeyAllowedModelsEditDialog from '../KeyAllowedModelsEditDialog.vue'
 import type { EndpointAPIKey } from '@/api/endpoints'
@@ -27,25 +27,7 @@ vi.mock('@/features/providers/composables/useUpstreamModelsCache', () => ({
     fetchModels: vi.fn(),
   }),
 }))
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Dialog = defineComponent({
-    name: 'DialogStub',
-    setup: (_props, { slots }) => () => h('section', [slots.default?.(), slots.footer?.()]),
-  })
-  const passthrough = (name: string) => defineComponent({
-    name,
-    inheritAttrs: false,
-    setup: (_props, { attrs, slots }) => () => h('div', attrs, slots.default?.()),
-  })
-  return {
-    Dialog,
-    Button: passthrough('ButtonStub'),
-    Input: passthrough('InputStub'),
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 const apiKey: EndpointAPIKey = {
   id: 'key-1',
@@ -70,13 +52,6 @@ const apiKey: EndpointAPIKey = {
   updated_at: '2026-01-01T00:00:00Z',
 }
 
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
-
 beforeEach(() => {
   endpointMocks.getProviderModels.mockReset()
   endpointMocks.getProviderModels.mockResolvedValue([{
@@ -87,26 +62,17 @@ beforeEach(() => {
   endpointMocks.updateProviderKey.mockReset()
 })
 
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-})
-
 describe('KeyAllowedModelsEditDialog loading', () => {
   it('loads saved permissions when lazily mounted in the open state', async () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(KeyAllowedModelsEditDialog, {
-      open: true,
-      apiKey,
-      providerId: 'provider-1',
+    const { root } = mountComponent(KeyAllowedModelsEditDialog, {
+      props: {
+        open: true,
+        apiKey,
+        providerId: 'provider-1',
+      },
     })
-    app.mount(root)
-    mountedApps.push({ app, root })
 
-    await settle()
+    await flushPromises(5)
 
     expect(endpointMocks.getProviderModels).toHaveBeenCalledOnce()
     expect(endpointMocks.getProviderModels).toHaveBeenCalledWith('provider-1', { limit: 1000 })

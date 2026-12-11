@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 
 import MyApiKeys from '../MyApiKeys.vue'
 
@@ -31,6 +31,7 @@ vi.mock('@/composables/useToast', () => ({
 
 vi.mock('@/components/common', async () => {
   const { defineComponent, h } = await import('vue')
+  const { EmptyStub } = await import('@/tests/helpers/uiStubs')
 
   return {
     LoadingState: defineComponent({
@@ -45,10 +46,7 @@ vi.mock('@/components/common', async () => {
         slots.actions?.(),
       ]),
     }),
-    AlertDialog: defineComponent({
-      emits: ['confirm', 'cancel'],
-      setup: () => () => null,
-    }),
+    AlertDialog: EmptyStub,
   }
 })
 
@@ -59,8 +57,6 @@ vi.mock('@/utils/logger', () => ({
     info: vi.fn(),
   },
 }))
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 
 function apiKey(overrides: Record<string, unknown> = {}) {
   return {
@@ -79,18 +75,10 @@ function apiKey(overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function flushPromises() {
-  await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
-  await nextTick()
-}
+const flushPromises = () => settleDom()
 
 async function mountMyApiKeys() {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(MyApiKeys)
-  app.mount(root)
-  mountedApps.push({ app, root })
+  const { root } = mountComponent(MyApiKeys)
   await flushPromises()
   return root
 }
@@ -122,14 +110,6 @@ beforeEach(() => {
     unix_command: 'curl install',
     powershell_command: 'irm install',
   })
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  document.body.innerHTML = ''
 })
 
 describe('MyApiKeys CC Switch import', () => {

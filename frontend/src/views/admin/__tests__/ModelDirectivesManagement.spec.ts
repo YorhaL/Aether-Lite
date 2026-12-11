@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import ModelDirectivesManagement from '../ModelDirectivesManagement.vue'
 
@@ -20,48 +20,12 @@ vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
 vi.mock('@/utils/logger', () => ({ log: { error: vi.fn() } }))
 
 vi.mock('@/components/layout', async () => {
-  const { defineComponent, h } = await import('vue')
-  const component = (tag: string) => defineComponent({
-    setup(_, { slots }) {
-      return () => h(tag, [slots.default?.(), slots.actions?.()])
-    },
-  })
-  return { PageContainer: component('main'), PageHeader: component('header') }
+  const { slotPassthroughStub } = await import('@/tests/helpers/uiStubs')
+  return { PageContainer: slotPassthroughStub('main'), PageHeader: slotPassthroughStub('header') }
 })
-
-vi.mock('@/components/ui/button.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({
-    inheritAttrs: false,
-    setup(_, { attrs, slots }) {
-      return () => h('button', attrs, slots.default?.())
-    },
-  }) }
-})
-
-vi.mock('@/components/ui/card.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ setup(_, { slots }) {
-    return () => h('section', slots.default?.())
-  } }) }
-})
-
-vi.mock('@/components/ui/switch.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({
-    inheritAttrs: false,
-    props: { modelValue: Boolean, disabled: Boolean },
-    emits: ['update:modelValue'],
-    setup(props, { attrs, emit }) {
-      return () => h('button', {
-        ...attrs,
-        disabled: props.disabled,
-        'aria-pressed': props.modelValue,
-        onClick: () => emit('update:modelValue', !props.modelValue),
-      })
-    },
-  }) }
-})
+vi.mock('@/components/ui/button.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).ButtonStub }))
+vi.mock('@/components/ui/card.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('section', 'CardStub') }))
+vi.mock('@/components/ui/switch.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).SwitchStub }))
 
 vi.mock('@/features/model-directives/ModelDirectivesPanel.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -91,15 +55,6 @@ vi.mock('@/features/model-directives/ModelDirectivesPanel.vue', async () => {
   }) }
 })
 
-let app: App | undefined
-let root: HTMLElement | undefined
-
-async function flushPromises() {
-  await Promise.resolve()
-  await Promise.resolve()
-  await nextTick()
-}
-
 beforeEach(() => {
   vi.clearAllMocks()
   apiMocks.getSystemConfig.mockImplementation(async (key: string) => {
@@ -114,21 +69,9 @@ beforeEach(() => {
   apiMocks.updateSystemConfig.mockResolvedValue(undefined)
 })
 
-afterEach(() => {
-  app?.unmount()
-  root?.remove()
-  app = undefined
-  root = undefined
-})
-
 describe('ModelDirectivesManagement', () => {
   it('binds the page switch directly to enable_model_directives, not the reasoning sub-setting', async () => {
-    root = document.createElement('div')
-    document.body.appendChild(root)
-    app = createApp(defineComponent({
-      setup: () => () => h(ModelDirectivesManagement),
-    }))
-    app.mount(root)
+    const { root } = mountComponent(ModelDirectivesManagement)
     await flushPromises()
 
     const moduleSwitch = root.querySelector(
@@ -159,12 +102,7 @@ describe('ModelDirectivesManagement', () => {
         value: { reasoning_effort: { enabled: true, api_formats: {} } },
       }
     })
-    root = document.createElement('div')
-    document.body.appendChild(root)
-    app = createApp(defineComponent({
-      setup: () => () => h(ModelDirectivesManagement),
-    }))
-    app.mount(root)
+    const { root } = mountComponent(ModelDirectivesManagement)
     await flushPromises()
 
     expect(root.querySelector('[data-testid="directive-panel"]')
@@ -179,12 +117,7 @@ describe('ModelDirectivesManagement', () => {
       }
       throw new Error('configuration unavailable')
     })
-    root = document.createElement('div')
-    document.body.appendChild(root)
-    app = createApp(defineComponent({
-      setup: () => () => h(ModelDirectivesManagement),
-    }))
-    app.mount(root)
+    const { root } = mountComponent(ModelDirectivesManagement)
     await flushPromises()
 
     const moduleSwitch = root.querySelector(

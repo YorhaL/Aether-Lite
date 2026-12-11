@@ -1,15 +1,12 @@
 use super::{
     ApiKeyLastUsedDelta, DataLayerError, GatewayDataState, ProviderCatalogKeyAdaptiveStateUpdate,
     ProviderCatalogKeyHealthStateUpdate, ProviderCatalogKeyListQuery,
-    ProviderCatalogKeyRuntimeMetadataUpdate, ProviderCatalogKeyStatusSnapshotUpdate,
-    StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
-    StoredProviderCatalogKeyMaintenanceSummary, StoredProviderCatalogKeyPage,
-    StoredProviderCatalogKeyStats, StoredProviderCatalogProvider, StoredRequestCandidate,
-    UpsertRequestCandidateRecord,
+    ProviderCatalogKeyRuntimeMetadataUpdate, StoredProviderCatalogEndpoint,
+    StoredProviderCatalogKey, StoredProviderCatalogKeyMaintenanceSummary,
+    StoredProviderCatalogKeyPage, StoredProviderCatalogKeyStats, StoredProviderCatalogProvider,
+    StoredRequestCandidate, UpsertRequestCandidateRecord,
 };
-use aether_data_contracts::repository::provider_catalog::{
-    ProviderCatalogKeyCredentialsCasUpdate, ProviderCatalogProviderConfigCasUpdate,
-};
+use aether_db::repository::provider_catalog::ProviderCatalogKeyCredentialsCasUpdate;
 
 fn sanitize_request_candidate_rows(
     mut candidates: Vec<StoredRequestCandidate>,
@@ -116,7 +113,10 @@ impl GatewayDataState {
             "request_candidate_upsert",
             self.database_pool_summary(),
             async {
-                match &self.request_candidate_writer {
+                match self
+                    .pg()
+                    .map(aether_db::PostgresBackend::request_candidates)
+                {
                     Some(repository) => repository
                         .upsert(candidate)
                         .await
@@ -129,26 +129,11 @@ impl GatewayDataState {
         .await
     }
 
-    pub(crate) async fn delete_request_candidates_created_before(
-        &self,
-        created_before_unix_secs: u64,
-        limit: usize,
-    ) -> Result<usize, DataLayerError> {
-        match &self.request_candidate_writer {
-            Some(repository) => {
-                repository
-                    .delete_created_before(created_before_unix_secs, limit)
-                    .await
-            }
-            None => Ok(0),
-        }
-    }
-
     pub(crate) async fn touch_auth_api_key_last_used(
         &self,
         api_key_id: &str,
     ) -> Result<bool, DataLayerError> {
-        if let Some(repository) = &self.usage_writer {
+        if let Some(repository) = self.pg().map(aether_db::PostgresBackend::usage) {
             let enqueued = repository
                 .enqueue_api_key_last_used_delta(ApiKeyLastUsedDelta {
                     api_key_id: api_key_id.to_string(),
@@ -160,7 +145,7 @@ impl GatewayDataState {
             }
         }
 
-        match &self.auth_api_key_writer {
+        match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => repository.touch_last_used_at(api_key_id).await,
             None => Ok(false),
         }
@@ -244,20 +229,6 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn list_provider_catalog_key_maintenance_summaries_by_provider_ids(
-        &self,
-        provider_ids: &[String],
-    ) -> Result<Vec<StoredProviderCatalogKeyMaintenanceSummary>, DataLayerError> {
-        match &self.provider_catalog_reader {
-            Some(repository) => {
-                repository
-                    .list_key_maintenance_summaries_by_provider_ids(provider_ids)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
     pub(crate) async fn list_provider_catalog_key_page(
         &self,
         query: &ProviderCatalogKeyListQuery,
@@ -285,45 +256,13 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn create_provider_catalog_key(
-        &self,
-        key: &StoredProviderCatalogKey,
-    ) -> Result<Option<StoredProviderCatalogKey>, DataLayerError> {
-        let created = match &self.provider_catalog_writer {
-            Some(repository) => repository.create_key(key).await.map(Some),
-            None => Ok(None),
-        }?;
-        if created.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(created)
-    }
-
-    pub(crate) async fn create_provider_catalog_provider(
-        &self,
-        provider: &StoredProviderCatalogProvider,
-        shift_existing_priorities_from: Option<i32>,
-    ) -> Result<Option<StoredProviderCatalogProvider>, DataLayerError> {
-        let created = match &self.provider_catalog_writer {
-            Some(repository) => repository
-                .create_provider(provider, shift_existing_priorities_from)
-                .await
-                .map(Some),
-            None => Ok(None),
-        }?;
-        if created.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(created)
-    }
-
     pub(crate) async fn create_provider_catalog_provider_in_routing_group(
         &self,
         provider: &StoredProviderCatalogProvider,
         shift_existing_priorities_from: Option<i32>,
         routing_group_id: &str,
     ) -> Result<Option<StoredProviderCatalogProvider>, DataLayerError> {
-        let created = match &self.provider_catalog_writer {
+        let created = match self.pg().map(aether_db::PostgresBackend::provider_catalog) {
             Some(repository) => repository
                 .create_provider_in_routing_group(
                     provider,
@@ -341,46 +280,6 @@ impl GatewayDataState {
         Ok(created)
     }
 
-    pub(crate) async fn update_provider_catalog_provider(
-        &self,
-        provider: &StoredProviderCatalogProvider,
-    ) -> Result<Option<StoredProviderCatalogProvider>, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.update_provider(provider).await.map(Some),
-            None => Ok(None),
-        }?;
-        if updated.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn compare_and_swap_provider_catalog_provider_config(
-        &self,
-        update: &ProviderCatalogProviderConfigCasUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.compare_and_swap_provider_config(update).await,
-            None => Ok(false),
-        }?;
-        self.clear_provider_catalog_cache();
-        Ok(updated)
-    }
-
-    pub(crate) async fn delete_provider_catalog_provider(
-        &self,
-        provider_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.provider_catalog_writer {
-            Some(repository) => repository.delete_provider(provider_id).await,
-            None => Ok(false),
-        }?;
-        if deleted {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(deleted)
-    }
-
     pub(crate) async fn cleanup_deleted_provider_catalog_refs(
         &self,
         provider_id: &str,
@@ -388,7 +287,7 @@ impl GatewayDataState {
         endpoint_ids: &[String],
         key_ids: &[String],
     ) -> Result<(), DataLayerError> {
-        let cleaned = match &self.provider_catalog_writer {
+        let cleaned = match self.pg().map(aether_db::PostgresBackend::provider_catalog) {
             Some(repository) => {
                 repository
                     .cleanup_deleted_provider_refs(
@@ -406,306 +305,82 @@ impl GatewayDataState {
         }
         cleaned
     }
-
-    pub(crate) async fn create_provider_catalog_endpoint(
-        &self,
-        endpoint: &StoredProviderCatalogEndpoint,
-    ) -> Result<Option<StoredProviderCatalogEndpoint>, DataLayerError> {
-        let created = match &self.provider_catalog_writer {
-            Some(repository) => repository.create_endpoint(endpoint).await.map(Some),
-            None => Ok(None),
-        }?;
-        if created.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(created)
-    }
-
-    pub(crate) async fn update_provider_catalog_endpoint(
-        &self,
-        endpoint: &StoredProviderCatalogEndpoint,
-    ) -> Result<Option<StoredProviderCatalogEndpoint>, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.update_endpoint(endpoint).await.map(Some),
-            None => Ok(None),
-        }?;
-        if updated.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn delete_provider_catalog_endpoint(
-        &self,
-        endpoint_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.provider_catalog_writer {
-            Some(repository) => repository.delete_endpoint(endpoint_id).await,
-            None => Ok(false),
-        }?;
-        if deleted {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(deleted)
-    }
-
-    pub(crate) async fn update_provider_catalog_key(
-        &self,
-        key: &StoredProviderCatalogKey,
-    ) -> Result<Option<StoredProviderCatalogKey>, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.update_key(key).await.map(Some),
-            None => Ok(None),
-        }?;
-        if updated.is_some() {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_keys(
-        &self,
-        keys: &[StoredProviderCatalogKey],
-    ) -> Result<Option<Vec<StoredProviderCatalogKey>>, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.update_keys(keys).await.map(Some),
-            None => Ok(None),
-        }?;
-        if updated.as_ref().is_some_and(|keys| !keys.is_empty()) {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_upstream_metadata(
-        &self,
-        key_id: &str,
-        upstream_metadata: Option<&serde_json::Value>,
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => {
-                repository
-                    .update_key_upstream_metadata(key_id, upstream_metadata, updated_at_unix_secs)
-                    .await
-            }
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn upsert_provider_catalog_key_upstream_metadata_namespace(
-        &self,
-        key_id: &str,
-        namespace: &str,
-        value: &serde_json::Value,
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => {
-                repository
-                    .upsert_key_upstream_metadata_namespace(
-                        key_id,
-                        namespace,
-                        value,
-                        updated_at_unix_secs,
-                    )
-                    .await
-            }
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_model_fetch_state(
-        &self,
-        key_id: &str,
-        allowed_models: Option<&serde_json::Value>,
-        last_models_fetch_at_unix_secs: Option<u64>,
-        last_models_fetch_error: Option<&str>,
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => {
-                repository
-                    .update_key_model_fetch_state(
-                        key_id,
-                        allowed_models,
-                        last_models_fetch_at_unix_secs,
-                        last_models_fetch_error,
-                        updated_at_unix_secs,
-                    )
-                    .await
-            }
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_model_fetch_success(
-        &self,
-        key_id: &str,
-        allowed_models: Option<&serde_json::Value>,
-        last_models_fetch_at_unix_secs: u64,
-        upstream_metadata_updates: &[aether_data_contracts::repository::provider_catalog::ProviderCatalogUpstreamMetadataNamespaceUpdate],
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => {
-                repository
-                    .update_key_model_fetch_success(
-                        key_id,
-                        allowed_models,
-                        last_models_fetch_at_unix_secs,
-                        upstream_metadata_updates,
-                        updated_at_unix_secs,
-                    )
-                    .await
-            }
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn delete_provider_catalog_key(
-        &self,
-        key_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.provider_catalog_writer {
-            Some(repository) => repository.delete_key(key_id).await,
-            None => Ok(false),
-        }?;
-        if deleted {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(deleted)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_health_state(
-        &self,
-        key_id: &str,
-        is_active: bool,
-        health_by_format: Option<&serde_json::Value>,
-        circuit_breaker_by_format: Option<&serde_json::Value>,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => {
-                repository
-                    .update_key_health_state(
-                        key_id,
-                        is_active,
-                        health_by_format,
-                        circuit_breaker_by_format,
-                    )
-                    .await
-            }
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn reset_provider_catalog_key_error_count(
-        &self,
-        key_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.reset_key_error_count(key_id).await,
-            None => Ok(false),
-        }?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn compare_and_update_provider_catalog_key_adaptive_state(
-        &self,
-        update: &ProviderCatalogKeyAdaptiveStateUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = &self.provider_catalog_writer else {
-            return Ok(false);
-        };
-        let updated = repository
-            .compare_and_update_key_adaptive_state(update)
-            .await?;
-        // A false CAS result normally means another instance won the write. Drop the
-        // five-second read cache before the caller reloads and retries.
-        self.clear_provider_catalog_cache();
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_runtime_metadata(
-        &self,
-        update: &ProviderCatalogKeyRuntimeMetadataUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = &self.provider_catalog_writer else {
-            return Ok(false);
-        };
-        let updated = repository.update_key_runtime_metadata(update).await?;
-        // A false result is a namespace CAS conflict.  Drop the read cache so
-        // the caller's retry observes the writer that won the race.
-        self.clear_provider_catalog_cache();
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_provider_catalog_key_status_snapshot(
-        &self,
-        update: &ProviderCatalogKeyStatusSnapshotUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = &self.provider_catalog_writer else {
-            return Ok(false);
-        };
-        let updated = repository.update_key_status_snapshot(update).await?;
-        if updated {
-            self.clear_provider_catalog_cache();
-        }
-        Ok(updated)
-    }
-
-    pub(crate) async fn compare_and_update_provider_catalog_key_health_state(
-        &self,
-        update: &ProviderCatalogKeyHealthStateUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = &self.provider_catalog_writer else {
-            return Ok(false);
-        };
-        let updated = repository
-            .compare_and_update_key_health_state(update)
-            .await?;
-        self.clear_provider_catalog_cache();
-        Ok(updated)
-    }
 }
 
-impl GatewayDataState {
-    pub(crate) async fn compare_and_swap_provider_catalog_key_credentials(
-        &self,
-        update: &ProviderCatalogKeyCredentialsCasUpdate,
-    ) -> Result<bool, DataLayerError> {
-        let updated = match &self.provider_catalog_writer {
-            Some(repository) => repository.compare_and_swap_key_credentials(update).await,
-            None => Ok(false),
-        }?;
-        // Clear on both outcomes: a CAS miss proves the cached credential
-        // generation was stale and the retry must observe the winning record.
-        self.clear_provider_catalog_cache();
-        Ok(updated)
-    }
+macro_rules! catalog_pg_mutation {
+    (some $( $fn_name:ident ( $($arg:ident : $ty:ty),* ) -> Option<$ret:ty> => $target:ident );* $(;)?) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<Option<$ret>, DataLayerError> {
+                    let result = match self.pg().map(aether_db::PostgresBackend::provider_catalog) {
+                        Some(repo) => repo.$target($($arg),*).await.map(Some),
+                        None => Ok(None),
+                    }?;
+                    if result.is_some() {
+                        self.clear_provider_catalog_cache();
+                    }
+                    Ok(result)
+                }
+            )*
+        }
+    };
+    (bool $( $fn_name:ident ( $($arg:ident : $ty:ty),* ) => $target:ident );* $(;)?) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<bool, DataLayerError> {
+                    let changed = match self.pg().map(aether_db::PostgresBackend::provider_catalog) {
+                        Some(repo) => repo.$target($($arg),*).await,
+                        None => Ok(false),
+                    }?;
+                    if changed {
+                        self.clear_provider_catalog_cache();
+                    }
+                    Ok(changed)
+                }
+            )*
+        }
+    };
+    (cas $( $fn_name:ident ( $($arg:ident : $ty:ty),* ) => $target:ident );* $(;)?) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<bool, DataLayerError> {
+                    let Some(repo) = self.pg().map(aether_db::PostgresBackend::provider_catalog) else {
+                        return Ok(false);
+                    };
+                    let updated = repo.$target($($arg),*).await?;
+                    // Clear on both outcomes so retries observe the winning record after a CAS miss.
+                    self.clear_provider_catalog_cache();
+                    Ok(updated)
+                }
+            )*
+        }
+    };
+}
+
+catalog_pg_mutation! {
+    some
+    create_provider_catalog_key(key: &StoredProviderCatalogKey) -> Option<StoredProviderCatalogKey> => create_key;
+    create_provider_catalog_provider(provider: &StoredProviderCatalogProvider, shift_existing_priorities_from: Option<i32>) -> Option<StoredProviderCatalogProvider> => create_provider;
+    update_provider_catalog_provider(provider: &StoredProviderCatalogProvider) -> Option<StoredProviderCatalogProvider> => update_provider;
+    create_provider_catalog_endpoint(endpoint: &StoredProviderCatalogEndpoint) -> Option<StoredProviderCatalogEndpoint> => create_endpoint;
+    update_provider_catalog_endpoint(endpoint: &StoredProviderCatalogEndpoint) -> Option<StoredProviderCatalogEndpoint> => update_endpoint;
+    update_provider_catalog_key(key: &StoredProviderCatalogKey) -> Option<StoredProviderCatalogKey> => update_key;
+}
+
+catalog_pg_mutation! {
+    bool
+    delete_provider_catalog_provider(provider_id: &str) => delete_provider;
+    delete_provider_catalog_endpoint(endpoint_id: &str) => delete_endpoint;
+    update_provider_catalog_key_model_fetch_state(key_id: &str, allowed_models: Option<&serde_json::Value>, last_models_fetch_at_unix_secs: Option<u64>, last_models_fetch_error: Option<&str>, updated_at_unix_secs: Option<u64>) => update_key_model_fetch_state;
+    delete_provider_catalog_key(key_id: &str) => delete_key;
+    update_provider_catalog_key_health_state(key_id: &str, is_active: bool, health_by_format: Option<&serde_json::Value>, circuit_breaker_by_format: Option<&serde_json::Value>) => update_key_health_state;
+}
+
+catalog_pg_mutation! {
+    cas
+    compare_and_update_provider_catalog_key_adaptive_state(update: &ProviderCatalogKeyAdaptiveStateUpdate) => compare_and_update_key_adaptive_state;
+    compare_and_update_provider_catalog_key_health_state(update: &ProviderCatalogKeyHealthStateUpdate) => compare_and_update_key_health_state;
+    compare_and_swap_provider_catalog_key_credentials(update: &ProviderCatalogKeyCredentialsCasUpdate) => compare_and_swap_key_credentials;
 }
 
 impl GatewayDataState {
@@ -727,7 +402,7 @@ mod request_candidate_security_tests {
     use super::{
         sanitize_request_candidate_row, sanitize_request_candidate_rows, StoredRequestCandidate,
     };
-    use aether_data_contracts::repository::candidates::RequestCandidateStatus;
+    use aether_db::repository::candidates::RequestCandidateStatus;
 
     fn untrusted_candidate() -> StoredRequestCandidate {
         let mut candidate = StoredRequestCandidate::new(
@@ -801,4 +476,8 @@ mod request_candidate_security_tests {
         let candidates = sanitize_request_candidate_rows(vec![untrusted_candidate()]);
         assert_candidate_is_sanitized(&candidates[0]);
     }
+}
+
+pg_delegate! {
+    delete_request_candidates_created_before(created_before_unix_secs: u64, limit: usize) -> usize => request_candidates.delete_created_before(created_before_unix_secs, limit) else Ok(0);
 }

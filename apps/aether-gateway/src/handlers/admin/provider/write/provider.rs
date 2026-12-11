@@ -2,24 +2,24 @@ mod create;
 mod update;
 
 fn normalize_provider_request_timeout(value: Option<f64>) -> Result<Option<f64>, String> {
-    let max = aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64;
+    let max = aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64;
     match value {
         Some(value) if (1.0..=max).contains(&value) => Ok(Some(value)),
         Some(_) => Err(format!(
             "request_timeout 必须是 1 到 {} 之间的数字",
-            aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS
+            aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS
         )),
         None => Ok(None),
     }
 }
 
 fn normalize_provider_stream_first_byte_timeout(value: Option<f64>) -> Result<Option<f64>, String> {
-    let max = aether_contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64;
+    let max = aether_common::contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64;
     match value {
         Some(value) if (1.0..=max).contains(&value) => Ok(Some(value)),
         Some(_) => Err(format!(
             "stream_first_byte_timeout 必须是 1 到 {} 之间的数字",
-            aether_contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS
+            aether_common::contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS
         )),
         None => Ok(None),
     }
@@ -37,15 +37,15 @@ mod tests {
         assert_eq!(normalize_provider_request_timeout(Some(1.0)), Ok(Some(1.0)));
         assert_eq!(
             normalize_provider_request_timeout(Some(
-                aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64,
+                aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64,
             )),
             Ok(Some(
-                aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64,
+                aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64,
             ))
         );
         assert!(normalize_provider_request_timeout(Some(0.0)).is_err());
         assert!(normalize_provider_request_timeout(Some(
-            aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64 + 1.0,
+            aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_SECS as f64 + 1.0,
         ))
         .is_err());
         assert!(normalize_provider_request_timeout(Some(f64::NAN)).is_err());
@@ -59,14 +59,14 @@ mod tests {
         );
         assert_eq!(
             normalize_provider_stream_first_byte_timeout(Some(
-                aether_contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64,
+                aether_common::contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64,
             )),
             Ok(Some(
-                aether_contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64,
+                aether_common::contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64,
             ))
         );
         assert!(normalize_provider_stream_first_byte_timeout(Some(
-            aether_contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64 + 1.0,
+            aether_common::contracts::MAX_EXECUTION_STREAM_FIRST_BYTE_TIMEOUT_SECS as f64 + 1.0,
         ))
         .is_err());
     }

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import client from '@/api/client'
 import { getProvidersSummary, type ProviderWithEndpointsSummary } from '@/api/endpoints'
 import RoutingPriorityPolicyEditor from '../components/RoutingPriorityPolicyEditor.vue'
@@ -22,8 +23,6 @@ const providerSources = ['A', 'B', 'C', 'D'].map((name, index) => ({
   total_endpoints: 1, active_endpoints: 1, total_models: 1, active_models: 1, cache_ttl_minutes: 5, max_probe_interval_minutes: 30, created_at: '', updated_at: '',
 })) as ProviderWithEndpointsSummary[]
 
-const mounted: Array<{ app: App, root: HTMLElement }> = []
-
 function mountEditor(options: { modelIds?: string[], keyMode?: boolean } = {}) {
   const initial = createEmptyRoutingGroupConfig()
   if (options.keyMode) initial.default_policy.priority_mode = 'global_key'
@@ -36,9 +35,7 @@ function mountEditor(options: { modelIds?: string[], keyMode?: boolean } = {}) {
   const modelIds = ref(options.modelIds)
   const revision = ref(0)
   const inspect = vi.fn()
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp({
+  const { root } = mountComponent({
     setup: () => () => h(RoutingPriorityPolicyEditor, {
       config: config.value,
       providerModelIds: modelIds.value,
@@ -47,8 +44,6 @@ function mountEditor(options: { modelIds?: string[], keyMode?: boolean } = {}) {
       'onUpdate:config': (value: RoutingGroupConfig) => { config.value = value },
     }),
   })
-  app.mount(root)
-  mounted.push({ app, root })
   return { root, config, revision, inspect, modelIds }
 }
 
@@ -78,12 +73,6 @@ beforeEach(() => {
   vi.mocked(getProvidersSummary).mockReset()
   vi.mocked(getProvidersSummary).mockResolvedValue({ items: providerSources, total: 4, page: 1, page_size: 9999 })
   vi.mocked(client.get).mockReset()
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) { app.unmount(); root.remove() }
-  vi.unstubAllGlobals()
 })
 
 describe('RoutingPriorityPolicyEditor ordering', () => {

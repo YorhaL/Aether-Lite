@@ -1,15 +1,14 @@
 use crate::ai_serving::{is_json_request, GatewayControlDecision};
 
 pub(crate) use crate::ai_serving::{
-    build_local_same_format_stream_attempt_source, build_local_same_format_stream_plan_and_reports,
-    build_local_same_format_sync_attempt_source, build_local_same_format_sync_plan_and_reports,
+    build_local_same_format_stream_attempt_source, build_local_same_format_sync_attempt_source,
     maybe_build_stream_decision_payload, maybe_build_stream_plan_payload,
-    maybe_build_sync_decision_payload, maybe_build_sync_plan_payload,
+    maybe_build_sync_plan_payload,
 };
 pub(crate) use crate::ai_serving::{
     AiExecutionDecision, AiExecutionPlanPayload, AiStreamAttempt, AiSyncAttempt,
 };
-pub(crate) use aether_ai_formats::api::*;
+pub(crate) use aether_ai::formats::api::*;
 
 pub(crate) fn parse_direct_request_body(
     parts: &http::request::Parts,
@@ -21,7 +20,7 @@ pub(crate) fn parse_direct_request_body(
     } else {
         std::borrow::Cow::Borrowed(body_bytes.as_ref())
     };
-    aether_ai_formats::api::parse_direct_request_body(is_json_request, body_bytes.as_ref())
+    aether_ai::formats::api::parse_direct_request_body(is_json_request, body_bytes.as_ref())
 }
 
 pub(crate) fn resolve_execution_runtime_stream_plan_kind(
@@ -29,7 +28,7 @@ pub(crate) fn resolve_execution_runtime_stream_plan_kind(
     decision: &GatewayControlDecision,
 ) -> Option<&'static str> {
     let plan_kind =
-        aether_ai_formats::api::resolve_execution_runtime_stream_plan_kind_with_client_surface(
+        aether_ai::formats::api::resolve_execution_runtime_stream_plan_kind_with_client_surface(
             decision.route_class.as_deref(),
             decision.route_family.as_deref(),
             decision.route_kind.as_deref(),
@@ -47,7 +46,7 @@ pub(crate) fn resolve_execution_runtime_sync_plan_kind(
     decision: &GatewayControlDecision,
 ) -> Option<&'static str> {
     let plan_kind =
-        aether_ai_formats::api::resolve_execution_runtime_sync_plan_kind_with_client_surface(
+        aether_ai::formats::api::resolve_execution_runtime_sync_plan_kind_with_client_surface(
             decision.route_class.as_deref(),
             decision.route_family.as_deref(),
             decision.route_kind.as_deref(),
@@ -70,11 +69,11 @@ pub(crate) fn is_matching_stream_request(
 }
 
 pub(crate) fn supports_sync_execution_decision_kind(plan_kind: &str) -> bool {
-    aether_ai_formats::api::supports_sync_execution_decision_kind(plan_kind)
+    aether_ai::formats::api::supports_sync_execution_decision_kind(plan_kind)
 }
 
 pub(crate) fn supports_stream_execution_decision_kind(plan_kind: &str) -> bool {
-    aether_ai_formats::api::supports_stream_execution_decision_kind(plan_kind)
+    aether_ai::formats::api::supports_stream_execution_decision_kind(plan_kind)
 }
 
 #[cfg(test)]

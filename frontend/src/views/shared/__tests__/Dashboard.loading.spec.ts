@@ -1,5 +1,5 @@
-import { createApp, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanupMounted, flushPromises, mountComponent } from '@/tests/helpers/mount'
 import type { OverviewDashboardCharts, OverviewDashboardSummary, OverviewDashboardChartMetrics, OverviewRange, OverviewResponse } from '@/api/overview'
 import { dashboardSummary } from '@/features/overview/__tests__/fixtures/dashboardSummary'
 import Dashboard from '../Dashboard.vue'
@@ -66,23 +66,15 @@ function deferred<T>() {
   const promise = new Promise<T>((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise })
   return { promise, resolve, reject }
 }
-let app: App | undefined
-function mount() {
-  const root = document.createElement('div')
-  app = createApp(Dashboard)
-  app.mount(root)
-  return root
-}
-async function settle() {
-  for (let i = 0; i < 8; i += 1) { await Promise.resolve(); await nextTick() }
-}
+const mount = () => mountComponent(Dashboard, { attachToBody: false }).root
+const settle = () => flushPromises(8)
 beforeEach(() => {
   vi.useFakeTimers()
   vi.resetAllMocks()
   api.dashboardSummary.mockResolvedValue(dashboardSummary())
   api.dashboardCharts.mockImplementation((range: OverviewRange) => Promise.resolve(dashboardCharts(range)))
 })
-afterEach(() => { app?.unmount(); app = undefined; vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers() })
 
 describe('dashboard snapshot loading', () => {
   it('shows today and total from one compact snapshot independently of pending charts', async () => {
@@ -226,8 +218,7 @@ describe('dashboard snapshot loading', () => {
     const [range, signal] = api.dashboardCharts.mock.calls[0] as [OverviewRange, AbortSignal]
     expect(signal.aborted).toBe(false)
     expect(root.textContent).toContain('总请求 12,345')
-    app?.unmount()
-    app = undefined
+    cleanupMounted()
     expect(signal.aborted).toBe(true)
     const response = dashboardCharts(range)
     response.data.series = [{ ...response.data.summary, bucket_start: range.from, request_count: 987654 }]
@@ -245,8 +236,7 @@ describe('dashboard snapshot loading', () => {
     const root = mount()
     await settle()
     const signal = api.dashboardSummary.mock.calls[0]![1] as AbortSignal
-    app?.unmount()
-    app = undefined
+    cleanupMounted()
     expect(signal.aborted).toBe(true)
     snapshot.resolve(dashboardSummary())
     await settle()

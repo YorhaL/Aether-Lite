@@ -177,6 +177,96 @@ export type UsageRecordStatusFilter =
   | 'has_retry'
   | 'has_skipped_candidate'
 
+export interface ActiveUsageRequest {
+  id: string
+  status: 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
+  input_tokens: number
+  effective_input_tokens?: number | null
+  output_tokens: number
+  cache_creation_input_tokens?: number | null
+  cache_creation_ephemeral_5m_input_tokens?: number | null
+  cache_creation_ephemeral_1h_input_tokens?: number | null
+  cache_read_input_tokens?: number | null
+  cost: number
+  actual_cost?: number | null
+  rate_multiplier?: number | null
+  billing_multiplier?: number | null
+  routing_group_id?: string | null
+  routing_group_name?: string | null
+  billing_cost?: number | null
+  response_time_ms: number | null
+  first_byte_time_ms: number | null
+  end_to_end_time_ms?: number | null
+  end_to_end_first_byte_time_ms?: number | null
+  updated_at?: string | null
+  response_time_updated_at?: string | null
+  status_code?: number | null
+  error_message?: string | null
+  provider?: string | null
+  api_key_name?: string | null
+  provider_key_name?: string | null
+  api_format?: string | null
+  endpoint_api_format?: string | null
+  is_stream?: boolean | null
+  is_websocket?: boolean | null
+  websocket_transport?: string | null
+  usage_available?: boolean | null
+  usage_pricing_available?: boolean | null
+  input_audio_tokens?: number | null
+  output_audio_tokens?: number | null
+  upstream_is_stream?: boolean | null
+  client_requested_stream?: boolean | null
+  client_is_stream?: boolean | null
+  has_format_conversion?: boolean | null
+  has_fallback?: boolean | null
+  chat_pii_redaction?: boolean | null
+  target_model?: string | null
+  response_model?: string | null
+  request_type?: string | null
+  requested_reasoning_effort?: string | null
+  reasoning_effort?: string | null
+  service_tier?: string | null
+  actual_service_tier?: string | null
+  image_progress?: ImageProgress | null
+}
+
+export interface UsageRecordsFilterParams {
+  from?: string
+  to?: string
+  provider_id?: string
+  api_key_id?: string
+  request_id?: string
+  attribution_kind?: string
+  endpoint_kind?: string
+  request_type?: string
+  is_stream?: boolean
+  has_format_conversion?: boolean
+  slow_threshold_ms?: number
+  start_date?: string
+  end_date?: string
+  preset?: string
+  granularity?: 'hour' | 'day' | 'week' | 'month'
+  timezone?: string
+  tz_offset_minutes?: number
+  search?: string
+  user_id?: string
+  username?: string
+  model?: string
+  provider?: string
+  api_format?: string
+  status?: UsageRecordStatusFilter | string
+  client_family?: string
+  hide_unknown?: boolean
+}
+
+export interface UsageRecordsPageResponse {
+  records: UsageListRecord[]
+  total: number
+  limit: number
+  offset: number
+  total_is_estimated?: boolean
+}
+
 type UsageListResponse = {
   records?: unknown
   pagination?: {
@@ -470,13 +560,6 @@ export const usageApi = {
     return this.getUsageAggregation<UsageByModel[]>('model', filters, options)
   },
 
-  async getUsageByUser(
-    filters?: UsageFilters & { limit?: number },
-    options?: UsageRequestOptions
-  ): Promise<UsageByUser[]> {
-    return this.getUsageAggregation<UsageByUser[]>('user', filters, options)
-  },
-
   async getUsageByProvider(
     filters?: UsageFilters & { limit?: number },
     options?: UsageRequestOptions
@@ -508,84 +591,20 @@ export const usageApi = {
     }
   },
 
-  async getAllUsageRecords(params?: {
-    from?: string
-    to?: string
-    provider_id?: string
-    api_key_id?: string
-    request_id?: string
-    attribution_kind?: string
-    endpoint_kind?: string
-    request_type?: string
-    is_stream?: boolean
-    has_format_conversion?: boolean
-    slow_threshold_ms?: number
-    start_date?: string
-    end_date?: string
-    preset?: string
-    granularity?: 'hour' | 'day' | 'week' | 'month'
-    timezone?: string
-    tz_offset_minutes?: number
-    search?: string  // 通用搜索：用户名、密钥名、模型名、提供商名
-    user_id?: string // UUID
-    username?: string
-    model?: string
-    provider?: string
-    api_format?: string  // API 格式筛选（如 openai:chat, claude:messages）
-    status?: UsageRecordStatusFilter | string
-    client_family?: string
-    hide_unknown?: boolean
+  async getAllUsageRecords(params?: UsageRecordsFilterParams & {
     include_total?: boolean
     total_only?: boolean
     limit?: number
     offset?: number
-  }): Promise<{
-    records: UsageListRecord[]
-    total: number
-    limit: number
-    offset: number
-    total_is_estimated?: boolean
-  }> {
+  }): Promise<UsageRecordsPageResponse> {
     const key = buildCacheKey('usage:records', params as Record<string, unknown> | undefined)
     return dedupedRequest(key, async () => {
-      const response = await apiClient.get<{
-        records: UsageListRecord[]
-        total: number
-        limit: number
-        offset: number
-        total_is_estimated?: boolean
-      }>('/api/admin/usage/records', { params })
+      const response = await apiClient.get<UsageRecordsPageResponse>('/api/admin/usage/records', { params })
       return response.data
     })
   },
 
-  async getAllUsageRecordTotal(params?: {
-    from?: string
-    to?: string
-    provider_id?: string
-    api_key_id?: string
-    request_id?: string
-    attribution_kind?: string
-    endpoint_kind?: string
-    request_type?: string
-    is_stream?: boolean
-    has_format_conversion?: boolean
-    slow_threshold_ms?: number
-    start_date?: string
-    end_date?: string
-    preset?: string
-    timezone?: string
-    tz_offset_minutes?: number
-    search?: string
-    user_id?: string
-    username?: string
-    model?: string
-    provider?: string
-    api_format?: string
-    status?: string
-    client_family?: string
-    hide_unknown?: boolean
-  }): Promise<number> {
+  async getAllUsageRecordTotal(params?: UsageRecordsFilterParams): Promise<number> {
     const requestParams = compactParams({
       ...params,
       include_total: true,
@@ -609,137 +628,18 @@ export const usageApi = {
   async getActiveRequests(
     ids?: string[],
     timeRange?: Pick<UsageFilters, 'from' | 'to' | 'start_date' | 'end_date' | 'preset' | 'timezone' | 'tz_offset_minutes'>
-  ): Promise<{
-    requests: Array<{
-      id: string
-      status: 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
-      input_tokens: number
-      effective_input_tokens?: number | null
-      output_tokens: number
-      cache_creation_input_tokens?: number | null
-      cache_creation_ephemeral_5m_input_tokens?: number | null
-      cache_creation_ephemeral_1h_input_tokens?: number | null
-      cache_read_input_tokens?: number | null
-      cost: number
-      actual_cost?: number | null
-      rate_multiplier?: number | null
-      billing_multiplier?: number | null
-      routing_group_id?: string | null
-      routing_group_name?: string | null
-      billing_cost?: number | null
-      response_time_ms: number | null
-      first_byte_time_ms: number | null
-      end_to_end_time_ms?: number | null
-      end_to_end_first_byte_time_ms?: number | null
-      updated_at?: string | null
-      response_time_updated_at?: string | null
-      status_code?: number | null
-      error_message?: string | null
-      provider?: string | null
-      api_key_name?: string | null
-      provider_key_name?: string | null
-      api_format?: string | null
-      endpoint_api_format?: string | null
-      is_stream?: boolean | null
-      is_websocket?: boolean | null
-      websocket_transport?: string | null
-      usage_available?: boolean | null
-      usage_pricing_available?: boolean | null
-      input_audio_tokens?: number | null
-      output_audio_tokens?: number | null
-      upstream_is_stream?: boolean | null
-      client_requested_stream?: boolean | null
-      client_is_stream?: boolean | null
-      has_format_conversion?: boolean | null
-      has_fallback?: boolean | null
-      chat_pii_redaction?: boolean | null
-      target_model?: string | null
-      response_model?: string | null
-      request_type?: string | null
-      requested_reasoning_effort?: string | null
-      reasoning_effort?: string | null
-      service_tier?: string | null
-      actual_service_tier?: string | null
-      image_progress?: ImageProgress | null
-    }>
-  }> {
-    const params: Record<string, string | number> = {}
-    if (ids?.length) {
-      params.ids = ids.join(',')
-    }
-    if (timeRange?.from && timeRange.to) {
-      params.from = timeRange.from
-      params.to = timeRange.to
-    }
-    if (timeRange?.start_date) {
-      params.start_date = timeRange.start_date
-    }
-    if (timeRange?.end_date) {
-      params.end_date = timeRange.end_date
-    }
-    if (timeRange?.preset) {
-      params.preset = timeRange.preset
-    }
-    if (timeRange?.timezone) {
-      params.timezone = timeRange.timezone
-    }
-    if (typeof timeRange?.tz_offset_minutes === 'number') {
-      params.tz_offset_minutes = timeRange.tz_offset_minutes
-    }
-    const response = await apiClient.get<{
-    requests: Array<{
-      id: string
-      status: 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
-      input_tokens: number
-      effective_input_tokens?: number | null
-      output_tokens: number
-      cache_creation_input_tokens?: number | null
-      cache_creation_ephemeral_5m_input_tokens?: number | null
-      cache_creation_ephemeral_1h_input_tokens?: number | null
-      cache_read_input_tokens?: number | null
-      cost: number
-      actual_cost?: number | null
-      rate_multiplier?: number | null
-      billing_multiplier?: number | null
-      routing_group_id?: string | null
-      routing_group_name?: string | null
-      billing_cost?: number | null
-      response_time_ms: number | null
-      first_byte_time_ms: number | null
-      end_to_end_time_ms?: number | null
-      end_to_end_first_byte_time_ms?: number | null
-      updated_at?: string | null
-      response_time_updated_at?: string | null
-      status_code?: number | null
-      error_message?: string | null
-      provider?: string | null
-      api_key_name?: string | null
-      provider_key_name?: string | null
-      api_format?: string | null
-      endpoint_api_format?: string | null
-      is_stream?: boolean | null
-      is_websocket?: boolean | null
-      websocket_transport?: string | null
-      usage_available?: boolean | null
-      usage_pricing_available?: boolean | null
-      input_audio_tokens?: number | null
-      output_audio_tokens?: number | null
-      upstream_is_stream?: boolean | null
-      client_requested_stream?: boolean | null
-      client_is_stream?: boolean | null
-      has_format_conversion?: boolean | null
-      has_fallback?: boolean | null
-      chat_pii_redaction?: boolean | null
-      target_model?: string | null
-      response_model?: string | null
-      request_type?: string | null
-      requested_reasoning_effort?: string | null
-      reasoning_effort?: string | null
-      service_tier?: string | null
-      actual_service_tier?: string | null
-      image_progress?: ImageProgress | null
-    }>
-  }>('/api/admin/usage/active', { params })
+  ): Promise<{ requests: ActiveUsageRequest[] }> {
+    const params = compactParams({
+      ids: ids?.length ? ids.join(',') : undefined,
+      from: timeRange?.from && timeRange.to ? timeRange.from : undefined,
+      to: timeRange?.from && timeRange.to ? timeRange.to : undefined,
+      start_date: timeRange?.start_date,
+      end_date: timeRange?.end_date,
+      preset: timeRange?.preset,
+      timezone: timeRange?.timezone,
+      tz_offset_minutes: typeof timeRange?.tz_offset_minutes === 'number' ? timeRange.tz_offset_minutes : undefined,
+    })
+    const response = await apiClient.get<{ requests: ActiveUsageRequest[] }>('/api/admin/usage/active', { params })
     return response.data
   },
 

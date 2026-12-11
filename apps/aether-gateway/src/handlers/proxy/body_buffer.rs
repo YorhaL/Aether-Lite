@@ -1,8 +1,8 @@
 use crate::api::response::build_local_http_error_response;
 use crate::control::GatewayPublicRequestContext;
+use crate::frontdoor::{BodyBufferError, BodyBufferPolicy as FrontdoorBodyBufferPolicy};
 use crate::headers::RequestBodyNormalizationError;
 use crate::{AppState, GatewayError};
-use aether_gateway_frontdoor::{BodyBufferError, BodyBufferPolicy as FrontdoorBodyBufferPolicy};
 use axum::body::{Body, Bytes};
 use axum::http::{self, Response};
 use std::sync::Arc;
@@ -125,7 +125,7 @@ impl RequestBodyBufferPolicy {
     async fn reserve(
         &self,
         headers: &http::HeaderMap,
-    ) -> Result<aether_gateway_frontdoor::BodyBufferReservation, BodyBufferError> {
+    ) -> Result<crate::frontdoor::BodyBufferReservation, BodyBufferError> {
         self.inner.reserve(headers).await
     }
 }

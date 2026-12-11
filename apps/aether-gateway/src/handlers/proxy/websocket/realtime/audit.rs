@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use aether_contracts::ExecutionPlan;
+use aether_common::contracts::ExecutionPlan;
 use aether_usage_runtime::build_usage_event_data_seed;
 use serde_json::{json, Map, Value};
 use tracing::warn;
@@ -223,7 +223,7 @@ pub(super) struct RealtimeSessionTerminal {
 mod tests {
     use std::collections::BTreeMap;
 
-    use aether_contracts::{ExecutionPlan, RequestBody};
+    use aether_common::contracts::{ExecutionPlan, RequestBody};
 
     use super::*;
 

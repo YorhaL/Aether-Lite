@@ -3,16 +3,14 @@ use crate::handlers::admin::provider::shared::support::{
     ADMIN_PROVIDER_MAPPING_PREVIEW_MAX_KEYS, ADMIN_PROVIDER_MAPPING_PREVIEW_MAX_MODELS,
 };
 use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::admin::shared::{
-    decrypt_catalog_secret_with_fallbacks, json_string_list, take_secret_prefix, take_secret_suffix,
-};
+use crate::handlers::admin::shared::{decrypt_catalog_secret_with_fallbacks, json_string_list};
 use crate::handlers::public::matches_model_mapping_for_models;
 use crate::handlers::shared::masked_secret_display;
 use crate::{GatewayError, LocalProviderDeleteTaskState};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     AdminGlobalModelListQuery, AdminProviderModelListQuery, PublicGlobalModelQuery,
 };
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -224,12 +222,12 @@ pub(crate) async fn build_admin_provider_mapping_preview_payload(
         })
         .await
         .ok()
-        .unwrap_or_else(|| {
-            aether_data_contracts::repository::global_models::StoredAdminGlobalModelPage {
+        .unwrap_or_else(
+            || aether_db::repository::global_models::StoredAdminGlobalModelPage {
                 items: Vec::new(),
                 total: 0,
-            }
-        })
+            },
+        )
         .items;
     let mut models_with_mappings = admin_models
         .into_iter()
@@ -254,12 +252,12 @@ pub(crate) async fn build_admin_provider_mapping_preview_payload(
             })
             .await
             .ok()
-            .unwrap_or_else(|| {
-                aether_data_contracts::repository::global_models::StoredPublicGlobalModelPage {
+            .unwrap_or_else(
+                || aether_db::repository::global_models::StoredPublicGlobalModelPage {
                     items: Vec::new(),
                     total: 0,
-                }
-            })
+                },
+            )
             .items;
         models_with_mappings = public_models
             .into_iter()

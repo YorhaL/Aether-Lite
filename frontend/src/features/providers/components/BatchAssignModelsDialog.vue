@@ -85,51 +85,29 @@
 
             <template v-else>
               <!-- 全局模型列表 -->
-              <div v-if="filteredGlobalModels.length > 0">
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-10"
-                >
-                  <div class="flex items-center gap-2">
-                    <span class="text-xs font-medium">{{ t('ui.globalModel') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ filteredGlobalModels.length }})</span>
+              <ModelPickerGroup
+                v-if="filteredGlobalModels.length > 0"
+                :title="t('ui.globalModel')"
+                :count="filteredGlobalModels.length"
+                :items="globalModelPickerItems"
+                :collapsible="false"
+                show-select-all
+                :all-selected="isAllGlobalModelsSelected"
+                item-test-id-prefix="batch-assign-model-"
+                @toggle-all="toggleAllGlobalModels"
+                @select-item="toggleGlobalModelSelection($event.id)"
+              >
+                <template #item="{ item }">
+                  <div class="flex-1 min-w-0">
+                    <p class="text-sm font-medium truncate">
+                      {{ item.label }}
+                    </p>
+                    <p class="text-xs text-muted-foreground truncate font-mono">
+                      {{ item.subtitle }}
+                    </p>
                   </div>
-                  <button
-                    v-if="filteredGlobalModels.length > 0"
-                    type="button"
-                    class="text-xs text-primary hover:underline shrink-0"
-                    @click.stop="toggleAllGlobalModels"
-                  >
-                    {{ isAllGlobalModelsSelected ? t('ui.deselectAll') : t('ui.selectAll') }}
-                  </button>
-                </div>
-                <div class="space-y-1 p-2">
-                  <div
-                    v-for="model in filteredGlobalModels"
-                    :key="model.id"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
-                    :data-testid="`batch-assign-model-${model.id}`"
-                    @click="toggleGlobalModelSelection(model.id)"
-                  >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="isGlobalModelSelected(model.id) ? 'bg-primary border-primary' : ''"
-                    >
-                      <Check
-                        v-if="isGlobalModelSelected(model.id)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <p class="text-sm font-medium truncate">
-                        {{ model.display_name }}
-                      </p>
-                      <p class="text-xs text-muted-foreground truncate font-mono">
-                        {{ model.name }}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
+                </template>
+              </ModelPickerGroup>
 
               <!-- 空状态 -->
               <div
@@ -190,11 +168,12 @@
 import { useI18n } from '@/i18n'
 
 import { ref, computed, watch } from 'vue'
-import { Layers, Loader2, Search, Check, ListChecks, Plus } from 'lucide-vue-next'
+import { Layers, Loader2, Search, ListChecks, Plus } from 'lucide-vue-next'
 import Dialog from '@/components/ui/dialog/Dialog.vue'
 import Button from '@/components/ui/button.vue'
 import Input from '@/components/ui/input.vue'
 import GlobalModelFormDialog from '@/features/models/components/GlobalModelFormDialog.vue'
+import ModelPickerGroup, { type ModelPickerGroupItem } from './ModelPickerGroup.vue'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -308,6 +287,15 @@ const filteredGlobalModels = computed(() => {
     .sort(compareGlobalModelsByName)
   return [...pinned, ...rest]
 })
+
+const globalModelPickerItems = computed<ModelPickerGroupItem[]>(() =>
+  filteredGlobalModels.value.map(model => ({
+    id: model.id,
+    label: model.display_name,
+    subtitle: model.name,
+    selected: isGlobalModelSelected(model.id),
+  })),
+)
 
 // 全局模型是否全选
 const isAllGlobalModelsSelected = computed(() => {

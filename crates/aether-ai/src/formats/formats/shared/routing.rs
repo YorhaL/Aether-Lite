@@ -1,0 +1,1086 @@
+use base64::Engine as _;
+use http::Method;
+
+use crate::formats::contracts::{
+    ClientSurface, CLAUDE_CHAT_STREAM_PLAN_KIND, CLAUDE_CHAT_SYNC_PLAN_KIND,
+    CLAUDE_CLI_STREAM_PLAN_KIND, CLAUDE_CLI_SYNC_PLAN_KIND, CLAUDE_COUNT_TOKENS_SYNC_PLAN_KIND,
+    GEMINI_CHAT_STREAM_PLAN_KIND, GEMINI_CHAT_SYNC_PLAN_KIND, GEMINI_CLI_STREAM_PLAN_KIND,
+    GEMINI_CLI_SYNC_PLAN_KIND, GEMINI_EMBEDDING_SYNC_PLAN_KIND,
+    GEMINI_INTERACTIONS_STREAM_PLAN_KIND, GEMINI_INTERACTIONS_SYNC_PLAN_KIND,
+    OPENAI_CHAT_STREAM_PLAN_KIND, OPENAI_CHAT_SYNC_PLAN_KIND, OPENAI_EMBEDDING_SYNC_PLAN_KIND,
+    OPENAI_IMAGE_STREAM_PLAN_KIND, OPENAI_IMAGE_SYNC_PLAN_KIND, OPENAI_REALTIME_STREAM_PLAN_KIND,
+    OPENAI_RERANK_SYNC_PLAN_KIND, OPENAI_RESPONSES_COMPACT_STREAM_PLAN_KIND,
+    OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND, OPENAI_RESPONSES_STREAM_PLAN_KIND,
+    OPENAI_RESPONSES_SYNC_PLAN_KIND, OPENAI_SEARCH_SYNC_PLAN_KIND,
+};
+
+pub fn resolve_execution_runtime_stream_plan_kind(
+    route_class: Option<&str>,
+    route_family: Option<&str>,
+    route_kind: Option<&str>,
+    request_auth_channel: Option<&str>,
+    method: &Method,
+    path: &str,
+) -> Option<&'static str> {
+    resolve_execution_runtime_stream_plan_kind_with_client_surface(
+        route_class,
+        route_family,
+        route_kind,
+        legacy_client_surface_from_auth_channel(request_auth_channel),
+        request_auth_channel,
+        method,
+        path,
+    )
+}
+
+pub fn resolve_execution_runtime_stream_plan_kind_with_client_surface(
+    route_class: Option<&str>,
+    route_family: Option<&str>,
+    route_kind: Option<&str>,
+    client_surface: Option<ClientSurface>,
+    request_auth_channel: Option<&str>,
+    method: &Method,
+    path: &str,
+) -> Option<&'static str> {
+    let path = path
+        .strip_prefix("/openai")
+        .filter(|p| *p == "/v1/videos" || p.starts_with("/v1/videos/"))
+        .unwrap_or(path);
+    if route_class != Some("ai_public") {
+        return None;
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("chat")
+        && *method == Method::POST
+        && path == "/v1/chat/completions"
+    {
+        return Some(OPENAI_CHAT_STREAM_PLAN_KIND);
+    }
+
+    if route_family == Some("claude")
+        && is_claude_messages_route_kind(route_kind)
+        && *method == Method::POST
+        && path == "/v1/messages"
+    {
+        return Some(resolve_claude_messages_plan_kind(
+            client_surface,
+            CLAUDE_CHAT_STREAM_PLAN_KIND,
+            CLAUDE_CLI_STREAM_PLAN_KIND,
+        ));
+    }
+
+    if route_family == Some("gemini")
+        && is_gemini_generate_content_route_kind(route_kind)
+        && *method == Method::POST
+        && path.ends_with(":streamGenerateContent")
+    {
+        return Some(resolve_gemini_generate_content_plan_kind(
+            request_auth_channel,
+            GEMINI_CHAT_STREAM_PLAN_KIND,
+            GEMINI_CLI_STREAM_PLAN_KIND,
+        ));
+    }
+
+    if route_family == Some("gemini")
+        && route_kind == Some("interactions")
+        && *method == Method::POST
+        && matches!(path, "/v1/interactions" | "/v1beta/interactions")
+    {
+        return Some(GEMINI_INTERACTIONS_STREAM_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && is_openai_responses_route_kind(route_kind)
+        && *method == Method::POST
+        && path == "/v1/responses"
+    {
+        return Some(OPENAI_RESPONSES_STREAM_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("realtime")
+        && *method == Method::GET
+        && path == "/v1/realtime"
+    {
+        return Some(OPENAI_REALTIME_STREAM_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("image")
+        && *method == Method::POST
+        && matches!(path, "/v1/images/generations" | "/v1/images/edits")
+    {
+        return Some(OPENAI_IMAGE_STREAM_PLAN_KIND);
+    }
+
+    None
+}
+
+pub fn resolve_execution_runtime_sync_plan_kind(
+    route_class: Option<&str>,
+    route_family: Option<&str>,
+    route_kind: Option<&str>,
+    request_auth_channel: Option<&str>,
+    method: &Method,
+    path: &str,
+) -> Option<&'static str> {
+    resolve_execution_runtime_sync_plan_kind_with_client_surface(
+        route_class,
+        route_family,
+        route_kind,
+        legacy_client_surface_from_auth_channel(request_auth_channel),
+        request_auth_channel,
+        method,
+        path,
+    )
+}
+
+pub fn resolve_execution_runtime_sync_plan_kind_with_client_surface(
+    route_class: Option<&str>,
+    route_family: Option<&str>,
+    route_kind: Option<&str>,
+    client_surface: Option<ClientSurface>,
+    request_auth_channel: Option<&str>,
+    method: &Method,
+    path: &str,
+) -> Option<&'static str> {
+    let path = path
+        .strip_prefix("/openai")
+        .filter(|p| *p == "/v1/videos" || p.starts_with("/v1/videos/"))
+        .unwrap_or(path);
+    if route_class != Some("ai_public") {
+        return None;
+    }
+
+    if route_family == Some("gemini")
+        && route_kind == Some("embedding")
+        && *method == Method::POST
+        && (path.ends_with(":embedContent") || path.ends_with(":batchEmbedContents"))
+    {
+        return Some(GEMINI_EMBEDDING_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("gemini")
+        && route_kind == Some("interactions")
+        && *method == Method::POST
+        && matches!(path, "/v1/interactions" | "/v1beta/interactions")
+    {
+        return Some(GEMINI_INTERACTIONS_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("chat")
+        && *method == Method::POST
+        && path == "/v1/chat/completions"
+    {
+        return Some(OPENAI_CHAT_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("embedding")
+        && *method == Method::POST
+        && path == "/v1/embeddings"
+    {
+        return Some(OPENAI_EMBEDDING_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("rerank")
+        && *method == Method::POST
+        && path == "/v1/rerank"
+    {
+        return Some(OPENAI_RERANK_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("search")
+        && *method == Method::POST
+        && path == "/v1/alpha/search"
+    {
+        return Some(OPENAI_SEARCH_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && route_kind == Some("image")
+        && *method == Method::POST
+        && matches!(path, "/v1/images/generations" | "/v1/images/edits")
+    {
+        return Some(OPENAI_IMAGE_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && is_openai_responses_route_kind(route_kind)
+        && *method == Method::POST
+        && path == "/v1/responses"
+    {
+        return Some(OPENAI_RESPONSES_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("openai")
+        && is_openai_responses_compact_route_kind(route_kind)
+        && *method == Method::POST
+        && path == "/v1/responses/compact"
+    {
+        return Some(OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("claude")
+        && route_kind == Some("count_tokens")
+        && *method == Method::POST
+        && path == "/v1/messages/count_tokens"
+    {
+        return Some(CLAUDE_COUNT_TOKENS_SYNC_PLAN_KIND);
+    }
+
+    if route_family == Some("claude")
+        && is_claude_messages_route_kind(route_kind)
+        && *method == Method::POST
+        && path == "/v1/messages"
+    {
+        return Some(resolve_claude_messages_plan_kind(
+            client_surface,
+            CLAUDE_CHAT_SYNC_PLAN_KIND,
+            CLAUDE_CLI_SYNC_PLAN_KIND,
+        ));
+    }
+
+    if route_family == Some("gemini")
+        && is_gemini_generate_content_route_kind(route_kind)
+        && *method == Method::POST
+        && path.ends_with(":generateContent")
+    {
+        return Some(resolve_gemini_generate_content_plan_kind(
+            request_auth_channel,
+            GEMINI_CHAT_SYNC_PLAN_KIND,
+            GEMINI_CLI_SYNC_PLAN_KIND,
+        ));
+    }
+
+    None
+}
+
+fn is_openai_responses_route_kind(route_kind: Option<&str>) -> bool {
+    matches!(route_kind, Some("responses") | Some("cli"))
+}
+
+fn is_openai_responses_compact_route_kind(route_kind: Option<&str>) -> bool {
+    matches!(route_kind, Some("responses:compact") | Some("compact"))
+}
+
+fn is_claude_messages_route_kind(route_kind: Option<&str>) -> bool {
+    matches!(route_kind, Some("messages") | Some("chat"))
+}
+
+fn is_gemini_generate_content_route_kind(route_kind: Option<&str>) -> bool {
+    matches!(route_kind, Some("generate_content") | Some("chat"))
+}
+
+fn resolve_claude_messages_plan_kind(
+    client_surface: Option<ClientSurface>,
+    chat_plan_kind: &'static str,
+    cli_plan_kind: &'static str,
+) -> &'static str {
+    if client_surface == Some(ClientSurface::ClaudeCode) {
+        cli_plan_kind
+    } else {
+        chat_plan_kind
+    }
+}
+
+fn legacy_client_surface_from_auth_channel(
+    request_auth_channel: Option<&str>,
+) -> Option<ClientSurface> {
+    Some(if request_auth_channel == Some("bearer_like") {
+        ClientSurface::ClaudeCode
+    } else {
+        ClientSurface::GenericCompatible
+    })
+}
+
+fn resolve_gemini_generate_content_plan_kind(
+    request_auth_channel: Option<&str>,
+    chat_plan_kind: &'static str,
+    cli_plan_kind: &'static str,
+) -> &'static str {
+    if request_auth_channel == Some("bearer_like") {
+        cli_plan_kind
+    } else {
+        chat_plan_kind
+    }
+}
+
+pub fn request_path_implies_stream_request(path: &str) -> bool {
+    let trimmed = path.trim();
+    let path = trimmed
+        .split_once('?')
+        .map(|(path, _)| path)
+        .unwrap_or(trimmed);
+    path.ends_with(":streamGenerateContent")
+}
+
+pub use aether_common::api_metadata::{
+    sanitize_request_path, sanitize_request_path_and_query, sanitize_request_query_string,
+};
+
+pub fn is_matching_stream_request(
+    plan_kind: &str,
+    path: &str,
+    body_json: &serde_json::Value,
+) -> bool {
+    if plan_kind == OPENAI_RESPONSES_COMPACT_STREAM_PLAN_KIND {
+        return false;
+    }
+    match plan_kind {
+        OPENAI_CHAT_STREAM_PLAN_KIND
+        | CLAUDE_CHAT_STREAM_PLAN_KIND
+        | OPENAI_RESPONSES_STREAM_PLAN_KIND
+        | CLAUDE_CLI_STREAM_PLAN_KIND
+        | OPENAI_IMAGE_STREAM_PLAN_KIND
+        | GEMINI_INTERACTIONS_STREAM_PLAN_KIND => body_json
+            .get("stream")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        GEMINI_CHAT_STREAM_PLAN_KIND | GEMINI_CLI_STREAM_PLAN_KIND => {
+            request_path_implies_stream_request(path)
+        }
+        _ => true,
+    }
+}
+
+pub fn is_matching_stream_http_request(
+    plan_kind: &str,
+    parts: &http::request::Parts,
+    body_json: &serde_json::Value,
+    body_base64: Option<&str>,
+) -> bool {
+    if plan_kind == OPENAI_IMAGE_STREAM_PLAN_KIND
+        && matches!(
+            parts.uri.path(),
+            "/v1/images/generations" | "/v1/images/edits"
+        )
+    {
+        return body_base64
+            .and_then(|body| multipart_boolean_field(parts, body, "stream"))
+            .unwrap_or_else(|| {
+                body_json
+                    .get("stream")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+            });
+    }
+    is_matching_stream_request(plan_kind, parts.uri.path(), body_json)
+}
+
+fn multipart_boolean_field(
+    parts: &http::request::Parts,
+    body_base64: &str,
+    field_name: &str,
+) -> Option<bool> {
+    let content_type = parts
+        .headers
+        .get(http::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    let boundary = content_type.split(';').find_map(|segment| {
+        let (key, value) = segment.trim().split_once('=')?;
+        key.eq_ignore_ascii_case("boundary")
+            .then(|| value.trim().trim_matches('"'))
+            .filter(|value| !value.is_empty())
+    })?;
+    let body = base64::engine::general_purpose::STANDARD
+        .decode(body_base64.trim())
+        .ok()?;
+    let delimiter = format!("--{boundary}").into_bytes();
+    let mut cursor = 0;
+
+    while let Some(relative_start) = find_subslice(&body[cursor..], &delimiter) {
+        let mut start = cursor + relative_start + delimiter.len();
+        if body.get(start..start + 2) == Some(b"--") {
+            break;
+        }
+        if body.get(start..start + 2) == Some(b"\r\n") {
+            start += 2;
+        }
+        let relative_end = find_subslice(&body[start..], &delimiter)?;
+        let raw = body[start..start + relative_end]
+            .strip_suffix(b"\r\n")
+            .unwrap_or(&body[start..start + relative_end]);
+        let header_end = find_subslice(raw, b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&raw[..header_end]);
+        let name = headers.lines().find_map(|line| {
+            let (header, value) = line.split_once(':')?;
+            header
+                .trim()
+                .eq_ignore_ascii_case("content-disposition")
+                .then_some(value)?
+                .split(';')
+                .find_map(|parameter| {
+                    let (key, value) = parameter.trim().split_once('=')?;
+                    key.eq_ignore_ascii_case("name")
+                        .then(|| value.trim().trim_matches('"'))
+                })
+        });
+        if name == Some(field_name) {
+            let value = std::str::from_utf8(&raw[header_end + 4..]).ok()?.trim();
+            return match value.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => Some(true),
+                "false" | "0" | "no" => Some(false),
+                _ => None,
+            };
+        }
+        cursor = start + relative_end;
+    }
+    None
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    (!needle.is_empty() && haystack.len() >= needle.len())
+        .then(|| {
+            haystack
+                .windows(needle.len())
+                .position(|window| window == needle)
+        })
+        .flatten()
+}
+
+pub fn supports_sync_execution_decision_kind(plan_kind: &str) -> bool {
+    matches!(
+        plan_kind,
+        OPENAI_CHAT_SYNC_PLAN_KIND
+            | OPENAI_EMBEDDING_SYNC_PLAN_KIND
+            | OPENAI_RERANK_SYNC_PLAN_KIND
+            | OPENAI_SEARCH_SYNC_PLAN_KIND
+            | OPENAI_IMAGE_SYNC_PLAN_KIND
+            | OPENAI_RESPONSES_SYNC_PLAN_KIND
+            | OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND
+            | CLAUDE_CHAT_SYNC_PLAN_KIND
+            | CLAUDE_CLI_SYNC_PLAN_KIND
+            | CLAUDE_COUNT_TOKENS_SYNC_PLAN_KIND
+            | GEMINI_CHAT_SYNC_PLAN_KIND
+            | GEMINI_CLI_SYNC_PLAN_KIND
+            | GEMINI_EMBEDDING_SYNC_PLAN_KIND
+            | GEMINI_INTERACTIONS_SYNC_PLAN_KIND
+    )
+}
+
+pub fn supports_stream_execution_decision_kind(plan_kind: &str) -> bool {
+    matches!(
+        plan_kind,
+        OPENAI_CHAT_STREAM_PLAN_KIND
+            | OPENAI_REALTIME_STREAM_PLAN_KIND
+            | CLAUDE_CHAT_STREAM_PLAN_KIND
+            | GEMINI_CHAT_STREAM_PLAN_KIND
+            | OPENAI_RESPONSES_STREAM_PLAN_KIND
+            | OPENAI_IMAGE_STREAM_PLAN_KIND
+            | CLAUDE_CLI_STREAM_PLAN_KIND
+            | GEMINI_CLI_STREAM_PLAN_KIND
+            | GEMINI_INTERACTIONS_STREAM_PLAN_KIND
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use http::Method;
+
+    use super::{
+        is_matching_stream_http_request, is_matching_stream_request,
+        request_path_implies_stream_request, resolve_execution_runtime_stream_plan_kind,
+        resolve_execution_runtime_sync_plan_kind, sanitize_request_path,
+        sanitize_request_path_and_query, sanitize_request_query_string,
+        supports_stream_execution_decision_kind, supports_sync_execution_decision_kind,
+    };
+    use crate::formats::contracts::{
+        CLAUDE_CHAT_STREAM_PLAN_KIND, CLAUDE_CHAT_SYNC_PLAN_KIND, CLAUDE_CLI_STREAM_PLAN_KIND,
+        CLAUDE_CLI_SYNC_PLAN_KIND, GEMINI_CHAT_STREAM_PLAN_KIND, GEMINI_CHAT_SYNC_PLAN_KIND,
+        GEMINI_CLI_STREAM_PLAN_KIND, GEMINI_CLI_SYNC_PLAN_KIND, GEMINI_EMBEDDING_SYNC_PLAN_KIND,
+        GEMINI_INTERACTIONS_STREAM_PLAN_KIND, GEMINI_INTERACTIONS_SYNC_PLAN_KIND,
+        OPENAI_CHAT_STREAM_PLAN_KIND, OPENAI_CHAT_SYNC_PLAN_KIND, OPENAI_EMBEDDING_SYNC_PLAN_KIND,
+        OPENAI_IMAGE_STREAM_PLAN_KIND, OPENAI_IMAGE_SYNC_PLAN_KIND,
+        OPENAI_REALTIME_STREAM_PLAN_KIND, OPENAI_RERANK_SYNC_PLAN_KIND,
+        OPENAI_RESPONSES_COMPACT_STREAM_PLAN_KIND, OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND,
+        OPENAI_RESPONSES_STREAM_PLAN_KIND, OPENAI_RESPONSES_SYNC_PLAN_KIND,
+        OPENAI_SEARCH_SYNC_PLAN_KIND,
+    };
+
+    #[test]
+    fn resolves_openai_chat_plan_kinds() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("chat"),
+                None,
+                &Method::POST,
+                "/v1/chat/completions",
+            ),
+            Some(OPENAI_CHAT_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("chat"),
+                None,
+                &Method::POST,
+                "/v1/chat/completions",
+            ),
+            Some(OPENAI_CHAT_STREAM_PLAN_KIND)
+        );
+    }
+
+    #[test]
+    fn resolves_openai_responses_plan_kinds() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("responses"),
+                None,
+                &Method::POST,
+                "/v1/responses",
+            ),
+            Some(OPENAI_RESPONSES_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("responses"),
+                None,
+                &Method::POST,
+                "/v1/responses",
+            ),
+            Some(OPENAI_RESPONSES_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("cli"),
+                None,
+                &Method::POST,
+                "/v1/responses",
+            ),
+            Some(OPENAI_RESPONSES_SYNC_PLAN_KIND)
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_RESPONSES_SYNC_PLAN_KIND
+        ));
+        assert!(supports_stream_execution_decision_kind(
+            OPENAI_RESPONSES_STREAM_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_realtime_as_websocket_stream_only() {
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("realtime"),
+                None,
+                &Method::GET,
+                "/v1/realtime",
+            ),
+            Some(OPENAI_REALTIME_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("realtime"),
+                None,
+                &Method::GET,
+                "/v1/realtime",
+            ),
+            None
+        );
+        assert!(supports_stream_execution_decision_kind(
+            OPENAI_REALTIME_STREAM_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_responses_compact_plan_kinds() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("responses:compact"),
+                None,
+                &Method::POST,
+                "/v1/responses/compact",
+            ),
+            Some(OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("responses:compact"),
+                None,
+                &Method::POST,
+                "/v1/responses/compact",
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("compact"),
+                None,
+                &Method::POST,
+                "/v1/responses/compact",
+            ),
+            Some(OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND)
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_RESPONSES_COMPACT_SYNC_PLAN_KIND
+        ));
+        assert!(!supports_stream_execution_decision_kind(
+            OPENAI_RESPONSES_COMPACT_STREAM_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_search_as_sync_only() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("search"),
+                None,
+                &Method::POST,
+                "/v1/alpha/search",
+            ),
+            Some(OPENAI_SEARCH_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("search"),
+                None,
+                &Method::POST,
+                "/v1/alpha/search",
+            ),
+            None
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_SEARCH_SYNC_PLAN_KIND
+        ));
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("search"),
+                None,
+                &Method::POST,
+                "/backend-api/codex/alpha/search",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn resolves_claude_messages_plan_kinds_by_request_auth_channel() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("claude"),
+                Some("messages"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1/messages",
+            ),
+            Some(CLAUDE_CHAT_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("claude"),
+                Some("messages"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1/messages",
+            ),
+            Some(CLAUDE_CHAT_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("claude"),
+                Some("messages"),
+                Some("bearer_like"),
+                &Method::POST,
+                "/v1/messages",
+            ),
+            Some(CLAUDE_CLI_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("claude"),
+                Some("messages"),
+                Some("bearer_like"),
+                &Method::POST,
+                "/v1/messages",
+            ),
+            Some(CLAUDE_CLI_STREAM_PLAN_KIND)
+        );
+    }
+
+    #[test]
+    fn resolves_gemini_generate_content_plan_kinds_by_request_auth_channel() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("generate_content"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1beta/models/gemini-2.5-pro:generateContent",
+            ),
+            Some(GEMINI_CHAT_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("generate_content"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            ),
+            Some(GEMINI_CHAT_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("generate_content"),
+                Some("bearer_like"),
+                &Method::POST,
+                "/v1beta/models/gemini-2.5-pro:generateContent",
+            ),
+            Some(GEMINI_CLI_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("generate_content"),
+                Some("bearer_like"),
+                &Method::POST,
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            ),
+            Some(GEMINI_CLI_STREAM_PLAN_KIND)
+        );
+    }
+
+    #[test]
+    fn stream_path_detection_handles_gemini_method_paths_with_query() {
+        assert!(request_path_implies_stream_request(
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        ));
+        assert!(!request_path_implies_stream_request(
+            "/v1beta/models/gemini-2.5-pro:generateContent?alt=sse"
+        ));
+    }
+
+    #[test]
+    fn request_path_metadata_sanitizer_drops_sensitive_query_parameters() {
+        assert_eq!(
+            sanitize_request_path("/v1beta/models/gemini-2.5-pro:generateContent?key=secret")
+                .as_deref(),
+            Some("/v1beta/models/gemini-2.5-pro:generateContent")
+        );
+        assert_eq!(
+            sanitize_request_query_string("?key=secret&alt=sse&pageSize=10&token=hidden")
+                .as_deref(),
+            Some("alt=sse&pageSize=10")
+        );
+        assert_eq!(
+            sanitize_request_path_and_query(
+                "/v1beta/models/gemini-2.5-pro:streamGenerateContent?key=secret&alt=sse",
+                None
+            )
+            .as_deref(),
+            Some("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse")
+        );
+    }
+
+    #[test]
+    fn request_path_metadata_sanitizer_redacts_install_session_codes() {
+        for (raw, expected) in [
+            ("/install/secret-code", "/install/[redacted]"),
+            ("/install/secret-code.ps1", "/install/[redacted]"),
+            ("/i/secret-code", "/i/[redacted]"),
+        ] {
+            assert_eq!(sanitize_request_path(raw).as_deref(), Some(expected));
+            assert_eq!(
+                sanitize_request_path_and_query(raw, None).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            sanitize_request_path("/install/").as_deref(),
+            Some("/install/")
+        );
+    }
+
+    #[test]
+    fn stream_matching_requires_openai_stream_flag() {
+        assert!(!is_matching_stream_request(
+            OPENAI_CHAT_STREAM_PLAN_KIND,
+            "/v1/chat/completions",
+            &serde_json::json!({"stream": false}),
+        ));
+        assert!(is_matching_stream_request(
+            OPENAI_CHAT_STREAM_PLAN_KIND,
+            "/v1/chat/completions",
+            &serde_json::json!({"stream": true}),
+        ));
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_CHAT_SYNC_PLAN_KIND
+        ));
+        assert!(supports_stream_execution_decision_kind(
+            OPENAI_CHAT_STREAM_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_image_sync_plan_kind() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("image"),
+                None,
+                &Method::POST,
+                "/v1/images/generations",
+            ),
+            Some(OPENAI_IMAGE_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("image"),
+                None,
+                &Method::POST,
+                "/v1/images/edits",
+            ),
+            Some(OPENAI_IMAGE_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("image"),
+                None,
+                &Method::POST,
+                "/v1/images/variations",
+            ),
+            None
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_IMAGE_SYNC_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_embedding_sync_plan_kind() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("embedding"),
+                None,
+                &Method::POST,
+                "/v1/embeddings",
+            ),
+            Some(OPENAI_EMBEDDING_SYNC_PLAN_KIND)
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_EMBEDDING_SYNC_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_gemini_embedding_sync_plan_kind() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("embedding"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1beta/models/gemini-embedding-2-preview:embedContent",
+            ),
+            Some(GEMINI_EMBEDDING_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("embedding"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1beta/models/gemini-embedding-2-preview:batchEmbedContents",
+            ),
+            Some(GEMINI_EMBEDDING_SYNC_PLAN_KIND)
+        );
+        assert!(supports_sync_execution_decision_kind(
+            GEMINI_EMBEDDING_SYNC_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_gemini_interactions_plan_kinds() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("interactions"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1/interactions",
+            ),
+            Some(GEMINI_INTERACTIONS_SYNC_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("interactions"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1/interactions",
+            ),
+            Some(GEMINI_INTERACTIONS_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("gemini"),
+                Some("interactions"),
+                Some("api_key"),
+                &Method::POST,
+                "/v1beta/interactions",
+            ),
+            Some(GEMINI_INTERACTIONS_SYNC_PLAN_KIND)
+        );
+    }
+
+    #[test]
+    fn gemini_interactions_stream_plan_requires_body_stream_true() {
+        assert!(is_matching_stream_request(
+            GEMINI_INTERACTIONS_STREAM_PLAN_KIND,
+            "/v1/interactions",
+            &serde_json::json!({"stream": true})
+        ));
+        assert!(!is_matching_stream_request(
+            GEMINI_INTERACTIONS_STREAM_PLAN_KIND,
+            "/v1/interactions",
+            &serde_json::json!({"stream": false})
+        ));
+        assert!(!is_matching_stream_request(
+            GEMINI_INTERACTIONS_STREAM_PLAN_KIND,
+            "/v1/interactions",
+            &serde_json::json!({})
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_rerank_sync_plan_kind() {
+        assert_eq!(
+            resolve_execution_runtime_sync_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("rerank"),
+                None,
+                &Method::POST,
+                "/v1/rerank",
+            ),
+            Some(OPENAI_RERANK_SYNC_PLAN_KIND)
+        );
+        assert!(supports_sync_execution_decision_kind(
+            OPENAI_RERANK_SYNC_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn resolves_openai_image_stream_plan_kind() {
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("image"),
+                None,
+                &Method::POST,
+                "/v1/images/generations",
+            ),
+            Some(OPENAI_IMAGE_STREAM_PLAN_KIND)
+        );
+        assert_eq!(
+            resolve_execution_runtime_stream_plan_kind(
+                Some("ai_public"),
+                Some("openai"),
+                Some("image"),
+                None,
+                &Method::POST,
+                "/v1/images/edits",
+            ),
+            Some(OPENAI_IMAGE_STREAM_PLAN_KIND)
+        );
+        assert!(supports_stream_execution_decision_kind(
+            OPENAI_IMAGE_STREAM_PLAN_KIND
+        ));
+    }
+
+    #[test]
+    fn stream_matching_requires_openai_image_stream_flag() {
+        assert!(!is_matching_stream_request(
+            OPENAI_IMAGE_STREAM_PLAN_KIND,
+            "/v1/images/generations",
+            &serde_json::json!({"stream": false}),
+        ));
+        assert!(is_matching_stream_request(
+            OPENAI_IMAGE_STREAM_PLAN_KIND,
+            "/v1/images/generations",
+            &serde_json::json!({"stream": true}),
+        ));
+    }
+
+    #[test]
+    fn http_stream_matching_detects_openai_image_multipart_stream_flag() {
+        let request = http::Request::builder()
+            .method(Method::POST)
+            .uri("/v1/images/edits")
+            .header(
+                http::header::CONTENT_TYPE,
+                "multipart/form-data; boundary=image-stream-boundary",
+            )
+            .body(())
+            .expect("request should build");
+        let (parts, _) = request.into_parts();
+        let body = concat!(
+            "--image-stream-boundary\r\n",
+            "Content-Disposition: form-data; name=\"stream\"\r\n\r\n",
+            "true\r\n",
+            "--image-stream-boundary--\r\n"
+        );
+        let body_base64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+
+        assert!(is_matching_stream_http_request(
+            OPENAI_IMAGE_STREAM_PLAN_KIND,
+            &parts,
+            &serde_json::json!({}),
+            Some(body_base64.as_str()),
+        ));
+    }
+}

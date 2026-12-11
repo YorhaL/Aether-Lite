@@ -1,12 +1,12 @@
-use aether_contracts::{ExecutionPlan, ExecutionResult};
-use aether_data_contracts::repository::global_models::{
+use crate::model_fetch_core::{ModelFetchAssociationStore, ModelFetchTransportRuntime};
+use aether_common::contracts::{ExecutionPlan, ExecutionResult};
+use aether_db::repository::global_models::{
     AdminGlobalModelListQuery, AdminProviderModelListQuery, StoredAdminGlobalModelPage,
     StoredAdminProviderModel, UpsertAdminProviderModelRecord,
 };
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
-use aether_model_fetch::{ModelFetchAssociationStore, ModelFetchTransportRuntime};
 use async_trait::async_trait;
 use serde_json::Value;
 
@@ -71,11 +71,6 @@ pub(crate) trait ModelFetchRuntimeState:
         endpoint_id: &str,
         key_id: &str,
     ) -> Result<Option<GatewayProviderTransportSnapshot>, GatewayError>;
-
-    async fn execute_execution_runtime_sync_plan(
-        &self,
-        plan: &ExecutionPlan,
-    ) -> Result<ExecutionResult, GatewayError>;
 
     async fn update_provider_catalog_key_model_fetch_state(
         &self,

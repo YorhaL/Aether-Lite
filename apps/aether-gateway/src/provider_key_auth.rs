@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
 };
 use std::collections::BTreeSet;
@@ -19,21 +19,6 @@ pub(crate) fn provider_key_configured_api_formats(key: &StoredProviderCatalogKey
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default()
-}
-
-pub(crate) fn provider_active_api_formats(
-    endpoints: &[StoredProviderCatalogEndpoint],
-) -> Vec<String> {
-    let mut formats = Vec::new();
-    let mut seen = BTreeSet::new();
-    for endpoint in endpoints.iter().filter(|endpoint| endpoint.is_active) {
-        let api_format = crate::ai_serving::normalize_api_format_alias(&endpoint.api_format);
-        if api_format.is_empty() || !seen.insert(api_format.clone()) {
-            continue;
-        }
-        formats.push(api_format);
-    }
-    formats
 }
 
 pub(crate) fn provider_key_effective_api_formats(key: &StoredProviderCatalogKey) -> Vec<String> {

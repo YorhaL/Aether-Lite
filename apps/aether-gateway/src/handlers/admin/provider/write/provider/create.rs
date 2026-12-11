@@ -5,7 +5,7 @@ use crate::handlers::admin::provider::write::normalize::{
 };
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::normalize_json_object;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider;
+use aether_db::repository::provider_catalog::StoredProviderCatalogProvider;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 

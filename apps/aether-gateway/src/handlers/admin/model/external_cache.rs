@@ -108,9 +108,9 @@ fn validate_admin_external_models_source_addresses(
     }
     if !allow_insecure_test_target
         && addresses.iter().any(|address| {
-            aether_http::is_private_or_reserved_ip(address.ip())
+            aether_common::http::is_private_or_reserved_ip(address.ip())
                 && !(is_official_external_models_catalog_url(url)
-                    && aether_http::is_ipv4_benchmarking_fake_ip(address.ip()))
+                    && aether_common::http::is_ipv4_benchmarking_fake_ip(address.ip()))
         })
     {
         return Err(GatewayError::Internal(
@@ -142,10 +142,10 @@ async fn resolve_admin_external_models_source(
     let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        aether_http::lookup_host_with_limits(
+        aether_common::http::lookup_host_with_limits(
             host.as_str(),
             port,
-            aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT,
+            aether_common::http::DEFAULT_DNS_LOOKUP_TIMEOUT,
         )
         .await
         .map_err(|_| {
@@ -163,15 +163,15 @@ async fn resolve_admin_external_models_source(
 fn build_admin_external_models_direct_client(
     source: &ResolvedAdminExternalModelsSource,
 ) -> Result<reqwest::Client, GatewayError> {
-    let mut builder = aether_http::apply_http_client_config(
+    let mut builder = aether_common::http::apply_http_client_config(
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none()),
-        &aether_http::HttpClientConfig {
+        &aether_common::http::HttpClientConfig {
             connect_timeout_ms: Some(ADMIN_EXTERNAL_MODELS_CONNECT_TIMEOUT_MS),
             request_timeout_ms: Some(ADMIN_EXTERNAL_MODELS_TOTAL_TIMEOUT_MS),
             http2_adaptive_window: true,
-            ..aether_http::HttpClientConfig::default()
+            ..aether_common::http::HttpClientConfig::default()
         },
     );
     if source.host.parse::<IpAddr>().is_err() {
@@ -248,7 +248,7 @@ async fn fetch_admin_external_models_from_source(
             response.status().as_u16()
         )));
     }
-    let body = aether_http::read_response_bytes_with_limit(
+    let body = aether_common::http::read_response_bytes_with_limit(
         response,
         ADMIN_EXTERNAL_MODELS_RESPONSE_LIMIT_BYTES,
     )

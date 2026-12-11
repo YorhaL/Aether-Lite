@@ -1,7 +1,6 @@
 pub(crate) use crate::handlers::admin::{
-    maybe_build_local_admin_response, AdminAppState, AdminGatewayProviderTransportSnapshot,
-    AdminRequestContext, AdminRouteRequest, AdminRouteResponse, AdminRouteResult,
-    AdminStatsTimeRange, AdminStatsUsageFilter,
+    maybe_build_local_admin_response, AdminAppState, AdminRequestContext, AdminRouteRequest,
+    AdminRouteResponse, AdminRouteResult, AdminStatsTimeRange, AdminStatsUsageFilter,
 };
 
 use crate::handlers::admin::{
@@ -13,32 +12,6 @@ use axum::{
     body::{Body, Bytes},
     response::Response,
 };
-
-pub(crate) async fn maybe_build_local_admin_security_response(
-    state: &AdminAppState<'_>,
-    request_context: &AdminRequestContext<'_>,
-    request_body: Option<&Bytes>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    crate::handlers::admin::maybe_build_local_admin_security_response(
-        state,
-        request_context,
-        request_body,
-    )
-    .await
-}
-
-pub(crate) async fn maybe_build_local_admin_usage_response(
-    state: &AdminAppState<'_>,
-    request_context: &AdminRequestContext<'_>,
-    request_body: Option<&Bytes>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    crate::handlers::admin::maybe_build_local_admin_usage_response(
-        state,
-        request_context,
-        request_body,
-    )
-    .await
-}
 
 pub(crate) fn admin_stats_bad_request_response(detail: String) -> Response<Body> {
     admin_stats_bad_request_response_impl(detail)
@@ -55,19 +28,6 @@ pub(crate) fn parse_bounded_u32(
 
 pub(crate) fn round_to(value: f64, decimals: u32) -> f64 {
     round_to_impl(value, decimals)
-}
-
-pub(crate) async fn maybe_build_local_admin_providers_response(
-    state: &AdminAppState<'_>,
-    request_context: &AdminRequestContext<'_>,
-    request_body: Option<&Bytes>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    crate::handlers::admin::maybe_build_local_admin_providers_response(
-        state,
-        request_context,
-        request_body,
-    )
-    .await
 }
 
 pub(crate) use crate::handlers::admin::SystemExportMode;

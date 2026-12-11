@@ -1,10 +1,6 @@
 use super::AdminAppState;
 
 impl<'a> AdminAppState<'a> {
-    pub(crate) async fn build_admin_health_summary_payload(&self) -> Option<serde_json::Value> {
-        crate::handlers::admin::endpoint::build_admin_health_summary_payload(self).await
-    }
-
     pub(crate) async fn build_admin_key_health_payload(
         &self,
         key_id: &str,

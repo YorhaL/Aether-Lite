@@ -1,8 +1,8 @@
 use super::error;
+use crate::admin_core::observability::analytics::{envelope, metrics_value, OverviewRequest};
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::GatewayError;
-use aether_admin::observability::analytics::{envelope, metrics_value, OverviewRequest};
-use aether_data_contracts::repository::usage::{UsageAnalyticsQuery, USAGE_ANALYTICS_VERSION};
+use aether_db::repository::usage::{UsageAnalyticsQuery, USAGE_ANALYTICS_VERSION};
 use axum::{
     body::Body,
     http::{header, HeaderValue, StatusCode},
@@ -70,7 +70,7 @@ pub(super) async fn response(
         "data": {
             "observed_at": observed_at, "window_seconds": null, "node_id": null,
             "scope": {"kind": "node", "node_ids": []},
-            "metrics_text": snapshot.map(|(_, samples)| aether_runtime::metrics::render_prometheus_text(&samples)),
+            "metrics_text": snapshot.map(|(_, samples)| aether_common::runtime::metrics::render_prometheus_text(&samples)),
             "resilience": resilience, "recent_activity": recent_activity,
             "execution_activity": app.execution_activity.snapshot(),
             "unavailable_sections": unavailable,
@@ -105,7 +105,7 @@ async fn recent_activity(
 }
 
 fn recent_activity_data(
-    snapshot: &aether_data_contracts::repository::usage::StoredUsageAnalytics,
+    snapshot: &aether_db::repository::usage::StoredUsageAnalytics,
 ) -> serde_json::Value {
     let mut data = metrics_value(&snapshot.summary);
     data["requests_per_second"] = json!(snapshot.summary.request_count as f64 / 60.0);
@@ -118,7 +118,7 @@ fn recent_activity_data(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_data_contracts::repository::usage::{StoredUsageAnalytics, UsageAnalyticsMetrics};
+    use aether_db::repository::usage::{StoredUsageAnalytics, UsageAnalyticsMetrics};
 
     #[test]
     fn recent_activity_reports_one_minute_rates_without_inventing_missing_tokens() {

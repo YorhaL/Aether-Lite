@@ -1,14 +1,14 @@
 use crate::handlers::shared::decrypt_or_migrate_identity_oauth_provider_client_secret;
+use crate::oauth_core::identity::{IdentityClaims, IdentityOAuthProviderConfig};
 use crate::{AppState, GatewayError};
-use aether_data::repository::oauth_providers::{
+use aether_db::repository::oauth_providers::{
     validate_oauth_frontend_callback_url, validate_oauth_provider_endpoint_config,
     validate_oauth_redirect_uri, StoredOAuthProviderConfig,
 };
-use aether_data::repository::users::{
+use aether_db::repository::users::{
     BindUserOAuthLinkOutcome, BindUserOAuthLinkSessionExpectation, DeleteUserOAuthLinkOutcome,
     ResolveOAuthLinkedUserOutcome, StoredUserAuthRecord, StoredUserOAuthLinkSummary,
 };
-use aether_oauth::identity::{IdentityClaims, IdentityOAuthProviderConfig};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -578,10 +578,10 @@ fn system_config_f64(value: &Value, default: f64) -> f64 {
     }
 }
 
-fn repo_data_error(error: aether_data::DataLayerError) -> IdentityOAuthAccountError {
+fn repo_data_error(error: aether_db::DataLayerError) -> IdentityOAuthAccountError {
     IdentityOAuthAccountError::Storage(error.to_string())
 }
 
-fn data_gateway_error(error: aether_data::DataLayerError) -> GatewayError {
+fn data_gateway_error(error: aether_db::DataLayerError) -> GatewayError {
     GatewayError::Internal(error.to_string())
 }

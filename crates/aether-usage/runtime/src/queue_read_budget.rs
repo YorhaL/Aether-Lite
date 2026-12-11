@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use aether_runtime_state::RuntimeQueueEntry;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 

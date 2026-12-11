@@ -1,4 +1,4 @@
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use serde_json::json;
 use std::time::Instant;
 use tracing::info;

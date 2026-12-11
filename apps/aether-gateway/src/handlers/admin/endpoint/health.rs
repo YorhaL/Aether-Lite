@@ -58,19 +58,6 @@ pub(super) async fn maybe_build_local_admin_endpoints_health_response(
     }
 
     if decision.route_family.as_deref() == Some("endpoints_health")
-        && decision.route_kind.as_deref() == Some("health_summary")
-        && request_context.path() == "/api/admin/endpoints/health/summary"
-    {
-        if !state.has_provider_catalog_data_reader() {
-            return Ok(Some(build_admin_endpoint_health_data_unavailable_response()));
-        }
-        let Some(payload) = state.build_admin_health_summary_payload().await else {
-            return Ok(Some(build_admin_endpoint_health_data_unavailable_response()));
-        };
-        return Ok(Some(Json(payload).into_response()));
-    }
-
-    if decision.route_family.as_deref() == Some("endpoints_health")
         && decision.route_kind.as_deref() == Some("key_health")
         && request_context
             .request_path

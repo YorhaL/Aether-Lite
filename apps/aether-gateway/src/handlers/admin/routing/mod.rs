@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
-use aether_data_contracts::repository::routing_profiles::{
+use aether_common::routing::{
+    validate_routing_group_config, MutationPlan, RoutingGroupConfig, RoutingHeaderPatch,
+    RoutingPatchSummary, RoutingRulePhase,
+};
+use aether_db::repository::routing_profiles::{
     CreateRoutingGroupBindingRecord, CreateRoutingGroupRecord, CreateRoutingGroupVersionRecord,
     RoutingGroupBindingQuery, RoutingGroupBindingSubject, RoutingGroupLookupKey,
     StoredRoutingGroup, StoredRoutingGroupBinding, StoredRoutingGroupVersion,
     UpdateRoutingGroupBindingRecord, UpdateRoutingGroupRecord,
-};
-use aether_routing_core::{
-    validate_routing_group_config, MutationPlan, RoutingGroupConfig, RoutingHeaderPatch,
-    RoutingPatchSummary, RoutingRulePhase,
 };
 use axum::{
     body::{Body, Bytes},

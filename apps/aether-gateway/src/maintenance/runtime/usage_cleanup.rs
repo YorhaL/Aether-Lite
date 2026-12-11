@@ -1,7 +1,7 @@
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     UsageCleanupExecutionMode, UsageCleanupSummary, UsageCleanupTargets, UsageCleanupWindow,
 };
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use chrono::Utc;
 
 use crate::data::GatewayDataState;

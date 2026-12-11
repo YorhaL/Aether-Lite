@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use aether_contracts::ResolvedTransportProfile;
+use aether_common::contracts::ResolvedTransportProfile;
 use serde_json::Value;
 
 use crate::ai_serving::planner::redaction::{

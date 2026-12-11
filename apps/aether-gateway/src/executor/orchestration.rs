@@ -211,22 +211,11 @@ pub(crate) fn maybe_execute_stream_request<'a>(
     })
 }
 
-pub(crate) fn planner_decision_action(action: &str) -> bool {
-    matches!(
-        action,
-        EXECUTION_RUNTIME_SYNC_DECISION_ACTION | EXECUTION_RUNTIME_STREAM_DECISION_ACTION
-    )
-}
-
 pub(crate) fn parse_local_request_body(
     parts: &http::request::Parts,
     body_bytes: &axum::body::Bytes,
 ) -> Option<(serde_json::Value, Option<String>)> {
     parse_direct_request_body(parts, body_bytes)
-}
-
-pub(crate) fn decision_payload_is_direct_execution(payload: &AiExecutionDecision) -> bool {
-    planner_decision_action(payload.action.as_str())
 }
 
 fn sync_heartbeat_applies_to_plan_kind(plan_kind: &str) -> bool {
@@ -245,7 +234,7 @@ fn sync_heartbeat_applies_to_plan_kind(plan_kind: &str) -> bool {
 
 fn sync_heartbeat_should_wrap(
     plan_kind: &str,
-    execution_policy: Option<aether_routing_core::RoutingExecutionPolicy>,
+    execution_policy: Option<aether_common::routing::RoutingExecutionPolicy>,
 ) -> bool {
     sync_heartbeat_applies_to_plan_kind(plan_kind)
         && execution_policy.is_some_and(|policy| policy.enable_cf_heartbeat)
@@ -568,7 +557,7 @@ fn sync_heartbeat_error_kind(status_code: u16) -> LocalCoreSyncErrorKind {
 
 #[cfg(test)]
 mod tests {
-    use aether_routing_core::RoutingExecutionPolicy;
+    use aether_common::routing::RoutingExecutionPolicy;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
     use axum::response::Response;

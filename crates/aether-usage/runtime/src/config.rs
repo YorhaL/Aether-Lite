@@ -1,4 +1,4 @@
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRuntimeConfig {
@@ -233,7 +233,7 @@ mod tests {
         config.enabled = true;
         assert!(matches!(
             config.validate(),
-            Err(aether_data_contracts::DataLayerError::InvalidConfiguration(message))
+            Err(aether_db::DataLayerError::InvalidConfiguration(message))
                 if message.contains("must be different")
         ));
     }
@@ -257,7 +257,7 @@ mod tests {
         config.enabled = true;
         assert!(matches!(
             config.validate(),
-            Err(aether_data_contracts::DataLayerError::InvalidConfiguration(message))
+            Err(aether_db::DataLayerError::InvalidConfiguration(message))
                 if message.contains("queue_payload_max_bytes")
         ));
         config.queue_payload_max_bytes = 1;

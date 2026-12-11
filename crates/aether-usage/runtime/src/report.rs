@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use aether_contracts::{ExecutionStreamTerminalSummary, ExecutionTelemetry};
-use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+use aether_common::contracts::{ExecutionStreamTerminalSummary, ExecutionTelemetry};
+use aether_db::repository::usage::UsageBodyCaptureState;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -156,7 +156,7 @@ pub fn infer_internal_finalize_signature(payload: &GatewaySyncReportRequest) -> 
 }
 
 pub fn resolve_internal_finalize_route(signature: &str) -> Option<InternalFinalizeRoute> {
-    match aether_ai_formats::normalize_api_format_alias(signature).as_str() {
+    match aether_ai::formats::normalize_api_format_alias(signature).as_str() {
         "openai:chat" => Some(InternalFinalizeRoute {
             public_path: "/v1/chat/completions",
             route_family: "openai",
@@ -271,7 +271,7 @@ fn stream_terminal_summary_missing_observed_finish(
             || !summary
                 .standardized_usage
                 .as_ref()
-                .is_some_and(aether_contracts::StandardizedUsage::has_token_signal))
+                .is_some_and(aether_common::contracts::StandardizedUsage::has_token_signal))
 }
 
 fn stream_terminal_summary_represents_failure(
@@ -356,9 +356,9 @@ pub fn stream_report_requires_observed_terminal_event(
     .any(is_openai_responses_family_format_alias)
 }
 
-fn is_openai_responses_family_format_alias(value: &str) -> bool {
+pub(crate) fn is_openai_responses_family_format_alias(value: &str) -> bool {
     let normalized = value.trim().to_ascii_lowercase().replace('_', ":");
-    aether_ai_formats::is_openai_responses_family_format(normalized.as_str())
+    aether_ai::formats::is_openai_responses_family_format(normalized.as_str())
 }
 
 fn stream_report_captured_terminal_state(
@@ -473,7 +473,7 @@ fn stream_report_context_has_any_format(report_context: Option<&Value>) -> bool 
     })
 }
 
-fn stream_report_kind_requires_observed_terminal_event(report_kind: &str) -> bool {
+pub(crate) fn stream_report_kind_requires_observed_terminal_event(report_kind: &str) -> bool {
     let report_kind = report_kind.trim().to_ascii_lowercase();
     report_kind.starts_with("openai_responses_")
         || report_kind.starts_with("openai_compact_")
@@ -495,7 +495,7 @@ fn stream_capture_terminal_state_from_base64(
     filter_incomplete_capture_terminal_state(state, body_state)
 }
 
-fn filter_incomplete_capture_terminal_state(
+pub(crate) fn filter_incomplete_capture_terminal_state(
     state: Option<StreamCapturedTerminalState>,
     body_state: Option<UsageBodyCaptureState>,
 ) -> Option<StreamCapturedTerminalState> {
@@ -582,7 +582,7 @@ fn openai_response_terminal_state(value: &Value) -> Option<StreamCapturedTermina
     }
 }
 
-fn combine_stream_terminal_states(
+pub(crate) fn combine_stream_terminal_states(
     current: Option<StreamCapturedTerminalState>,
     next: Option<StreamCapturedTerminalState>,
 ) -> Option<StreamCapturedTerminalState> {
@@ -630,7 +630,7 @@ where
     *has_payload = false;
 }
 
-fn for_each_sse_payload<F>(text: &str, mut on_payload: F)
+pub(crate) fn for_each_sse_payload<F>(text: &str, mut on_payload: F)
 where
     F: FnMut(&str),
 {
@@ -694,8 +694,8 @@ pub const MAX_INTERNAL_REPORT_BODY_BYTES: usize = 64 * 1024 * 1024;
 mod tests {
     use std::collections::BTreeMap;
 
-    use aether_contracts::ExecutionStreamTerminalSummary;
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+    use aether_common::contracts::ExecutionStreamTerminalSummary;
+    use aether_db::repository::usage::UsageBodyCaptureState;
     use base64::Engine as _;
     use serde_json::json;
 
@@ -726,15 +726,8 @@ mod tests {
         report_context: serde_json::Value,
     ) -> GatewaySyncReportRequest {
         GatewaySyncReportRequest {
-            trace_id: "trace-123".to_string(),
-            report_kind: report_kind.to_string(),
             report_context: Some(report_context),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            body_json: None,
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..sample_sync_report(report_kind, 200)
         }
     }
 
@@ -753,6 +746,46 @@ mod tests {
             telemetry: None,
         }
     }
+
+    fn b64(text: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
+    }
+
+    fn responses_stream_report(
+        provider_sse: &str,
+        state: UsageBodyCaptureState,
+    ) -> GatewayStreamReportRequest {
+        GatewayStreamReportRequest {
+            report_context: Some(json!({
+                "client_api_format": "openai:responses",
+                "provider_api_format": "openai:responses"
+            })),
+            provider_body_base64: Some(b64(provider_sse)),
+            provider_body_state: Some(state),
+            ..sample_stream_report("openai_responses_stream_success", 200)
+        }
+    }
+
+    fn actionable_context() -> serde_json::Value {
+        json!({
+            "request_id": "req-123",
+            "provider_id": "provider-123",
+            "endpoint_id": "endpoint-123",
+            "key_id": "key-123"
+        })
+    }
+
+    const PARTIAL_RESPONSES_SSE: &str = concat!(
+        "event: response.created\n",
+        "data: {\"type\":\"response.created\"}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
+    );
+
+    const COMPLETED_RESPONSES_SSE: &str = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+    );
 
     #[test]
     fn classifies_local_ai_sync_report_kinds() {
@@ -826,113 +859,57 @@ mod tests {
 
     #[test]
     fn detects_openai_responses_stream_missing_terminal_from_captured_sse() {
-        let provider_sse = concat!(
-            "event: response.created\n",
-            "data: {\"type\":\"response.created\"}\n\n",
-            "event: response.output_text.delta\n",
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
-        );
-        let mut payload = sample_stream_report("openai_responses_stream_success", 200);
-        payload.report_context = Some(json!({
-            "client_api_format": "openai:responses",
-            "provider_api_format": "openai:responses"
-        }));
-        payload.provider_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()));
-        payload.provider_body_state = Some(UsageBodyCaptureState::Inline);
-
+        let payload = responses_stream_report(PARTIAL_RESPONSES_SSE, UsageBodyCaptureState::Inline);
         assert!(stream_report_represents_failure(&payload));
         assert!(super::stream_report_missing_terminal_event(&payload));
     }
 
     #[test]
     fn accepts_openai_responses_stream_completed_from_captured_sse() {
-        let provider_sse = concat!(
-            "event: response.completed\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
-        );
-        let mut payload = sample_stream_report("openai_responses_stream_success", 200);
-        payload.report_context = Some(json!({
-            "client_api_format": "openai:responses",
-            "provider_api_format": "openai:responses"
-        }));
-        payload.provider_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()));
-        payload.provider_body_state = Some(UsageBodyCaptureState::Inline);
-
+        let payload =
+            responses_stream_report(COMPLETED_RESPONSES_SSE, UsageBodyCaptureState::Inline);
         assert!(!stream_report_represents_failure(&payload));
         assert!(!super::stream_report_missing_terminal_event(&payload));
     }
 
     #[test]
     fn accepts_terminal_summary_completion_when_captured_sse_is_truncated_before_terminal() {
-        let provider_sse = concat!(
-            "event: response.created\n",
-            "data: {\"type\":\"response.created\"}\n\n",
-            "event: response.output_text.delta\n",
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
-        );
-        let mut payload = sample_stream_report("openai_responses_stream_success", 200);
-        payload.report_context = Some(json!({
-            "client_api_format": "openai:responses",
-            "provider_api_format": "openai:responses"
-        }));
-        payload.provider_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()));
-        payload.provider_body_state = Some(UsageBodyCaptureState::Truncated);
+        let mut payload =
+            responses_stream_report(PARTIAL_RESPONSES_SSE, UsageBodyCaptureState::Truncated);
         payload.terminal_summary = Some(ExecutionStreamTerminalSummary {
             observed_finish: true,
             ..ExecutionStreamTerminalSummary::default()
         });
-
         assert!(!stream_report_represents_failure(&payload));
         assert!(!super::stream_report_missing_terminal_event(&payload));
     }
 
     #[test]
     fn ignores_missing_terminal_from_truncated_captured_sse_without_summary() {
-        let provider_sse = concat!(
-            "event: response.created\n",
-            "data: {\"type\":\"response.created\"}\n\n",
-            "event: response.output_text.delta\n",
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
-        );
-        let mut payload = sample_stream_report("openai_responses_stream_success", 200);
-        payload.report_context = Some(json!({
-            "client_api_format": "openai:responses",
-            "provider_api_format": "openai:responses"
-        }));
-        payload.provider_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()));
-        payload.provider_body_state = Some(UsageBodyCaptureState::Truncated);
-
+        let payload =
+            responses_stream_report(PARTIAL_RESPONSES_SSE, UsageBodyCaptureState::Truncated);
         assert!(!stream_report_represents_failure(&payload));
         assert!(!super::stream_report_missing_terminal_event(&payload));
     }
 
     #[test]
     fn accepts_completed_openai_responses_provider_with_rewritten_openai_chat_client_stream() {
-        let provider_sse = concat!(
-            "event: response.completed\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
-        );
         let client_sse = concat!(
             "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n"
         );
-        let mut payload = sample_stream_report("openai_chat_stream_success", 200);
-        payload.report_context = Some(json!({
-            "client_api_format": "openai:chat",
-            "provider_api_format": "openai:responses",
-            "provider_stream_event_api_format": "openai:responses"
-        }));
-        payload.provider_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()));
-        payload.provider_body_state = Some(UsageBodyCaptureState::Inline);
-        payload.client_body_base64 =
-            Some(base64::engine::general_purpose::STANDARD.encode(client_sse.as_bytes()));
-        payload.client_body_state = Some(UsageBodyCaptureState::Inline);
-
+        let payload = GatewayStreamReportRequest {
+            report_context: Some(json!({
+                "client_api_format": "openai:chat",
+                "provider_api_format": "openai:responses",
+                "provider_stream_event_api_format": "openai:responses"
+            })),
+            provider_body_base64: Some(b64(COMPLETED_RESPONSES_SSE)),
+            provider_body_state: Some(UsageBodyCaptureState::Inline),
+            client_body_base64: Some(b64(client_sse)),
+            client_body_state: Some(UsageBodyCaptureState::Inline),
+            ..sample_stream_report("openai_chat_stream_success", 200)
+        };
         assert!(!stream_report_represents_failure(&payload));
         assert!(!super::stream_report_missing_terminal_event(&payload));
     }
@@ -1015,22 +992,13 @@ mod tests {
 
     #[test]
     fn decides_when_local_sync_report_should_be_handled() {
+        let ctx = actionable_context();
         assert!(should_handle_local_sync_report(
-            Some(&json!({
-                "request_id": "req-123",
-                "provider_id": "provider-123",
-                "endpoint_id": "endpoint-123",
-                "key_id": "key-123"
-            })),
+            Some(&ctx),
             "openai_chat_sync_success"
         ));
         assert!(should_handle_local_sync_report(
-            Some(&json!({
-                "request_id": "req-123",
-                "provider_id": "provider-123",
-                "endpoint_id": "endpoint-123",
-                "key_id": "key-123"
-            })),
+            Some(&ctx),
             "openai_image_sync_success"
         ));
         assert!(!should_handle_local_sync_report(
@@ -1038,34 +1006,20 @@ mod tests {
             "openai_chat_sync_success"
         ));
         assert!(!should_handle_local_sync_report(
-            Some(&json!({
-                "request_id": "req-123",
-                "provider_id": "provider-123",
-                "endpoint_id": "endpoint-123",
-                "key_id": "key-123"
-            })),
+            Some(&ctx),
             "unknown_sync_kind"
         ));
     }
 
     #[test]
     fn decides_when_local_stream_report_should_be_handled() {
+        let ctx = actionable_context();
         assert!(should_handle_local_stream_report(
-            Some(&json!({
-                "request_id": "req-123",
-                "provider_id": "provider-123",
-                "endpoint_id": "endpoint-123",
-                "key_id": "key-123"
-            })),
+            Some(&ctx),
             "openai_chat_stream_success"
         ));
         assert!(!should_handle_local_stream_report(
-            Some(&json!({
-                "request_id": "req-123",
-                "provider_id": "provider-123",
-                "endpoint_id": "endpoint-123",
-                "key_id": "key-123"
-            })),
+            Some(&ctx),
             "openai_chat_stream_error"
         ));
     }

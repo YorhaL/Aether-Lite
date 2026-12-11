@@ -75,47 +75,6 @@ fn apply_gateway_browser_security_headers(headers: &mut http::HeaderMap) {
     );
 }
 
-pub(crate) fn build_client_response(
-    upstream_response: reqwest::Response,
-    trace_id: &str,
-    control_decision: Option<&GatewayControlDecision>,
-) -> Result<Response<Body>, GatewayError> {
-    let status = upstream_response.status();
-    let upstream_headers = collect_safe_response_headers(upstream_response.headers());
-    let upstream_stream = upstream_response.bytes_stream();
-    build_client_response_from_parts(
-        status.as_u16(),
-        &upstream_headers,
-        Body::from_stream(upstream_stream),
-        trace_id,
-        control_decision,
-    )
-}
-
-fn collect_safe_response_headers(headers: &http::HeaderMap) -> BTreeMap<String, String> {
-    let connection_declared = aether_http::connection_declared_header_names(
-        headers
-            .get_all(http::header::CONNECTION)
-            .iter()
-            .filter_map(|value| value.to_str().ok()),
-    );
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            let normalized = name.as_str().to_ascii_lowercase();
-            if should_skip_client_response_header(&normalized)
-                || connection_declared.contains(&normalized)
-            {
-                return None;
-            }
-            value
-                .to_str()
-                .ok()
-                .map(|value| (normalized, value.to_string()))
-        })
-        .collect()
-}
-
 fn should_skip_client_response_header(name: &str) -> bool {
     should_skip_response_header(name)
         // A provider Location is relative to the provider, not to the gateway.
@@ -159,7 +118,7 @@ where
         .body(body)
         .map_err(|err| GatewayError::Internal(err.to_string()))?;
 
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         upstream_headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case(http::header::CONNECTION.as_str()))
@@ -579,7 +538,7 @@ fn local_error_kind_for_status(status: StatusCode) -> LocalCoreSyncErrorKind {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_client_response, build_client_response_from_parts_with_mutator};
+    use super::build_client_response_from_parts_with_mutator;
     use super::{
         build_client_response_from_parts, build_local_auth_rejection_response,
         build_local_daily_usage_limited_response,
@@ -741,42 +700,6 @@ mod tests {
             "gateway-action"
         );
         assert_eq!(response.headers()["x-upstream-visible"], "ok");
-    }
-
-    #[tokio::test]
-    async fn raw_response_collector_honors_all_connection_header_lines() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("listener");
-        let addr = listener.local_addr().expect("address");
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("connection");
-            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-            let mut request = [0_u8; 1024];
-            let _ = stream.read(&mut request).await.expect("request read");
-            stream
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nConnection: x-first-hop\r\nConnection: x-second-hop\r\nX-First-Hop: first-secret\r\nX-Second-Hop: second-secret\r\nContent-Length: 2\r\n\r\nok",
-                )
-                .await
-                .expect("response write");
-        });
-        let upstream = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("client")
-            .get(format!("http://{addr}/"))
-            .send()
-            .await
-            .expect("upstream response");
-
-        let response = build_client_response(upstream, "trace-connection-lines", None)
-            .expect("client response");
-        server.await.expect("server");
-
-        assert!(response.headers().get("connection").is_none());
-        assert!(response.headers().get("x-first-hop").is_none());
-        assert!(response.headers().get("x-second-hop").is_none());
     }
 
     fn claude_decision() -> GatewayControlDecision {

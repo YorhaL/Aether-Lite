@@ -1,6 +1,6 @@
 use crate::handlers::admin::request::AdminAppState;
 use crate::provider_key_auth::provider_key_effective_api_formats;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     ProviderCatalogKeyListOrder, ProviderCatalogKeyListQuery,
 };
 use serde_json::{json, Value};

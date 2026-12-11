@@ -1,6 +1,6 @@
+use crate::admin_core::observability::analytics::{dashboard_summary_value, parse_dashboard_query};
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::GatewayError;
-use aether_admin::observability::analytics::{dashboard_summary_value, parse_dashboard_query};
 use axum::{
     body::Body,
     http::{header, StatusCode},

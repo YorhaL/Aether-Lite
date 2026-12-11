@@ -1,4 +1,4 @@
-use aether_routing_core::ResolvedRoutingPolicy;
+use aether_common::routing::ResolvedRoutingPolicy;
 use aether_scheduler_core::{
     build_scheduler_affinity_cache_key_for_api_key_id_with_client_session_and_scope,
     ClientSessionAffinity, SchedulerAffinityScope, SchedulerAffinityTarget,
@@ -46,49 +46,6 @@ pub(crate) fn read_cached_scheduler_affinity_target(
     state
         .app()
         .read_scheduler_affinity_target(&cache_key, SCHEDULER_AFFINITY_TTL)
-}
-
-pub(crate) fn remember_scheduler_affinity_for_candidate(
-    state: PlannerAppState<'_>,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    client_api_format: &str,
-    requested_model: &str,
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-) {
-    if !has_explicit_session_affinity(client_session_affinity) {
-        return;
-    }
-    remember_scheduler_affinity_for_candidate_at_epoch(
-        state,
-        auth_snapshot,
-        client_session_affinity,
-        client_api_format,
-        requested_model,
-        candidate,
-        None,
-    );
-}
-
-pub(crate) fn remember_scheduler_affinity_for_candidate_at_epoch(
-    state: PlannerAppState<'_>,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    client_api_format: &str,
-    requested_model: &str,
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-    expected_epoch: Option<u64>,
-) {
-    remember_scheduler_affinity_for_candidate_with_scope_at_epoch(
-        state,
-        auth_snapshot,
-        client_session_affinity,
-        client_api_format,
-        requested_model,
-        candidate,
-        None,
-        expected_epoch,
-    );
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1,8 +1,8 @@
 use crate::ai_serving::planner::report_context::mark_chat_pii_redaction;
 use serde_json::json;
 
-use aether_ai_serving::{AiRequestGzipPolicy, OriginalRequestPayload};
-use aether_contracts::{ExecutionResponseBodyMode, EXECUTION_RESPONSE_BODY_MODE_HEADER};
+use aether_ai::serving::{AiRequestGzipPolicy, OriginalRequestPayload};
+use aether_common::contracts::{ExecutionResponseBodyMode, EXECUTION_RESPONSE_BODY_MODE_HEADER};
 
 use crate::ai_serving::planner::candidate_materialization::{
     mark_skipped_local_execution_candidate, mark_skipped_local_execution_candidate_with_extra_data,
@@ -265,35 +265,6 @@ pub(super) async fn mark_skipped_local_same_format_provider_candidate(
         candidate_index,
         candidate_id,
         skip_reason,
-    )
-    .await;
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn mark_skipped_local_same_format_provider_candidate_with_extra_data(
-    state: &AppState,
-    input: &LocalSameFormatProviderDecisionInput,
-    trace_id: &str,
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-    candidate_index: u32,
-    candidate_id: &str,
-    skip_reason: &'static str,
-    extra_data: Option<serde_json::Value>,
-) {
-    let persistence_policy = build_local_candidate_persistence_policy(
-        &input.auth_context,
-        input.required_capabilities.as_ref(),
-        LocalCandidatePersistencePolicyKind::SameFormatProviderDecision,
-    );
-    mark_skipped_local_execution_candidate_with_extra_data(
-        state,
-        trace_id,
-        persistence_policy.skipped,
-        candidate,
-        candidate_index,
-        candidate_id,
-        skip_reason,
-        extra_data,
     )
     .await;
 }

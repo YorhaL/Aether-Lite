@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, Instant};
 
-use aether_contracts::ExecutionTelemetry;
-use aether_data_contracts::repository::usage::UpsertUsageRecord;
-use aether_data_contracts::DataLayerError;
+use aether_common::contracts::ExecutionTelemetry;
+use aether_db::repository::usage::UpsertUsageRecord;
+use aether_db::DataLayerError;
 use aether_runtime_state::{RuntimeQueueStats, RuntimeQueueStore};
 use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt};
@@ -271,30 +271,6 @@ impl TerminalSubmissionState {
             _pending_guard: pending_guard,
         })
     }
-
-    fn limit(&self) -> usize {
-        self.limit
-    }
-
-    fn pending(&self) -> usize {
-        self.pending.load(Ordering::Acquire)
-    }
-
-    fn max_pending(&self) -> usize {
-        self.max_pending.load(Ordering::Acquire)
-    }
-
-    fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::Acquire)
-    }
-
-    fn max_in_flight(&self) -> usize {
-        self.max_in_flight.load(Ordering::Acquire)
-    }
-
-    fn rejected_total(&self) -> u64 {
-        self.rejected_total.load(Ordering::Acquire)
-    }
 }
 
 struct TerminalSubmissionPendingGuard {
@@ -379,30 +355,6 @@ impl TerminalDirectFallbackState {
     fn record_rejected(&self) -> u64 {
         self.rejected_total.fetch_add(1, Ordering::AcqRel) + 1
     }
-
-    fn limit(&self) -> usize {
-        self.limit
-    }
-
-    fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::Acquire)
-    }
-
-    fn max_in_flight(&self) -> usize {
-        self.max_in_flight.load(Ordering::Acquire)
-    }
-
-    fn succeeded_total(&self) -> u64 {
-        self.succeeded_total.load(Ordering::Acquire)
-    }
-
-    fn failed_total(&self) -> u64 {
-        self.failed_total.load(Ordering::Acquire)
-    }
-
-    fn rejected_total(&self) -> u64 {
-        self.rejected_total.load(Ordering::Acquire)
-    }
 }
 
 struct TerminalDirectFallbackPermit<'a> {
@@ -423,39 +375,33 @@ fn terminal_direct_fallback_limit(config: &UsageRuntimeConfig) -> usize {
         .max(1)
 }
 
+fn add_usize_sat(counter: &AtomicU64, value: usize) {
+    counter.fetch_add(u64::try_from(value).unwrap_or(u64::MAX), Ordering::AcqRel);
+}
+
+fn acq_usize(counter: &AtomicUsize) -> usize {
+    counter.load(Ordering::Acquire)
+}
+
+fn acq_u64(counter: &AtomicU64) -> u64 {
+    counter.load(Ordering::Acquire)
+}
+
 impl UsageWorkerSupervisorState {
     fn record_observation(&self, observation: UsageWorkerObservation) {
         if observation.entries_read > 0 || observation.batch_size > 0 {
             self.read_batches_total.fetch_add(1, Ordering::AcqRel);
-            self.read_entries_total.fetch_add(
-                u64::try_from(observation.entries_read).unwrap_or(u64::MAX),
-                Ordering::AcqRel,
-            );
+            add_usize_sat(&self.read_entries_total, observation.entries_read);
         }
-        self.reclaimed_entries_total.fetch_add(
-            u64::try_from(observation.reclaimed_entries).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
+        add_usize_sat(&self.reclaimed_entries_total, observation.reclaimed_entries);
+        add_usize_sat(&self.acked_entries_total, observation.acked_entries);
+        add_usize_sat(
+            &self.dead_lettered_entries_total,
+            observation.dead_lettered_entries,
         );
-        self.acked_entries_total.fetch_add(
-            u64::try_from(observation.acked_entries).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
-        );
-        self.dead_lettered_entries_total.fetch_add(
-            u64::try_from(observation.dead_lettered_entries).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
-        );
-        self.process_failures_total.fetch_add(
-            u64::try_from(observation.process_failures).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
-        );
-        self.read_failures_total.fetch_add(
-            u64::try_from(observation.read_failures).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
-        );
-        self.reclaim_failures_total.fetch_add(
-            u64::try_from(observation.reclaim_failures).unwrap_or(u64::MAX),
-            Ordering::AcqRel,
-        );
+        add_usize_sat(&self.process_failures_total, observation.process_failures);
+        add_usize_sat(&self.read_failures_total, observation.read_failures);
+        add_usize_sat(&self.reclaim_failures_total, observation.reclaim_failures);
     }
 }
 
@@ -3617,7 +3563,7 @@ impl UsageRuntime {
                 "usage shutdown incomplete: producers={}, local_work={}, retry_pending={}, workers={}",
                 self.shutdown.producers.load(Ordering::Acquire),
                 self.local_work_pending(),
-                self.enqueue_retry.pending(),
+                acq_u64(&self.enqueue_retry.metrics.pending),
                 self.shutdown.supervisors.load(Ordering::Acquire),
             ))
         })?
@@ -3664,35 +3610,47 @@ impl UsageRuntime {
         ) = crate::event_capture_budget::capture_memory_metrics();
         let (queue_payload_downgraded_total, queue_payload_rejected_total) =
             crate::queue::payload_encoding_totals();
-        let queue_read = crate::queue_read_budget::queue_read_budget_metrics();
-        let dlq_encoding = crate::dead_letter_encoding::dead_letter_encoding_metrics();
+        let qr = crate::queue_read_budget::queue_read_budget_metrics();
+        let dlq = crate::dead_letter_encoding::dead_letter_encoding_metrics();
+        let gate = self.worker_record_gate.as_ref();
+        let ws = &self.worker_supervisor_state;
+        let ts = &self.terminal_submission_state;
+        let te = &self.terminal_enqueue_state;
+        let tf = &self.terminal_direct_fallback_state;
+        let le = &self.lifecycle_enqueue_state;
+        let ls = &self.lifecycle_submission.state;
+        let ol = &self.ordered_lifecycle.core.state;
+        let pp = &self.pending_persistence.state;
+        let lc = &self.lifecycle_coalescer;
+        let fb = &self.first_byte_persistence.state;
+        let er = &self.enqueue_retry.metrics;
         UsageRuntimeMetricsSnapshot {
             queue_payload_max_bytes: self.config.queue_payload_max_bytes,
             queue_payload_downgraded_total,
             queue_payload_rejected_total,
-            queue_read_payload_budget_bytes: queue_read.limit_bytes,
-            queue_read_batch_payload_bytes: queue_read.batch_limit_bytes,
-            queue_read_payload_reserved_bytes: queue_read.reserved_bytes,
-            queue_read_payload_waiters: queue_read.waiters,
-            queue_read_payload_wait_total: queue_read.wait_total,
-            queue_read_actual_field_bytes_total: queue_read.actual_field_bytes_total,
-            queue_read_oversized_entries_total: queue_read.oversized_entries_total,
-            queue_read_oversized_batches_total: queue_read.oversized_batches_total,
-            dlq_encoding_budget_bytes: dlq_encoding.limit_bytes,
-            dlq_encoding_max_jobs: dlq_encoding.job_limit,
-            dlq_encoding_reserved_bytes: dlq_encoding.reserved_bytes,
-            dlq_encoding_active_jobs: dlq_encoding.active_jobs,
-            dlq_encoding_capacity_rejected_total: dlq_encoding.capacity_rejected_total,
-            dlq_encoding_oversized_rejected_total: dlq_encoding.oversized_rejected_total,
-            dlq_encoding_encoded_total: dlq_encoding.encoded_total,
-            enqueue_retry_permanent_failure_total: self.enqueue_retry.permanent_failure_total(),
+            queue_read_payload_budget_bytes: qr.limit_bytes,
+            queue_read_batch_payload_bytes: qr.batch_limit_bytes,
+            queue_read_payload_reserved_bytes: qr.reserved_bytes,
+            queue_read_payload_waiters: qr.waiters,
+            queue_read_payload_wait_total: qr.wait_total,
+            queue_read_actual_field_bytes_total: qr.actual_field_bytes_total,
+            queue_read_oversized_entries_total: qr.oversized_entries_total,
+            queue_read_oversized_batches_total: qr.oversized_batches_total,
+            dlq_encoding_budget_bytes: dlq.limit_bytes,
+            dlq_encoding_max_jobs: dlq.job_limit,
+            dlq_encoding_reserved_bytes: dlq.reserved_bytes,
+            dlq_encoding_active_jobs: dlq.active_jobs,
+            dlq_encoding_capacity_rejected_total: dlq.capacity_rejected_total,
+            dlq_encoding_oversized_rejected_total: dlq.oversized_rejected_total,
+            dlq_encoding_encoded_total: dlq.encoded_total,
+            enqueue_retry_permanent_failure_total: acq_u64(&er.permanent_failure_total),
             event_capture_memory_budget_bytes,
             event_capture_memory_retained_bytes,
             event_capture_memory_downgraded_total,
             enabled: self.config.enabled,
             queue_terminal_events: self.config.queue_terminal_events,
             shutdown_started: *self.shutdown.drain.borrow(),
-            producers_in_flight: self.shutdown.producers.load(Ordering::Acquire),
+            producers_in_flight: acq_usize(&self.shutdown.producers),
             delayed_lifecycle_pending: self.lifecycle_delay.sender.as_ref().map_or(0, |sender| {
                 sender
                     .max_capacity()
@@ -3702,282 +3660,88 @@ impl UsageRuntime {
             worker_count: self.config.worker_count,
             worker_autoscale_enabled: self.config.worker_autoscale_enabled,
             worker_max_count: self.config.worker_max_count,
-            worker_record_concurrency_limit: self
-                .worker_record_gate
-                .as_ref()
-                .map(|gate| gate.limit()),
-            worker_record_concurrency_in_flight: self
-                .worker_record_gate
-                .as_ref()
-                .map(|gate| gate.in_flight())
-                .unwrap_or_default(),
-            worker_record_concurrency_max_in_flight: self
-                .worker_record_gate
-                .as_ref()
-                .map(|gate| gate.max_in_flight())
-                .unwrap_or_default(),
-            worker_record_concurrency_wait_total: self
-                .worker_record_gate
-                .as_ref()
-                .map(|gate| gate.wait_total())
-                .unwrap_or_default(),
-            worker_record_deferred_total: self
-                .worker_record_gate
-                .as_ref()
-                .map(|gate| gate.deferred_total())
-                .unwrap_or_default(),
-            worker_active_count: self
-                .worker_supervisor_state
-                .active_count
-                .load(Ordering::Acquire),
-            worker_desired_count: self
-                .worker_supervisor_state
-                .desired_count
-                .load(Ordering::Acquire),
-            worker_read_batches_total: self
-                .worker_supervisor_state
-                .read_batches_total
-                .load(Ordering::Acquire),
-            worker_read_entries_total: self
-                .worker_supervisor_state
-                .read_entries_total
-                .load(Ordering::Acquire),
-            worker_reclaimed_entries_total: self
-                .worker_supervisor_state
-                .reclaimed_entries_total
-                .load(Ordering::Acquire),
-            worker_acked_entries_total: self
-                .worker_supervisor_state
-                .acked_entries_total
-                .load(Ordering::Acquire),
-            worker_dead_lettered_entries_total: self
-                .worker_supervisor_state
-                .dead_lettered_entries_total
-                .load(Ordering::Acquire),
-            worker_process_failures_total: self
-                .worker_supervisor_state
-                .process_failures_total
-                .load(Ordering::Acquire),
-            worker_read_failures_total: self
-                .worker_supervisor_state
-                .read_failures_total
-                .load(Ordering::Acquire),
-            worker_reclaim_failures_total: self
-                .worker_supervisor_state
-                .reclaim_failures_total
-                .load(Ordering::Acquire),
+            worker_record_concurrency_limit: gate.map(|g| g.limit()),
+            worker_record_concurrency_in_flight: gate.map_or(0, |g| g.in_flight()),
+            worker_record_concurrency_max_in_flight: gate.map_or(0, |g| g.max_in_flight()),
+            worker_record_concurrency_wait_total: gate.map_or(0, |g| g.wait_total()),
+            worker_record_deferred_total: gate.map_or(0, |g| g.deferred_total()),
+            worker_active_count: acq_usize(&ws.active_count),
+            worker_desired_count: acq_usize(&ws.desired_count),
+            worker_read_batches_total: acq_u64(&ws.read_batches_total),
+            worker_read_entries_total: acq_u64(&ws.read_entries_total),
+            worker_reclaimed_entries_total: acq_u64(&ws.reclaimed_entries_total),
+            worker_acked_entries_total: acq_u64(&ws.acked_entries_total),
+            worker_dead_lettered_entries_total: acq_u64(&ws.dead_lettered_entries_total),
+            worker_process_failures_total: acq_u64(&ws.process_failures_total),
+            worker_read_failures_total: acq_u64(&ws.read_failures_total),
+            worker_reclaim_failures_total: acq_u64(&ws.reclaim_failures_total),
             retry_deferred_lifecycle_events: self.config.retry_deferred_lifecycle_events,
-            terminal_submission_limit: self.terminal_submission_state.limit(),
-            terminal_submission_pending: self.terminal_submission_state.pending(),
-            terminal_submission_max_pending: self.terminal_submission_state.max_pending(),
-            terminal_submission_in_flight: self.terminal_submission_state.in_flight(),
-            terminal_submission_max_in_flight: self.terminal_submission_state.max_in_flight(),
-            terminal_submission_rejected_total: self.terminal_submission_state.rejected_total(),
-            terminal_enqueue_in_flight: self.terminal_enqueue_state.in_flight(),
-            terminal_enqueue_deferred_total: self.terminal_enqueue_state.deferred_total(),
-            terminal_enqueue_deferred_direct_write_total: self
-                .terminal_enqueue_state
-                .deferred_direct_write_total(),
-            terminal_enqueue_deferred_dropped_total: self
-                .terminal_enqueue_state
-                .deferred_dropped_total(),
-            terminal_enqueue_deferred_retry_total: self
-                .terminal_enqueue_state
-                .deferred_retry_total(),
-            terminal_enqueue_failed_total: self.terminal_enqueue_state.failed_total(),
-            terminal_direct_fallback_limit: self.terminal_direct_fallback_state.limit(),
-            terminal_direct_fallback_in_flight: self.terminal_direct_fallback_state.in_flight(),
-            terminal_direct_fallback_max_in_flight: self
-                .terminal_direct_fallback_state
-                .max_in_flight(),
-            terminal_direct_fallback_succeeded_total: self
-                .terminal_direct_fallback_state
-                .succeeded_total(),
-            terminal_direct_fallback_failed_total: self
-                .terminal_direct_fallback_state
-                .failed_total(),
-            terminal_direct_fallback_rejected_total: self
-                .terminal_direct_fallback_state
-                .rejected_total(),
-            lifecycle_enqueue_in_flight: self.lifecycle_enqueue_state.in_flight(),
-            lifecycle_enqueue_deferred_total: self.lifecycle_enqueue_state.deferred_total(),
-            lifecycle_enqueue_deferred_dropped_total: self
-                .lifecycle_enqueue_state
-                .deferred_dropped_total(),
-            lifecycle_enqueue_deferred_retry_total: self
-                .lifecycle_enqueue_state
-                .deferred_retry_total(),
-            lifecycle_enqueue_failed_total: self.lifecycle_enqueue_state.failed_total(),
-            lifecycle_submission_capacity: self.lifecycle_submission.state.capacity,
-            lifecycle_submission_workers: self.lifecycle_submission.state.workers,
-            lifecycle_submission_pending: self
-                .lifecycle_submission
-                .state
-                .pending
-                .load(Ordering::Acquire),
-            lifecycle_submission_max_pending: self
-                .lifecycle_submission
-                .state
-                .max_pending
-                .load(Ordering::Acquire),
-            lifecycle_submission_enqueued_total: self
-                .lifecycle_submission
-                .state
-                .enqueued_total
-                .load(Ordering::Acquire),
-            lifecycle_submission_coalesced_total: self
-                .lifecycle_submission
-                .state
-                .coalesced_total
-                .load(Ordering::Acquire),
-            lifecycle_submission_overflow_total: self
-                .lifecycle_submission
-                .state
-                .overflow_total
-                .load(Ordering::Acquire),
-            lifecycle_submission_processed_total: self
-                .lifecycle_submission
-                .state
-                .processed_total
-                .load(Ordering::Acquire),
-            ordered_lifecycle_pending: self
-                .ordered_lifecycle
-                .core
-                .state
-                .pending
-                .load(Ordering::Acquire),
-            ordered_lifecycle_max_pending: self
-                .ordered_lifecycle
-                .core
-                .state
-                .max_pending
-                .load(Ordering::Acquire),
-            pending_persistence_capacity: self.pending_persistence.state.capacity,
-            pending_persistence_pending: self
-                .pending_persistence
-                .state
-                .pending
-                .load(Ordering::Acquire),
-            pending_persistence_max_pending: self
-                .pending_persistence
-                .state
-                .max_pending
-                .load(Ordering::Acquire),
-            pending_persistence_batch_flush_total: self
-                .pending_persistence
-                .state
-                .batch_flush_total
-                .load(Ordering::Acquire),
-            pending_persistence_batch_records_total: self
-                .pending_persistence
-                .state
-                .batch_records_total
-                .load(Ordering::Acquire),
-            pending_persistence_max_batch_size: self
-                .pending_persistence
-                .state
-                .max_batch_size
-                .load(Ordering::Acquire),
-            pending_persistence_batch_failed_total: self
-                .pending_persistence
-                .state
-                .batch_failed_total
-                .load(Ordering::Acquire),
-            pending_persistence_retried_total: self
-                .pending_persistence
-                .state
-                .retried_total
-                .load(Ordering::Acquire),
-            pending_persistence_overflow_total: self
-                .pending_persistence
-                .state
-                .overflow_total
-                .load(Ordering::Acquire),
-            lifecycle_coalescer_entries: self
-                .lifecycle_coalescer
-                .entry_count
-                .load(Ordering::Acquire),
-            lifecycle_coalescer_compact_total: self
-                .lifecycle_coalescer
-                .compact_total
-                .load(Ordering::Acquire),
-            lifecycle_coalescer_compact_entries_scanned_total: self
-                .lifecycle_coalescer
-                .compact_entries_scanned_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_capacity: self.first_byte_persistence.state.capacity,
-            first_byte_persistence_pending: self
-                .first_byte_persistence
-                .state
-                .pending
-                .load(Ordering::Acquire),
-            first_byte_persistence_max_pending: self
-                .first_byte_persistence
-                .state
-                .max_pending
-                .load(Ordering::Acquire),
-            first_byte_persistence_dispatched_total: self
-                .first_byte_persistence
-                .state
-                .dispatched_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_overflow_total: self
-                .first_byte_persistence
-                .state
-                .overflow_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_cancelled_total: self
-                .first_byte_persistence
-                .state
-                .cancelled_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_direct_succeeded_total: self
-                .first_byte_persistence
-                .state
-                .direct_succeeded_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_direct_failed_total: self
-                .first_byte_persistence
-                .state
-                .direct_failed_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_batch_flush_total: self
-                .first_byte_persistence
-                .state
-                .batch_flush_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_batch_records_total: self
-                .first_byte_persistence
-                .state
-                .batch_records_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_max_batch_size: self
-                .first_byte_persistence
-                .state
-                .max_batch_size
-                .load(Ordering::Acquire),
-            first_byte_persistence_batch_failed_total: self
-                .first_byte_persistence
-                .state
-                .batch_failed_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_fallback_accepted_total: self
-                .first_byte_persistence
-                .state
-                .fallback_accepted_total
-                .load(Ordering::Acquire),
-            first_byte_persistence_fallback_failed_total: self
-                .first_byte_persistence
-                .state
-                .fallback_failed_total
-                .load(Ordering::Acquire),
-            enqueue_retry_scheduled_total: self.enqueue_retry.scheduled_total(),
-            enqueue_retry_recovered_total: self.enqueue_retry.recovered_total(),
-            enqueue_retry_pending: self.enqueue_retry.pending(),
-            enqueue_retry_failed_total: self.enqueue_retry.retry_failed_total(),
-            enqueue_retry_closed_or_unavailable_total: self
-                .enqueue_retry
-                .closed_or_unavailable_total(),
+            terminal_submission_limit: ts.limit,
+            terminal_submission_pending: acq_usize(&ts.pending),
+            terminal_submission_max_pending: acq_usize(&ts.max_pending),
+            terminal_submission_in_flight: acq_usize(&ts.in_flight),
+            terminal_submission_max_in_flight: acq_usize(&ts.max_in_flight),
+            terminal_submission_rejected_total: acq_u64(&ts.rejected_total),
+            terminal_enqueue_in_flight: acq_u64(&te.in_flight),
+            terminal_enqueue_deferred_total: acq_u64(&te.skipped_total),
+            terminal_enqueue_deferred_direct_write_total: acq_u64(&te.direct_write_total),
+            terminal_enqueue_deferred_dropped_total: acq_u64(&te.dropped_total),
+            terminal_enqueue_deferred_retry_total: acq_u64(&te.retry_total),
+            terminal_enqueue_failed_total: acq_u64(&te.failed_total),
+            terminal_direct_fallback_limit: tf.limit,
+            terminal_direct_fallback_in_flight: acq_usize(&tf.in_flight),
+            terminal_direct_fallback_max_in_flight: acq_usize(&tf.max_in_flight),
+            terminal_direct_fallback_succeeded_total: acq_u64(&tf.succeeded_total),
+            terminal_direct_fallback_failed_total: acq_u64(&tf.failed_total),
+            terminal_direct_fallback_rejected_total: acq_u64(&tf.rejected_total),
+            lifecycle_enqueue_in_flight: acq_u64(&le.in_flight),
+            lifecycle_enqueue_deferred_total: acq_u64(&le.skipped_total),
+            lifecycle_enqueue_deferred_dropped_total: acq_u64(&le.dropped_total),
+            lifecycle_enqueue_deferred_retry_total: acq_u64(&le.retry_total),
+            lifecycle_enqueue_failed_total: acq_u64(&le.failed_total),
+            lifecycle_submission_capacity: ls.capacity,
+            lifecycle_submission_workers: ls.workers,
+            lifecycle_submission_pending: acq_usize(&ls.pending),
+            lifecycle_submission_max_pending: acq_usize(&ls.max_pending),
+            lifecycle_submission_enqueued_total: acq_u64(&ls.enqueued_total),
+            lifecycle_submission_coalesced_total: acq_u64(&ls.coalesced_total),
+            lifecycle_submission_overflow_total: acq_u64(&ls.overflow_total),
+            lifecycle_submission_processed_total: acq_u64(&ls.processed_total),
+            ordered_lifecycle_pending: acq_usize(&ol.pending),
+            ordered_lifecycle_max_pending: acq_usize(&ol.max_pending),
+            pending_persistence_capacity: pp.capacity,
+            pending_persistence_pending: acq_usize(&pp.pending),
+            pending_persistence_max_pending: acq_usize(&pp.max_pending),
+            pending_persistence_batch_flush_total: acq_u64(&pp.batch_flush_total),
+            pending_persistence_batch_records_total: acq_u64(&pp.batch_records_total),
+            pending_persistence_max_batch_size: acq_usize(&pp.max_batch_size),
+            pending_persistence_batch_failed_total: acq_u64(&pp.batch_failed_total),
+            pending_persistence_retried_total: acq_u64(&pp.retried_total),
+            pending_persistence_overflow_total: acq_u64(&pp.overflow_total),
+            lifecycle_coalescer_entries: acq_usize(&lc.entry_count),
+            lifecycle_coalescer_compact_total: acq_u64(&lc.compact_total),
+            lifecycle_coalescer_compact_entries_scanned_total: acq_u64(
+                &lc.compact_entries_scanned_total,
+            ),
+            first_byte_persistence_capacity: fb.capacity,
+            first_byte_persistence_pending: acq_usize(&fb.pending),
+            first_byte_persistence_max_pending: acq_usize(&fb.max_pending),
+            first_byte_persistence_dispatched_total: acq_u64(&fb.dispatched_total),
+            first_byte_persistence_overflow_total: acq_u64(&fb.overflow_total),
+            first_byte_persistence_cancelled_total: acq_u64(&fb.cancelled_total),
+            first_byte_persistence_direct_succeeded_total: acq_u64(&fb.direct_succeeded_total),
+            first_byte_persistence_direct_failed_total: acq_u64(&fb.direct_failed_total),
+            first_byte_persistence_batch_flush_total: acq_u64(&fb.batch_flush_total),
+            first_byte_persistence_batch_records_total: acq_u64(&fb.batch_records_total),
+            first_byte_persistence_max_batch_size: acq_usize(&fb.max_batch_size),
+            first_byte_persistence_batch_failed_total: acq_u64(&fb.batch_failed_total),
+            first_byte_persistence_fallback_accepted_total: acq_u64(&fb.fallback_accepted_total),
+            first_byte_persistence_fallback_failed_total: acq_u64(&fb.fallback_failed_total),
+            enqueue_retry_scheduled_total: acq_u64(&er.scheduled_total),
+            enqueue_retry_recovered_total: acq_u64(&er.recovered_total),
+            enqueue_retry_pending: acq_u64(&er.pending),
+            enqueue_retry_failed_total: acq_u64(&er.retry_failed_total),
+            enqueue_retry_closed_or_unavailable_total: acq_u64(&er.closed_or_unavailable_total),
         }
     }
 
@@ -4334,13 +4098,13 @@ impl UsageRuntime {
         if !rejected {
             return;
         }
-        let rejected_total = self.terminal_submission_state.rejected_total();
+        let rejected_total = acq_u64(&self.terminal_submission_state.rejected_total);
         if should_log_usage_retry_counter(rejected_total) {
             warn!(
                 event_name = "usage_terminal_submission_rejected",
                 log_type = "event",
                 request_id,
-                submission_limit = self.terminal_submission_state.limit(),
+                submission_limit = self.terminal_submission_state.limit,
                 rejected_total,
                 fallback = "drop",
                 "usage runtime terminal submission admission closed"
@@ -5094,14 +4858,14 @@ impl UsageRuntime {
         };
 
         let Some(_permit) = self.terminal_direct_fallback_state.try_acquire() else {
-            let rejected = self.terminal_direct_fallback_state.rejected_total();
+            let rejected = acq_u64(&self.terminal_direct_fallback_state.rejected_total);
             if should_log_usage_retry_counter(rejected) {
                 warn!(
                     event_name = "usage_terminal_direct_fallback_saturated",
                     log_type = "event",
                     usage_event_type = ?event.event_type,
                     request_id = %event.request_id,
-                    fallback_limit = self.terminal_direct_fallback_state.limit(),
+                    fallback_limit = self.terminal_direct_fallback_state.limit,
                     rejected_total = rejected,
                     fallback,
                     "usage runtime terminal direct fallback is saturated"
@@ -5662,30 +5426,6 @@ enum DeferredEnqueueFallback {
 }
 
 impl LifecycleEnqueueState {
-    fn in_flight(&self) -> u64 {
-        self.in_flight.load(Ordering::Acquire)
-    }
-
-    fn deferred_total(&self) -> u64 {
-        self.skipped_total.load(Ordering::Acquire)
-    }
-
-    fn deferred_dropped_total(&self) -> u64 {
-        self.dropped_total.load(Ordering::Acquire)
-    }
-
-    fn deferred_direct_write_total(&self) -> u64 {
-        self.direct_write_total.load(Ordering::Acquire)
-    }
-
-    fn deferred_retry_total(&self) -> u64 {
-        self.retry_total.load(Ordering::Acquire)
-    }
-
-    fn failed_total(&self) -> u64 {
-        self.failed_total.load(Ordering::Acquire)
-    }
-
     fn increment_failed_total(&self) -> u64 {
         self.failed_total.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -6387,32 +6127,6 @@ impl UsageEnqueueRetryDispatcher {
             }
         }
     }
-
-    fn scheduled_total(&self) -> u64 {
-        self.metrics.scheduled_total.load(Ordering::Acquire)
-    }
-
-    fn permanent_failure_total(&self) -> u64 {
-        self.metrics.permanent_failure_total.load(Ordering::Acquire)
-    }
-
-    fn recovered_total(&self) -> u64 {
-        self.metrics.recovered_total.load(Ordering::Acquire)
-    }
-
-    fn pending(&self) -> u64 {
-        self.metrics.pending.load(Ordering::Acquire)
-    }
-
-    fn retry_failed_total(&self) -> u64 {
-        self.metrics.retry_failed_total.load(Ordering::Acquire)
-    }
-
-    fn closed_or_unavailable_total(&self) -> u64 {
-        self.metrics
-            .closed_or_unavailable_total
-            .load(Ordering::Acquire)
-    }
 }
 
 impl UsageEnqueueDispatcherMetrics {
@@ -6661,14 +6375,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    use aether_contracts::{ExecutionPlan, ExecutionTelemetry, RequestBody};
-    use aether_data_contracts::repository::settlement::{
-        StoredUsageSettlement, UsageSettlementInput,
-    };
-    use aether_data_contracts::repository::usage::{
+    use aether_common::contracts::{ExecutionPlan, ExecutionTelemetry, RequestBody};
+    use aether_db::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
+    use aether_db::repository::usage::{
         StoredRequestUsageAudit, UpsertUsageRecord, UsageBodyCaptureState,
     };
-    use aether_data_contracts::DataLayerError;
+    use aether_db::DataLayerError;
     use aether_runtime_state::{MemoryRuntimeStateConfig, RuntimeQueueStore, RuntimeState};
     use async_trait::async_trait;
     use serde_json::json;
@@ -6676,11 +6388,12 @@ mod tests {
     use tokio::time::{sleep, timeout, Duration};
 
     use super::{
-        preserve_provider_response_facts, preserve_request_facts, LifecycleAdmissionPermit,
-        LifecycleEventCoalescer, LifecycleSubmissionDispatcher, LifecycleSubmissionItem,
-        LifecycleSubmissionPriority, LifecycleTerminalUsageSeed, UsageBillingEventEnricher,
-        UsageBodyCapturePolicy, UsageEnqueueRetryDispatcher, UsageRequestRecordLevel,
-        UsageRuntimeAccess, UsageWorkerObservation, UsageWorkerSupervisorState,
+        acq_u64, preserve_provider_response_facts, preserve_request_facts,
+        LifecycleAdmissionPermit, LifecycleEventCoalescer, LifecycleSubmissionDispatcher,
+        LifecycleSubmissionItem, LifecycleSubmissionPriority, LifecycleTerminalUsageSeed,
+        UsageBillingEventEnricher, UsageBodyCapturePolicy, UsageEnqueueRetryDispatcher,
+        UsageRequestRecordLevel, UsageRuntimeAccess, UsageWorkerObservation,
+        UsageWorkerSupervisorState,
     };
     use crate::{
         apply_usage_body_capture_policy_to_event, build_lifecycle_usage_seed,
@@ -6688,6 +6401,135 @@ mod tests {
         UsageEvent, UsageEventData, UsageEventType, UsageQueue, UsageRecordWriter, UsageRuntime,
         UsageRuntimeConfig, UsageSettlementWriter,
     };
+
+    fn mem_queue() -> Arc<dyn RuntimeQueueStore> {
+        Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()))
+    }
+
+    fn enabled_config() -> UsageRuntimeConfig {
+        UsageRuntimeConfig {
+            enabled: true,
+            ..UsageRuntimeConfig::default()
+        }
+    }
+
+    fn test_queue_config(name: &str) -> UsageRuntimeConfig {
+        UsageRuntimeConfig {
+            enabled: true,
+            stream_key: format!("usage:events:test:{name}"),
+            consumer_group: format!("usage_consumers_test_{}", name.replace('-', "_")),
+            consumer_block_ms: 1,
+            ..UsageRuntimeConfig::default()
+        }
+    }
+
+    fn test_retry_config(name: &str) -> UsageRuntimeConfig {
+        UsageRuntimeConfig {
+            enqueue_retry_initial_backoff_ms: 1,
+            enqueue_retry_max_backoff_ms: 5,
+            enqueue_retry_buffer_capacity: 16,
+            enqueue_retry_workers: 1,
+            ..test_queue_config(name)
+        }
+    }
+
+    async fn init_queue(
+        runner: Arc<dyn RuntimeQueueStore>,
+        config: &UsageRuntimeConfig,
+    ) -> UsageQueue {
+        let queue = UsageQueue::new(runner, config.clone()).expect("usage queue should build");
+        queue
+            .ensure_consumer_group()
+            .await
+            .expect("consumer group should initialize");
+        queue
+    }
+
+    fn test_event_data() -> UsageEventData {
+        UsageEventData {
+            provider_name: "openai".to_string(),
+            model: "gpt-5".to_string(),
+            ..UsageEventData::default()
+        }
+    }
+
+    fn pending_event(request_id: impl Into<String>) -> UsageEvent {
+        UsageEvent::new(UsageEventType::Pending, request_id, test_event_data())
+    }
+
+    fn streaming_event(
+        request_id: impl Into<String>,
+        first_byte_time_ms: Option<u64>,
+    ) -> UsageEvent {
+        UsageEvent::new(
+            UsageEventType::Streaming,
+            request_id,
+            UsageEventData {
+                status_code: Some(200),
+                first_byte_time_ms,
+                ..test_event_data()
+            },
+        )
+    }
+
+    fn completed_event(request_id: impl Into<String>) -> UsageEvent {
+        UsageEvent::new(
+            UsageEventType::Completed,
+            request_id,
+            UsageEventData {
+                status_code: Some(200),
+                ..test_event_data()
+            },
+        )
+    }
+
+    fn completed_tokens_event(request_id: impl Into<String>, total_tokens: u64) -> UsageEvent {
+        UsageEvent::new(
+            UsageEventType::Completed,
+            request_id,
+            UsageEventData {
+                status_code: Some(200),
+                total_tokens: Some(total_tokens),
+                ..test_event_data()
+            },
+        )
+    }
+
+    fn test_telemetry(ttfb_ms: u64, elapsed_ms: u64, upstream_bytes: u64) -> ExecutionTelemetry {
+        ExecutionTelemetry {
+            ttfb_ms: Some(ttfb_ms),
+            elapsed_ms: Some(elapsed_ms),
+            upstream_bytes: Some(upstream_bytes),
+        }
+    }
+
+    async fn wait_until(secs: u64, msg: &str, mut cond: impl FnMut() -> bool) {
+        timeout(Duration::from_secs(secs), async {
+            while !cond() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect(msg);
+    }
+
+    async fn wait_until_ms(secs: u64, msg: &str, mut cond: impl FnMut() -> bool) {
+        timeout(Duration::from_secs(secs), async {
+            while !cond() {
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect(msg);
+    }
+
+    fn statuses_for<'a>(records: &'a [UpsertUsageRecord], request_id: &str) -> Vec<&'a str> {
+        records
+            .iter()
+            .filter(|record| record.request_id == request_id)
+            .map(|record| record.status.as_str())
+            .collect()
+    }
 
     fn terminal_test_plan(request_id: &str) -> ExecutionPlan {
         ExecutionPlan {
@@ -7069,15 +6911,11 @@ mod tests {
         const COUNT: usize = 12;
         for limit in [0, 96 * 1024] {
             let config = UsageRuntimeConfig {
-                enabled: true,
                 terminal_submission_max_in_flight: 1,
-                ..UsageRuntimeConfig::default()
+                ..enabled_config()
             };
             let runtime = UsageRuntime::new(config).expect("usage runtime");
-            let store = CloneQueueConfiguredUsageStore {
-                records: Arc::new(Mutex::new(Vec::new())),
-                queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-            };
+            let store = CloneQueueConfiguredUsageStore::memory();
             let budget = Arc::new(super::EventCaptureMemoryBudget::new(limit));
             let held = runtime
                 .terminal_submission_state
@@ -7109,13 +6947,10 @@ mod tests {
                     .dispatch_terminal_seed(&store, request_id, seed)
                     .await;
             }
-            timeout(Duration::from_secs(2), async {
-                while runtime.metrics_snapshot().terminal_submission_pending < COUNT + 1 {
-                    tokio::task::yield_now().await;
-                }
+            wait_until(2, "all seeds wait behind terminal admission", || {
+                runtime.metrics_snapshot().terminal_submission_pending > COUNT
             })
-            .await
-            .expect("all seeds wait behind terminal admission");
+            .await;
             assert!(budget.retained_bytes() <= limit);
             assert_eq!(budget.retained_bytes() > 0, limit > 0);
             assert!(budget.downgraded_total() > 0);
@@ -7124,20 +6959,17 @@ mod tests {
                 "no persistence before admission"
             );
             drop(held);
-            timeout(Duration::from_secs(5), async {
-                loop {
+            wait_until(
+                5,
+                "failed build releases its permit and every later terminal persists",
+                || {
                     let snapshot = runtime.metrics_snapshot();
-                    if store.records.lock().unwrap().len() == COUNT
+                    store.records.lock().unwrap().len() == COUNT
                         && snapshot.terminal_submission_pending == 0
                         && snapshot.lifecycle_submission_pending == 0
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("failed build releases its permit and every later terminal persists");
+                },
+            )
+            .await;
             let records = store.records.lock().unwrap();
             for record in records.iter() {
                 assert_eq!(record.status, "completed");
@@ -7160,6 +6992,32 @@ mod tests {
         started: Option<Arc<tokio::sync::Notify>>,
         release: Option<Arc<tokio::sync::Notify>>,
         seen: Arc<Mutex<Vec<LifecycleSubmissionPriority>>>,
+    }
+
+    impl TestLifecycleSubmissionItem {
+        fn new(
+            request_id: &str,
+            priority: LifecycleSubmissionPriority,
+            seen: Arc<Mutex<Vec<LifecycleSubmissionPriority>>>,
+        ) -> Self {
+            Self {
+                request_id: request_id.to_string(),
+                priority,
+                started: None,
+                release: None,
+                seen,
+            }
+        }
+
+        fn with_gates(
+            mut self,
+            started: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        ) -> Self {
+            self.started = Some(started);
+            self.release = Some(release);
+            self
+        }
     }
 
     struct PanickingLifecycleSubmissionItem {
@@ -7294,10 +7152,32 @@ mod tests {
         queue: Arc<dyn RuntimeQueueStore>,
     }
 
+    impl CloneQueueConfiguredUsageStore {
+        fn new(queue: Arc<dyn RuntimeQueueStore>) -> Self {
+            Self {
+                records: Arc::new(Mutex::new(Vec::new())),
+                queue,
+            }
+        }
+
+        fn memory() -> Self {
+            Self::new(mem_queue())
+        }
+    }
+
     #[derive(Clone)]
     struct BatchingQueueUsageStore {
         records: Arc<Mutex<Vec<UpsertUsageRecord>>>,
         queue: Arc<dyn RuntimeQueueStore>,
+    }
+
+    impl BatchingQueueUsageStore {
+        fn memory() -> Self {
+            Self {
+                records: Arc::new(Mutex::new(Vec::new())),
+                queue: mem_queue(),
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -7312,12 +7192,19 @@ mod tests {
         queue: Arc<dyn RuntimeQueueStore>,
     }
 
-    #[derive(Clone)]
-    struct BlockingNonBatchPendingStore {
-        release_writes: Arc<tokio::sync::Semaphore>,
-        writes_in_flight: Arc<AtomicUsize>,
-        max_writes_in_flight: Arc<AtomicUsize>,
-        writes_completed: Arc<AtomicUsize>,
+    impl OrderedBatchUsageStore {
+        fn memory() -> Self {
+            Self {
+                records: Arc::new(Mutex::new(Vec::new())),
+                pending_batch_sizes: Arc::new(Mutex::new(Vec::new())),
+                pending_attempts: Arc::new(Mutex::new(BTreeMap::new())),
+                permanent_pending_failure_request_id: None,
+                remaining_pending_failures: Arc::new(AtomicUsize::new(0)),
+                remaining_pending_panics: Arc::new(AtomicUsize::new(0)),
+                remaining_first_byte_panics: Arc::new(AtomicUsize::new(0)),
+                queue: mem_queue(),
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -7328,10 +7215,21 @@ mod tests {
         writes_completed: Arc<AtomicUsize>,
     }
 
+    impl AdmissionBlockedUsageStore {
+        fn new() -> Self {
+            Self {
+                release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
+                writes_in_flight: Arc::new(AtomicUsize::new(0)),
+                max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
+                writes_completed: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
     struct BlockingNonBatchPendingItem {
         request_id: String,
         record: UpsertUsageRecord,
-        store: BlockingNonBatchPendingStore,
+        store: AdmissionBlockedUsageStore,
         record_gate: Arc<super::UsageWorkerRecordConcurrencyGate>,
         completed: Arc<AtomicUsize>,
         degraded: Arc<AtomicUsize>,
@@ -7355,10 +7253,33 @@ mod tests {
         enrich_calls: AtomicUsize,
     }
 
+    impl EnrichmentCountingQueueStore {
+        fn new(queue: Arc<dyn RuntimeQueueStore>) -> Self {
+            Self {
+                records: Mutex::new(Vec::new()),
+                queue,
+                enrich_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
     #[derive(Clone)]
     struct FailingWriteQueueConfiguredUsageStore {
         queue: Arc<dyn RuntimeQueueStore>,
         upsert_attempts: Arc<AtomicUsize>,
+    }
+
+    impl FailingWriteQueueConfiguredUsageStore {
+        fn new(queue: Arc<dyn RuntimeQueueStore>) -> Self {
+            Self {
+                queue,
+                upsert_attempts: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn memory() -> Self {
+            Self::new(mem_queue())
+        }
     }
 
     #[derive(Clone)]
@@ -7374,6 +7295,22 @@ mod tests {
         write_started: Arc<tokio::sync::Notify>,
         release_writes: Arc<tokio::sync::Notify>,
         writes_completed: Arc<AtomicUsize>,
+    }
+
+    impl BlockingWriteQueueConfiguredUsageStore {
+        fn new(queue: Arc<dyn RuntimeQueueStore>) -> Self {
+            Self {
+                records: Arc::new(Mutex::new(Vec::new())),
+                queue,
+                write_started: Arc::new(tokio::sync::Notify::new()),
+                release_writes: Arc::new(tokio::sync::Notify::new()),
+                writes_completed: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn memory() -> Self {
+            Self::new(mem_queue())
+        }
     }
 
     #[derive(Clone)]
@@ -7453,42 +7390,184 @@ mod tests {
         .expect("local usage enqueue dispatcher should drain");
     }
 
-    #[async_trait]
-    impl UsageRecordWriter for NoRedisUsageStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.records.lock().expect("records lock").push(record);
-            Ok(None)
-        }
+    macro_rules! impl_noop_settlement_writer {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                #[async_trait]
+                impl UsageSettlementWriter for $ty {
+                    fn has_usage_settlement_writer(&self) -> bool {
+                        false
+                    }
+
+                    async fn settle_usage(
+                        &self,
+                        _input: UsageSettlementInput,
+                    ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
+                        Ok(None)
+                    }
+                }
+            )+
+        };
     }
 
-    #[async_trait]
-    impl UsageSettlementWriter for NoRedisUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
+    macro_rules! impl_noop_enricher {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                #[async_trait]
+                impl UsageBillingEventEnricher for $ty {
+                    async fn enrich_usage_event(
+                        &self,
+                        _event: &mut UsageEvent,
+                    ) -> Result<(), DataLayerError> {
+                        Ok(())
+                    }
+                }
+            )+
+        };
+    }
 
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
+    macro_rules! impl_records_writer {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                #[async_trait]
+                impl UsageRecordWriter for $ty {
+                    async fn upsert_usage_record(
+                        &self,
+                        record: UpsertUsageRecord,
+                    ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
+                        self.records.lock().expect("records lock").push(record);
+                        Ok(None)
+                    }
+                }
+            )+
+        };
+    }
+
+    macro_rules! impl_delegating_writer {
+        ($($ty:ty),+ $(,)?) => {
+            $(
+                #[async_trait]
+                impl UsageRecordWriter for $ty {
+                    async fn upsert_usage_record(
+                        &self,
+                        record: UpsertUsageRecord,
+                    ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
+                        self.inner.upsert_usage_record(record).await
+                    }
+                }
+            )+
+        };
+    }
+
+    macro_rules! impl_usage_runtime_access {
+        ($ty:ty => writer: $writer:expr, fast_path: $fast_path:expr, queue: None) => {
+            impl UsageRuntimeAccess for $ty {
+                fn has_usage_writer(&self) -> bool {
+                    $writer
+                }
+
+                fn supports_first_byte_usage_fast_path(&self) -> bool {
+                    $fast_path
+                }
+
+                fn has_usage_worker_queue(&self) -> bool {
+                    false
+                }
+
+                fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
+                    None
+                }
+            }
+        };
+        ($ty:ty => writer: $writer:expr, fast_path: $fast_path:expr, queue: |$s:ident| $q:expr) => {
+            impl UsageRuntimeAccess for $ty {
+                fn has_usage_writer(&self) -> bool {
+                    $writer
+                }
+
+                fn supports_first_byte_usage_fast_path(&self) -> bool {
+                    $fast_path
+                }
+
+                fn has_usage_worker_queue(&self) -> bool {
+                    true
+                }
+
+                fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
+                    let $s = self;
+                    Some(Arc::clone($q))
+                }
+            }
+        };
+    }
+
+    impl_noop_settlement_writer!(
+        NoRedisUsageStore,
+        QueueConfiguredUsageStore,
+        AdmissionBlockedUsageStore,
+        OrderedBatchUsageStore,
+        BatchingQueueUsageStore,
+        CloneQueueConfiguredUsageStore,
+        PanicOncePolicyQueueConfiguredUsageStore,
+        PanicOnceQueueConfiguredUsageStore,
+        EnrichmentCountingQueueStore,
+        FailingWriteQueueConfiguredUsageStore,
+        QueueOnlyUsageStore,
+        BlockingWriteQueueConfiguredUsageStore,
+        BlockingPolicyQueueConfiguredUsageStore,
+        FailingPolicyUsageStore,
+    );
+
+    impl_noop_enricher!(
+        QueueConfiguredUsageStore,
+        AdmissionBlockedUsageStore,
+        OrderedBatchUsageStore,
+        BatchingQueueUsageStore,
+        CloneQueueConfiguredUsageStore,
+        PanicOncePolicyQueueConfiguredUsageStore,
+        PanicOnceQueueConfiguredUsageStore,
+        FailingWriteQueueConfiguredUsageStore,
+        QueueOnlyUsageStore,
+        BlockingWriteQueueConfiguredUsageStore,
+        BlockingPolicyQueueConfiguredUsageStore,
+        FailingPolicyUsageStore,
+    );
+
+    impl_records_writer!(
+        NoRedisUsageStore,
+        CloneQueueConfiguredUsageStore,
+        EnrichmentCountingQueueStore,
+    );
+
+    impl_delegating_writer!(
+        QueueConfiguredUsageStore,
+        PanicOncePolicyQueueConfiguredUsageStore,
+        FailingPolicyUsageStore,
+    );
+
+    impl_usage_runtime_access!(NoRedisUsageStore => writer: true, fast_path: false, queue: None);
+    impl_usage_runtime_access!(AdmissionBlockedUsageStore => writer: true, fast_path: true, queue: None);
+    impl_usage_runtime_access!(QueueConfiguredUsageStore => writer: true, fast_path: false, queue: |s| &s.queue);
+    impl_usage_runtime_access!(EnrichmentCountingQueueStore => writer: true, fast_path: false, queue: |s| &s.queue);
+    impl_usage_runtime_access!(PanicOnceQueueConfiguredUsageStore => writer: true, fast_path: false, queue: |s| &s.inner.queue);
+    impl_usage_runtime_access!(QueueOnlyUsageStore => writer: false, fast_path: false, queue: |s| &s.queue);
+    impl_usage_runtime_access!(OrderedBatchUsageStore => writer: true, fast_path: true, queue: |s| &s.queue);
+    impl_usage_runtime_access!(BatchingQueueUsageStore => writer: true, fast_path: true, queue: |s| &s.queue);
+    impl_usage_runtime_access!(CloneQueueConfiguredUsageStore => writer: true, fast_path: true, queue: |s| &s.queue);
+    impl_usage_runtime_access!(FailingWriteQueueConfiguredUsageStore => writer: true, fast_path: true, queue: |s| &s.queue);
+    impl_usage_runtime_access!(BlockingWriteQueueConfiguredUsageStore => writer: true, fast_path: true, queue: |s| &s.queue);
+
+    fn take_atomic(counter: &AtomicUsize) -> bool {
+        counter
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok()
     }
 
     #[async_trait]
     impl UsageBillingEventEnricher for NoRedisUsageStore {
         async fn enrich_usage_event(&self, event: &mut UsageEvent) -> Result<(), DataLayerError> {
             self.enrichment_calls.fetch_add(1, Ordering::AcqRel);
-            if self
-                .enrichment_failures
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                    remaining.checked_sub(1)
-                })
-                .is_ok()
-            {
+            if take_atomic(&self.enrichment_failures) {
                 // Real enrichers may update part of the event before a lookup fails.
                 event.data.total_cost_usd = Some(999.0);
                 return Err(DataLayerError::TimedOut("test billing lookup".to_string()));
@@ -7498,97 +7577,6 @@ mod tests {
                 event.data.actual_total_cost_usd = Some(actual);
             }
             Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for NoRedisUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            false
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            None
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for QueueConfiguredUsageStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.inner.upsert_usage_record(record).await
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for QueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for QueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for QueueConfiguredUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for CloneQueueConfiguredUsageStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.records.lock().expect("records lock").push(record);
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for BlockingNonBatchPendingStore {
-        async fn upsert_usage_record(
-            &self,
-            _record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            let active = self.writes_in_flight.fetch_add(1, Ordering::AcqRel) + 1;
-            self.max_writes_in_flight
-                .fetch_max(active, Ordering::AcqRel);
-            let permit = self
-                .release_writes
-                .acquire()
-                .await
-                .expect("blocking pending store semaphore should remain open");
-            permit.forget();
-            self.writes_in_flight.fetch_sub(1, Ordering::AcqRel);
-            self.writes_completed.fetch_add(1, Ordering::AcqRel);
-            Ok(None)
         }
     }
 
@@ -7610,45 +7598,6 @@ mod tests {
             self.writes_in_flight.fetch_sub(1, Ordering::AcqRel);
             self.writes_completed.fetch_add(1, Ordering::AcqRel);
             Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for AdmissionBlockedUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for AdmissionBlockedUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for AdmissionBlockedUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            false
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            None
         }
     }
 
@@ -7757,13 +7706,7 @@ mod tests {
             &self,
             records: Vec<UpsertUsageRecord>,
         ) -> Result<(), DataLayerError> {
-            if self
-                .remaining_first_byte_panics
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                    (remaining > 0).then(|| remaining - 1)
-                })
-                .is_ok()
-            {
+            if take_atomic(&self.remaining_first_byte_panics) {
                 panic!("forced first-byte batch panic");
             }
             self.records.lock().expect("records lock").extend(records);
@@ -7795,175 +7738,15 @@ mod tests {
                     "forced permanent pending batch failure".to_string(),
                 ));
             }
-            if self
-                .remaining_pending_panics
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                    (remaining > 0).then(|| remaining - 1)
-                })
-                .is_ok()
-            {
+            if take_atomic(&self.remaining_pending_panics) {
                 panic!("forced pending batch panic");
             }
-            if self
-                .remaining_pending_failures
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                    (remaining > 0).then(|| remaining - 1)
-                })
-                .is_ok()
-            {
+            if take_atomic(&self.remaining_pending_failures) {
                 return Err(DataLayerError::Postgres(
                     "forced pending batch failure".to_string(),
                 ));
             }
             self.records.lock().expect("records lock").extend(records);
-            Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for OrderedBatchUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for OrderedBatchUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for OrderedBatchUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for BatchingQueueUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for BatchingQueueUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for BatchingQueueUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for CloneQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for CloneQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for CloneQueueConfiguredUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for PanicOncePolicyQueueConfiguredUsageStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.inner.upsert_usage_record(record).await
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for PanicOncePolicyQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for PanicOncePolicyQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
             Ok(())
         }
     }
@@ -7984,13 +7767,7 @@ mod tests {
 
         async fn body_capture_policy(&self) -> Result<UsageBodyCapturePolicy, DataLayerError> {
             self.policy_reads.fetch_add(1, Ordering::AcqRel);
-            if self
-                .remaining_policy_panics
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                    (remaining > 0).then(|| remaining - 1)
-                })
-                .is_ok()
-            {
+            if take_atomic(&self.remaining_policy_panics) {
                 panic!("forced body capture policy panic");
             }
             Ok(UsageBodyCapturePolicy::default())
@@ -8003,76 +7780,10 @@ mod tests {
             &self,
             record: UpsertUsageRecord,
         ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            let should_panic = self
-                .remaining_panics
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    (current > 0).then(|| current - 1)
-                })
-                .is_ok();
-            if should_panic {
+            if take_atomic(&self.remaining_panics) {
                 panic!("forced usage writer panic");
             }
             self.inner.upsert_usage_record(record).await
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for PanicOnceQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for PanicOnceQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for PanicOnceQueueConfiguredUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.inner.queue))
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for EnrichmentCountingQueueStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.records.lock().expect("records lock").push(record);
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for EnrichmentCountingQueueStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
         }
     }
 
@@ -8082,20 +7793,6 @@ mod tests {
             self.enrich_calls.fetch_add(1, Ordering::AcqRel);
             event.data.total_cost_usd = Some(0.123);
             Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for EnrichmentCountingQueueStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
         }
     }
 
@@ -8131,45 +7828,6 @@ mod tests {
     }
 
     #[async_trait]
-    impl UsageSettlementWriter for FailingWriteQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for FailingWriteQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for FailingWriteQueueConfiguredUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
     impl UsageRecordWriter for QueueOnlyUsageStore {
         async fn upsert_usage_record(
             &self,
@@ -8177,41 +7835,6 @@ mod tests {
         ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
             self.upsert_attempts.fetch_add(1, Ordering::AcqRel);
             Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for QueueOnlyUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for QueueOnlyUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for QueueOnlyUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            false
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
         }
     }
 
@@ -8230,72 +7853,12 @@ mod tests {
     }
 
     #[async_trait]
-    impl UsageSettlementWriter for BlockingWriteQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for BlockingWriteQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
-        }
-    }
-
-    impl UsageRuntimeAccess for BlockingWriteQueueConfiguredUsageStore {
-        fn has_usage_writer(&self) -> bool {
-            true
-        }
-
-        fn supports_first_byte_usage_fast_path(&self) -> bool {
-            true
-        }
-
-        fn has_usage_worker_queue(&self) -> bool {
-            true
-        }
-
-        fn usage_worker_queue(&self) -> Option<Arc<dyn RuntimeQueueStore>> {
-            Some(Arc::clone(&self.queue))
-        }
-    }
-
-    #[async_trait]
     impl UsageRecordWriter for BlockingPolicyQueueConfiguredUsageStore {
         async fn upsert_usage_record(
             &self,
             _record: UpsertUsageRecord,
         ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
             Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for BlockingPolicyQueueConfiguredUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for BlockingPolicyQueueConfiguredUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
         }
     }
 
@@ -8329,37 +7892,6 @@ mod tests {
                 notified.await;
             }
             Ok(UsageBodyCapturePolicy::default())
-        }
-    }
-
-    #[async_trait]
-    impl UsageRecordWriter for FailingPolicyUsageStore {
-        async fn upsert_usage_record(
-            &self,
-            record: UpsertUsageRecord,
-        ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-            self.inner.upsert_usage_record(record).await
-        }
-    }
-
-    #[async_trait]
-    impl UsageSettlementWriter for FailingPolicyUsageStore {
-        fn has_usage_settlement_writer(&self) -> bool {
-            false
-        }
-
-        async fn settle_usage(
-            &self,
-            _input: UsageSettlementInput,
-        ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-            Ok(None)
-        }
-    }
-
-    #[async_trait]
-    impl UsageBillingEventEnricher for FailingPolicyUsageStore {
-        async fn enrich_usage_event(&self, _event: &mut UsageEvent) -> Result<(), DataLayerError> {
-            Ok(())
         }
     }
 
@@ -8410,12 +7942,7 @@ mod tests {
             if self.append_delay_ms > 0 {
                 sleep(Duration::from_millis(self.append_delay_ms)).await;
             }
-            let failed = self
-                .remaining_failures
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    (current > 0).then(|| current - 1)
-                })
-                .is_ok();
+            let failed = take_atomic(&self.remaining_failures);
             let result = if failed {
                 Err(DataLayerError::Redis("forced append failure".to_string()))
             } else {
@@ -8512,9 +8039,8 @@ mod tests {
         request_id: &str,
     ) {
         let runtime = UsageRuntime::new(UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: false,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         })
         .expect("usage runtime");
         let store = NoRedisUsageStore {
@@ -8532,16 +8058,14 @@ mod tests {
             request_id,
             UsageEventData {
                 user_id: Some("user-direct-pricing-retry".to_string()),
-                provider_name: "openai".to_string(),
                 provider_id: Some("provider-direct-pricing-retry".to_string()),
-                model: "gpt-5".to_string(),
                 input_tokens: Some(4),
                 output_tokens: Some(8),
                 total_tokens: Some(12),
                 total_cost_usd: Some(0.9),
                 actual_total_cost_usd: Some(0.8),
                 status_code: Some(200),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
 
@@ -8635,11 +8159,7 @@ mod tests {
 
     #[tokio::test]
     async fn bounded_direct_fallback_pricing_failure_does_not_write_or_report_success() {
-        let runtime = UsageRuntime::new(UsageRuntimeConfig {
-            enabled: true,
-            ..UsageRuntimeConfig::default()
-        })
-        .expect("usage runtime");
+        let runtime = UsageRuntime::new(enabled_config()).expect("usage runtime");
         let store = NoRedisUsageStore {
             enrichment_failures: AtomicUsize::new(1),
             enriched_costs: Some((0.456, 0.123)),
@@ -8649,10 +8169,8 @@ mod tests {
             UsageEventType::Completed,
             "bounded-fallback-pricing-retry",
             UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 total_tokens: Some(12),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
         assert!(
@@ -8686,24 +8204,18 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_usage_without_redis_writes_directly_to_usage_repository() {
-        let runtime = UsageRuntime::new(UsageRuntimeConfig {
-            enabled: true,
-            ..UsageRuntimeConfig::default()
-        })
-        .expect("usage runtime should build");
+        let runtime = UsageRuntime::new(enabled_config()).expect("usage runtime should build");
         let store = NoRedisUsageStore::default();
         let event = UsageEvent::new(
             UsageEventType::Completed,
             "req-no-redis-1",
             UsageEventData {
                 user_id: Some("user-no-redis-1".to_string()),
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 input_tokens: Some(4),
                 output_tokens: Some(8),
                 total_tokens: Some(12),
                 status_code: Some(200),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
 
@@ -8718,25 +8230,19 @@ mod tests {
 
     #[tokio::test]
     async fn direct_terminal_usage_bypasses_redis_queue_and_writes_repository() {
-        let runtime = UsageRuntime::new(UsageRuntimeConfig {
-            enabled: true,
-            ..UsageRuntimeConfig::default()
-        })
-        .expect("usage runtime should build");
+        let runtime = UsageRuntime::new(enabled_config()).expect("usage runtime should build");
         let store = QueueConfiguredUsageStore {
             inner: NoRedisUsageStore::default(),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
+            queue: mem_queue(),
         };
         let event = UsageEvent::new(
             UsageEventType::Failed,
             "req-direct-terminal-1",
             UsageEventData {
                 user_id: Some("user-direct-terminal-1".to_string()),
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 status_code: Some(503),
                 error_message: Some("upstream failed".to_string()),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
 
@@ -8753,56 +8259,27 @@ mod tests {
     #[tokio::test]
     async fn pending_usage_is_persisted_before_later_lifecycle_events() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
-            stream_key: "usage:events:test:pending".to_string(),
-            consumer_group: "usage_consumers_test_pending".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("pending")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let plan = ExecutionPlan {
-            request_id: "req-lifecycle-queue-pending-1".to_string(),
             candidate_id: Some("cand-lifecycle-queue-pending-1".to_string()),
-            provider_name: Some("openai".to_string()),
             provider_id: "provider-1".to_string(),
             endpoint_id: "endpoint-1".to_string(),
             key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..terminal_test_plan("req-lifecycle-queue-pending-1")
         };
 
         runtime.record_pending(&store, build_lifecycle_usage_seed(&plan, None));
 
-        timeout(Duration::from_secs(1), async {
-            while store.records.lock().expect("records lock").is_empty() {
-                tokio::task::yield_now().await;
-            }
+        wait_until(1, "pending lifecycle usage should be persisted", || {
+            !store.records.lock().expect("records lock").is_empty()
         })
-        .await
-        .expect("pending lifecycle usage should be persisted");
+        .await;
 
         {
             let records = store.records.lock().expect("records lock");
@@ -8823,60 +8300,34 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_submission_persists_pending_before_first_byte_streaming() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
-            stream_key: "usage:events:test:ordered-pending-streaming".to_string(),
-            consumer_group: "usage_consumers_test_ordered_pending_streaming".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("ordered-pending-streaming")
         };
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let plan = ExecutionPlan {
-            request_id: "req-ordered-pending-streaming".to_string(),
             candidate_id: Some("cand-ordered-pending-streaming".to_string()),
-            provider_name: Some("openai".to_string()),
             provider_id: "provider-1".to_string(),
             endpoint_id: "endpoint-1".to_string(),
             key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
             stream: true,
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..terminal_test_plan("req-ordered-pending-streaming")
         };
         let seed = build_lifecycle_usage_seed(&plan, None);
 
         runtime.record_pending(&store, seed.clone());
-        runtime.record_stream_started(
-            &store,
-            &seed,
-            200,
-            Some(&ExecutionTelemetry {
-                ttfb_ms: Some(12),
-                elapsed_ms: Some(34),
-                upstream_bytes: Some(56),
-            }),
-        );
+        runtime.record_stream_started(&store, &seed, 200, Some(&test_telemetry(12, 34, 56)));
 
-        timeout(Duration::from_secs(1), async {
-            while store.records.lock().expect("records lock").len() < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("pending and streaming lifecycle writes should complete");
+        wait_until(
+            1,
+            "pending and streaming lifecycle writes should complete",
+            || store.records.lock().expect("records lock").len() >= 2,
+        )
+        .await;
 
         let records = store.records.lock().expect("records lock");
         assert_eq!(records.len(), 2);
@@ -8890,58 +8341,31 @@ mod tests {
         const CAPACITY: usize = 8;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_buffer_capacity: CAPACITY,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-duplicate-first-byte-terminal";
         let seed = build_lifecycle_usage_seed(&terminal_test_plan(request_id), None);
-        let telemetry = ExecutionTelemetry {
-            ttfb_ms: Some(12),
-            elapsed_ms: Some(20),
-            upstream_bytes: Some(1),
-        };
+        let telemetry = test_telemetry(12, 20, 1);
 
         runtime.record_stream_started(&store, &seed, 200, Some(&telemetry));
-        timeout(Duration::from_secs(1), async {
-            loop {
-                let snapshot = runtime.metrics_snapshot();
-                if store.records.lock().expect("records lock").len() == 1
-                    && snapshot.lifecycle_submission_pending == 0
-                    && snapshot.first_byte_persistence_pending == 0
-                    && snapshot.ordered_lifecycle_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+        wait_until(1, "the first first-byte transition should complete", || {
+            let snapshot = runtime.metrics_snapshot();
+            store.records.lock().expect("records lock").len() == 1
+                && snapshot.lifecycle_submission_pending == 0
+                && snapshot.first_byte_persistence_pending == 0
+                && snapshot.ordered_lifecycle_pending == 0
         })
-        .await
-        .expect("the first first-byte transition should complete");
+        .await;
 
         runtime.record_stream_started(&store, &seed, 200, Some(&telemetry));
         timeout(
             Duration::from_secs(1),
-            runtime.record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            ),
+            runtime.record_terminal_event_direct(&store, completed_event(request_id)),
         )
         .await
         .expect("a duplicate first-byte marker must release the terminal barrier");
@@ -8959,10 +8383,12 @@ mod tests {
 
         // The terminal persistence notification can arrive before the submission
         // dispatcher accounts for its completed task and releases admission.
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until_ms(
+            1,
+            "duplicate first-byte submission accounting should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if snapshot.lifecycle_submission_pending == 0
+                snapshot.lifecycle_submission_pending == 0
                     && snapshot.first_byte_persistence_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && runtime
@@ -8971,14 +8397,9 @@ mod tests {
                         .admission
                         .available_permits()
                         == CAPACITY
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("duplicate first-byte submission accounting should drain");
+            },
+        )
+        .await;
 
         let snapshot = runtime.metrics_snapshot();
         assert_eq!(snapshot.lifecycle_submission_pending, 0);
@@ -8997,58 +8418,36 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn direct_terminal_holds_ordered_slot_until_persistence_finishes() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(2),
             terminal_submission_max_in_flight: 2,
             enqueue_retry_buffer_capacity: 8,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = AdmissionBlockedUsageStore {
-            release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
-            writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = AdmissionBlockedUsageStore::new();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-direct-terminal-ordering";
         let direct_runtime = runtime.clone();
         let direct_store = store.clone();
         let direct_terminal = tokio::spawn(async move {
             direct_runtime
-                .record_terminal_event_direct(
-                    &direct_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        request_id,
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
-                )
+                .record_terminal_event_direct(&direct_store, completed_event(request_id))
                 .await;
         });
-        timeout(Duration::from_secs(1), async {
-            while store.writes_in_flight.load(Ordering::Acquire) != 1 {
-                tokio::task::yield_now().await;
-            }
+        wait_until(1, "the direct terminal write should start", || {
+            store.writes_in_flight.load(Ordering::Acquire) == 1
         })
-        .await
-        .expect("the direct terminal write should start");
+        .await;
 
         runtime.record_pending(
             &store,
             build_lifecycle_usage_seed(&terminal_test_plan(request_id), None),
         );
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().ordered_lifecycle_pending != 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the later pending phase should queue behind the direct terminal");
+        wait_until(
+            1,
+            "the later pending phase should queue behind the direct terminal",
+            || runtime.metrics_snapshot().ordered_lifecycle_pending == 2,
+        )
+        .await;
         sleep(Duration::from_millis(25)).await;
         assert_eq!(store.writes_in_flight.load(Ordering::Acquire), 1);
         assert_eq!(store.max_writes_in_flight.load(Ordering::Acquire), 1);
@@ -9059,31 +8458,28 @@ mod tests {
             .await
             .expect("the direct terminal caller should finish after persistence")
             .expect("the direct terminal task should not panic");
-        timeout(Duration::from_secs(1), async {
-            while store.writes_completed.load(Ordering::Acquire) != 1
-                || store.writes_in_flight.load(Ordering::Acquire) != 1
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the queued pending write should start only after terminal persistence");
+        wait_until(
+            1,
+            "the queued pending write should start only after terminal persistence",
+            || {
+                store.writes_completed.load(Ordering::Acquire) == 1
+                    && store.writes_in_flight.load(Ordering::Acquire) == 1
+            },
+        )
+        .await;
 
         store.release_writes.add_permits(1);
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until(
+            1,
+            "the queued pending phase should drain after its write resumes",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if store.writes_completed.load(Ordering::Acquire) == 2
+                store.writes_completed.load(Ordering::Acquire) == 2
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.lifecycle_submission_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the queued pending phase should drain after its write resumes");
+            },
+        )
+        .await;
         assert_eq!(store.max_writes_in_flight.load(Ordering::Acquire), 1);
     }
 
@@ -9093,18 +8489,12 @@ mod tests {
         const TOTAL: usize = CAPACITY + 8;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(CAPACITY),
             terminal_submission_max_in_flight: CAPACITY as u64,
             enqueue_retry_buffer_capacity: CAPACITY,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = AdmissionBlockedUsageStore {
-            release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
-            writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = AdmissionBlockedUsageStore::new();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let mut submissions = Vec::with_capacity(TOTAL);
 
@@ -9115,28 +8505,21 @@ mod tests {
                 runtime
                     .submit_terminal_event(
                         &store,
-                        UsageEvent::new(
-                            UsageEventType::Completed,
-                            format!("req-terminal-admission-{index}"),
-                            UsageEventData {
-                                provider_name: "openai".to_string(),
-                                model: "gpt-5".to_string(),
-                                status_code: Some(200),
-                                ..UsageEventData::default()
-                            },
-                        ),
+                        completed_event(format!("req-terminal-admission-{index}")),
                     )
                     .await;
             }));
         }
 
-        timeout(Duration::from_secs(2), async {
-            loop {
+        wait_until(
+            2,
+            "the hard lifecycle bound should backpressure excess terminal calls",
+            || {
                 let finished = submissions
                     .iter()
                     .filter(|submission| submission.is_finished())
                     .count();
-                if finished == CAPACITY
+                finished == CAPACITY
                     && store.writes_in_flight.load(Ordering::Acquire) == CAPACITY
                     && runtime
                         .lifecycle_submission
@@ -9144,14 +8527,9 @@ mod tests {
                         .admission
                         .available_permits()
                         == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the hard lifecycle bound should backpressure excess terminal calls");
+            },
+        )
+        .await;
 
         let saturated = runtime.metrics_snapshot();
         assert_eq!(
@@ -9184,21 +8562,18 @@ mod tests {
         })
         .await
         .expect("all backpressured terminal callers should recover after persistence resumes");
-        timeout(Duration::from_secs(2), async {
-            loop {
+        wait_until(
+            2,
+            "all admitted lifecycle work should drain after recovery",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if store.writes_completed.load(Ordering::Acquire) == TOTAL
+                store.writes_completed.load(Ordering::Acquire) == TOTAL
                     && snapshot.lifecycle_submission_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.terminal_submission_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("all admitted lifecycle work should drain after recovery");
+            },
+        )
+        .await;
 
         let recovered = runtime.metrics_snapshot();
         assert!(recovered.lifecycle_submission_max_pending <= CAPACITY);
@@ -9228,12 +8603,7 @@ mod tests {
             super::PENDING_PERSISTENCE_SINGLE_WRITE_TARGET_CONCURRENCY
         );
 
-        let store = BlockingNonBatchPendingStore {
-            release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
-            writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = AdmissionBlockedUsageStore::new();
         assert!(!UsageRecordWriter::supports_pending_usage_batch(&store));
         let record_gate = Arc::new(super::UsageWorkerRecordConcurrencyGate::new(
             super::PENDING_PERSISTENCE_SINGLE_WRITE_TARGET_CONCURRENCY * 2,
@@ -9247,16 +8617,9 @@ mod tests {
             let mut batch = Vec::with_capacity(ITEMS_PER_BATCH);
             for item_index in 0..ITEMS_PER_BATCH {
                 let request_id = format!("req-blocking-non-batch-{batch_index}-{item_index}");
-                let record = super::build_upsert_usage_record_from_event(&UsageEvent::new(
-                    UsageEventType::Pending,
-                    request_id.clone(),
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ))
-                .expect("pending record should build");
+                let record =
+                    super::build_upsert_usage_record_from_event(&pending_event(request_id.clone()))
+                        .expect("pending record should build");
                 state.record_dispatched();
                 batch.push(super::PendingPersistenceEnvelope {
                     item: Box::new(BlockingNonBatchPendingItem {
@@ -9278,15 +8641,15 @@ mod tests {
             });
         }
 
-        timeout(Duration::from_secs(2), async {
-            while store.max_writes_in_flight.load(Ordering::Acquire)
-                < super::PENDING_PERSISTENCE_SINGLE_WRITE_TARGET_CONCURRENCY
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("non-batch pending writes should fill the bounded concurrency window");
+        wait_until(
+            2,
+            "non-batch pending writes should fill the bounded concurrency window",
+            || {
+                store.max_writes_in_flight.load(Ordering::Acquire)
+                    >= super::PENDING_PERSISTENCE_SINGLE_WRITE_TARGET_CONCURRENCY
+            },
+        )
+        .await;
         sleep(Duration::from_millis(25)).await;
 
         let max_in_flight = store.max_writes_in_flight.load(Ordering::Acquire);
@@ -9330,18 +8693,12 @@ mod tests {
         const TOTAL_ITEMS: usize = RESIDENT_BOUND + 128;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             enqueue_retry_buffer_capacity: 1_024,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let tasks = super::UsageBackgroundTasks::default();
         let dispatcher = super::PendingPersistenceDispatcher::spawn(&config, &tasks);
-        let store = BlockingNonBatchPendingStore {
-            release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
-            writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = AdmissionBlockedUsageStore::new();
         let record_gate = Arc::new(super::UsageWorkerRecordConcurrencyGate::new(
             super::PENDING_PERSISTENCE_SINGLE_WRITE_TARGET_CONCURRENCY * 2,
         ));
@@ -9355,16 +8712,9 @@ mod tests {
         let dispatch = tokio::spawn(async move {
             for index in 0..TOTAL_ITEMS {
                 let request_id = format!("req-bounded-pending-{index}");
-                let record = super::build_upsert_usage_record_from_event(&UsageEvent::new(
-                    UsageEventType::Pending,
-                    request_id.clone(),
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ))
-                .expect("pending record should build");
+                let record =
+                    super::build_upsert_usage_record_from_event(&pending_event(request_id.clone()))
+                        .expect("pending record should build");
                 dispatch_dispatcher.dispatch(Box::new(BlockingNonBatchPendingItem {
                     request_id,
                     record,
@@ -9388,13 +8738,12 @@ mod tests {
             "resident pending records exceeded the fixed channel and worker bound"
         );
         store.release_writes.add_permits(TOTAL_ITEMS);
-        timeout(Duration::from_secs(5), async {
-            while dispatcher.state.pending.load(Ordering::Acquire) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("all accepted pending records should drain after recovery");
+        wait_until(
+            5,
+            "all accepted pending records should drain after recovery",
+            || dispatcher.state.pending.load(Ordering::Acquire) == 0,
+        )
+        .await;
         let writes_completed = store.writes_completed.load(Ordering::Acquire);
         assert_eq!(completed.load(Ordering::Acquire), writes_completed);
         assert_eq!(writes_completed as u64 + overflow, TOTAL_ITEMS as u64);
@@ -9410,24 +8759,14 @@ mod tests {
         const REQUESTS: usize = 96;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_workers: 1,
             enqueue_retry_initial_backoff_ms: 1,
             enqueue_retry_max_backoff_ms: 2,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = OrderedBatchUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            pending_batch_sizes: Arc::new(Mutex::new(Vec::new())),
-            pending_attempts: Arc::new(Mutex::new(BTreeMap::new())),
-            permanent_pending_failure_request_id: None,
-            remaining_pending_failures: Arc::new(AtomicUsize::new(0)),
-            remaining_pending_panics: Arc::new(AtomicUsize::new(0)),
-            remaining_first_byte_panics: Arc::new(AtomicUsize::new(0)),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = OrderedBatchUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let mut request_ids = Vec::with_capacity(REQUESTS);
 
@@ -9435,35 +8774,23 @@ mod tests {
             let request_id = format!("req-ordered-batch-{index}");
             let seed = build_lifecycle_usage_seed(&terminal_test_plan(&request_id), None);
             runtime.record_pending(&store, seed.clone());
-            runtime.record_stream_started(
-                &store,
-                &seed,
-                200,
-                Some(&ExecutionTelemetry {
-                    ttfb_ms: Some(10),
-                    elapsed_ms: Some(10),
-                    upstream_bytes: Some(1),
-                }),
-            );
+            runtime.record_stream_started(&store, &seed, 200, Some(&test_telemetry(10, 10, 1)));
             request_ids.push(request_id);
         }
 
-        timeout(Duration::from_secs(5), async {
-            loop {
+        wait_until(
+            5,
+            "ordered pending and first-byte batches should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if store.records.lock().expect("records lock").len() == REQUESTS * 2
+                store.records.lock().expect("records lock").len() == REQUESTS * 2
                     && snapshot.lifecycle_submission_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.pending_persistence_pending == 0
                     && snapshot.first_byte_persistence_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("ordered pending and first-byte batches should drain");
+            },
+        )
+        .await;
 
         let snapshot = runtime.metrics_snapshot();
         assert!(
@@ -9487,74 +8814,45 @@ mod tests {
 
         let records = store.records.lock().expect("records lock");
         for request_id in request_ids {
-            let statuses = records
-                .iter()
-                .filter(|record| record.request_id == request_id)
-                .map(|record| record.status.as_str())
-                .collect::<Vec<_>>();
-            assert_eq!(statuses, vec!["pending", "streaming"]);
+            assert_eq!(
+                statuses_for(&records, &request_id),
+                vec!["pending", "streaming"]
+            );
         }
     }
 
     #[tokio::test]
     async fn ordered_lifecycle_retries_pending_and_degrades_first_byte_before_terminal_barrier() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_initial_backoff_ms: 1,
             enqueue_retry_max_backoff_ms: 2,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let store = OrderedBatchUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            pending_batch_sizes: Arc::new(Mutex::new(Vec::new())),
-            pending_attempts: Arc::new(Mutex::new(BTreeMap::new())),
-            permanent_pending_failure_request_id: None,
             remaining_pending_failures: Arc::new(AtomicUsize::new(1)),
             remaining_pending_panics: Arc::new(AtomicUsize::new(1)),
             remaining_first_byte_panics: Arc::new(AtomicUsize::new(1)),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
+            ..OrderedBatchUsageStore::memory()
         };
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-ordered-retry-barrier";
         let seed = build_lifecycle_usage_seed(&terminal_test_plan(request_id), None);
 
         runtime.record_pending(&store, seed.clone());
-        runtime.record_stream_started(
-            &store,
-            &seed,
-            200,
-            Some(&ExecutionTelemetry {
-                ttfb_ms: Some(9),
-                elapsed_ms: Some(9),
-                upstream_bytes: Some(1),
-            }),
-        );
+        runtime.record_stream_started(&store, &seed, 200, Some(&test_telemetry(9, 9, 1)));
         runtime
-            .record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .record_terminal_event_direct(&store, completed_event(request_id))
             .await;
 
-        let records = store.records.lock().expect("records lock");
-        let statuses = records
-            .iter()
-            .filter(|record| record.request_id == request_id)
-            .map(|record| record.status.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, vec!["pending", "completed"]);
-        drop(records);
+        {
+            let records = store.records.lock().expect("records lock");
+            assert_eq!(
+                statuses_for(&records, request_id),
+                vec!["pending", "completed"]
+            );
+        }
 
         let snapshot = runtime.metrics_snapshot();
         assert!(snapshot.pending_persistence_batch_failed_total >= 2);
@@ -9569,27 +8867,20 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn permanent_pending_failure_isolated_without_blocking_healthy_or_terminal_writes() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(4),
             enqueue_retry_initial_backoff_ms: 1,
             enqueue_retry_max_backoff_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let poison_request_id = "req-permanent-pending-failure";
         let healthy_request_id = "req-after-permanent-pending-failure";
-        let pending_attempts = Arc::new(Mutex::new(BTreeMap::new()));
-        let pending_batch_sizes = Arc::new(Mutex::new(Vec::new()));
         let store = OrderedBatchUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            pending_batch_sizes: Arc::clone(&pending_batch_sizes),
-            pending_attempts: Arc::clone(&pending_attempts),
             permanent_pending_failure_request_id: Some(Arc::from(poison_request_id)),
-            remaining_pending_failures: Arc::new(AtomicUsize::new(0)),
-            remaining_pending_panics: Arc::new(AtomicUsize::new(0)),
-            remaining_first_byte_panics: Arc::new(AtomicUsize::new(0)),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
+            ..OrderedBatchUsageStore::memory()
         };
+        let pending_attempts = Arc::clone(&store.pending_attempts);
+        let pending_batch_sizes = Arc::clone(&store.pending_batch_sizes);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         runtime.record_pending(
@@ -9605,38 +8896,14 @@ mod tests {
         let poison_store = store.clone();
         let poison_terminal = tokio::spawn(async move {
             poison_runtime
-                .record_terminal_event_direct(
-                    &poison_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        poison_request_id,
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
-                )
+                .record_terminal_event_direct(&poison_store, completed_event(poison_request_id))
                 .await;
         });
         let healthy_runtime = runtime.clone();
         let healthy_store = store.clone();
         let healthy_terminal = tokio::spawn(async move {
             healthy_runtime
-                .record_terminal_event_direct(
-                    &healthy_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        healthy_request_id,
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
-                )
+                .record_terminal_event_direct(&healthy_store, completed_event(healthy_request_id))
                 .await;
         });
 
@@ -9650,35 +8917,26 @@ mod tests {
         })
         .await
         .expect("bounded pending retries must release both terminal barriers");
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until(
+            1,
+            "pending persistence and ordered lifecycle gauges should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if snapshot.lifecycle_submission_pending == 0
+                snapshot.lifecycle_submission_pending == 0
                     && snapshot.pending_persistence_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("pending persistence and ordered lifecycle gauges should drain");
+            },
+        )
+        .await;
 
-        let records = store.records.lock().expect("records lock");
-        let poison_statuses = records
-            .iter()
-            .filter(|record| record.request_id == poison_request_id)
-            .map(|record| record.status.as_str())
-            .collect::<Vec<_>>();
-        let healthy_statuses = records
-            .iter()
-            .filter(|record| record.request_id == healthy_request_id)
-            .map(|record| record.status.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(poison_statuses, vec!["completed"]);
-        assert_eq!(healthy_statuses, vec!["pending", "completed"]);
-        drop(records);
+        {
+            let records = store.records.lock().expect("records lock");
+            assert_eq!(statuses_for(&records, poison_request_id), vec!["completed"]);
+            assert_eq!(
+                statuses_for(&records, healthy_request_id),
+                vec!["pending", "completed"]
+            );
+        }
 
         let attempts = pending_attempts.lock().expect("pending attempts lock");
         assert_eq!(
@@ -9719,79 +8977,47 @@ mod tests {
     #[tokio::test]
     async fn permanent_ordered_first_byte_failure_degrades_and_allows_terminal_progress() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_initial_backoff_ms: 1,
             enqueue_retry_max_backoff_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let request_id = "req-permanent-ordered-first-byte-failure";
-        let remaining_first_byte_panics = Arc::new(AtomicUsize::new(usize::MAX));
         let store = OrderedBatchUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            pending_batch_sizes: Arc::new(Mutex::new(Vec::new())),
-            pending_attempts: Arc::new(Mutex::new(BTreeMap::new())),
-            permanent_pending_failure_request_id: None,
-            remaining_pending_failures: Arc::new(AtomicUsize::new(0)),
-            remaining_pending_panics: Arc::new(AtomicUsize::new(0)),
-            remaining_first_byte_panics: Arc::clone(&remaining_first_byte_panics),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
+            remaining_first_byte_panics: Arc::new(AtomicUsize::new(usize::MAX)),
+            ..OrderedBatchUsageStore::memory()
         };
+        let remaining_first_byte_panics = Arc::clone(&store.remaining_first_byte_panics);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let seed = build_lifecycle_usage_seed(&terminal_test_plan(request_id), None);
 
         runtime.record_pending(&store, seed.clone());
-        runtime.record_stream_started(
-            &store,
-            &seed,
-            200,
-            Some(&ExecutionTelemetry {
-                ttfb_ms: Some(9),
-                elapsed_ms: Some(12),
-                upstream_bytes: Some(1),
-            }),
-        );
+        runtime.record_stream_started(&store, &seed, 200, Some(&test_telemetry(9, 12, 1)));
         timeout(
             Duration::from_secs(2),
-            runtime.record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            ),
+            runtime.record_terminal_event_direct(&store, completed_event(request_id)),
         )
         .await
         .expect("terminal should pass the degraded first-byte barrier");
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until(
+            1,
+            "first-byte and ordered lifecycle gauges should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if snapshot.first_byte_persistence_pending == 0
+                snapshot.first_byte_persistence_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("first-byte and ordered lifecycle gauges should drain");
+            },
+        )
+        .await;
 
-        let records = store.records.lock().expect("records lock");
-        let statuses = records
-            .iter()
-            .filter(|record| record.request_id == request_id)
-            .map(|record| record.status.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, vec!["pending", "completed"]);
-        drop(records);
+        {
+            let records = store.records.lock().expect("records lock");
+            assert_eq!(
+                statuses_for(&records, request_id),
+                vec!["pending", "completed"]
+            );
+        }
 
         assert_eq!(
             remaining_first_byte_panics.load(Ordering::Acquire),
@@ -9844,60 +9070,32 @@ mod tests {
     #[tokio::test]
     async fn failed_terminal_persistence_releases_admission_and_allows_later_attempts() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let upsert_attempts = Arc::new(AtomicUsize::new(0));
-        let store = FailingWriteQueueConfiguredUsageStore {
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-            upsert_attempts: Arc::clone(&upsert_attempts),
-        };
+        let store = FailingWriteQueueConfiguredUsageStore::memory();
+        let upsert_attempts = Arc::clone(&store.upsert_attempts);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-terminal-persistence-fail-closed";
 
         runtime
-            .submit_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .submit_terminal_event(&store, completed_event(request_id))
             .await;
-        timeout(Duration::from_secs(1), async {
-            while upsert_attempts.load(Ordering::Acquire) != 1
-                || runtime.metrics_snapshot().terminal_submission_pending != 0
-                || runtime.metrics_snapshot().ordered_lifecycle_pending != 0
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the failed terminal persistence attempt should release admission");
+        wait_until(
+            1,
+            "the failed terminal persistence attempt should release admission",
+            || {
+                upsert_attempts.load(Ordering::Acquire) == 1
+                    && runtime.metrics_snapshot().terminal_submission_pending == 0
+                    && runtime.metrics_snapshot().ordered_lifecycle_pending == 0
+            },
+        )
+        .await;
 
         timeout(
             Duration::from_secs(1),
-            runtime.record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            ),
+            runtime.record_terminal_event_direct(&store, completed_event(request_id)),
         )
         .await
         .expect("a later terminal attempt must not remain behind a failed write");
@@ -9908,22 +9106,19 @@ mod tests {
         );
         // Direct persistence can finish before the submission worker joins the
         // barrier handoff and accounts for its completed slot.
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until_ms(
+            1,
+            "failed terminal submission accounting and admission should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
                 let submission = &runtime.lifecycle_submission.state;
-                if snapshot.terminal_submission_pending == 0
+                snapshot.terminal_submission_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.lifecycle_submission_pending == 0
                     && submission.admission.available_permits() == submission.capacity
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("failed terminal submission accounting and admission should drain");
+            },
+        )
+        .await;
         let snapshot = runtime.metrics_snapshot();
         assert_eq!(snapshot.terminal_submission_pending, 0);
         assert_eq!(snapshot.ordered_lifecycle_pending, 0);
@@ -9933,19 +9128,16 @@ mod tests {
     #[tokio::test]
     async fn terminal_worker_panic_releases_admission_without_stopping_the_shard() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let records = Arc::new(Mutex::new(Vec::new()));
+        let inner = CloneQueueConfiguredUsageStore::memory();
+        let records = Arc::clone(&inner.records);
         let policy_reads = Arc::new(AtomicUsize::new(0));
         let remaining_policy_panics = Arc::new(AtomicUsize::new(1));
         let store = PanicOncePolicyQueueConfiguredUsageStore {
-            inner: CloneQueueConfiguredUsageStore {
-                records: Arc::clone(&records),
-                queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-            },
+            inner,
             remaining_policy_panics: Arc::clone(&remaining_policy_panics),
             policy_reads: Arc::clone(&policy_reads),
         };
@@ -9953,81 +9145,33 @@ mod tests {
         let failed_request_id = "req-terminal-worker-panic-fail-closed";
 
         runtime
-            .submit_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    failed_request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .submit_terminal_event(&store, completed_event(failed_request_id))
             .await;
 
-        timeout(Duration::from_secs(1), async {
-            while policy_reads.load(Ordering::Acquire) == 0
-                || runtime.metrics_snapshot().terminal_submission_pending != 0
-                || runtime.metrics_snapshot().ordered_lifecycle_pending != 0
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the first terminal item should panic and release admission");
+        wait_until(
+            1,
+            "the first terminal item should panic and release admission",
+            || {
+                policy_reads.load(Ordering::Acquire) > 0
+                    && runtime.metrics_snapshot().terminal_submission_pending == 0
+                    && runtime.metrics_snapshot().ordered_lifecycle_pending == 0
+            },
+        )
+        .await;
 
         timeout(
             Duration::from_secs(1),
-            runtime.record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    failed_request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            ),
+            runtime.record_terminal_event_direct(&store, completed_event(failed_request_id)),
         )
         .await
         .expect("a later attempt for the panicked request should make progress");
 
         let healthy_request_id = "req-terminal-worker-panic-healthy";
         runtime
-            .submit_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    healthy_request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .submit_terminal_event(&store, completed_event(healthy_request_id))
             .await;
         runtime
-            .record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    healthy_request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .record_terminal_event_direct(&store, completed_event(healthy_request_id))
             .await;
 
         assert_eq!(remaining_policy_panics.load(Ordering::Acquire), 0);
@@ -10052,22 +9196,19 @@ mod tests {
         }
         // The final direct attempt also submits a barrier whose worker may
         // account for completion after the persistence call has returned.
-        timeout(Duration::from_secs(1), async {
-            loop {
+        wait_until_ms(
+            1,
+            "panicked terminal submission accounting and admission should drain",
+            || {
                 let snapshot = runtime.metrics_snapshot();
                 let submission = &runtime.lifecycle_submission.state;
-                if snapshot.terminal_submission_pending == 0
+                snapshot.terminal_submission_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.lifecycle_submission_pending == 0
                     && submission.admission.available_permits() == submission.capacity
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("panicked terminal submission accounting and admission should drain");
+            },
+        )
+        .await;
         let snapshot = runtime.metrics_snapshot();
         assert_eq!(snapshot.terminal_submission_pending, 0);
         assert_eq!(snapshot.ordered_lifecycle_pending, 0);
@@ -10098,11 +9239,10 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_submission_panic_releases_admission_and_allows_later_slots() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             enqueue_retry_buffer_capacity: 8,
             enqueue_retry_workers: 1,
             worker_record_concurrency_limit: Some(1),
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let tasks = super::UsageBackgroundTasks::default();
         let dispatcher = LifecycleSubmissionDispatcher::spawn(&config, &tasks);
@@ -10111,31 +9251,28 @@ mod tests {
             request_id: request_id.to_string(),
         }));
 
-        timeout(Duration::from_secs(1), async {
-            while dispatcher.state.pending.load(Ordering::Acquire) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the panicked lifecycle slot should release its pending gauge");
+        wait_until(
+            1,
+            "the panicked lifecycle slot should release its pending gauge",
+            || dispatcher.state.pending.load(Ordering::Acquire) == 0,
+        )
+        .await;
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem {
-            request_id: request_id.to_string(),
-            priority: LifecycleSubmissionPriority::Terminal,
-            started: None,
-            release: None,
-            seen: Arc::clone(&seen),
-        }));
-        timeout(Duration::from_secs(1), async {
-            while dispatcher.state.processed_total.load(Ordering::Acquire) < 2
-                || dispatcher.state.pending.load(Ordering::Acquire) != 0
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("a later slot should run after the panicked slot releases admission");
+        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem::new(
+            request_id,
+            LifecycleSubmissionPriority::Terminal,
+            Arc::clone(&seen),
+        )));
+        wait_until(
+            1,
+            "a later slot should run after the panicked slot releases admission",
+            || {
+                dispatcher.state.processed_total.load(Ordering::Acquire) >= 2
+                    && dispatcher.state.pending.load(Ordering::Acquire) == 0
+            },
+        )
+        .await;
 
         assert_eq!(
             seen.lock().expect("lifecycle test seen lock").as_slice(),
@@ -10148,11 +9285,10 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_submission_preserves_pending_before_coalesced_first_byte() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             enqueue_retry_buffer_capacity: 8,
             enqueue_retry_workers: 1,
             worker_record_concurrency_limit: Some(1),
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let tasks = super::UsageBackgroundTasks::default();
         let dispatcher = LifecycleSubmissionDispatcher::spawn(&config, &tasks);
@@ -10160,51 +9296,36 @@ mod tests {
         let release = Arc::new(tokio::sync::Notify::new());
         let seen = Arc::new(Mutex::new(Vec::new()));
 
-        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem {
-            request_id: "blocker".to_string(),
-            priority: LifecycleSubmissionPriority::Pending,
-            started: Some(Arc::clone(&started)),
-            release: Some(Arc::clone(&release)),
-            seen: Arc::clone(&seen),
-        }));
+        dispatcher.dispatch(Box::new(
+            TestLifecycleSubmissionItem::new(
+                "blocker",
+                LifecycleSubmissionPriority::Pending,
+                Arc::clone(&seen),
+            )
+            .with_gates(Arc::clone(&started), Arc::clone(&release)),
+        ));
         timeout(Duration::from_secs(1), started.notified())
             .await
             .expect("lifecycle worker should start the blocker");
 
-        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem {
-            request_id: "target".to_string(),
-            priority: LifecycleSubmissionPriority::Pending,
-            started: None,
-            release: None,
-            seen: Arc::clone(&seen),
-        }));
-        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem {
-            request_id: "target".to_string(),
-            priority: LifecycleSubmissionPriority::Streaming,
-            started: None,
-            release: None,
-            seen: Arc::clone(&seen),
-        }));
-        dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem {
-            request_id: "target".to_string(),
-            priority: LifecycleSubmissionPriority::FirstByte,
-            started: None,
-            release: None,
-            seen: Arc::clone(&seen),
-        }));
+        for priority in [
+            LifecycleSubmissionPriority::Pending,
+            LifecycleSubmissionPriority::Streaming,
+            LifecycleSubmissionPriority::FirstByte,
+        ] {
+            dispatcher.dispatch(Box::new(TestLifecycleSubmissionItem::new(
+                "target",
+                priority,
+                Arc::clone(&seen),
+            )));
+        }
 
         assert_eq!(dispatcher.state.pending.load(Ordering::Acquire), 2);
         release.notify_one();
-        timeout(Duration::from_secs(1), async {
-            loop {
-                if seen.lock().expect("lifecycle test seen lock").len() == 3 {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
+        wait_until_ms(1, "coalesced lifecycle items should drain", || {
+            seen.lock().expect("lifecycle test seen lock").len() == 3
         })
-        .await
-        .expect("coalesced lifecycle items should drain");
+        .await;
 
         let seen = seen.lock().expect("lifecycle test seen lock").clone();
         assert_eq!(
@@ -10222,27 +9343,18 @@ mod tests {
     #[tokio::test]
     async fn streaming_lifecycle_event_survives_a_superseded_pending_event() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 40,
-            stream_key: "usage:events:test:pending-streaming-coalescing".to_string(),
-            consumer_group: "usage_consumers_test_pending_streaming_coalescing".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("pending-streaming-coalescing")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
+        let sol_data = || UsageEventData {
+            model: "gpt-5.6-sol".to_string(),
+            ..test_event_data()
+        };
 
         runtime
             .enqueue_or_write_lifecycle(
@@ -10250,11 +9362,7 @@ mod tests {
                 UsageEvent::new(
                     UsageEventType::Pending,
                     "req-pending-streaming-coalescing",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5.6-sol".to_string(),
-                        ..UsageEventData::default()
-                    },
+                    sol_data(),
                 ),
             )
             .await;
@@ -10265,11 +9373,7 @@ mod tests {
                 UsageEvent::new(
                     UsageEventType::Streaming,
                     "req-pending-streaming-coalescing",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5.6-sol".to_string(),
-                        ..UsageEventData::default()
-                    },
+                    sol_data(),
                 ),
             )
             .await;
@@ -10288,38 +9392,18 @@ mod tests {
     #[tokio::test]
     async fn pending_lifecycle_enqueue_can_be_delayed() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 30,
-            stream_key: "usage:events:test:pending-delay".to_string(),
-            consumer_group: "usage_consumers_test_pending_delay".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("pending-delay")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
-        let event = UsageEvent::new(
-            UsageEventType::Pending,
-            "req-lifecycle-delay",
-            UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
-                ..UsageEventData::default()
-            },
-        );
 
-        runtime.enqueue_or_write_lifecycle(&store, event).await;
+        runtime
+            .enqueue_or_write_lifecycle(&store, pending_event("req-lifecycle-delay"))
+            .await;
 
         let immediate = queue
             .read_group("usage-test-consumer-delay")
@@ -10345,56 +9429,21 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_delay_worker_respects_each_item_due_time() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 60,
-            stream_key: "usage:events:test:per-item-delay".to_string(),
-            consumer_group: "usage_consumers_test_per_item_delay".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("per-item-delay")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-per-item-delay-1",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, pending_event("req-per-item-delay-1"))
             .await;
         sleep(Duration::from_millis(40)).await;
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-per-item-delay-2",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, pending_event("req-per-item-delay-2"))
             .await;
 
         sleep(Duration::from_millis(50)).await;
@@ -10442,29 +9491,17 @@ mod tests {
         const BURST: usize = CAPACITY * 3;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 60_000,
             enqueue_retry_buffer_capacity: CAPACITY,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let mut accepted = 0;
 
         for index in 0..BURST {
-            let event = UsageEvent::new(
-                UsageEventType::Pending,
-                format!("req-delay-heap-bound-{index}"),
-                UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
-                    ..UsageEventData::default()
-                },
-            );
+            let event = pending_event(format!("req-delay-heap-bound-{index}"));
             if runtime
                 .lifecycle_delay
                 .schedule(store.clone(), event, index as u64 + 1)
@@ -10476,39 +9513,30 @@ mod tests {
         }
         assert_eq!(accepted, CAPACITY);
 
-        timeout(Duration::from_secs(1), async {
-            while runtime
-                .lifecycle_delay
-                .sender
-                .as_ref()
-                .expect("delay sender should be enabled")
-                .capacity()
-                != CAPACITY
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the delay worker should move accepted items into its timer heap");
+        wait_until(
+            1,
+            "the delay worker should move accepted items into its timer heap",
+            || {
+                runtime
+                    .lifecycle_delay
+                    .sender
+                    .as_ref()
+                    .expect("delay sender should be enabled")
+                    .capacity()
+                    == CAPACITY
+            },
+        )
+        .await;
         assert_eq!(
             runtime.lifecycle_delay.admission.available_permits(),
             0,
             "moving items out of the channel must not release resident-work admission"
         );
 
-        let overflow = UsageEvent::new(
-            UsageEventType::Pending,
-            "req-delay-heap-overflow",
-            UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
-                ..UsageEventData::default()
-            },
-        );
         assert!(
             runtime
                 .lifecycle_delay
-                .schedule(store, overflow, u64::MAX)
+                .schedule(store, pending_event("req-delay-heap-overflow"), u64::MAX)
                 .await
                 .is_err(),
             "timer-heap residents must continue to enforce the hard capacity"
@@ -10863,57 +9891,20 @@ mod tests {
     #[tokio::test]
     async fn terminal_event_cancels_delayed_lifecycle_enqueue() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 50,
-            stream_key: "usage:events:test:pending-cancel".to_string(),
-            consumer_group: "usage_consumers_test_pending_cancel".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("pending-cancel")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-lifecycle-cancel",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, pending_event("req-lifecycle-cancel"))
             .await;
         runtime
-            .record_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    "req-lifecycle-cancel",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        total_tokens: Some(12),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .record_terminal_event(&store, completed_tokens_event("req-lifecycle-cancel", 12))
             .await;
 
         sleep(Duration::from_millis(80)).await;
@@ -10931,11 +9922,10 @@ mod tests {
     #[tokio::test]
     async fn first_byte_batch_panic_rolls_back_marker_admission() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
             enqueue_retry_buffer_capacity: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-first-byte-marker-panic";
@@ -10948,10 +9938,8 @@ mod tests {
             UsageEventType::Streaming,
             request_id,
             UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 first_byte_time_ms: Some(12),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         ))
         .expect("first-byte record should build");
@@ -10968,20 +9956,20 @@ mod tests {
             }))
             .await;
 
-        timeout(Duration::from_secs(1), async {
-            while runtime
-                .first_byte_persistence
-                .state
-                .pending
-                .load(Ordering::Acquire)
-                != 0
-                || runtime.lifecycle_coalescer.admission.available_permits() != 1
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("a panicked first-byte batch should release marker admission");
+        wait_until(
+            1,
+            "a panicked first-byte batch should release marker admission",
+            || {
+                runtime
+                    .first_byte_persistence
+                    .state
+                    .pending
+                    .load(Ordering::Acquire)
+                    == 0
+                    && runtime.lifecycle_coalescer.admission.available_permits() == 1
+            },
+        )
+        .await;
         assert!(!runtime.lifecycle_coalescer.shards
             [runtime.lifecycle_coalescer.shard_index(request_id)]
         .entries
@@ -11004,43 +9992,27 @@ mod tests {
         const REQUESTS: usize = CONCURRENCY;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(CONCURRENCY),
             enqueue_retry_buffer_capacity: REQUESTS * 2,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = AdmissionBlockedUsageStore {
-            release_writes: Arc::new(tokio::sync::Semaphore::new(0)),
-            writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            max_writes_in_flight: Arc::new(AtomicUsize::new(0)),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = AdmissionBlockedUsageStore::new();
         assert!(!UsageRecordWriter::supports_first_byte_usage_batch(&store));
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         for index in 0..REQUESTS {
             let request_id = format!("req-non-batch-first-byte-{index}");
             let seed = build_lifecycle_usage_seed(&terminal_test_plan(&request_id), None);
-            runtime.record_stream_started(
-                &store,
-                &seed,
-                200,
-                Some(&ExecutionTelemetry {
-                    ttfb_ms: Some(12),
-                    elapsed_ms: Some(20),
-                    upstream_bytes: Some(1),
-                }),
-            );
+            runtime.record_stream_started(&store, &seed, 200, Some(&test_telemetry(12, 20, 1)));
         }
 
-        timeout(Duration::from_secs(2), async {
-            while store.max_writes_in_flight.load(Ordering::Acquire) != CONCURRENCY {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("non-batch first-byte writes should fill configured concurrency");
+        wait_until(
+            2,
+            "non-batch first-byte writes should fill configured concurrency",
+            || store.max_writes_in_flight.load(Ordering::Acquire) == CONCURRENCY,
+        )
+        .await;
         assert_eq!(store.writes_in_flight.load(Ordering::Acquire), CONCURRENCY);
         assert_eq!(
             runtime
@@ -11052,21 +10024,18 @@ mod tests {
         );
 
         store.release_writes.add_permits(REQUESTS);
-        timeout(Duration::from_secs(2), async {
-            loop {
+        wait_until(
+            2,
+            "non-batch first-byte writes should drain after release",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                if store.writes_completed.load(Ordering::Acquire) == REQUESTS
+                store.writes_completed.load(Ordering::Acquire) == REQUESTS
                     && snapshot.lifecycle_submission_pending == 0
                     && snapshot.ordered_lifecycle_pending == 0
                     && snapshot.first_byte_persistence_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("non-batch first-byte writes should drain after release");
+            },
+        )
+        .await;
         assert_eq!(store.writes_in_flight.load(Ordering::Acquire), 0);
         assert_eq!(
             store.max_writes_in_flight.load(Ordering::Acquire),
@@ -11077,54 +10046,31 @@ mod tests {
     #[tokio::test]
     async fn first_byte_dispatcher_batches_records_for_one_writer() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(4),
-            stream_key: "usage:events:test:first-byte-batch".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_batch".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("first-byte-batch")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let store = BatchingQueueUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let store = BatchingQueueUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         for index in 0..32 {
             runtime
                 .enqueue_or_write_lifecycle(
                     &store,
-                    UsageEvent::new(
-                        UsageEventType::Streaming,
+                    streaming_event(
                         format!("req-first-byte-batch-{index}"),
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            first_byte_time_ms: Some(12 + index as u64),
-                            ..UsageEventData::default()
-                        },
+                        Some(12 + index as u64),
                     ),
                 )
                 .await;
         }
 
-        timeout(Duration::from_secs(2), async {
-            loop {
-                let snapshot = runtime.metrics_snapshot();
-                if snapshot.first_byte_persistence_pending == 0
-                    && snapshot.first_byte_persistence_direct_succeeded_total == 32
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+        wait_until(2, "first-byte batch dispatcher should drain", || {
+            let snapshot = runtime.metrics_snapshot();
+            snapshot.first_byte_persistence_pending == 0
+                && snapshot.first_byte_persistence_direct_succeeded_total == 32
         })
-        .await
-        .expect("first-byte batch dispatcher should drain");
+        .await;
 
         let records = store.records.lock().expect("records lock");
         assert_eq!(records.len(), 32);
@@ -11138,46 +10084,24 @@ mod tests {
     #[tokio::test]
     async fn stream_started_direct_with_first_byte_bypasses_queue_backlog_and_lifecycle_delay() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 30,
-            stream_key: "usage:events:test:stream-direct-delay".to_string(),
-            consumer_group: "usage_consumers_test_stream_direct_delay".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("stream-direct-delay")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let plan = ExecutionPlan {
-            request_id: "req-stream-direct-delay".to_string(),
             candidate_id: Some("cand-stream-direct-delay".to_string()),
-            provider_name: Some("openai".to_string()),
             provider_id: "provider-1".to_string(),
             endpoint_id: "endpoint-1".to_string(),
             key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
             stream: true,
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..terminal_test_plan("req-stream-direct-delay")
         };
         let lifecycle_seed = build_lifecycle_usage_seed(&plan, None);
 
@@ -11186,21 +10110,16 @@ mod tests {
                 &store,
                 &lifecycle_seed,
                 200,
-                Some(&ExecutionTelemetry {
-                    ttfb_ms: Some(12),
-                    elapsed_ms: Some(34),
-                    upstream_bytes: Some(56),
-                }),
+                Some(&test_telemetry(12, 34, 56)),
             )
             .await;
 
-        timeout(Duration::from_secs(1), async {
-            while store.records.lock().expect("records lock").is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("first-byte transition should be persisted directly");
+        wait_until(
+            1,
+            "first-byte transition should be persisted directly",
+            || !store.records.lock().expect("records lock").is_empty(),
+        )
+        .await;
         {
             let records = store.records.lock().expect("records lock");
             assert_eq!(records.len(), 1);
@@ -11227,40 +10146,21 @@ mod tests {
     #[tokio::test]
     async fn stream_started_without_first_byte_keeps_lifecycle_delay() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 30,
-            stream_key: "usage:events:test:stream-no-first-byte-delay".to_string(),
-            consumer_group: "usage_consumers_test_stream_no_first_byte_delay".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("stream-no-first-byte-delay")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
-        let event = UsageEvent::new(
-            UsageEventType::Streaming,
-            "req-stream-no-first-byte-delay",
-            UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
-                status_code: Some(200),
-                first_byte_time_ms: None,
-                ..UsageEventData::default()
-            },
-        );
 
-        runtime.enqueue_or_write_lifecycle(&store, event).await;
+        runtime
+            .enqueue_or_write_lifecycle(
+                &store,
+                streaming_event("req-stream-no-first-byte-delay", None),
+            )
+            .await;
 
         let immediate = queue
             .read_group("usage-test-consumer-stream-no-first-byte-immediate")
@@ -11287,66 +10187,31 @@ mod tests {
     #[tokio::test]
     async fn first_byte_transition_supersedes_delayed_pending_event() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 40,
-            stream_key: "usage:events:test:first-byte-supersedes-pending".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_supersedes_pending".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("first-byte-supersedes-pending")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-first-byte-supersedes-pending",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, pending_event("req-first-byte-supersedes-pending"))
             .await;
         runtime
             .enqueue_or_write_lifecycle(
                 &store,
-                UsageEvent::new(
-                    UsageEventType::Streaming,
-                    "req-first-byte-supersedes-pending",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        first_byte_time_ms: Some(12),
-                        ..UsageEventData::default()
-                    },
-                ),
+                streaming_event("req-first-byte-supersedes-pending", Some(12)),
             )
             .await;
 
-        timeout(Duration::from_secs(1), async {
-            while store.records.lock().expect("records lock").is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("first-byte transition should be persisted directly");
+        wait_until(
+            1,
+            "first-byte transition should be persisted directly",
+            || !store.records.lock().expect("records lock").is_empty(),
+        )
+        .await;
         {
             let records = store.records.lock().expect("records lock");
             assert_eq!(records.len(), 1);
@@ -11368,22 +10233,12 @@ mod tests {
     #[tokio::test]
     async fn first_byte_transition_uses_queue_when_node_has_no_usage_writer() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 1_000,
-            stream_key: "usage:events:test:first-byte-queue-only-node".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_queue_only_node".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("first-byte-queue-only-node")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
         let upsert_attempts = Arc::new(AtomicUsize::new(0));
         let store = QueueOnlyUsageStore {
             queue: queue_runner,
@@ -11398,15 +10253,13 @@ mod tests {
                     UsageEventType::Streaming,
                     "req-first-byte-queue-only-node",
                     UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
                         status_code: Some(200),
                         first_byte_time_ms: Some(12),
                         request_metadata: Some(json!({
                             "trace_id": "trace-queue-only-first-byte",
                             "billing_snapshot": {"source": "original-event"}
                         })),
-                        ..UsageEventData::default()
+                        ..test_event_data()
                     },
                 ),
             )
@@ -11448,65 +10301,40 @@ mod tests {
     #[tokio::test]
     async fn terminal_cancellation_drops_buffered_first_byte_write() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             worker_record_concurrency_limit: Some(1),
-            stream_key: "usage:events:test:first-byte-terminal-cancel".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_terminal_cancel".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("first-byte-terminal-cancel")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let write_started = Arc::new(tokio::sync::Notify::new());
-        let release_writes = Arc::new(tokio::sync::Notify::new());
-        let writes_completed = Arc::new(AtomicUsize::new(0));
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-            write_started: Arc::clone(&write_started),
-            release_writes: Arc::clone(&release_writes),
-            writes_completed: Arc::clone(&writes_completed),
-        };
+        let store = BlockingWriteQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
-        let first_write_started = write_started.notified();
+        let first_write_started = store.write_started.notified();
 
-        let streaming_event = |request_id| {
-            UsageEvent::new(
-                UsageEventType::Streaming,
-                request_id,
-                UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
-                    status_code: Some(200),
-                    first_byte_time_ms: Some(12),
-                    ..UsageEventData::default()
-                },
-            )
-        };
         runtime
-            .enqueue_or_write_lifecycle(&store, streaming_event("req-first-byte-blocking"))
+            .enqueue_or_write_lifecycle(
+                &store,
+                streaming_event("req-first-byte-blocking", Some(12)),
+            )
             .await;
         timeout(Duration::from_secs(1), first_write_started)
             .await
             .expect("first fast-path write should start");
         runtime
-            .enqueue_or_write_lifecycle(&store, streaming_event("req-first-byte-cancelled"))
+            .enqueue_or_write_lifecycle(
+                &store,
+                streaming_event("req-first-byte-cancelled", Some(12)),
+            )
             .await;
         runtime
             .lifecycle_coalescer
             .cancel("req-first-byte-cancelled")
             .await;
-        release_writes.notify_one();
-        timeout(Duration::from_secs(1), async {
-            while writes_completed.load(Ordering::Acquire) != 1 {
-                tokio::task::yield_now().await;
-            }
+        store.release_writes.notify_one();
+        wait_until(1, "first fast-path write should finish", || {
+            store.writes_completed.load(Ordering::Acquire) == 1
         })
-        .await
-        .expect("first fast-path write should finish");
+        .await;
         sleep(Duration::from_millis(50)).await;
-        assert_eq!(writes_completed.load(Ordering::Acquire), 1);
+        assert_eq!(store.writes_completed.load(Ordering::Acquire), 1);
         let snapshot = runtime.metrics_snapshot();
         assert_eq!(snapshot.first_byte_persistence_pending, 0);
         assert_eq!(snapshot.first_byte_persistence_cancelled_total, 1);
@@ -11515,85 +10343,39 @@ mod tests {
     #[tokio::test]
     async fn queued_terminal_keeps_inflight_first_byte_persistence_alive() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             queue_lifecycle_events: true,
-            stream_key: "usage:events:test:first-byte-queued-terminal".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_queued_terminal".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("first-byte-queued-terminal")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let write_started = Arc::new(tokio::sync::Notify::new());
-        let release_writes = Arc::new(tokio::sync::Notify::new());
-        let writes_completed = Arc::new(AtomicUsize::new(0));
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-            write_started: Arc::clone(&write_started),
-            release_writes: Arc::clone(&release_writes),
-            writes_completed: Arc::clone(&writes_completed),
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = BlockingWriteQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-first-byte-queued-terminal";
 
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Streaming,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        first_byte_time_ms: Some(12),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, streaming_event(request_id, Some(12)))
             .await;
-        timeout(Duration::from_secs(1), write_started.notified())
+        timeout(Duration::from_secs(1), store.write_started.notified())
             .await
             .expect("first-byte write should start");
 
         runtime
-            .enqueue_or_write_terminal(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_terminal(&store, completed_event(request_id))
             .await;
-        release_writes.notify_one();
+        store.release_writes.notify_one();
 
-        timeout(Duration::from_secs(1), async {
-            while writes_completed.load(Ordering::Acquire) != 1
-                || runtime
-                    .metrics_snapshot()
-                    .first_byte_persistence_direct_succeeded_total
-                    != 1
-                || runtime.metrics_snapshot().first_byte_persistence_pending != 0
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("queued terminal must not cancel the in-flight first-byte write");
+        wait_until(
+            1,
+            "queued terminal must not cancel the in-flight first-byte write",
+            || {
+                let snapshot = runtime.metrics_snapshot();
+                store.writes_completed.load(Ordering::Acquire) == 1
+                    && snapshot.first_byte_persistence_direct_succeeded_total == 1
+                    && snapshot.first_byte_persistence_pending == 0
+            },
+        )
+        .await;
         assert_eq!(
             runtime
                 .metrics_snapshot()
@@ -11613,35 +10395,18 @@ mod tests {
     #[tokio::test]
     async fn first_byte_append_failure_is_retried_locally() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 1_000,
             retry_deferred_lifecycle_events: true,
-            stream_key: "usage:events:test:first-byte-retry".to_string(),
-            consumer_group: "usage_consumers_test_first_byte_retry".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
-            enqueue_retry_buffer_capacity: 16,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("first-byte-retry")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&inner_queue), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
+        let inner_queue = mem_queue();
+        let queue = init_queue(Arc::clone(&inner_queue), &config).await;
         let flaky_queue: Arc<dyn RuntimeQueueStore> = Arc::new(
             FlakyAppendQueueStore::new(Arc::clone(&inner_queue), 1).with_append_delay_ms(200),
         );
-        let upsert_attempts = Arc::new(AtomicUsize::new(0));
-        let store = FailingWriteQueueConfiguredUsageStore {
-            queue: flaky_queue,
-            upsert_attempts: Arc::clone(&upsert_attempts),
-        };
+        let store = FailingWriteQueueConfiguredUsageStore::new(flaky_queue);
+        let upsert_attempts = Arc::clone(&store.upsert_attempts);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_metadata = json!({
             "trace_id": "trace-first-byte-retry",
@@ -11658,8 +10423,6 @@ mod tests {
                     UsageEventType::Streaming,
                     "req-first-byte-retry",
                     UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
                         status_code: Some(200),
                         first_byte_time_ms: Some(12),
                         request_headers: Some(json!({"x-request-id": "full-event"})),
@@ -11671,7 +10434,7 @@ mod tests {
                         response_headers: Some(json!({"content-type": "text/event-stream"})),
                         response_body_state: Some(UsageBodyCaptureState::Unavailable),
                         request_metadata: Some(request_metadata.clone()),
-                        ..UsageEventData::default()
+                        ..test_event_data()
                     },
                 ),
             ),
@@ -11731,55 +10494,21 @@ mod tests {
     #[tokio::test]
     async fn direct_terminal_event_cancels_delayed_lifecycle_enqueue() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 50,
-            stream_key: "usage:events:test:direct-terminal-cancel".to_string(),
-            consumer_group: "usage_consumers_test_direct_terminal_cancel".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("direct-terminal-cancel")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         runtime
-            .enqueue_or_write_lifecycle(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-direct-terminal-cancel",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_lifecycle(&store, pending_event("req-direct-terminal-cancel"))
             .await;
         runtime
             .record_terminal_event_direct(
                 &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    "req-direct-terminal-cancel",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        total_tokens: Some(12),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
+                completed_tokens_event("req-direct-terminal-cancel", 12),
             )
             .await;
 
@@ -11801,18 +10530,12 @@ mod tests {
     #[test]
     fn spawn_workers_uses_configured_worker_count() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_count: 3,
-            stream_key: "usage:events:test:worker-count".to_string(),
-            consumer_group: "usage_consumers_test_worker_count".to_string(),
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("worker-count")
         };
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
 
         let handles = runtime.spawn_workers(Arc::new(store));
         assert_eq!(handles.len(), 3);
@@ -11850,47 +10573,27 @@ mod tests {
     #[tokio::test]
     async fn worker_supervisor_scales_up_when_reads_stay_full() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_count: 1,
             worker_autoscale_enabled: true,
             worker_max_count: 4,
             worker_scale_interval_ms: 10,
             worker_idle_scale_down_ticks: 100,
-            stream_key: "usage:events:test:worker-autoscale-up".to_string(),
-            consumer_group: "usage_consumers_test_worker_autoscale_up".to_string(),
             consumer_batch_size: 1,
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("worker-autoscale-up")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
         for index in 0..32 {
             queue
-                .enqueue(&UsageEvent::new(
-                    UsageEventType::Completed,
+                .enqueue(&completed_tokens_event(
                     format!("req-worker-autoscale-up-{index}"),
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        total_tokens: Some(12),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
+                    12,
                 ))
                 .await
                 .expect("usage event should enqueue");
         }
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let store = CloneQueueConfiguredUsageStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         let supervisor = runtime
@@ -11916,49 +10619,27 @@ mod tests {
     #[tokio::test]
     async fn worker_supervisor_replaces_worker_after_panic() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_count: 1,
             worker_autoscale_enabled: false,
             worker_max_count: 1,
             worker_scale_interval_ms: 10,
-            stream_key: "usage:events:test:worker-panic-recovery".to_string(),
-            consumer_group: "usage_consumers_test_worker_panic_recovery".to_string(),
             consumer_batch_size: 1,
-            consumer_block_ms: 1,
             reclaim_idle_ms: 60_000,
             reclaim_interval_ms: 60_000,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("worker-panic-recovery")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
         queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        queue
-            .enqueue(&UsageEvent::new(
-                UsageEventType::Completed,
-                "req-worker-panic-first",
-                UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
-                    total_tokens: Some(12),
-                    status_code: Some(200),
-                    ..UsageEventData::default()
-                },
-            ))
+            .enqueue(&completed_tokens_event("req-worker-panic-first", 12))
             .await
             .expect("first usage event should enqueue");
 
-        let records = Arc::new(Mutex::new(Vec::new()));
+        let inner = CloneQueueConfiguredUsageStore::new(queue_runner);
+        let records = Arc::clone(&inner.records);
         let store = Arc::new(PanicOnceQueueConfiguredUsageStore {
-            inner: CloneQueueConfiguredUsageStore {
-                records: Arc::clone(&records),
-                queue: queue_runner,
-            },
+            inner,
             remaining_panics: AtomicUsize::new(1),
         });
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
@@ -11979,17 +10660,7 @@ mod tests {
         );
 
         queue
-            .enqueue(&UsageEvent::new(
-                UsageEventType::Completed,
-                "req-worker-panic-second",
-                UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
-                    total_tokens: Some(24),
-                    status_code: Some(200),
-                    ..UsageEventData::default()
-                },
-            ))
+            .enqueue(&completed_tokens_event("req-worker-panic-second", 24))
             .await
             .expect("second usage event should enqueue");
 
@@ -12019,49 +10690,21 @@ mod tests {
     #[tokio::test]
     async fn ordered_pending_bypasses_lifecycle_queue_append_failure() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             lifecycle_enqueue_delay_ms: 0,
             retry_deferred_lifecycle_events: false,
-            stream_key: "usage:events:test:lifecycle-failure".to_string(),
-            consumer_group: "usage_consumers_test_lifecycle_failure".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
-            enqueue_retry_buffer_capacity: 16,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("lifecycle-failure")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue: Arc<dyn RuntimeQueueStore> = Arc::new(FlakyAppendQueueStore::new(
-            Arc::clone(&inner_queue),
-            usize::MAX,
-        ));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: flaky_queue,
-        };
+        let flaky_queue: Arc<dyn RuntimeQueueStore> =
+            Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
+        let store = CloneQueueConfiguredUsageStore::new(flaky_queue);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let plan = ExecutionPlan {
-            request_id: "req-lifecycle-queue-failure-1".to_string(),
             candidate_id: Some("cand-lifecycle-queue-failure-1".to_string()),
-            provider_name: Some("openai".to_string()),
             provider_id: "provider-1".to_string(),
             endpoint_id: "endpoint-1".to_string(),
             key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..terminal_test_plan("req-lifecycle-queue-failure-1")
         };
 
         runtime.record_pending(&store, build_lifecycle_usage_seed(&plan, None));
@@ -12081,36 +10724,20 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_enqueue_failure_opens_short_circuit() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             retry_deferred_lifecycle_events: false,
-            stream_key: "usage:events:test:lifecycle-circuit".to_string(),
-            consumer_group: "usage_consumers_test_lifecycle_circuit".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("lifecycle-circuit")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(
-            Arc::clone(&inner_queue),
-            usize::MAX,
-        ));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: flaky_queue.clone(),
-        };
+        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
+        let store = CloneQueueConfiguredUsageStore::new(flaky_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         for index in 0..10 {
-            let event = UsageEvent::new(
-                UsageEventType::Pending,
-                format!("req-lifecycle-circuit-{index}"),
-                UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
-                    ..UsageEventData::default()
-                },
-            );
-            runtime.enqueue_lifecycle_event(&store, event).await;
+            runtime
+                .enqueue_lifecycle_event(
+                    &store,
+                    pending_event(format!("req-lifecycle-circuit-{index}")),
+                )
+                .await;
         }
 
         assert_eq!(
@@ -12140,53 +10767,23 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_deferred_retry_can_be_enabled() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             retry_deferred_lifecycle_events: true,
-            stream_key: "usage:events:test:lifecycle-deferred-retry".to_string(),
-            consumer_group: "usage_consumers_test_lifecycle_deferred_retry".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
-            enqueue_retry_buffer_capacity: 16,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("lifecycle-deferred-retry")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(Arc::clone(&inner_queue), 1));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: flaky_queue,
-        };
+        let store = CloneQueueConfiguredUsageStore::new(Arc::new(FlakyAppendQueueStore::new(
+            mem_queue(),
+            1,
+        )));
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         runtime
-            .enqueue_lifecycle_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-lifecycle-deferred-retry-open",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_lifecycle_event(&store, pending_event("req-lifecycle-deferred-retry-open"))
             .await;
         runtime
             .enqueue_lifecycle_event(
                 &store,
-                UsageEvent::new(
-                    UsageEventType::Pending,
-                    "req-lifecycle-deferred-retry-scheduled",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        ..UsageEventData::default()
-                    },
-                ),
+                pending_event("req-lifecycle-deferred-retry-scheduled"),
             )
             .await;
 
@@ -12202,15 +10799,12 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_retry_buffer_full_drops_without_waiting_for_capacity() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: true,
             enqueue_retry_buffer_capacity: 1,
             enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(runner, config.clone()).expect("usage queue should build");
+        let queue = UsageQueue::new(mem_queue(), config.clone()).expect("usage queue should build");
         let (sender, _receiver) = mpsc::channel(1);
         let dispatcher = UsageEnqueueRetryDispatcher {
             senders: vec![sender],
@@ -12221,10 +10815,8 @@ mod tests {
                 UsageEventType::Streaming,
                 request_id,
                 UsageEventData {
-                    provider_name: "openai".to_string(),
-                    model: "gpt-5".to_string(),
                     first_byte_time_ms: Some(12),
-                    ..UsageEventData::default()
+                    ..test_event_data()
                 },
             )
         };
@@ -12247,9 +10839,12 @@ mod tests {
             "retry submission must remain non-blocking"
         );
         assert!(!accepted);
-        assert_eq!(dispatcher.scheduled_total(), 1);
-        assert_eq!(dispatcher.pending(), 1);
-        assert_eq!(dispatcher.closed_or_unavailable_total(), 1);
+        assert_eq!(super::acq_u64(&dispatcher.metrics.scheduled_total), 1);
+        assert_eq!(super::acq_u64(&dispatcher.metrics.pending), 1);
+        assert_eq!(
+            super::acq_u64(&dispatcher.metrics.closed_or_unavailable_total),
+            1
+        );
     }
 
     fn event_capture_budget_retry_event(
@@ -12287,9 +10882,7 @@ mod tests {
     async fn event_capture_budget_bounds_blocked_policy_waiters_and_releases_on_cancel_or_basic() {
         for limit in [0, 64 * 1024] {
             let runtime = UsageRuntime::new(UsageRuntimeConfig::default()).expect("runtime");
-            let store = BlockingPolicyQueueConfiguredUsageStore::new(Arc::new(
-                RuntimeState::memory(MemoryRuntimeStateConfig::default()),
-            ));
+            let store = BlockingPolicyQueueConfiguredUsageStore::new(mem_queue());
             let budget = Arc::new(crate::event_capture_budget::EventCaptureMemoryBudget::new(
                 limit,
             ));
@@ -12323,13 +10916,12 @@ mod tests {
             assert!(retained <= limit);
             let previous_denials = budget.downgraded_total();
             let waiting = start();
-            timeout(Duration::from_secs(2), async {
-                while budget.downgraded_total() == previous_denials {
-                    sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("waiting event must apply budget before acquiring policy mutex");
+            wait_until_ms(
+                2,
+                "waiting event must apply budget before acquiring policy mutex",
+                || budget.downgraded_total() != previous_denials,
+            )
+            .await;
             assert_eq!(store.policy_reads.load(Ordering::Acquire), 1);
             assert_eq!(budget.retained_bytes(), retained);
             waiting.abort();
@@ -12374,18 +10966,14 @@ mod tests {
     async fn event_capture_budget_retry_holds_lease_and_preserves_event_after_recovery() {
         for limit in [0, 64 * 1024] {
             let config = UsageRuntimeConfig {
-                enabled: true,
                 queue_terminal_events: true,
                 consumer_block_ms: 1,
                 enqueue_retry_initial_backoff_ms: 1,
                 enqueue_retry_max_backoff_ms: 2,
-                ..UsageRuntimeConfig::default()
+                ..enabled_config()
             };
-            let inner: Arc<dyn RuntimeQueueStore> =
-                Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-            let flaky = Arc::new(FlakyAppendQueueStore::new(inner, usize::MAX));
-            let queue = UsageQueue::new(flaky.clone(), config.clone()).expect("retry queue");
-            queue.ensure_consumer_group().await.expect("consumer group");
+            let flaky = Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
+            let queue = init_queue(flaky.clone(), &config).await;
             let budget = Arc::new(crate::event_capture_budget::EventCaptureMemoryBudget::new(
                 limit,
             ));
@@ -12411,15 +10999,12 @@ mod tests {
                 receiver,
                 Arc::clone(&metrics),
             ));
-            timeout(Duration::from_secs(2), async {
-                while metrics.retry_failed_total.load(Ordering::Acquire) < 2 {
-                    sleep(Duration::from_millis(1)).await;
-                }
+            wait_until_ms(2, "two retry failures", || {
+                metrics.retry_failed_total.load(Ordering::Acquire) >= 2
             })
-            .await
-            .expect("two retry failures");
+            .await;
             assert_eq!(budget.retained_bytes(), retained);
-            assert_eq!(dispatcher.pending(), 1);
+            assert_eq!(super::acq_u64(&dispatcher.metrics.pending), 1);
             flaky.remaining_failures.store(0, Ordering::Release);
             drop(dispatcher);
             timeout(Duration::from_secs(2), worker)
@@ -12443,15 +11028,12 @@ mod tests {
     #[tokio::test]
     async fn event_capture_budget_retry_cancellation_releases_owned_body() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             enqueue_retry_initial_backoff_ms: 1,
             enqueue_retry_max_backoff_ms: 2,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let inner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky = Arc::new(FlakyAppendQueueStore::new(inner, usize::MAX));
+        let flaky = Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
         let queue = UsageQueue::new(flaky, config.clone()).expect("retry queue");
         let budget = Arc::new(crate::event_capture_budget::EventCaptureMemoryBudget::new(
             64 * 1024,
@@ -12475,13 +11057,10 @@ mod tests {
             receiver,
             Arc::clone(&metrics),
         ));
-        timeout(Duration::from_secs(2), async {
-            while metrics.retry_failed_total.load(Ordering::Acquire) == 0 {
-                sleep(Duration::from_millis(1)).await;
-            }
+        wait_until_ms(2, "retry starts", || {
+            metrics.retry_failed_total.load(Ordering::Acquire) > 0
         })
-        .await
-        .expect("retry starts");
+        .await;
         assert!(budget.retained_bytes() > 0);
         worker.abort();
         assert!(worker.await.expect_err("worker was aborted").is_cancelled());
@@ -12497,10 +11076,7 @@ mod tests {
         let retained_once = budget.retained_bytes();
         let second = event_capture_budget_retry_event(&budget);
         assert_eq!(budget.retained_bytes(), retained_once * 2);
-        let config = UsageRuntimeConfig::default();
-        let runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(runner, config).expect("queue");
+        let queue = UsageQueue::new(mem_queue(), UsageRuntimeConfig::default()).expect("queue");
         let (sender, receiver) = mpsc::channel(1);
         let dispatcher = UsageEnqueueRetryDispatcher {
             senders: vec![sender],
@@ -12526,39 +11102,17 @@ mod tests {
     #[tokio::test]
     async fn disabled_lifecycle_queue_writes_pending_directly() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_lifecycle_events: false,
-            stream_key: "usage:events:test:lifecycle-disabled".to_string(),
-            consumer_group: "usage_consumers_test_lifecycle_disabled".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("lifecycle-disabled")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: queue_runner,
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let plan = ExecutionPlan {
-            request_id: "req-lifecycle-disabled-1".to_string(),
             candidate_id: Some("cand-lifecycle-disabled-1".to_string()),
-            provider_name: Some("openai".to_string()),
             provider_id: "provider-1".to_string(),
             endpoint_id: "endpoint-1".to_string(),
             key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..terminal_test_plan("req-lifecycle-disabled-1")
         };
 
         runtime.record_pending(&store, build_lifecycle_usage_seed(&plan, None));
@@ -12576,39 +11130,23 @@ mod tests {
     #[tokio::test]
     async fn queued_terminal_usage_does_not_enrich_or_write_before_enqueue() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
-            stream_key: "usage:events:test:terminal".to_string(),
-            consumer_group: "usage_consumers_test_terminal".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("terminal")
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = EnrichmentCountingQueueStore {
-            records: Mutex::new(Vec::new()),
-            queue: queue_runner,
-            enrich_calls: AtomicUsize::new(0),
-        };
+        let queue_runner = mem_queue();
+        let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+        let store = EnrichmentCountingQueueStore::new(queue_runner);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let event = UsageEvent::new(
             UsageEventType::Completed,
             "req-terminal-queue-1",
             UsageEventData {
                 user_id: Some("user-terminal-queue-1".to_string()),
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 input_tokens: Some(4),
                 output_tokens: Some(8),
                 total_tokens: Some(12),
                 status_code: Some(200),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
 
@@ -12639,15 +11177,13 @@ mod tests {
             UsageEventType::Completed,
             "oversized-full-capture",
             UsageEventData {
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 status_code: Some(200),
                 total_tokens: Some(12),
                 request_body: Some(body.clone()),
                 provider_request_body: Some(body.clone()),
                 response_body: Some(body.clone()),
                 client_response_body: Some(body.clone()),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
         apply_usage_body_capture_policy_to_event(
@@ -12663,19 +11199,13 @@ mod tests {
     #[tokio::test]
     async fn oversized_full_terminal_capture_is_persisted_without_queue_truncation() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let queue_runner: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
+        let queue_runner = mem_queue();
         let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone()).unwrap();
-        let store = EnrichmentCountingQueueStore {
-            records: Mutex::new(Vec::new()),
-            queue: queue_runner,
-            enrich_calls: AtomicUsize::new(0),
-        };
+        let store = EnrichmentCountingQueueStore::new(queue_runner);
         let runtime = UsageRuntime::new(config.clone()).unwrap();
         let (body, event) = oversized_full_terminal_event(config.queue_payload_max_bytes);
         assert!(
@@ -12709,20 +11239,14 @@ mod tests {
     async fn oversized_full_terminal_capture_keeps_bounded_queue_fallback() {
         for unavailable in ["writer", "write_failure", "worker_gate", "fallback_gate"] {
             let config = UsageRuntimeConfig {
-                enabled: true,
                 queue_terminal_events: true,
                 consumer_block_ms: 1,
                 worker_record_concurrency_limit: Some(1),
-                ..UsageRuntimeConfig::default()
+                ..enabled_config()
             };
-            let queue_runner: Arc<dyn RuntimeQueueStore> =
-                Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-            let queue = UsageQueue::new(Arc::clone(&queue_runner), config.clone()).unwrap();
-            queue.ensure_consumer_group().await.unwrap();
-            let store = FailingWriteQueueConfiguredUsageStore {
-                queue: Arc::clone(&queue_runner),
-                upsert_attempts: Arc::new(AtomicUsize::new(0)),
-            };
+            let queue_runner = mem_queue();
+            let queue = init_queue(Arc::clone(&queue_runner), &config).await;
+            let store = FailingWriteQueueConfiguredUsageStore::new(Arc::clone(&queue_runner));
             let queue_only = QueueOnlyUsageStore {
                 queue: queue_runner,
                 upsert_attempts: Arc::clone(&store.upsert_attempts),
@@ -12790,41 +11314,18 @@ mod tests {
     #[tokio::test]
     async fn terminal_enqueue_failure_uses_bounded_direct_database_fallback() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
-            stream_key: "usage:events:test:terminal-circuit".to_string(),
-            consumer_group: "usage_consumers_test_terminal_circuit".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
-            enqueue_retry_buffer_capacity: 16,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("terminal-circuit")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(Arc::clone(&inner_queue), 2));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: flaky_queue.clone(),
-        };
+        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), 2));
+        let store = CloneQueueConfiguredUsageStore::new(flaky_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         for index in 0..2 {
             runtime
                 .record_terminal_event(
                     &store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        format!("req-terminal-circuit-{index}"),
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            total_tokens: Some(12),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
+                    completed_tokens_event(format!("req-terminal-circuit-{index}"), 12),
                 )
                 .await;
         }
@@ -12857,22 +11358,13 @@ mod tests {
     #[tokio::test]
     async fn failed_terminal_persistence_does_not_cancel_buffered_first_byte() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             queue_lifecycle_events: true,
-            stream_key: "usage:events:test:terminal-total-failure".to_string(),
-            consumer_group: "usage_consumers_test_terminal_total_failure".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("terminal-total-failure")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(FlakyAppendQueueStore::new(inner_queue, usize::MAX));
-        let store = FailingWriteQueueConfiguredUsageStore {
-            queue,
-            upsert_attempts: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = FailingWriteQueueConfiguredUsageStore::new(Arc::new(
+            FlakyAppendQueueStore::new(mem_queue(), usize::MAX),
+        ));
         let mut runtime = UsageRuntime::new(config).expect("usage runtime should build");
         runtime.enqueue_retry = UsageEnqueueRetryDispatcher::disabled();
         let request_id = "req-terminal-total-failure";
@@ -12883,19 +11375,7 @@ mod tests {
             .expect("buffered first-byte generation");
 
         runtime
-            .enqueue_or_write_terminal(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .enqueue_or_write_terminal(&store, completed_event(request_id))
             .await;
 
         assert!(
@@ -12919,19 +11399,7 @@ mod tests {
             .await
             .expect("direct-path buffered first-byte generation");
         runtime
-            .record_terminal_event_direct(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    direct_request_id,
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .record_terminal_event_direct(&store, completed_event(direct_request_id))
             .await;
         assert!(
             runtime
@@ -12949,31 +11417,16 @@ mod tests {
         const RETRY_WORKERS: u64 = 1;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: TOTAL as u64,
             terminal_enqueue_max_in_flight: 1,
-            stream_key: "usage:events:test:terminal-permanent-failure".to_string(),
-            consumer_group: "usage_consumers_test_terminal_permanent_failure".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
             enqueue_retry_buffer_capacity: RETRY_CAPACITY as usize,
             enqueue_retry_workers: RETRY_WORKERS as usize,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("terminal-permanent-failure")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(
-            Arc::clone(&inner_queue),
-            usize::MAX,
-        ));
-        let queue: Arc<dyn RuntimeQueueStore> = flaky_queue.clone();
-        let store = FailingWriteQueueConfiguredUsageStore {
-            queue,
-            upsert_attempts: Arc::new(AtomicUsize::new(0)),
-        };
+        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
+        let store = FailingWriteQueueConfiguredUsageStore::new(flaky_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let mut submissions = tokio::task::JoinSet::new();
 
@@ -12984,16 +11437,9 @@ mod tests {
                 runtime
                     .record_terminal_event(
                         &store,
-                        UsageEvent::new(
-                            UsageEventType::Completed,
+                        completed_tokens_event(
                             format!("req-terminal-permanent-failure-{index}"),
-                            UsageEventData {
-                                provider_name: "openai".to_string(),
-                                model: "gpt-5".to_string(),
-                                total_tokens: Some(12),
-                                status_code: Some(200),
-                                ..UsageEventData::default()
-                            },
+                            12,
                         ),
                     )
                     .await;
@@ -13067,34 +11513,15 @@ mod tests {
         const EXCESS_SUBMISSIONS: usize = 16;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: (EXCESS_SUBMISSIONS + 1) as u64,
             terminal_enqueue_max_in_flight: 1,
-            stream_key: "usage:events:test:terminal-slow-db-fallback".to_string(),
-            consumer_group: "usage_consumers_test_terminal_slow_db_fallback".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
             enqueue_retry_buffer_capacity: 1,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("terminal-slow-db-fallback")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(
-            Arc::clone(&inner_queue),
-            usize::MAX,
-        ));
-        let queue: Arc<dyn RuntimeQueueStore> = flaky_queue.clone();
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue,
-            write_started: Arc::new(tokio::sync::Notify::new()),
-            release_writes: Arc::new(tokio::sync::Notify::new()),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let flaky_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), usize::MAX));
+        let store = BlockingWriteQueueConfiguredUsageStore::new(flaky_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let write_started = store.write_started.notified();
         let first_runtime = runtime.clone();
@@ -13103,17 +11530,7 @@ mod tests {
             first_runtime
                 .record_terminal_event(
                     &first_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        "req-terminal-slow-db-fallback-first",
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            total_tokens: Some(12),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
+                    completed_tokens_event("req-terminal-slow-db-fallback-first", 12),
                 )
                 .await;
         });
@@ -13127,16 +11544,9 @@ mod tests {
                 runtime
                     .record_terminal_event(
                         &store,
-                        UsageEvent::new(
-                            UsageEventType::Completed,
+                        completed_tokens_event(
                             format!("req-terminal-slow-db-fallback-excess-{index}"),
-                            UsageEventData {
-                                provider_name: "openai".to_string(),
-                                model: "gpt-5".to_string(),
-                                total_tokens: Some(12),
-                                status_code: Some(200),
-                                ..UsageEventData::default()
-                            },
+                            12,
                         ),
                     )
                     .await;
@@ -13235,16 +11645,10 @@ mod tests {
     #[tokio::test]
     async fn terminal_seed_preserves_pending_streaming_terminal_order() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue,
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-terminal-seed-ordered";
         let plan = terminal_test_plan(request_id);
@@ -13257,17 +11661,11 @@ mod tests {
             .record_sync_terminal(&store, context_seed, payload_seed)
             .await;
 
-        timeout(Duration::from_secs(2), async {
-            loop {
-                let records = store.records.lock().expect("records lock").len();
-                if records == 3 && runtime.metrics_snapshot().lifecycle_submission_pending == 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+        wait_until(2, "ordered terminal seed should fully persist", || {
+            store.records.lock().expect("records lock").len() == 3
+                && runtime.metrics_snapshot().lifecycle_submission_pending == 0
         })
-        .await
-        .expect("ordered terminal seed should fully persist");
+        .await;
 
         let records = store.records.lock().expect("records lock");
         assert_eq!(records.len(), 3);
@@ -13280,34 +11678,24 @@ mod tests {
     #[tokio::test]
     async fn awaited_terminal_does_not_hold_permit_behind_queued_terminal_seed() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue,
-            write_started: Arc::new(tokio::sync::Notify::new()),
-            release_writes: Arc::new(tokio::sync::Notify::new()),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = BlockingWriteQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let blocker_started = Arc::new(tokio::sync::Notify::new());
         let release_blocker = Arc::new(tokio::sync::Notify::new());
         let seen = Arc::new(Mutex::new(Vec::new()));
 
-        runtime
-            .lifecycle_submission
-            .dispatch(Box::new(TestLifecycleSubmissionItem {
-                request_id: "req-terminal-seed-deadlock-blocker".to_string(),
-                priority: LifecycleSubmissionPriority::Pending,
-                started: Some(Arc::clone(&blocker_started)),
-                release: Some(Arc::clone(&release_blocker)),
+        runtime.lifecycle_submission.dispatch(Box::new(
+            TestLifecycleSubmissionItem::new(
+                "req-terminal-seed-deadlock-blocker",
+                LifecycleSubmissionPriority::Pending,
                 seen,
-            }));
+            )
+            .with_gates(Arc::clone(&blocker_started), Arc::clone(&release_blocker)),
+        ));
         timeout(Duration::from_secs(1), blocker_started.notified())
             .await
             .expect("lifecycle blocker should start");
@@ -13324,27 +11712,17 @@ mod tests {
             awaited_runtime
                 .record_terminal_event(
                     &awaited_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        "req-awaited-terminal-after-seed",
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
+                    completed_event("req-awaited-terminal-after-seed"),
                 )
                 .await;
         });
 
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().lifecycle_submission_pending < 3 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal seed and awaited barrier should queue behind the blocker");
+        wait_until(
+            1,
+            "terminal seed and awaited barrier should queue behind the blocker",
+            || runtime.metrics_snapshot().lifecycle_submission_pending >= 3,
+        )
+        .await;
         assert_eq!(runtime.metrics_snapshot().terminal_submission_pending, 0);
 
         let first_write_started = store.write_started.notified();
@@ -13352,13 +11730,12 @@ mod tests {
         timeout(Duration::from_secs(1), first_write_started)
             .await
             .expect("terminal seed write should start");
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().terminal_submission_pending != 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("awaited terminal should queue behind the terminal seed permit");
+        wait_until(
+            1,
+            "awaited terminal should queue behind the terminal seed permit",
+            || runtime.metrics_snapshot().terminal_submission_pending == 2,
+        )
+        .await;
 
         let second_write_started = store.write_started.notified();
         store.release_writes.notify_one();
@@ -13370,16 +11747,12 @@ mod tests {
             .await
             .expect("awaited terminal must not deadlock behind the queued seed")
             .expect("awaited terminal task should not panic");
-        timeout(Duration::from_secs(2), async {
-            while store.records.lock().expect("records lock").len() != 2
-                || runtime.metrics_snapshot().lifecycle_submission_pending != 0
-                || store.writes_completed.load(Ordering::Acquire) != 2
-            {
-                tokio::task::yield_now().await;
-            }
+        wait_until(2, "both terminal records should persist", || {
+            store.records.lock().expect("records lock").len() == 2
+                && runtime.metrics_snapshot().lifecycle_submission_pending == 0
+                && store.writes_completed.load(Ordering::Acquire) == 2
         })
-        .await
-        .expect("both terminal records should persist");
+        .await;
 
         let records = store.records.lock().expect("records lock");
         assert!(records
@@ -13397,33 +11770,23 @@ mod tests {
     #[tokio::test]
     async fn submitted_terminal_does_not_hold_permit_behind_queued_terminal_seed() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue,
-            write_started: Arc::new(tokio::sync::Notify::new()),
-            release_writes: Arc::new(tokio::sync::Notify::new()),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = BlockingWriteQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let blocker_started = Arc::new(tokio::sync::Notify::new());
         let release_blocker = Arc::new(tokio::sync::Notify::new());
 
-        runtime
-            .lifecycle_submission
-            .dispatch(Box::new(TestLifecycleSubmissionItem {
-                request_id: "req-submitted-terminal-deadlock-blocker".to_string(),
-                priority: LifecycleSubmissionPriority::Pending,
-                started: Some(Arc::clone(&blocker_started)),
-                release: Some(Arc::clone(&release_blocker)),
-                seen: Arc::new(Mutex::new(Vec::new())),
-            }));
+        runtime.lifecycle_submission.dispatch(Box::new(
+            TestLifecycleSubmissionItem::new(
+                "req-submitted-terminal-deadlock-blocker",
+                LifecycleSubmissionPriority::Pending,
+                Arc::new(Mutex::new(Vec::new())),
+            )
+            .with_gates(Arc::clone(&blocker_started), Arc::clone(&release_blocker)),
+        ));
         timeout(Duration::from_secs(1), blocker_started.notified())
             .await
             .expect("lifecycle blocker should start");
@@ -13434,19 +11797,7 @@ mod tests {
             .record_sync_terminal(&store, context_seed, payload_seed)
             .await;
         runtime
-            .submit_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    "req-submitted-terminal-after-seed",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .submit_terminal_event(&store, completed_event("req-submitted-terminal-after-seed"))
             .await;
 
         assert_eq!(runtime.metrics_snapshot().terminal_submission_pending, 0);
@@ -13457,13 +11808,12 @@ mod tests {
         timeout(Duration::from_secs(1), first_write_started)
             .await
             .expect("terminal seed write should start");
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().terminal_submission_pending != 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("submitted terminal should queue behind the terminal seed permit");
+        wait_until(
+            1,
+            "submitted terminal should queue behind the terminal seed permit",
+            || runtime.metrics_snapshot().terminal_submission_pending == 2,
+        )
+        .await;
 
         let second_write_started = store.write_started.notified();
         store.release_writes.notify_one();
@@ -13471,16 +11821,16 @@ mod tests {
             .await
             .expect("submitted terminal write should start after the seed completes");
         store.release_writes.notify_one();
-        timeout(Duration::from_secs(2), async {
-            while store.records.lock().expect("records lock").len() != 2
-                || runtime.metrics_snapshot().lifecycle_submission_pending != 0
-                || store.writes_completed.load(Ordering::Acquire) != 2
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("queued seed and submitted terminal should both persist");
+        wait_until(
+            2,
+            "queued seed and submitted terminal should both persist",
+            || {
+                store.records.lock().expect("records lock").len() == 2
+                    && runtime.metrics_snapshot().lifecycle_submission_pending == 0
+                    && store.writes_completed.load(Ordering::Acquire) == 2
+            },
+        )
+        .await;
 
         let records = store.records.lock().expect("records lock");
         assert!(records
@@ -13498,19 +11848,13 @@ mod tests {
     #[tokio::test]
     async fn terminal_seed_waits_for_its_ordered_turn_before_admission() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            stream_key: "usage:events:test:terminal-seed-turn".to_string(),
-            consumer_group: "usage_consumers_test_terminal_seed_turn".to_string(),
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("terminal-seed-turn")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(inner_queue, 0));
-        let queue: Arc<dyn RuntimeQueueStore> = tracked_queue.clone();
-        let store = BlockingPolicyQueueConfiguredUsageStore::new(queue);
+        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), 0));
+        let store = BlockingPolicyQueueConfiguredUsageStore::new(tracked_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let request_id = "req-terminal-seed-waits-for-turn";
         let plan = terminal_test_plan(request_id);
@@ -13533,21 +11877,18 @@ mod tests {
         assert!(blocked_snapshot.lifecycle_submission_pending >= 2);
 
         store.release_blocked_policy();
-        timeout(Duration::from_secs(2), async {
-            loop {
+        wait_until_ms(
+            2,
+            "terminal seed should persist after its ordered turn is released",
+            || {
                 store.release_blocked_policy();
                 let snapshot = runtime.metrics_snapshot();
-                if tracked_queue.successful_appends.load(Ordering::Acquire) == 1
+                tracked_queue.successful_appends.load(Ordering::Acquire) == 1
                     && snapshot.lifecycle_submission_pending == 0
                     && snapshot.terminal_submission_pending == 0
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("terminal seed should persist after its ordered turn is released");
+            },
+        )
+        .await;
 
         let recovered_snapshot = runtime.metrics_snapshot();
         assert_eq!(recovered_snapshot.terminal_submission_max_pending, 1);
@@ -13564,36 +11905,18 @@ mod tests {
         const BACKLOG: usize = 16;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            stream_key: "usage:events:test:terminal-seed-backlog".to_string(),
-            consumer_group: "usage_consumers_test_terminal_seed_backlog".to_string(),
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("terminal-seed-backlog")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(inner_queue, 0));
-        let queue: Arc<dyn RuntimeQueueStore> = tracked_queue.clone();
-        let store = BlockingPolicyQueueConfiguredUsageStore::new(queue);
+        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), 0));
+        let store = BlockingPolicyQueueConfiguredUsageStore::new(tracked_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let policy_started = store.policy_started.notified();
 
         runtime
-            .submit_terminal_event(
-                &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    "req-terminal-seed-backlog-blocker",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
-            )
+            .submit_terminal_event(&store, completed_event("req-terminal-seed-backlog-blocker"))
             .await;
         timeout(Duration::from_secs(1), policy_started)
             .await
@@ -13607,13 +11930,12 @@ mod tests {
                 .await;
         }
 
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().terminal_submission_pending < BACKLOG + 1 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal execution queue should receive the full backlog");
+        wait_until(
+            1,
+            "terminal execution queue should receive the full backlog",
+            || runtime.metrics_snapshot().terminal_submission_pending > BACKLOG,
+        )
+        .await;
         let blocked_snapshot = runtime.metrics_snapshot();
         assert_eq!(blocked_snapshot.terminal_submission_pending, BACKLOG + 1);
         assert_eq!(
@@ -13624,21 +11946,18 @@ mod tests {
         assert!(blocked_snapshot.lifecycle_submission_pending <= BACKLOG + 1);
 
         store.release_blocked_policy();
-        timeout(Duration::from_secs(5), async {
-            loop {
+        wait_until_ms(
+            5,
+            "all terminal seeds should recover from admission backpressure",
+            || {
                 store.release_blocked_policy();
                 let snapshot = runtime.metrics_snapshot();
-                if tracked_queue.successful_appends.load(Ordering::Acquire) == BACKLOG + 1
+                tracked_queue.successful_appends.load(Ordering::Acquire) == BACKLOG + 1
                     && snapshot.lifecycle_submission_pending == 0
                     && snapshot.terminal_submission_pending == 0
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("all terminal seeds should recover from admission backpressure");
+            },
+        )
+        .await;
 
         let recovered_snapshot = runtime.metrics_snapshot();
         assert_eq!(
@@ -13657,15 +11976,11 @@ mod tests {
     #[tokio::test]
     async fn terminal_permit_wait_does_not_block_unrelated_lifecycle_on_same_shard() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         let held_permit = runtime
@@ -13678,35 +11993,31 @@ mod tests {
         runtime
             .record_sync_terminal(&store, context_seed, payload_seed)
             .await;
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().terminal_submission_pending < 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal work should reach the dedicated execution queue");
+        wait_until(
+            1,
+            "terminal work should reach the dedicated execution queue",
+            || runtime.metrics_snapshot().terminal_submission_pending >= 2,
+        )
+        .await;
 
         let unrelated_request_id = "req-terminal-permit-hol-unrelated";
         runtime.record_pending(
             &store,
             build_lifecycle_usage_seed(&terminal_test_plan(unrelated_request_id), None),
         );
-        timeout(Duration::from_secs(1), async {
-            loop {
-                let unrelated_written = {
-                    let records = store.records.lock().expect("records lock");
-                    records.iter().any(|record| {
-                        record.request_id == unrelated_request_id && record.status == "pending"
-                    })
-                };
-                if unrelated_written {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("unrelated lifecycle work must bypass terminal permit wait");
+        wait_until(
+            1,
+            "unrelated lifecycle work must bypass terminal permit wait",
+            || {
+                store
+                    .records
+                    .lock()
+                    .expect("records lock")
+                    .iter()
+                    .any(|r| r.request_id == unrelated_request_id && r.status == "pending")
+            },
+        )
+        .await;
         assert!(!store
             .records
             .lock()
@@ -13715,40 +12026,32 @@ mod tests {
             .any(|record| record.request_id == blocked_request_id));
 
         drop(held_permit);
-        timeout(Duration::from_secs(2), async {
-            loop {
+        wait_until(
+            2,
+            "terminal work should drain after the permit is released",
+            || {
                 let snapshot = runtime.metrics_snapshot();
-                let terminal_written = store
+                store
                     .records
                     .lock()
                     .expect("records lock")
                     .iter()
-                    .any(|record| record.request_id == blocked_request_id);
-                if terminal_written
+                    .any(|record| record.request_id == blocked_request_id)
                     && snapshot.terminal_submission_pending == 0
                     && snapshot.lifecycle_submission_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal work should drain after the permit is released");
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn terminal_build_does_not_block_unrelated_lifecycle_on_same_shard() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-        };
+        let store = CloneQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let blocked_request_id = "req-terminal-build-hol-blocked";
         let build_started = Arc::new(tokio::sync::Notify::new());
@@ -13758,16 +12061,7 @@ mod tests {
                 &store,
                 blocked_request_id.to_string(),
                 LifecycleTerminalUsageSeed::BlockedBuild {
-                    event: UsageEvent::new(
-                        UsageEventType::Completed,
-                        blocked_request_id,
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
+                    event: completed_event(blocked_request_id),
                     started: Arc::clone(&build_started),
                     release: Arc::clone(&release_build),
                 },
@@ -13782,22 +12076,19 @@ mod tests {
             &store,
             build_lifecycle_usage_seed(&terminal_test_plan(unrelated_request_id), None),
         );
-        timeout(Duration::from_secs(1), async {
-            loop {
-                let unrelated_written = {
-                    let records = store.records.lock().expect("records lock");
-                    records.iter().any(|record| {
-                        record.request_id == unrelated_request_id && record.status == "pending"
-                    })
-                };
-                if unrelated_written {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("unrelated lifecycle work must bypass terminal build");
+        wait_until(
+            1,
+            "unrelated lifecycle work must bypass terminal build",
+            || {
+                store
+                    .records
+                    .lock()
+                    .expect("records lock")
+                    .iter()
+                    .any(|r| r.request_id == unrelated_request_id && r.status == "pending")
+            },
+        )
+        .await;
         assert!(!store
             .records
             .lock()
@@ -13806,26 +12097,18 @@ mod tests {
             .any(|record| record.request_id == blocked_request_id));
 
         release_build.notify_one();
-        timeout(Duration::from_secs(2), async {
-            loop {
-                let snapshot = runtime.metrics_snapshot();
-                let terminal_written = store
-                    .records
-                    .lock()
-                    .expect("records lock")
-                    .iter()
-                    .any(|record| record.request_id == blocked_request_id);
-                if terminal_written
-                    && snapshot.terminal_submission_pending == 0
-                    && snapshot.lifecycle_submission_pending == 0
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+        wait_until(2, "terminal build should drain after release", || {
+            let snapshot = runtime.metrics_snapshot();
+            store
+                .records
+                .lock()
+                .expect("records lock")
+                .iter()
+                .any(|record| record.request_id == blocked_request_id)
+                && snapshot.terminal_submission_pending == 0
+                && snapshot.lifecycle_submission_pending == 0
         })
-        .await
-        .expect("terminal build should drain after release");
+        .await;
     }
 
     #[tokio::test]
@@ -13838,41 +12121,33 @@ mod tests {
 
         let waiter_state = Arc::clone(&state);
         let waiter = tokio::spawn(async move { waiter_state.acquire().await });
-        timeout(Duration::from_secs(1), async {
-            while state.pending() != 2 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("cancelled waiter should be counted while it is queued");
+        wait_until(
+            1,
+            "cancelled waiter should be counted while it is queued",
+            || super::acq_usize(&state.pending) == 2,
+        )
+        .await;
 
         waiter.abort();
         assert!(
             matches!(waiter.await, Err(err) if err.is_cancelled()),
             "admission waiter task should report cancellation"
         );
-        assert_eq!(state.pending(), 1);
+        assert_eq!(super::acq_usize(&state.pending), 1);
 
         drop(first);
-        assert_eq!(state.pending(), 0);
-        assert_eq!(state.max_pending(), 2);
+        assert_eq!(super::acq_usize(&state.pending), 0);
+        assert_eq!(super::acq_usize(&state.max_pending), 2);
     }
 
     #[tokio::test]
     async fn direct_terminal_write_is_visible_to_submission_metrics_until_completion() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
-            ..UsageRuntimeConfig::default()
+            ..enabled_config()
         };
-        let store = BlockingWriteQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-            write_started: Arc::new(tokio::sync::Notify::new()),
-            release_writes: Arc::new(tokio::sync::Notify::new()),
-            writes_completed: Arc::new(AtomicUsize::new(0)),
-        };
+        let store = BlockingWriteQueueConfiguredUsageStore::memory();
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let write_started = store.write_started.notified();
         let write_runtime = runtime.clone();
@@ -13881,16 +12156,7 @@ mod tests {
             write_runtime
                 .record_terminal_event_direct(
                     &write_store,
-                    UsageEvent::new(
-                        UsageEventType::Completed,
-                        "req-direct-terminal-submission-metrics",
-                        UsageEventData {
-                            provider_name: "openai".to_string(),
-                            model: "gpt-5".to_string(),
-                            status_code: Some(200),
-                            ..UsageEventData::default()
-                        },
-                    ),
+                    completed_event("req-direct-terminal-submission-metrics"),
                 )
                 .await;
         });
@@ -13918,37 +12184,20 @@ mod tests {
         const EXCESS_SUBMISSIONS: usize = 16;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
             worker_record_concurrency_limit: Some(1),
             terminal_submission_max_in_flight: 1,
             terminal_enqueue_max_in_flight: 1,
-            stream_key: "usage:events:test:terminal-submission-admission".to_string(),
-            consumer_group: "usage_consumers_test_terminal_submission_admission".to_string(),
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_queue_config("terminal-submission-admission")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(inner_queue, 0));
-        let queue: Arc<dyn RuntimeQueueStore> = tracked_queue.clone();
-        let store = BlockingPolicyQueueConfiguredUsageStore::new(queue);
+        let tracked_queue = Arc::new(FlakyAppendQueueStore::new(mem_queue(), 0));
+        let store = BlockingPolicyQueueConfiguredUsageStore::new(tracked_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let policy_started = store.policy_started.notified();
         runtime
             .submit_terminal_event(
                 &store,
-                UsageEvent::new(
-                    UsageEventType::Completed,
-                    "req-terminal-submission-admission-first",
-                    UsageEventData {
-                        provider_name: "openai".to_string(),
-                        model: "gpt-5".to_string(),
-                        total_tokens: Some(12),
-                        status_code: Some(200),
-                        ..UsageEventData::default()
-                    },
-                ),
+                completed_tokens_event("req-terminal-submission-admission-first", 12),
             )
             .await;
 
@@ -13961,16 +12210,9 @@ mod tests {
                 runtime
                     .submit_terminal_event(
                         &store,
-                        UsageEvent::new(
-                            UsageEventType::Completed,
+                        completed_tokens_event(
                             format!("req-terminal-submission-admission-excess-{index}"),
-                            UsageEventData {
-                                provider_name: "openai".to_string(),
-                                model: "gpt-5".to_string(),
-                                total_tokens: Some(12),
-                                status_code: Some(200),
-                                ..UsageEventData::default()
-                            },
+                            12,
                         ),
                     )
                     .await;
@@ -13982,13 +12224,12 @@ mod tests {
                 .expect("terminal ownership handoff should not wait for admission")
                 .expect("terminal submission handoff task should complete");
         }
-        timeout(Duration::from_secs(1), async {
-            while runtime.metrics_snapshot().terminal_submission_pending < EXCESS_SUBMISSIONS + 1 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal submissions should reach the execution backlog");
+        wait_until(
+            1,
+            "terminal submissions should reach the execution backlog",
+            || runtime.metrics_snapshot().terminal_submission_pending > EXCESS_SUBMISSIONS,
+        )
+        .await;
         let saturated_snapshot = runtime.metrics_snapshot();
 
         store.release_blocked_policy();
@@ -14042,29 +12283,16 @@ mod tests {
         const FORCED_FAILURES: usize = 8;
 
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
-            stream_key: "usage:events:test:terminal-dispatch-burst".to_string(),
-            consumer_group: "usage_consumers_test_terminal_dispatch_burst".to_string(),
-            consumer_block_ms: 1,
             terminal_enqueue_max_in_flight: PRIMARY_LIMIT as u64,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
             enqueue_retry_buffer_capacity: BURST,
             enqueue_retry_workers: WORKERS,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("terminal-dispatch-burst")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
         let tracked_queue = Arc::new(
-            FlakyAppendQueueStore::new(Arc::clone(&inner_queue), FORCED_FAILURES)
-                .with_append_delay_ms(2),
+            FlakyAppendQueueStore::new(mem_queue(), FORCED_FAILURES).with_append_delay_ms(2),
         );
-        let queue: Arc<dyn RuntimeQueueStore> = tracked_queue.clone();
-        let store = CloneQueueConfiguredUsageStore {
-            records: Arc::new(Mutex::new(Vec::new())),
-            queue,
-        };
+        let store = CloneQueueConfiguredUsageStore::new(tracked_queue.clone());
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
 
         let mut submissions = Vec::with_capacity(BURST);
@@ -14075,17 +12303,7 @@ mod tests {
                 runtime
                     .record_terminal_event(
                         &store,
-                        UsageEvent::new(
-                            UsageEventType::Completed,
-                            format!("req-terminal-dispatch-burst-{index}"),
-                            UsageEventData {
-                                provider_name: "openai".to_string(),
-                                model: "gpt-5".to_string(),
-                                total_tokens: Some(12),
-                                status_code: Some(200),
-                                ..UsageEventData::default()
-                            },
-                        ),
+                        completed_tokens_event(format!("req-terminal-dispatch-burst-{index}"), 12),
                     )
                     .await;
             }));
@@ -14133,43 +12351,23 @@ mod tests {
     #[tokio::test]
     async fn queue_append_failure_prefers_bounded_direct_write_before_retry() {
         let config = UsageRuntimeConfig {
-            enabled: true,
             queue_terminal_events: true,
-            stream_key: "usage:events:test:retry".to_string(),
-            consumer_group: "usage_consumers_test_retry".to_string(),
-            consumer_block_ms: 1,
-            enqueue_retry_initial_backoff_ms: 1,
-            enqueue_retry_max_backoff_ms: 5,
-            enqueue_retry_buffer_capacity: 16,
-            enqueue_retry_workers: 1,
-            ..UsageRuntimeConfig::default()
+            ..test_retry_config("retry")
         };
-        let inner_queue: Arc<dyn RuntimeQueueStore> =
-            Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
+        let inner_queue = mem_queue();
         let flaky_queue: Arc<dyn RuntimeQueueStore> =
             Arc::new(FlakyAppendQueueStore::new(Arc::clone(&inner_queue), 1));
-        let queue = UsageQueue::new(Arc::clone(&inner_queue), config.clone())
-            .expect("usage queue should build");
-        queue
-            .ensure_consumer_group()
-            .await
-            .expect("consumer group should initialize");
-        let store = EnrichmentCountingQueueStore {
-            records: Mutex::new(Vec::new()),
-            queue: flaky_queue,
-            enrich_calls: AtomicUsize::new(0),
-        };
+        let queue = init_queue(Arc::clone(&inner_queue), &config).await;
+        let store = EnrichmentCountingQueueStore::new(flaky_queue);
         let runtime = UsageRuntime::new(config).expect("usage runtime should build");
         let event = UsageEvent::new(
             UsageEventType::Completed,
             "req-terminal-retry-1",
             UsageEventData {
                 user_id: Some("user-terminal-retry-1".to_string()),
-                provider_name: "openai".to_string(),
-                model: "gpt-5".to_string(),
                 total_tokens: Some(12),
                 status_code: Some(200),
-                ..UsageEventData::default()
+                ..test_event_data()
             },
         );
 
@@ -14192,11 +12390,7 @@ mod tests {
 
     #[tokio::test]
     async fn body_capture_policy_read_failure_is_short_cached_as_default() {
-        let runtime = UsageRuntime::new(UsageRuntimeConfig {
-            enabled: true,
-            ..UsageRuntimeConfig::default()
-        })
-        .expect("usage runtime should build");
+        let runtime = UsageRuntime::new(enabled_config()).expect("usage runtime should build");
         let store = FailingPolicyUsageStore::default();
 
         let first = runtime.body_capture_policy_for(&store).await;

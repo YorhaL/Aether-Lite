@@ -7,9 +7,8 @@ repository.workspace = true
 description = "Runtime state backends for Aether services"
 
 [dependencies]
-aether-cache.workspace = true
-aether-data-contracts.workspace = true
-aether-runtime.workspace = true
+aether-common.workspace = true
+aether-db.workspace = true
 async-trait.workspace = true
 redis.workspace = true
 serde.workspace = true

@@ -10,7 +10,7 @@ use crate::AppState;
 use super::{
     cleanup_processed_usage_counter_deltas_once, duration_until_next_daily_run,
     duration_until_next_db_maintenance_run, duration_until_next_stats_aggregation_run,
-    duration_until_next_stats_hourly_aggregation_run, maintenance_timezone, parse_hhmm_time,
+    duration_until_next_stats_hourly_aggregation_run, maintenance_timezone,
     run_db_maintenance_once, run_pending_cleanup_once, run_pool_monitor_once,
     run_request_candidate_cleanup_once, run_stats_aggregation_once,
     run_stats_hourly_aggregation_once, run_usage_cleanup_once, run_usage_counter_flush_once,
@@ -258,20 +258,6 @@ pub(crate) fn spawn_usage_counter_flush_worker(
             }
         },
     ))
-}
-
-pub(crate) fn spawn_usage_counter_flush_worker_with_config(
-    data: Arc<GatewayDataState>,
-    metrics: Arc<UsageCounterFlushRuntimeMetrics>,
-    config: UsageCounterFlushWorkerConfig,
-) -> Option<tokio::task::JoinHandle<()>> {
-    if !data.has_usage_counter_flush_backend() {
-        return None;
-    }
-
-    Some(tokio::spawn(run_usage_counter_flush_worker_loop(
-        data, metrics, config,
-    )))
 }
 
 async fn run_usage_counter_flush_worker_loop(

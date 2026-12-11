@@ -8,13 +8,12 @@
     @update:model-value="$emit('update:open', $event)"
   >
     <div class="space-y-4">
-      <!-- 目标模型选择 -->
       <div class="space-y-1.5">
         <Label class="text-xs">{{ t('ui.clientModel') }}</Label>
         <Select
           :model-value="formData.modelId"
           :disabled="!!editingGroup"
-          @update:model-value="handleModelChange"
+          @update:model-value="formData.modelId = String($event)"
         >
           <SelectTrigger class="h-9">
             <SelectValue :placeholder="t('ui.selectAClientModel')" />
@@ -37,61 +36,30 @@
         </p>
       </div>
 
-      <!-- 映射名称选择面板 -->
       <div class="space-y-1.5">
         <Label class="text-xs">{{ t('ui.providerModel') }}</Label>
-        <!-- 搜索栏 -->
-        <div class="flex items-center gap-2">
-          <div class="flex-1 relative">
-            <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              v-model="searchQuery"
-              :placeholder="t('ui.searchOrAddACustomProviderModel')"
-              class="pl-8 h-9"
-            />
-          </div>
-          <!-- 已选数量徽章 -->
-          <span
-            v-if="selectedNames.length === 0"
-            class="h-7 px-2.5 text-xs rounded-md flex items-center bg-muted text-muted-foreground shrink-0"
-          > {{ t('ui.notSelected') }} </span>
-          <span
-            v-else
-            class="h-7 px-2.5 text-xs rounded-md flex items-center bg-primary/10 text-primary shrink-0"
-          > {{ t('ui.selected') }} {{ selectedNames.length }} {{ t('ui.items3a11681') }} </span>
-          <!-- 刷新上游模型按钮 -->
-          <button
-            v-if="upstreamModelsLoaded"
-            type="button"
-            class="p-2 hover:bg-muted rounded-md transition-colors shrink-0"
-            :disabled="fetchingUpstreamModels"
-            :title="t('ui.refreshUpstreamModels')"
-            @click="fetchUpstreamModels(true)"
-          >
-            <RefreshCw
-              class="w-4 h-4"
-              :class="{ 'animate-spin': fetchingUpstreamModels }"
-            />
-          </button>
-          <button
-            v-else-if="!fetchingUpstreamModels"
-            type="button"
-            class="p-2 hover:bg-muted rounded-md transition-colors shrink-0"
-            :title="t('ui.fetchModelsFromProvider')"
-            @click="fetchUpstreamModels(true)"
-          >
-            <Zap class="w-4 h-4" />
-          </button>
-          <Loader2
-            v-else
-            class="w-4 h-4 animate-spin text-muted-foreground shrink-0"
-          />
-        </div>
+        <ModelPickerSearchBar
+          v-model:search-query="searchQuery"
+          :placeholder="t('ui.searchOrAddACustomProviderModel')"
+          show-upstream-fetch
+          :upstream-loaded="upstreamModelsLoaded"
+          :fetching="fetchingUpstreamModels"
+          @fetch-upstream="fetchUpstreamModels(true)"
+        >
+          <template #badge>
+            <span
+              v-if="selectedNames.length === 0"
+              class="h-7 px-2.5 text-xs rounded-md flex items-center bg-muted text-muted-foreground shrink-0"
+            > {{ t('ui.notSelected') }} </span>
+            <span
+              v-else
+              class="h-7 px-2.5 text-xs rounded-md flex items-center bg-primary/10 text-primary shrink-0"
+            > {{ t('ui.selected') }} {{ selectedNames.length }} {{ t('ui.items3a11681') }} </span>
+          </template>
+        </ModelPickerSearchBar>
 
-        <!-- 模型列表 -->
         <div class="border rounded-lg overflow-hidden">
           <div class="min-h-60 max-h-80 overflow-y-auto">
-            <!-- 加载中 -->
             <div
               v-if="loadingModels"
               class="flex items-center justify-center py-12"
@@ -100,7 +68,6 @@
             </div>
 
             <template v-else>
-              <!-- 添加自定义映射名称（搜索内容不在列表中时显示） -->
               <div
                 v-if="searchQuery && canAddAsCustom"
                 class="px-3 py-2 border-b bg-background sticky top-0 z-30"
@@ -117,92 +84,29 @@
                 </div>
               </div>
 
-              <!-- 自定义映射名称 -->
-              <div v-if="customNames.length > 0">
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-20 cursor-pointer hover:bg-muted/80 transition-colors"
-                  @click="toggleGroupCollapse('custom')"
-                >
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      class="w-4 h-4 transition-transform shrink-0"
-                      :class="collapsedGroups.has('custom') ? '-rotate-90' : ''"
-                    />
-                    <span class="text-xs font-medium">{{ t('ui.customModel') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ customNames.length }})</span>
-                  </div>
-                </div>
-                <div
-                  v-show="!collapsedGroups.has('custom')"
-                  class="space-y-1 p-2"
-                >
-                  <div
-                    v-for="name in sortedCustomNames"
-                    :key="name"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
-                    @click="toggleName(name)"
-                  >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="selectedNames.includes(name) ? 'bg-primary border-primary' : ''"
-                    >
-                      <Check
-                        v-if="selectedNames.includes(name)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <span class="text-sm font-mono truncate flex-1">{{ name }}</span>
-                  </div>
-                </div>
-              </div>
+              <ModelPickerGroup
+                v-if="customNames.length > 0"
+                :title="t('ui.customModel')"
+                :count="customNames.length"
+                :items="customPickerItems"
+                :collapsed="collapsedGroups.has('custom')"
+                @toggle-collapse="collapsedGroups = toggleCollapsedGroup(collapsedGroups, 'custom')"
+                @select-item="toggleName($event.id)"
+              />
 
-              <!-- 上游模型 -->
-              <template v-if="filteredUpstreamModels.length > 0">
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-20 cursor-pointer hover:bg-muted/80 transition-colors"
-                  @click="toggleGroupCollapse('upstream')"
-                >
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      class="w-4 h-4 transition-transform shrink-0"
-                      :class="collapsedGroups.has('upstream') ? '-rotate-90' : ''"
-                    />
-                    <span class="text-xs font-medium">{{ t('ui.upstreamModels') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ upstreamModelNames.length }})</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="text-xs text-primary hover:underline"
-                    @click.stop="toggleAllUpstreamModels"
-                  >
-                    {{ isAllUpstreamModelsSelected ? t('ui.deselectAll') : t('ui.selectAll') }}
-                  </button>
-                </div>
-                <div
-                  v-show="!collapsedGroups.has('upstream')"
-                  class="space-y-1 p-2"
-                >
-                  <div
-                    v-for="name in filteredUpstreamModels"
-                    :key="name"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
-                    @click="toggleName(name)"
-                  >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="selectedNames.includes(name) ? 'bg-primary border-primary' : ''"
-                    >
-                      <Check
-                        v-if="selectedNames.includes(name)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <span class="text-sm font-mono truncate flex-1">{{ name }}</span>
-                  </div>
-                </div>
-              </template>
+              <ModelPickerGroup
+                v-if="filteredUpstreamModels.length > 0"
+                :title="t('ui.upstreamModels')"
+                :count="upstreamModelNames.length"
+                :items="upstreamPickerItems"
+                :collapsed="collapsedGroups.has('upstream')"
+                show-select-all
+                :all-selected="isAllUpstreamModelsSelected"
+                @toggle-collapse="collapsedGroups = toggleCollapsedGroup(collapsedGroups, 'upstream')"
+                @toggle-all="toggleAllUpstreamModels"
+                @select-item="toggleName($event.id)"
+              />
 
-              <!-- 空状态 -->
               <div
                 v-if="showEmptyState"
                 class="flex flex-col items-center justify-center py-12 text-muted-foreground"
@@ -304,29 +208,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { Tag, Loader2, Plus, Search, Check, ChevronDown, RefreshCw, Zap } from 'lucide-vue-next'
-import {
-  Button,
-  Input,
-  Label,
-  Dialog,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui'
+import { computed, ref, watch } from 'vue'
+import { Loader2, Plus, Tag } from 'lucide-vue-next'
+import { Button, Dialog, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui'
 import MultiSelect from '@/components/common/MultiSelect.vue'
 import { useToast } from '@/composables/useToast'
 import { useI18n } from '@/i18n'
 import { parseApiError } from '@/utils/errorParser'
-import {
-  type Model,
-  type ProviderEndpoint,
-  type ProviderModelAlias,
-  type UpstreamModel,
-} from '@/api/endpoints'
+import type { Model, ProviderEndpoint, ProviderModelAlias, UpstreamModel } from '@/api/endpoints'
 import { updateModel } from '@/api/endpoints/models'
 import { useUpstreamModelsCache } from '../composables/useUpstreamModelsCache'
 import {
@@ -335,12 +224,21 @@ import {
   formatModelMappingEndpointLabel,
   formatModelMappingRequestScope,
   modelMappingEndpointScopeSupportsSessionCompaction,
-  modelMappingOperationsKey,
   modelMappingOperationsFromScopeValue,
   modelMappingRequestScopeOptions,
   modelMappingRequestScopeValue,
   normalizeModelMappingOperations,
 } from '../utils/modelMappingScope'
+import ModelPickerSearchBar from './ModelPickerSearchBar.vue'
+import ModelPickerGroup, { type ModelPickerGroupItem } from './ModelPickerGroup.vue'
+import {
+  createRequestScopeLabels,
+  filterOutAliasGroup,
+  normalizeStringList,
+  sortStringsByQueryMatch,
+  toggleAllInArray,
+  toggleCollapsedGroup,
+} from './model-picker-helpers'
 
 export interface AliasGroup {
   model: Model
@@ -373,50 +271,23 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-
 const { error: showError, success: showSuccess, warning: showWarning } = useToast()
-
 const { fetchModels: fetchCachedModels } = useUpstreamModelsCache()
 
-type EndpointOption = {
-  value: string
-  label: string
-}
-
-// 状态
 const submitting = ref(false)
 const loadingModels = ref(false)
 const fetchingUpstreamModels = ref(false)
 const upstreamModelsLoaded = ref(false)
-
-// 搜索
 const searchQuery = ref('')
-
-// 折叠状态
 const collapsedGroups = ref<Set<string>>(new Set())
-
-// 上游模型
 const upstreamModels = ref<UpstreamModel[]>([])
-
-// 表单数据
-const formData = ref<{
-  modelId: string
-}>({
-  modelId: ''
-})
-
-// 选中的映射名称
+const formData = ref({ modelId: '' })
 const selectedNames = ref<string[]>([])
-
-// 选中的端点 ID；空数组表示全部端点
 const selectedEndpointIds = ref<string[]>([])
-
 const selectedOperations = ref<string[]>([])
-
-// 自定义名称列表（手动添加的）
 const allCustomNames = ref<string[]>([])
 
-const endpointOptions = computed<EndpointOption[]>(() => {
+const endpointOptions = computed(() => {
   const endpoints = props.endpoints ?? []
   return endpoints.map(endpoint => ({
     value: endpoint.id,
@@ -429,18 +300,13 @@ const normalizedSelectedEndpointIds = computed(() => {
   return selected.length > 0 ? selected : undefined
 })
 
-const sessionCompactionScopeAvailable = computed(() => {
-  return modelMappingEndpointScopeSupportsSessionCompaction(
-    normalizedSelectedEndpointIds.value,
-    props.endpoints ?? [],
-  )
-})
+const sessionCompactionScopeAvailable = computed(() =>
+  modelMappingEndpointScopeSupportsSessionCompaction(normalizedSelectedEndpointIds.value, props.endpoints ?? []),
+)
 
 const endpointScopeSummary = computed(() => {
   const selected = normalizedSelectedEndpointIds.value
-  if (!selected || selected.length === 0) {
-    return t('providers.modelMapping.scope.allEndpoints')
-  }
+  if (!selected?.length) return t('providers.modelMapping.scope.allEndpoints')
   if (selected.length === 1) {
     return endpointOptions.value.find(option => option.value === selected[0])?.label
       ?? t('providers.modelMapping.scope.endpointCount', { count: 1 })
@@ -448,43 +314,22 @@ const endpointScopeSummary = computed(() => {
   return t('providers.modelMapping.scope.endpointCount', { count: selected.length })
 })
 
-const requestScopeLabels = computed(() => ({
-  allRequests: t('providers.modelMapping.scope.allRequests'),
-  sessionCompactionOnly: t('providers.modelMapping.scope.sessionCompactionOnly'),
-  customOperations: (operations: string[]) => t(
-    'providers.modelMapping.scope.customOperations',
-    { operations: operations.join(', ') },
-  ),
-}))
-
+const requestScopeLabels = computed(() => createRequestScopeLabels(t))
 const normalizedSelectedOperations = computed(() => {
   const selected = normalizeModelMappingOperations(selectedOperations.value)
   return selected.length > 0 ? selected : undefined
 })
-
-const operationScopeSummary = computed(() => {
-  return formatModelMappingRequestScope(
-    normalizedSelectedOperations.value,
-    requestScopeLabels.value,
-  )
-})
-
-const mappingScopeSummary = computed(() => {
-  return `${endpointScopeSummary.value} · ${operationScopeSummary.value}`
-})
-
-const requestScopeValue = computed(() => {
-  return modelMappingRequestScopeValue(selectedOperations.value)
-})
-
-const requestScopeOptions = computed(() => {
-  return modelMappingRequestScopeOptions(
+const mappingScopeSummary = computed(() =>
+  `${endpointScopeSummary.value} · ${formatModelMappingRequestScope(normalizedSelectedOperations.value, requestScopeLabels.value)}`,
+)
+const requestScopeValue = computed(() => modelMappingRequestScopeValue(selectedOperations.value))
+const requestScopeOptions = computed(() =>
+  modelMappingRequestScopeOptions(
     selectedOperations.value,
     { sessionCompaction: sessionCompactionScopeAvailable.value },
     requestScopeLabels.value,
-  )
-})
-
+  ),
+)
 const requestScopeDescription = computed(() => {
   if (requestScopeValue.value === ALL_REQUESTS_SCOPE_VALUE) {
     return sessionCompactionScopeAvailable.value
@@ -499,145 +344,65 @@ const requestScopeDescription = computed(() => {
   })
 })
 
-watch(
-  [() => props.endpoints, () => selectedEndpointIds.value],
-  () => normalizeUnavailableSessionCompactionScope(),
-  { deep: true },
-)
+watch([() => props.endpoints, () => selectedEndpointIds.value], () => normalizeUnavailableSessionCompactionScope(), { deep: true })
 
-// 所有已知名称集合
-const allKnownNames = computed(() => {
-  const set = new Set<string>()
-  upstreamModels.value.forEach(m => set.add(m.id))
-  return set
-})
+const upstreamModelNames = computed(() => Array.from(new Set(upstreamModels.value.map(m => m.id))).sort())
+const upstreamNameSet = computed(() => new Set(upstreamModelNames.value))
+const selectedNameSet = computed(() => new Set(selectedNames.value))
+const customNames = computed(() => allCustomNames.value.filter(name => !upstreamNameSet.value.has(name)))
+const sortedCustomNames = computed(() => sortStringsByQueryMatch(customNames.value, searchQuery.value))
 
-// 上游模型名称列表（去重后）
-const upstreamModelNames = computed(() => {
-  const names = new Set<string>()
-  upstreamModels.value.forEach(m => {
-    names.add(m.id)
-  })
-  return Array.from(names).sort()
-})
-
-// 自定义名称列表（排除上游模型中已有的）
-const customNames = computed(() => {
-  const upstreamSet = new Set(upstreamModelNames.value)
-  return allCustomNames.value.filter(name => !upstreamSet.has(name))
-})
-
-// 排序后的自定义名称
-const sortedCustomNames = computed(() => {
-  const search = searchQuery.value.toLowerCase().trim()
-  if (!search) return customNames.value
-
-  const matched: string[] = []
-  const unmatched: string[] = []
-  for (const name of customNames.value) {
-    if (name.toLowerCase().includes(search)) {
-      matched.push(name)
-    } else {
-      unmatched.push(name)
-    }
-  }
-  return [...matched, ...unmatched]
-})
-
-// 判断搜索内容是否可以作为自定义名称添加
 const canAddAsCustom = computed(() => {
   const search = searchQuery.value.trim()
-  if (!search) return false
-  if (selectedNames.value.includes(search)) return false
-  if (allCustomNames.value.includes(search)) return false
-  if (allKnownNames.value.has(search)) return false
-  return true
+  return Boolean(search)
+    && !selectedNameSet.value.has(search)
+    && !allCustomNames.value.includes(search)
+    && !upstreamNameSet.value.has(search)
 })
 
-// 过滤后的上游模型
 const filteredUpstreamModels = computed(() => {
-  if (!searchQuery.value.trim()) return upstreamModelNames.value
-  const query = searchQuery.value.toLowerCase()
-  return upstreamModelNames.value.filter(name => name.toLowerCase().includes(query))
+  const query = searchQuery.value.trim().toLowerCase()
+  return query ? upstreamModelNames.value.filter(name => name.toLowerCase().includes(query)) : upstreamModelNames.value
 })
 
-// 空状态判断
-const showEmptyState = computed(() => {
-  return filteredUpstreamModels.value.length === 0 && customNames.value.length === 0
-})
+const customPickerItems = computed<ModelPickerGroupItem[]>(() =>
+  sortedCustomNames.value.map(name => ({ id: name, label: name, selected: selectedNameSet.value.has(name) })),
+)
+const upstreamPickerItems = computed<ModelPickerGroupItem[]>(() =>
+  filteredUpstreamModels.value.map(name => ({ id: name, label: name, selected: selectedNameSet.value.has(name) })),
+)
+const showEmptyState = computed(() => filteredUpstreamModels.value.length === 0 && customNames.value.length === 0)
+const isAllUpstreamModelsSelected = computed(() =>
+  filteredUpstreamModels.value.length > 0 && filteredUpstreamModels.value.every(name => selectedNameSet.value.has(name)),
+)
 
-// 上游模型是否全选
-const isAllUpstreamModelsSelected = computed(() => {
-  if (filteredUpstreamModels.value.length === 0) return false
-  return filteredUpstreamModels.value.every(name => selectedNames.value.includes(name))
-})
-
-// 切换名称选中状态
 function toggleName(name: string) {
   const idx = selectedNames.value.indexOf(name)
-  if (idx === -1) {
-    selectedNames.value.push(name)
-  } else {
-    selectedNames.value.splice(idx, 1)
-  }
+  if (idx === -1) selectedNames.value.push(name)
+  else selectedNames.value.splice(idx, 1)
 }
 
-// 添加自定义名称
 function addCustomName() {
   const name = searchQuery.value.trim()
-  if (name && !selectedNames.value.includes(name)) {
-    selectedNames.value.push(name)
-    if (!allKnownNames.value.has(name) && !allCustomNames.value.includes(name)) {
-      allCustomNames.value.push(name)
-    }
-    searchQuery.value = ''
+  if (!name || selectedNames.value.includes(name)) return
+  selectedNames.value.push(name)
+  if (!upstreamNameSet.value.has(name) && !allCustomNames.value.includes(name)) {
+    allCustomNames.value.push(name)
   }
+  searchQuery.value = ''
 }
 
-// 全选/取消全选上游模型
 function toggleAllUpstreamModels() {
-  const allNames = filteredUpstreamModels.value
-  if (isAllUpstreamModelsSelected.value) {
-    selectedNames.value = selectedNames.value.filter(name => !allNames.includes(name))
-  } else {
-    allNames.forEach(name => {
-      if (!selectedNames.value.includes(name)) {
-        selectedNames.value.push(name)
-      }
-    })
-  }
+  selectedNames.value = toggleAllInArray(selectedNames.value, filteredUpstreamModels.value, isAllUpstreamModelsSelected.value)
 }
 
-function normalizeStringList(values: string[] | undefined): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const value of values ?? []) {
-    const normalized = value.trim()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    result.push(normalized)
-  }
-  return result
-}
-
-function getScopeKey(values: string[] | undefined): string {
-  return normalizeStringList(values).sort().join(',')
-}
-
-function scopesOverlap(left: string[] | undefined, right: string[] | undefined): boolean {
-  const leftValues = normalizeStringList(left)
-  const rightValues = normalizeStringList(right)
-  if (leftValues.length === 0 || rightValues.length === 0) return true
-  const rightSet = new Set(rightValues)
-  return leftValues.some(value => rightSet.has(value))
-}
-
-function operationScopesOverlap(
+function listOverlap(
   left: string[] | undefined,
   right: string[] | undefined,
+  normalizer: (values: string[] | undefined) => string[] = normalizeStringList,
 ): boolean {
-  const leftValues = normalizeModelMappingOperations(left)
-  const rightValues = normalizeModelMappingOperations(right)
+  const leftValues = normalizer(left)
+  const rightValues = normalizer(right)
   if (leftValues.length === 0 || rightValues.length === 0) return true
   const rightSet = new Set(rightValues)
   return leftValues.some(value => rightSet.has(value))
@@ -647,35 +412,24 @@ function findDuplicateNames(
   existingAliases: ProviderModelAlias[],
   names: string[],
   endpointIds: string[] | undefined,
-  apiFormats: string[] | undefined = undefined,
-  operations: string[] | undefined = undefined,
+  operations: string[] | undefined,
 ): string[] {
   const duplicates = new Set<string>()
   for (const rawName of names) {
     const name = rawName.trim()
     if (!name) continue
-    const duplicate = existingAliases.some((alias) => {
-      return alias.name === name
-        && scopesOverlap(alias.endpoint_ids, endpointIds)
-        && scopesOverlap(alias.api_formats, apiFormats)
-        && operationScopesOverlap(alias.operations, operations)
-    })
-    if (duplicate) duplicates.add(name)
+    if (existingAliases.some(alias =>
+      alias.name === name
+      && listOverlap(alias.endpoint_ids, endpointIds)
+      && listOverlap(alias.api_formats, undefined)
+      && listOverlap(alias.operations, operations, normalizeModelMappingOperations),
+    )) {
+      duplicates.add(name)
+    }
   }
   return Array.from(duplicates)
 }
 
-// 切换折叠状态
-function toggleGroupCollapse(group: string) {
-  if (collapsedGroups.value.has(group)) {
-    collapsedGroups.value.delete(group)
-  } else {
-    collapsedGroups.value.add(group)
-  }
-  collapsedGroups.value = new Set(collapsedGroups.value)
-}
-
-// 从提供商获取模型（使用缓存）
 async function fetchUpstreamModels(forceRefresh = false) {
   if (!props.providerId) return
   try {
@@ -685,18 +439,12 @@ async function fetchUpstreamModels(forceRefresh = false) {
     if (result.models.length > 0) {
       upstreamModels.value = result.models
       upstreamModelsLoaded.value = true
-      // 获取上游模型后，将不在上游列表中的已选名称添加到自定义列表
       const upstreamIds = new Set(result.models.map(m => m.id))
-      const customFromSelected = selectedNames.value.filter(name => !upstreamIds.has(name))
-      const mergedCustom = new Set([...allCustomNames.value, ...customFromSelected])
+      const mergedCustom = new Set([...allCustomNames.value, ...selectedNames.value.filter(name => !upstreamIds.has(name))])
       allCustomNames.value = Array.from(mergedCustom).filter(name => !upstreamIds.has(name))
     }
-    if (result.warning) {
-      showWarning(result.warning, t('ui.failedToFetchSomeFormats'))
-    }
-    if (result.error) {
-      showError(result.error, t('ui.failedToFetchUpstreamModels'))
-    }
+    if (result.warning) showWarning(result.warning, t('ui.failedToFetchSomeFormats'))
+    if (result.error) showError(result.error, t('ui.failedToFetchUpstreamModels'))
   } catch (err: unknown) {
     showError(parseApiError(err, t('ui.failedToFetchUpstreamModelList')), t('ui.error'))
   } finally {
@@ -705,35 +453,22 @@ async function fetchUpstreamModels(forceRefresh = false) {
   }
 }
 
-// 监听打开状态
-watch(
-  () => props.open,
-  async (isOpen) => {
-    if (isOpen) {
-      initForm()
-      if (props.hasAutoFetchKey) {
-        await fetchUpstreamModels()
-      }
-    }
-  },
-  { immediate: true },
-)
+watch(() => props.open, async (isOpen) => {
+  if (!isOpen) return
+  initForm()
+  if (props.hasAutoFetchKey) await fetchUpstreamModels()
+}, { immediate: true })
 
-// 初始化表单
 function initForm() {
   if (props.editingGroup) {
-    formData.value = {
-      modelId: props.editingGroup.model.id
-    }
+    formData.value = { modelId: props.editingGroup.model.id }
     const existingNames = props.editingGroup.aliases.map(a => a.name)
     selectedNames.value = [...existingNames]
     selectedEndpointIds.value = normalizeStringList(props.editingGroup.endpointIds)
     selectedOperations.value = normalizeModelMappingOperations(props.editingGroup.operations)
     allCustomNames.value = [...existingNames]
   } else {
-    formData.value = {
-      modelId: props.preselectedModelId || ''
-    }
+    formData.value = { modelId: props.preselectedModelId || '' }
     selectedNames.value = []
     selectedEndpointIds.value = []
     selectedOperations.value = []
@@ -746,49 +481,20 @@ function initForm() {
   normalizeUnavailableSessionCompactionScope()
 }
 
-// 处理模型选择变更
-function handleModelChange(value: string) {
-  formData.value.modelId = value
-}
-
 function handleRequestScopeChange(value: string) {
-  if (
-    value === COMPACT_REQUEST_SCOPE_VALUE
-    && !sessionCompactionScopeAvailable.value
-  ) return
+  if (value === COMPACT_REQUEST_SCOPE_VALUE && !sessionCompactionScopeAvailable.value) return
   selectedOperations.value = modelMappingOperationsFromScopeValue(value) ?? []
 }
 
 function normalizeUnavailableSessionCompactionScope() {
-  // An empty list is also used while endpoints are loading or after loading fails,
-  // so it cannot prove that the existing scope is unsupported.
-  if (!props.endpoints || props.endpoints.length === 0) return
-  if (
-    requestScopeValue.value === COMPACT_REQUEST_SCOPE_VALUE
-    && !sessionCompactionScopeAvailable.value
-  ) {
+  if (!props.endpoints?.length) return
+  if (requestScopeValue.value === COMPACT_REQUEST_SCOPE_VALUE && !sessionCompactionScopeAvailable.value) {
     selectedOperations.value = []
   }
 }
 
-// 生成作用域唯一键
-function getApiFormatsKey(formats: string[] | undefined): string {
-  return getScopeKey(formats)
-}
-
-function getEndpointIdsKey(endpointIds: string[] | undefined): string {
-  return getScopeKey(endpointIds)
-}
-
-function getOperationsKey(operations: string[] | undefined): string {
-  return modelMappingOperationsKey(operations)
-}
-
-// 提交表单
 async function handleSubmit() {
-  if (submitting.value) return
-  if (!formData.value.modelId || selectedNames.value.length === 0) return
-
+  if (submitting.value || !formData.value.modelId || selectedNames.value.length === 0) return
   submitting.value = true
   try {
     const targetModel = props.models.find(m => m.id === formData.value.modelId)
@@ -798,80 +504,26 @@ async function handleSubmit() {
     }
 
     const currentAliases = targetModel.provider_model_mappings || []
-    let newAliases: ProviderModelAlias[]
     const nextEndpointIds = normalizedSelectedEndpointIds.value
     const nextOperations = normalizedSelectedOperations.value
+    const baseAliases = props.editingGroup ? filterOutAliasGroup(currentAliases, props.editingGroup) : currentAliases
 
-    const buildAliases = (names: string[]): ProviderModelAlias[] => {
-      return names.map((name) => {
-        const alias: ProviderModelAlias = {
-          name: name.trim(),
-          priority: 1
-        }
-        if (nextEndpointIds && nextEndpointIds.length > 0) {
-          alias.endpoint_ids = nextEndpointIds
-        }
-        if (nextOperations && nextOperations.length > 0) {
-          alias.operations = nextOperations
-        }
-        return alias
-      })
+    const duplicates = findDuplicateNames(baseAliases, selectedNames.value, nextEndpointIds, nextOperations)
+    if (duplicates.length > 0) {
+      showError(t('providers.migration.theseMappingNamesAlreadyExistdcbf0a', { value: String(duplicates.join(', ')) }), t('ui.error'))
+      return
     }
 
-    if (props.editingGroup) {
-      const oldApiFormatsKey = props.editingGroup.apiFormatsKey
-      const oldEndpointIdsKey = props.editingGroup.endpointIdsKey
-      const oldOperationsKey = modelMappingOperationsKey(props.editingGroup.operations)
-      const oldAliasNames = new Set(props.editingGroup.aliases.map(a => a.name))
-
-      const filteredAliases = currentAliases.filter((a: ProviderModelAlias) => {
-        const currentKey = getApiFormatsKey(a.api_formats)
-        const currentEndpointIdsKey = getEndpointIdsKey(a.endpoint_ids)
-        const currentOperationsKey = getOperationsKey(a.operations)
-        return !(currentKey === oldApiFormatsKey
-          && currentEndpointIdsKey === oldEndpointIdsKey
-          && currentOperationsKey === oldOperationsKey
-          && oldAliasNames.has(a.name))
-      })
-
-      const duplicates = findDuplicateNames(
-        filteredAliases,
-        selectedNames.value,
-        nextEndpointIds,
-        undefined,
-        nextOperations,
-      )
-      if (duplicates.length > 0) {
-        showError(t('providers.migration.theseMappingNamesAlreadyExistdcbf0a', { value: String(duplicates.join(', ')) }), t('ui.error'))
-        return
-      }
-
-      newAliases = [
-        ...filteredAliases,
-        ...buildAliases(selectedNames.value)
-      ]
-    } else {
-      const duplicates = findDuplicateNames(
-        currentAliases,
-        selectedNames.value,
-        nextEndpointIds,
-        undefined,
-        nextOperations,
-      )
-      if (duplicates.length > 0) {
-        showError(t('providers.migration.theseMappingNamesAlreadyExistdcbf0a', { value: String(duplicates.join(', ')) }), t('ui.error'))
-        return
-      }
-      newAliases = [
-        ...currentAliases,
-        ...buildAliases(selectedNames.value)
-      ]
-    }
+    const addedAliases: ProviderModelAlias[] = selectedNames.value.map((name) => ({
+      name: name.trim(),
+      priority: 1,
+      ...(nextEndpointIds?.length ? { endpoint_ids: nextEndpointIds } : {}),
+      ...(nextOperations?.length ? { operations: nextOperations } : {}),
+    }))
 
     await updateModel(props.providerId, targetModel.id, {
-      provider_model_mappings: newAliases
+      provider_model_mappings: [...baseAliases, ...addedAliases],
     })
-
     showSuccess(props.editingGroup ? t('ui.mappingGroupUpdated') : t('ui.mappingAdded'))
     emit('update:open', false)
     emit('saved')

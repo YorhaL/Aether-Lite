@@ -1,7 +1,7 @@
 use super::super::format_optional_datetime_iso8601;
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_data::repository::admission::{
+use aether_db::repository::admission::{
     AdmissionPolicyDocument, AdmissionScopeKind, SYSTEM_ADMISSION_POLICY_SUBJECT,
 };
 use serde_json::json;
@@ -42,28 +42,15 @@ pub(super) async fn admin_system_admission_policy(
 pub(super) async fn find_admin_export_user(
     state: &AdminAppState<'_>,
     user_id: &str,
-) -> Result<Option<aether_data::repository::users::StoredUserExportRow>, GatewayError> {
-    state.find_export_user_by_id(user_id).await
-}
-
-pub(super) fn build_admin_user_payload(
-    user: &aether_data::repository::users::StoredUserAuthRecord,
-    rate_limit: Option<i32>,
-    unlimited: bool,
-) -> serde_json::Value {
-    build_admin_user_payload_with_groups(
-        user,
-        rate_limit,
-        None,
-        unlimited,
-        &[],
-        &[],
-        &AdmissionPolicyDocument::default(),
-    )
+) -> Result<Option<aether_db::repository::users::StoredUserExportRow>, GatewayError> {
+    state
+        .find_export_user_by_id(user_id)
+        .await
+        .map_err(GatewayError::from)
 }
 
 pub(super) fn build_admin_user_payload_with_groups(
-    user: &aether_data::repository::users::StoredUserAuthRecord,
+    user: &aether_db::repository::users::StoredUserAuthRecord,
     rate_limit: Option<i32>,
     rate_limit_mode: Option<&str>,
     unlimited: bool,
@@ -105,7 +92,7 @@ pub(super) fn build_admin_user_payload_with_groups(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_admin_user_export_payload(
-    row: &aether_data::repository::users::StoredUserExportRow,
+    row: &aether_db::repository::users::StoredUserExportRow,
     unlimited: bool,
     created_at: Option<chrono::DateTime<chrono::Utc>>,
     last_login_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -396,7 +383,7 @@ pub(super) fn admin_user_id_from_detail_path(request_path: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_data::repository::users::{StoredUserAuthRecord, StoredUserGroup};
+    use aether_db::repository::users::{StoredUserAuthRecord, StoredUserGroup};
 
     fn sample_group(
         id: &str,

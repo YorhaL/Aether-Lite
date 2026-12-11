@@ -232,43 +232,25 @@
                 @update:model-value="(v) => updateOutputPrice(index, parseFloatInput(v))"
               />
             </div>
-            <div class="space-y-1">
+            <div
+              v-for="field in CACHE_FIELDS"
+              :key="field.kind"
+              class="space-y-1"
+            >
               <Label class="text-xs text-muted-foreground">
-                {{ getCachePriceMode(index) === 'multiplier' ? t('ui.writeMultiplier') : t('ui.writeM') }}
+                {{ getCachePriceMode(index) === 'multiplier' ? t(field.multiplierLabelKey) : t(field.priceLabelKey) }}
               </Label>
               <div class="relative">
                 <Input
-                  :model-value="getCacheCreationEditorValue(index)"
+                  :model-value="getCacheEditorValue(index, field.kind)"
                   type="number"
                   step="0.01"
                   min="0"
                   class="h-8"
                   :class="getCachePriceMode(index) === 'multiplier' ? 'pr-7' : ''"
-                  :aria-label="t('ui.valueTierValueCacheCreationValue', { value: activeProcessingTierLabel, value2: index + 1, value3: getCachePriceMode(index) === 'multiplier' ? '倍率' : '价格' })"
+                  :aria-label="t(field.ariaLabelKey, { value: activeProcessingTierLabel, value2: index + 1, value3: getCachePriceMode(index) === 'multiplier' ? '倍率' : '价格' })"
                   placeholder="0"
-                  @update:model-value="(v) => updateCacheCreation(index, v)"
-                />
-                <span
-                  v-if="getCachePriceMode(index) === 'multiplier'"
-                  class="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground"
-                >×</span>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <Label class="text-xs text-muted-foreground">
-                {{ getCachePriceMode(index) === 'multiplier' ? t('ui.readMultiplier') : t('ui.readM') }}
-              </Label>
-              <div class="relative">
-                <Input
-                  :model-value="getCacheReadEditorValue(index)"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  class="h-8"
-                  :class="getCachePriceMode(index) === 'multiplier' ? 'pr-7' : ''"
-                  :aria-label="t('ui.valueTierValueCacheReadValue', { value: activeProcessingTierLabel, value2: index + 1, value3: getCachePriceMode(index) === 'multiplier' ? '倍率' : '价格' })"
-                  placeholder="0"
-                  @update:model-value="(v) => updateCacheRead(index, v)"
+                  @update:model-value="(v) => updateCacheField(index, field.kind, v)"
                 />
                 <span
                   v-if="getCachePriceMode(index) === 'multiplier'"
@@ -423,52 +405,59 @@
         </div>
       </div>
 
-      <div class="space-y-2">
+      <div
+        v-for="section in imageGridSections"
+        :key="section.kind"
+        class="space-y-2"
+        :class="section.kind === 'range' ? 'border-t pt-3' : undefined"
+      >
         <div class="flex items-center justify-between gap-2">
-          <Label class="text-xs text-muted-foreground">{{ t('ui.exactResolutionOverrides') }}</Label>
-          <span class="text-[11px] text-muted-foreground">{{ t('ui.matchSizeQualityFirst') }}</span>
+          <Label class="text-xs text-muted-foreground">{{ section.title }}</Label>
+          <span class="text-[11px] text-muted-foreground">{{ section.hint }}</span>
         </div>
         <div class="overflow-x-auto pb-1">
           <div class="min-w-[32rem] space-y-2">
             <div class="grid grid-cols-[minmax(120px,1.1fr)_repeat(3,minmax(0,1fr))_32px] gap-2 text-xs text-muted-foreground">
-              <span>{{ t('ui.resolution') }}</span>
+              <span>{{ section.firstColLabel }}</span>
               <span>low</span>
               <span>medium</span>
               <span>high</span>
               <span />
             </div>
             <div
-              v-for="(row, rowIndex) in imageOutputPriceRows"
+              v-for="(row, rowIndex) in section.rows"
               :key="row.id"
               class="grid grid-cols-[minmax(120px,1.1fr)_repeat(3,minmax(0,1fr))_32px] items-center gap-2"
             >
               <Input
-                :model-value="row.size"
+                :model-value="section.getLeadValue(row)"
+                :type="section.leadInputType"
+                :min="section.leadInputMin"
                 class="h-8 font-mono text-xs"
-                :aria-label="t('ui.imageOutputResolutionValue', { value: rowIndex + 1 })"
-                placeholder="1024x1024"
-                @update:model-value="(v) => updateImageOutputSize(row.id, v)"
+                :aria-label="section.getLeadAriaLabel(rowIndex)"
+                :placeholder="section.leadPlaceholder"
+                @update:model-value="(v) => section.updateLeadValue(row.id, v)"
               />
               <Input
                 v-for="quality in IMAGE_OUTPUT_QUALITIES"
                 :key="`${row.id}-${quality}`"
-                :model-value="getImageOutputPrice(row, quality)"
+                :model-value="section.getQualityValue(row, quality)"
                 type="number"
                 step="0.001"
                 min="0"
                 class="h-8"
-                :aria-label="t('ui.valueValueImageOutputPrice', { value: row.size || `分辨率 ${rowIndex + 1}`, value2: quality })"
+                :aria-label="section.getQualityAriaLabel(row, rowIndex, quality)"
                 placeholder="0"
-                @update:model-value="(v) => updateImageOutputPrice(row.id, quality, v)"
+                @update:model-value="(v) => section.updateQualityPrice(row.id, quality, v)"
               />
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 class="h-8 w-8 p-0"
-                :aria-label="t('ui.deleteImageOutputResolutionValue', { value: row.size || rowIndex + 1 })"
-                :title="t('ui.deleteImageOutputResolutionValue', { value: row.size || rowIndex + 1 })"
-                @click="removeImageOutputSizeRow(row.id)"
+                :aria-label="section.getDeleteAriaLabel(row, rowIndex)"
+                :title="section.getDeleteAriaLabel(row, rowIndex)"
+                @click="section.removeRow(row.id)"
               >
                 <X class="h-4 w-4 text-muted-foreground hover:text-destructive" />
               </Button>
@@ -480,74 +469,9 @@
           variant="outline"
           size="sm"
           class="w-full"
-          @click="addImageOutputSizeRow"
+          @click="section.addRow()"
         >
-          <Plus class="w-4 h-4 mr-2" /> {{ t('ui.addResolution') }}
-        </Button>
-      </div>
-
-      <div class="space-y-2 border-t pt-3">
-        <div class="flex items-center justify-between gap-2">
-          <Label class="text-xs text-muted-foreground">{{ t('ui.pixelRange') }}</Label>
-          <span class="text-[11px] text-muted-foreground">{{ t('ui.useWidthHeightRangesWhenThereIsNoMatrixMatch') }}</span>
-        </div>
-        <div class="overflow-x-auto pb-1">
-          <div class="min-w-[32rem] space-y-2">
-            <div class="grid grid-cols-[minmax(120px,1.1fr)_repeat(3,minmax(0,1fr))_32px] gap-2 text-xs text-muted-foreground">
-              <span>{{ t('ui.maxPixels') }}</span>
-              <span>low</span>
-              <span>medium</span>
-              <span>high</span>
-              <span />
-            </div>
-            <div
-              v-for="(row, rowIndex) in imageOutputPriceRangeRows"
-              :key="row.id"
-              class="grid grid-cols-[minmax(120px,1.1fr)_repeat(3,minmax(0,1fr))_32px] items-center gap-2"
-            >
-              <Input
-                :model-value="row.upToPixels"
-                type="number"
-                min="1"
-                class="h-8 font-mono text-xs"
-                :aria-label="t('ui.imagePixelRangeValueLimit', { value: rowIndex + 1 })"
-                :placeholder="t('ui.emptyUnlimitedeb32530')"
-                @update:model-value="(v) => updateImageOutputRangeLimit(row.id, v)"
-              />
-              <Input
-                v-for="quality in IMAGE_OUTPUT_QUALITIES"
-                :key="`${row.id}-${quality}`"
-                :model-value="getImageOutputRangePrice(row, quality)"
-                type="number"
-                step="0.001"
-                min="0"
-                class="h-8"
-                :aria-label="t('ui.imagePixelRangeValueValuePrice', { value: rowIndex + 1, value2: quality })"
-                placeholder="0"
-                @update:model-value="(v) => updateImageOutputRangePrice(row.id, quality, v)"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                class="h-8 w-8 p-0"
-                :aria-label="t('ui.deleteImagePixelRangeValue', { value: rowIndex + 1 })"
-                :title="t('ui.deleteImagePixelRangeValue', { value: rowIndex + 1 })"
-                @click="removeImageOutputRangeRow(row.id)"
-              >
-                <X class="h-4 w-4 text-muted-foreground hover:text-destructive" />
-              </Button>
-            </div>
-          </div>
-        </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          class="w-full"
-          @click="addImageOutputRangeRow"
-        >
-          <Plus class="w-4 h-4 mr-2" /> {{ t('ui.addPixelRange') }}
+          <Plus class="w-4 h-4 mr-2" /> {{ section.addButtonLabel }}
         </Button>
       </div>
     </div>
@@ -781,6 +705,76 @@ const imageOutputPriceDefault = computed<string>({
   set: defaultPrice => setActiveImagePricingState({ defaultPrice }),
 })
 
+const CACHE_FIELDS = [
+  {
+    kind: 'creation' as const,
+    tierKey: 'cache_creation_price_per_1m' as const,
+    multiplierLabelKey: 'ui.writeMultiplier',
+    priceLabelKey: 'ui.writeM',
+    ariaLabelKey: 'ui.valueTierValueCacheCreationValue',
+  },
+  {
+    kind: 'read' as const,
+    tierKey: 'cache_read_price_per_1m' as const,
+    multiplierLabelKey: 'ui.readMultiplier',
+    priceLabelKey: 'ui.readM',
+    ariaLabelKey: 'ui.valueTierValueCacheReadValue',
+  },
+] as const
+
+type CacheFieldKind = typeof CACHE_FIELDS[number]['kind']
+
+const imageGridSections = computed(() => [
+  {
+    kind: 'matrix' as const,
+    title: t('ui.exactResolutionOverrides'),
+    hint: t('ui.matchSizeQualityFirst'),
+    firstColLabel: t('ui.resolution'),
+    rows: imageOutputPriceRows.value,
+    leadInputType: undefined,
+    leadInputMin: undefined,
+    leadPlaceholder: '1024x1024',
+    addButtonLabel: t('ui.addResolution'),
+    getLeadValue: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow) => (row as ImageOutputPriceRow).size,
+    getLeadAriaLabel: (rowIndex: number) => t('ui.imageOutputResolutionValue', { value: rowIndex + 1 }),
+    updateLeadValue: updateImageOutputSize,
+    getQualityValue: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow, quality: ImageOutputQuality) =>
+      getImageOutputPrice(row as ImageOutputPriceRow, quality),
+    getQualityAriaLabel: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow, rowIndex: number, quality: ImageOutputQuality) =>
+      t('ui.valueValueImageOutputPrice', { value: (row as ImageOutputPriceRow).size || `分辨率 ${rowIndex + 1}`, value2: quality }),
+    updateQualityPrice: (rowId: string, quality: ImageOutputQuality, value: string | number) =>
+      updateImageQualityRowPrice(imageOutputPriceRows, rowId, quality, value),
+    getDeleteAriaLabel: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow, rowIndex: number) =>
+      t('ui.deleteImageOutputResolutionValue', { value: (row as ImageOutputPriceRow).size || rowIndex + 1 }),
+    removeRow: (rowId: string) => removeImageRow(imageOutputPriceRows, rowId),
+    addRow: addImageOutputSizeRow,
+  },
+  {
+    kind: 'range' as const,
+    title: t('ui.pixelRange'),
+    hint: t('ui.useWidthHeightRangesWhenThereIsNoMatrixMatch'),
+    firstColLabel: t('ui.maxPixels'),
+    rows: imageOutputPriceRangeRows.value,
+    leadInputType: 'number',
+    leadInputMin: '1',
+    leadPlaceholder: t('ui.emptyUnlimitedeb32530'),
+    addButtonLabel: t('ui.addPixelRange'),
+    getLeadValue: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow) => (row as ImageOutputPriceRangeRow).upToPixels,
+    getLeadAriaLabel: (rowIndex: number) => t('ui.imagePixelRangeValueLimit', { value: rowIndex + 1 }),
+    updateLeadValue: updateImageOutputRangeLimit,
+    getQualityValue: (row: ImageOutputPriceRow | ImageOutputPriceRangeRow, quality: ImageOutputQuality) =>
+      getImageOutputRangePrice(row as ImageOutputPriceRangeRow, quality),
+    getQualityAriaLabel: (_row: ImageOutputPriceRow | ImageOutputPriceRangeRow, rowIndex: number, quality: ImageOutputQuality) =>
+      t('ui.imagePixelRangeValueValuePrice', { value: rowIndex + 1, value2: quality }),
+    updateQualityPrice: (rowId: string, quality: ImageOutputQuality, value: string | number) =>
+      updateImageQualityRowPrice(imageOutputPriceRangeRows, rowId, quality, value),
+    getDeleteAriaLabel: (_row: ImageOutputPriceRow | ImageOutputPriceRangeRow, rowIndex: number) =>
+      t('ui.deleteImagePixelRangeValue', { value: rowIndex + 1 }),
+    removeRow: (rowId: string) => removeImageRow(imageOutputPriceRangeRows, rowId),
+    addRow: addImageOutputRangeRow,
+  },
+])
+
 // 预设的阶梯上限选项
 const THRESHOLD_OPTIONS = [
   { value: 64000, label: '64K' },
@@ -809,48 +803,36 @@ watch(
     }
     lastEmittedPricingJson.value = ''
     initializedAutoFillMissingCachePrices = autoFillMissingCachePrices
-    if (newValue?.tiers) {
-      const clonedValue = cloneJson(newValue)
-      basePricingConfig.value = clonedValue
-      standardTiers.value = clonedValue.tiers
-      processingTierConfigs.value = isRecord(clonedValue.processing_tiers)
-        ? clonedValue.processing_tiers as Record<string, ProcessingTierPricingConfig>
-        : {}
-      originalEmptyProcessingTiers.value = clonedValue.processing_tiers === null
+    const clonedValue = newValue?.tiers ? cloneJson(newValue) : null
+    basePricingConfig.value = clonedValue ?? {}
+    standardTiers.value = clonedValue
+      ? clonedValue.tiers
+      : [{ up_to: null, input_price_per_1m: 0, output_price_per_1m: 0 }]
+    processingTierConfigs.value = clonedValue && isRecord(clonedValue.processing_tiers)
+      ? clonedValue.processing_tiers as Record<string, ProcessingTierPricingConfig>
+      : {}
+    originalEmptyProcessingTiers.value = !clonedValue
+      ? 'absent'
+      : clonedValue.processing_tiers === null
         ? 'null'
         : isRecord(clonedValue.processing_tiers) && Object.keys(clonedValue.processing_tiers).length === 0
           ? 'object'
           : 'absent'
-      processingTierKeysEdited.value = false
-      resetScopeState()
-      initializeProcessingTierMultiplierDrafts()
-      initializeScopeCacheState(STANDARD_PRICING_SCOPE, standardTiers.value)
-      initializeScopeImagePricingState(STANDARD_PRICING_SCOPE, clonedValue)
-      for (const [key, config] of Object.entries(processingTierConfigs.value)) {
-        const scope = processingTierScope(key)
-        initializeScopeCacheState(scope, config.tiers ?? [])
-        initializeScopeImagePricingState(scope, config)
-      }
-      if (
-        activeProcessingTierKey.value !== null
-        && !processingTierOptions.value.some(option => option.scope === activePricingScope.value)
-      ) {
-        activePricingScope.value = STANDARD_PRICING_SCOPE
-      }
-    } else {
-      basePricingConfig.value = {}
-      standardTiers.value = [{
-        up_to: null,
-        input_price_per_1m: 0,
-        output_price_per_1m: 0,
-      }]
-      processingTierConfigs.value = {}
-      processingTierKeysEdited.value = false
-      originalEmptyProcessingTiers.value = 'absent'
-      resetScopeState()
-      initializeProcessingTierMultiplierDrafts()
-      initializeScopeCacheState(STANDARD_PRICING_SCOPE, standardTiers.value)
-      initializeScopeImagePricingState(STANDARD_PRICING_SCOPE, {})
+    processingTierKeysEdited.value = false
+    resetScopeState()
+    initializeProcessingTierMultiplierDrafts()
+    initializeScopeCacheState(STANDARD_PRICING_SCOPE, standardTiers.value)
+    initializeScopeImagePricingState(STANDARD_PRICING_SCOPE, clonedValue ?? {})
+    for (const [key, config] of Object.entries(processingTierConfigs.value)) {
+      const scope = processingTierScope(key)
+      initializeScopeCacheState(scope, config.tiers ?? [])
+      initializeScopeImagePricingState(scope, config)
+    }
+    if (
+      !clonedValue
+      || (activeProcessingTierKey.value !== null
+        && !processingTierOptions.value.some(option => option.scope === activePricingScope.value))
+    ) {
       activePricingScope.value = STANDARD_PRICING_SCOPE
     }
   },
@@ -895,18 +877,26 @@ function initializeProcessingTierMultiplierDrafts() {
   }
 }
 
+function clearRecord(record: Record<PropertyKey, unknown>) {
+  for (const key of Object.keys(record)) delete record[key]
+}
+
 function resetScopeState() {
-  for (const scope of Object.keys(cacheManualStateByScope)) delete cacheManualStateByScope[scope]
-  for (const scope of Object.keys(cachePriceModesByScope)) delete cachePriceModesByScope[scope]
-  for (const scope of Object.keys(cacheMultiplierDraftsByScope)) delete cacheMultiplierDraftsByScope[scope]
-  for (const scope of Object.keys(imagePricingStateByScope)) delete imagePricingStateByScope[scope]
-  for (const key of Object.keys(processingTierMultiplierDrafts)) delete processingTierMultiplierDrafts[key]
+  for (const record of [
+    cacheManualStateByScope,
+    cachePriceModesByScope,
+    cacheMultiplierDraftsByScope,
+    imagePricingStateByScope,
+    processingTierMultiplierDrafts,
+  ]) {
+    clearRecord(record)
+  }
   resetCustomThresholdState()
 }
 
 function resetCustomThresholdState() {
-  for (const index of Object.keys(customInputMode)) delete customInputMode[Number(index)]
-  for (const index of Object.keys(customInputValue)) delete customInputValue[Number(index)]
+  clearRecord(customInputMode)
+  clearRecord(customInputValue)
 }
 
 function initializeScopeCacheState(scope: string, tiers: PricingTier[]) {
@@ -972,15 +962,12 @@ function toggleCachePriceMode(index: number) {
   const manualState = requireActiveCacheManualState()
   if (!tier || !modes || !drafts) return
   if (getCachePriceMode(index) === 'multiplier') {
-    if (props.autoFillMissingCachePrices || manualState[index]?.creation) {
-      tier.cache_creation_price_per_1m = getResolvedCacheCreationPrice(index)
-    } else {
-      delete tier.cache_creation_price_per_1m
-    }
-    if (props.autoFillMissingCachePrices || manualState[index]?.read) {
-      tier.cache_read_price_per_1m = getResolvedCacheReadPrice(index)
-    } else {
-      delete tier.cache_read_price_per_1m
+    for (const { kind, tierKey } of CACHE_FIELDS) {
+      if (props.autoFillMissingCachePrices || manualState[index]?.[kind]) {
+        tier[tierKey] = resolveCachePriceForScope(activePricingScope.value, index, tier, kind)
+      } else {
+        delete tier[tierKey]
+      }
     }
     modes[index] = 'price'
   } else {
@@ -990,48 +977,25 @@ function toggleCachePriceMode(index: number) {
   syncToParent()
 }
 
-function getResolvedCacheCreationPrice(index: number): number {
-  const tier = localTiers.value[index]
-  if (!tier) return 0
-  return resolveCachePriceForScope(activePricingScope.value, index, tier, 'creation')
-}
-
-function getResolvedCacheReadPrice(index: number): number {
-  const tier = localTiers.value[index]
-  if (!tier) return 0
-  return resolveCachePriceForScope(activePricingScope.value, index, tier, 'read')
-}
-
 function resolveCachePriceForScope(
   scope: string,
   index: number,
   tier: PricingTier,
-  kind: 'creation' | 'read',
+  kind: CacheFieldKind,
 ): number {
   const mode = cachePriceModesByScope[scope]?.[index] ?? 'multiplier'
   if (mode === 'price') {
-    return kind === 'creation'
-      ? tier.cache_creation_price_per_1m ?? 0
-      : tier.cache_read_price_per_1m ?? 0
+    const tierKey = kind === 'creation' ? 'cache_creation_price_per_1m' : 'cache_read_price_per_1m'
+    return tier[tierKey] ?? 0
   }
-  const draft = cacheMultiplierDraftsByScope[scope]?.[index]
-    ?? createCacheMultiplierDraft(tier)
-  return cachePriceFromInputMultiplier(
-    tier.input_price_per_1m,
-    parseFloatInput(draft[kind]),
-  )
+  const draft = cacheMultiplierDraftsByScope[scope]?.[index] ?? createCacheMultiplierDraft(tier)
+  return cachePriceFromInputMultiplier(tier.input_price_per_1m, parseFloatInput(draft[kind]))
 }
 
-function getCacheCreationEditorValue(index: number): string | number {
-  return getCachePriceMode(index) === 'multiplier'
-    ? getCacheMultiplierDraft(index).creation
-    : localTiers.value[index]?.cache_creation_price_per_1m ?? ''
-}
-
-function getCacheReadEditorValue(index: number): string | number {
-  return getCachePriceMode(index) === 'multiplier'
-    ? getCacheMultiplierDraft(index).read
-    : localTiers.value[index]?.cache_read_price_per_1m ?? ''
+function getCacheEditorValue(index: number, kind: CacheFieldKind): string | number {
+  if (getCachePriceMode(index) === 'multiplier') return getCacheMultiplierDraft(index)[kind]
+  const tierKey = kind === 'creation' ? 'cache_creation_price_per_1m' : 'cache_read_price_per_1m'
+  return localTiers.value[index]?.[tierKey] ?? ''
 }
 
 function initializeScopeImagePricingState(scope: string, config: ImagePricingConfig) {
@@ -1076,25 +1040,21 @@ function setProcessingTierConfig(key: string, config: ProcessingTierPricingConfi
   processingTierKeysEdited.value = true
 }
 
-function requireProcessingTierMultiplierDraft(key: string): ProcessingTierMultiplierDraft {
-  if (!processingTierMultiplierDrafts[key]) {
-    processingTierMultiplierDrafts[key] = {
-      enabled: false,
-      mode: 'multiplier',
-      value: '',
-    }
-  }
-  return processingTierMultiplierDrafts[key]
+function setMultiplierDraft(
+  key: string,
+  enabled: boolean,
+  mode: ProcessingTierMultiplierDraft['mode'],
+  value = '',
+) {
+  const draft = processingTierMultiplierDrafts[key] ?? { enabled: false, mode: 'multiplier' as const, value: '' }
+  draft.enabled = enabled
+  draft.mode = mode
+  draft.value = value
+  processingTierMultiplierDrafts[key] = draft
 }
 
 function startProcessingTierMultiplier(key: string) {
-  const draft = requireProcessingTierMultiplierDraft(key)
-  draft.enabled = true
-  draft.mode = 'multiplier'
-  draft.value = ''
-  // Keep an existing explicit catalog intact until a valid multiplier is entered.
-  // This lets validation stop an incomplete conversion without silently deleting
-  // the catalog when the parent form is submitted.
+  setMultiplierDraft(key, true, 'multiplier', '')
   syncToParent()
 }
 
@@ -1104,10 +1064,7 @@ function startActiveProcessingTierMultiplier() {
 }
 
 function updateProcessingTierMultiplier(key: string, value: string | number) {
-  const draft = requireProcessingTierMultiplierDraft(key)
-  draft.enabled = true
-  draft.mode = 'multiplier'
-  draft.value = String(value ?? '')
+  setMultiplierDraft(key, true, 'multiplier', String(value ?? ''))
   const multiplier = parseProcessingTierMultiplier(value)
   if (multiplier !== null) {
     setProcessingTierConfig(key, { price_multiplier: multiplier })
@@ -1124,16 +1081,13 @@ function updateActiveProcessingTierMultiplier(value: string | number) {
 }
 
 function setCompactProcessingTierEnabled(key: string, enabled: boolean) {
-  const draft = requireProcessingTierMultiplierDraft(key)
   if (!enabled) {
-    draft.enabled = false
-    draft.mode = 'multiplier'
-    draft.value = ''
+    setMultiplierDraft(key, false, 'multiplier', '')
     setProcessingTierConfig(key, null)
     syncToParent()
     return
   }
-  if (draft.enabled) return
+  if (processingTierMultiplierDrafts[key]?.enabled) return
   startProcessingTierMultiplier(key)
 }
 
@@ -1145,10 +1099,7 @@ function useCustomPricingForActiveProcessingTier() {
     ? cloneJson(existingConfig)
     : { tiers: cloneJson(standardTiers.value) }
   setProcessingTierConfig(key, restoredConfig)
-  const draft = requireProcessingTierMultiplierDraft(key)
-  draft.enabled = true
-  draft.mode = 'custom'
-  draft.value = ''
+  setMultiplierDraft(key, true, 'custom', '')
   initializeScopeCacheState(activePricingScope.value, restoredConfig.tiers ?? [])
   initializeScopeImagePricingState(activePricingScope.value, restoredConfig)
   syncToParent()
@@ -1159,15 +1110,8 @@ function addActiveProcessingTier() {
   if (key === null || hasOwn(processingTierConfigs.value, key)) return
 
   const tiers = cloneJson(standardTiers.value)
-  processingTierConfigs.value = Object.fromEntries([
-    ...Object.entries(processingTierConfigs.value),
-    [key, { tiers }],
-  ])
-  processingTierKeysEdited.value = true
-  const draft = requireProcessingTierMultiplierDraft(key)
-  draft.enabled = true
-  draft.mode = 'custom'
-  draft.value = ''
+  setProcessingTierConfig(key, { tiers })
+  setMultiplierDraft(key, true, 'custom', '')
   initializeScopeCacheState(activePricingScope.value, tiers)
   initializeScopeImagePricingState(activePricingScope.value, {})
   syncToParent()
@@ -1177,18 +1121,12 @@ function removeActiveProcessingTier() {
   const key = activeProcessingTierKey.value
   if (key === null || !hasOwn(processingTierConfigs.value, key)) return
 
-  processingTierConfigs.value = Object.fromEntries(
-    Object.entries(processingTierConfigs.value).filter(([existingKey]) => existingKey !== key),
-  )
+  setProcessingTierConfig(key, null)
   delete cacheManualStateByScope[activePricingScope.value]
   delete cachePriceModesByScope[activePricingScope.value]
   delete cacheMultiplierDraftsByScope[activePricingScope.value]
   delete imagePricingStateByScope[activePricingScope.value]
-  processingTierKeysEdited.value = true
-  const draft = requireProcessingTierMultiplierDraft(key)
-  draft.enabled = false
-  draft.mode = 'multiplier'
-  draft.value = ''
+  setMultiplierDraft(key, false, 'multiplier', '')
   if (!KNOWN_PROCESSING_TIERS.some(tier => tier.key === key)) {
     activePricingScope.value = STANDARD_PRICING_SCOPE
   }
@@ -1393,37 +1331,28 @@ function buildPricingConfig(includeAutomaticCache: boolean): TieredPricingConfig
   const config = cloneJson(basePricingConfig.value) as TieredPricingConfig
   config.tiers = buildTiersForScope(STANDARD_PRICING_SCOPE, includeAutomaticCache)
 
-  if (props.showProcessingTierControls) {
-    const processingTierEntries: Array<[string, ProcessingTierPricingConfig]> = []
-    for (const [key, overlay] of Object.entries(processingTierConfigs.value)) {
-      const serializedOverlay = cloneJson(overlay)
-      if (Array.isArray(overlay.tiers)) {
-        serializedOverlay.tiers = buildTiersForScope(processingTierScope(key), includeAutomaticCache)
-      }
-      if (props.showImagePricing) {
-        applyImagePricing(serializedOverlay, processingTierScope(key))
-      }
-      processingTierEntries.push([key, serializedOverlay])
-    }
-    const processingTiers = Object.fromEntries(processingTierEntries)
-    delete config.processing_tiers
-    if (Object.keys(processingTiers).length > 0) {
-      config.processing_tiers = processingTiers
-    } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'null') {
-      config.processing_tiers = null
-    } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'object') {
-      config.processing_tiers = {}
-    }
-  } else {
-    const processingTiers = cloneJson(processingTierConfigs.value)
-    delete config.processing_tiers
-    if (Object.keys(processingTiers).length > 0) {
-      config.processing_tiers = processingTiers
-    } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'null') {
-      config.processing_tiers = null
-    } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'object') {
-      config.processing_tiers = {}
-    }
+  const processingTiers = props.showProcessingTierControls
+    ? Object.fromEntries(
+        Object.entries(processingTierConfigs.value).map(([key, overlay]) => {
+          const serializedOverlay = cloneJson(overlay)
+          if (Array.isArray(overlay.tiers)) {
+            serializedOverlay.tiers = buildTiersForScope(processingTierScope(key), includeAutomaticCache)
+          }
+          if (props.showImagePricing) {
+            applyImagePricing(serializedOverlay, processingTierScope(key))
+          }
+          return [key, serializedOverlay] as const
+        }),
+      )
+    : cloneJson(processingTierConfigs.value)
+
+  delete config.processing_tiers
+  if (Object.keys(processingTiers).length > 0) {
+    config.processing_tiers = processingTiers
+  } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'null') {
+    config.processing_tiers = null
+  } else if (!processingTierKeysEdited.value && originalEmptyProcessingTiers.value === 'object') {
+    config.processing_tiers = {}
   }
 
   if (props.showImagePricing) {
@@ -1456,25 +1385,12 @@ function buildTiersForScope(scope: string, includeAutomaticCache: boolean): Pric
     const tier = cloneJson(sourceTier)
     const state = manualState[index]
 
-    if (props.autoFillMissingCachePrices || state?.creation) {
-      tier.cache_creation_price_per_1m = resolveCachePriceForScope(
-        scope,
-        index,
-        sourceTier,
-        'creation',
-      )
-    } else {
-      delete tier.cache_creation_price_per_1m
-    }
-    if (props.autoFillMissingCachePrices || state?.read) {
-      tier.cache_read_price_per_1m = resolveCachePriceForScope(
-        scope,
-        index,
-        sourceTier,
-        'read',
-      )
-    } else {
-      delete tier.cache_read_price_per_1m
+    for (const { kind, tierKey } of CACHE_FIELDS) {
+      if (props.autoFillMissingCachePrices || state?.[kind]) {
+        tier[tierKey] = resolveCachePriceForScope(scope, index, sourceTier, kind)
+      } else {
+        delete tier[tierKey]
+      }
     }
 
     if (props.showCache1h) {
@@ -1497,53 +1413,43 @@ function buildTiersForScope(scope: string, includeAutomaticCache: boolean): Pric
   })
 }
 
+function extractImageQualityPrices(raw: Record<string, unknown>): Partial<Record<ImageOutputQuality, number>> {
+  const rowPrices: Partial<Record<ImageOutputQuality, number>> = {}
+  for (const quality of IMAGE_OUTPUT_QUALITIES) {
+    const price = raw[quality]
+    if (typeof price === 'number' && Number.isFinite(price)) rowPrices[quality] = price
+  }
+  return rowPrices
+}
+
 function createImageOutputPriceRows(value: TieredPricingConfig['image_output_prices']): ImageOutputPriceRow[] {
-  const rows: ImageOutputPriceRow[] = []
   if (!value || typeof value !== 'object') {
     return DEFAULT_IMAGE_OUTPUT_SIZES.map(size => createImageOutputPriceRow(size))
   }
+  const rows: ImageOutputPriceRow[] = []
   for (const [size, prices] of Object.entries(value)) {
     if (!prices || typeof prices !== 'object') continue
-    const rowPrices: Partial<Record<ImageOutputQuality, number>> = {}
-    for (const quality of IMAGE_OUTPUT_QUALITIES) {
-      const price = (prices as Record<string, unknown>)[quality]
-      if (typeof price === 'number' && Number.isFinite(price)) {
-        rowPrices[quality] = price
-      }
-    }
     rows.push(createImageOutputPriceRow(
       size,
-      rowPrices,
+      extractImageQualityPrices(prices as Record<string, unknown>),
       cloneJson(prices as ImageOutputQualityPricing),
     ))
   }
-  if (rows.length > 0) return rows
-  return DEFAULT_IMAGE_OUTPUT_SIZES.map(size => createImageOutputPriceRow(size))
+  return rows.length > 0 ? rows : DEFAULT_IMAGE_OUTPUT_SIZES.map(size => createImageOutputPriceRow(size))
 }
 
 function createImageOutputPriceRangeRows(value: TieredPricingConfig['image_output_price_ranges']): ImageOutputPriceRangeRow[] {
+  if (!Array.isArray(value)) return []
   const rows: ImageOutputPriceRangeRow[] = []
-  if (!Array.isArray(value)) {
-    return rows
-  }
   for (const range of value) {
     if (!range || typeof range !== 'object') continue
-    const rowPrices: Partial<Record<ImageOutputQuality, number>> = {}
     const rawPrices = 'prices' in range && range.prices && typeof range.prices === 'object'
       ? range.prices as Record<string, unknown>
       : range as Record<string, unknown>
-    for (const quality of IMAGE_OUTPUT_QUALITIES) {
-      const price = rawPrices[quality]
-      if (typeof price === 'number' && Number.isFinite(price)) {
-        rowPrices[quality] = price
-      }
-    }
-    const upToPixels = 'up_to_pixels' in range && range.up_to_pixels != null
-      ? String(range.up_to_pixels)
-      : ''
+    const upToPixels = 'up_to_pixels' in range && range.up_to_pixels != null ? String(range.up_to_pixels) : ''
     rows.push(createImageOutputPriceRangeRow(
       upToPixels,
-      rowPrices,
+      extractImageQualityPrices(rawPrices),
       cloneJson(range as Record<string, unknown>),
     ))
   }
@@ -1556,12 +1462,7 @@ function createImageOutputPriceRow(
   rawPrices: ImageOutputQualityPricing = {},
 ): ImageOutputPriceRow {
   imageOutputPriceRowId += 1
-  return {
-    id: `image-output-size-${imageOutputPriceRowId}`,
-    size,
-    prices: { ...prices },
-    rawPrices,
-  }
+  return { id: `image-output-size-${imageOutputPriceRowId}`, size, prices: { ...prices }, rawPrices }
 }
 
 function createImageOutputPriceRangeRow(
@@ -1570,31 +1471,33 @@ function createImageOutputPriceRangeRow(
   rawRange: Record<string, unknown> = {},
 ): ImageOutputPriceRangeRow {
   imageOutputPriceRangeRowId += 1
-  return {
-    id: `image-output-range-${imageOutputPriceRangeRowId}`,
-    upToPixels,
-    prices: { ...prices },
-    rawRange,
-  }
+  return { id: `image-output-range-${imageOutputPriceRangeRowId}`, upToPixels, prices: { ...prices }, rawRange }
+}
+
+function updateImageQualityRowPrice<T extends { id: string; prices: Partial<Record<ImageOutputQuality, number>> }>(
+  listRef: { value: T[] },
+  rowId: string,
+  quality: ImageOutputQuality,
+  value: string | number,
+) {
+  const row = listRef.value.find(item => item.id === rowId)
+  if (!row) return
+  const price = parseOptionalFloat(value)
+  if (price == null) delete row.prices[quality]
+  else row.prices[quality] = price
+  listRef.value = [...listRef.value]
+  syncToParent()
+}
+
+function removeImageRow<T extends { id: string }>(listRef: { value: T[] }, rowId: string) {
+  listRef.value = listRef.value.filter(row => row.id !== rowId)
+  syncToParent()
 }
 
 function updateImageOutputSize(rowId: string, value: string | number) {
   const row = imageOutputPriceRows.value.find(item => item.id === rowId)
   if (!row) return
   row.size = normalizeImageOutputSize(String(value ?? ''))
-  imageOutputPriceRows.value = [...imageOutputPriceRows.value]
-  syncToParent()
-}
-
-function updateImageOutputPrice(rowId: string, quality: ImageOutputQuality, value: string | number) {
-  const row = imageOutputPriceRows.value.find(item => item.id === rowId)
-  if (!row) return
-  const price = parseOptionalFloat(value)
-  if (price == null) {
-    delete row.prices[quality]
-  } else {
-    row.prices[quality] = price
-  }
   imageOutputPriceRows.value = [...imageOutputPriceRows.value]
   syncToParent()
 }
@@ -1606,11 +1509,6 @@ function addImageOutputSizeRow() {
   syncToParent()
 }
 
-function removeImageOutputSizeRow(rowId: string) {
-  imageOutputPriceRows.value = imageOutputPriceRows.value.filter(row => row.id !== rowId)
-  syncToParent()
-}
-
 function updateImageOutputRangeLimit(rowId: string, value: string | number) {
   const row = imageOutputPriceRangeRows.value.find(item => item.id === rowId)
   if (!row) return
@@ -1619,28 +1517,10 @@ function updateImageOutputRangeLimit(rowId: string, value: string | number) {
   syncToParent()
 }
 
-function updateImageOutputRangePrice(rowId: string, quality: ImageOutputQuality, value: string | number) {
-  const row = imageOutputPriceRangeRows.value.find(item => item.id === rowId)
-  if (!row) return
-  const price = parseOptionalFloat(value)
-  if (price == null) {
-    delete row.prices[quality]
-  } else {
-    row.prices[quality] = price
-  }
-  imageOutputPriceRangeRows.value = [...imageOutputPriceRangeRows.value]
-  syncToParent()
-}
-
 function addImageOutputRangeRow() {
   const usedLimits = new Set(imageOutputPriceRangeRows.value.map(row => parseOptionalInteger(row.upToPixels)).filter((value): value is number => value !== null))
   const suggestedLimit = DEFAULT_IMAGE_OUTPUT_PIXEL_LIMITS.find(limit => !usedLimits.has(limit))
   imageOutputPriceRangeRows.value = [...imageOutputPriceRangeRows.value, createImageOutputPriceRangeRow(suggestedLimit ? String(suggestedLimit) : '')]
-  syncToParent()
-}
-
-function removeImageOutputRangeRow(rowId: string) {
-  imageOutputPriceRangeRows.value = imageOutputPriceRangeRows.value.filter(row => row.id !== rowId)
   syncToParent()
 }
 
@@ -1693,34 +1573,16 @@ function confirmCustomInput(index: number) {
   customInputMode[index] = false
 }
 
-function updateCacheCreation(index: number, value: string | number) {
+function updateCacheField(index: number, kind: CacheFieldKind, value: string | number) {
   const manualState = requireActiveCacheManualState()
   const hasValue = value !== '' && value !== null && value !== undefined
-  manualState[index] = { ...manualState[index], creation: hasValue }
+  manualState[index] = { ...manualState[index], [kind]: hasValue }
   if (getCachePriceMode(index) === 'multiplier') {
-    getCacheMultiplierDraft(index).creation = String(value ?? '')
+    getCacheMultiplierDraft(index)[kind] = String(value ?? '')
   } else {
-    if (hasValue) {
-      localTiers.value[index].cache_creation_price_per_1m = parseFloatInput(value)
-    } else {
-      delete localTiers.value[index].cache_creation_price_per_1m
-    }
-  }
-  syncToParent()
-}
-
-function updateCacheRead(index: number, value: string | number) {
-  const manualState = requireActiveCacheManualState()
-  const hasValue = value !== '' && value !== null && value !== undefined
-  manualState[index] = { ...manualState[index], read: hasValue }
-  if (getCachePriceMode(index) === 'multiplier') {
-    getCacheMultiplierDraft(index).read = String(value ?? '')
-  } else {
-    if (hasValue) {
-      localTiers.value[index].cache_read_price_per_1m = parseFloatInput(value)
-    } else {
-      delete localTiers.value[index].cache_read_price_per_1m
-    }
+    const tierKey = kind === 'creation' ? 'cache_creation_price_per_1m' : 'cache_read_price_per_1m'
+    if (hasValue) localTiers.value[index][tierKey] = parseFloatInput(value)
+    else delete localTiers.value[index][tierKey]
   }
   syncToParent()
 }
@@ -1784,39 +1646,34 @@ function addTier() {
   syncToParent()
 }
 
+function replaceIndexedRecord<T>(target: Record<number, T>, items: T[]) {
+  clearRecord(target)
+  items.forEach((item, index) => {
+    target[index] = item
+  })
+}
+
 function removeTier(index: number) {
   if (localTiers.value.length <= 1) return
   const manualState = requireActiveCacheManualState()
-  const previousManualState = { ...manualState }
-  const previousModes = localTiers.value.map((_, tierIndex) => getCachePriceMode(tierIndex))
-  const previousDrafts = localTiers.value.map((tier, tierIndex) => (
-    cacheMultiplierDrafts.value?.[tierIndex] ?? createCacheMultiplierDraft(tier)
-  ))
-  previousModes.splice(index, 1)
-  previousDrafts.splice(index, 1)
-  localTiers.value.splice(index, 1)
-
-  // 重新整理 cacheManuallySet 的索引
-  const newManuallySet: Record<number, CacheManualState> = {}
-  localTiers.value.forEach((_, i) => {
-    const previousIndex = i < index ? i : i + 1
-    newManuallySet[i] = previousManualState[previousIndex]
-      ?? { creation: false, read: false, cache1h: false }
-  })
-  Object.keys(manualState).forEach(k => delete manualState[Number(k)])
-  Object.assign(manualState, newManuallySet)
-
   const modes = cachePriceModes.value
   const drafts = cacheMultiplierDrafts.value
   if (!modes || !drafts) {
     throw new Error(`Missing cache editor state for pricing scope: ${activePricingScope.value}`)
   }
-  for (const key of Object.keys(modes)) delete modes[Number(key)]
-  for (const key of Object.keys(drafts)) delete drafts[Number(key)]
-  localTiers.value.forEach((tier, tierIndex) => {
-    modes[tierIndex] = previousModes[tierIndex] ?? 'multiplier'
-    drafts[tierIndex] = previousDrafts[tierIndex] ?? createCacheMultiplierDraft(tier)
-  })
+
+  const nextManual = localTiers.value
+    .map((_, i) => manualState[i] ?? { creation: false, read: false, cache1h: false })
+    .filter((_, i) => i !== index)
+  const nextModes = localTiers.value.map((_, i) => getCachePriceMode(i)).filter((_, i) => i !== index)
+  const nextDrafts = localTiers.value
+    .map((tier, i) => drafts[i] ?? createCacheMultiplierDraft(tier))
+    .filter((_, i) => i !== index)
+
+  localTiers.value.splice(index, 1)
+  replaceIndexedRecord(manualState, nextManual)
+  replaceIndexedRecord(modes, nextModes)
+  replaceIndexedRecord(drafts, nextDrafts)
 
   if (
     localTiers.value.length > 0
@@ -1824,9 +1681,7 @@ function removeTier(index: number) {
   ) {
     localTiers.value[localTiers.value.length - 1].up_to = null
   }
-
   resetCustomThresholdState()
-
   syncToParent()
 }
 

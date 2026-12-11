@@ -160,60 +160,19 @@
       </div>
 
       <!-- 价格配置 -->
-      <section class="space-y-3 rounded-lg border bg-card p-4">
-        <h4 class="font-medium text-sm">
-          {{ t('ui.selectBillingMode') }}
-        </h4>
-        <Tabs
-          v-model="billingMode"
-          @update:model-value="handleBillingModeChange"
-        >
-          <TabsList class="grid w-full grid-cols-3">
-            <TabsTrigger value="token">
-              Token
-            </TabsTrigger>
-            <TabsTrigger value="request">
-              {{ t('ui.perRequest') }}
-            </TabsTrigger>
-            <TabsTrigger value="image">
-              {{ t('ui.image') }}
-            </TabsTrigger>
-          </TabsList>
-
-          <TieredPricingEditor
-            v-show="billingMode === 'token' || billingMode === 'image'"
-            ref="tieredPricingEditorRef"
-            v-model="tieredPricing"
-            class="mt-3"
-            :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
-            :show-token-pricing="billingMode === 'token'"
-            :show-image-pricing="isImageGenerationEnabled"
-            :show-image-editor="billingMode === 'image'"
-            :show-processing-tier-multiplier-controls="true"
-          />
-
-          <TabsContent
-            value="request"
-            class="pt-2"
-          >
-            <div class="rounded-lg border bg-muted/20 p-4 space-y-2">
-              <Label class="text-xs">{{ t('ui.pricePerRequestUsd') }}</Label>
-              <Input
-                :model-value="form.price_per_request ?? ''"
-                type="number"
-                step="0.001"
-                min="0"
-                class="max-w-48"
-                :placeholder="t('ui.leaveEmptyToUseGlobalModelDefaults')"
-                @update:model-value="updatePricePerRequest"
-              />
-              <p class="text-xs text-muted-foreground">
-                {{ t('ui.chargeAFixedAmountPerApiRequestInheritsGlobalModel') }}
-              </p>
-            </div>
-          </TabsContent>
-        </Tabs>
-      </section>
+      <ModelBillingSection
+        ref="billingSectionRef"
+        :billing-mode="billingMode"
+        :tiered-pricing="tieredPricing"
+        :price-per-request="form.price_per_request"
+        :auto-fill-missing-cache-prices="autoFillMissingCachePrices"
+        :show-image-pricing="isImageGenerationEnabled"
+        :request-price-placeholder="t('ui.leaveEmptyToUseGlobalModelDefaults')"
+        :request-price-hint="t('ui.chargeAFixedAmountPerApiRequestInheritsGlobalModel')"
+        @update:billing-mode="handleBillingModeChange"
+        @update:tiered-pricing="tieredPricing = $event"
+        @update:price-per-request="updatePricePerRequest"
+      />
     </form>
 
     <template #footer>
@@ -255,10 +214,6 @@ import {
   SelectItem,
   Badge,
   Checkbox,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
 } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { parseNumberInput } from '@/utils/form'
@@ -269,7 +224,7 @@ import {
   listGlobalModels,
   type GlobalModelResponse,
 } from '@/api/global-models'
-import TieredPricingEditor from '@/features/models/components/TieredPricingEditor.vue'
+import ModelBillingSection from '@/features/models/components/ModelBillingSection.vue'
 import { tieredPricingHasImageOutputPricing } from '@/features/models/utils/tiered-pricing'
 import type {
   Model,
@@ -305,7 +260,7 @@ const { t } = useI18n()
 
 const { error: showError, success: showSuccess } = useToast()
 
-const tieredPricingEditorRef = ref<InstanceType<typeof TieredPricingEditor> | null>(null)
+const billingSectionRef = ref<InstanceType<typeof ModelBillingSection> | null>(null)
 
 const isEditing = computed(() => !!props.editingModel)
 
@@ -359,22 +314,43 @@ const DEFAULT_MANUAL_GLOBAL_MODEL_PRICING: TieredPricingConfig = {
   tiers: [{ up_to: null, input_price_per_1m: 0, output_price_per_1m: 0 }],
 }
 
-const form = ref({
+const createDefaultForm = () => ({
   global_model_id: '',
   provider_model_name: '',
   manual_global_model_name: '',
   manual_global_model_display_name: '',
   price_per_request: undefined as number | undefined,
-  // 能力配置
   supports_vision: undefined as boolean | undefined,
   supports_function_calling: undefined as boolean | undefined,
   supports_streaming: undefined as boolean | undefined,
   supports_extended_thinking: undefined as boolean | undefined,
   supports_image_generation: undefined as boolean | undefined,
-  is_active: true
+  is_active: true,
 })
+
+const form = ref(createDefaultForm())
 const imageGenerationExplicitOverride = ref<boolean | null>(null)
 const autoFillMissingCachePrices = computed(() => !isEditing.value && manualGlobalModelMode.value)
+
+function clonePricing<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function setPricingSnapshot(
+  pricing: TieredPricingConfig | null,
+  providerPricing: ProviderTieredPricingConfig | null,
+  pricePerRequest: number | undefined,
+) {
+  tieredPricing.value = pricing ? clonePricing(pricing) : null
+  originalEditorTieredPricing.value = tieredPricing.value ? clonePricing(tieredPricing.value) : null
+  originalProviderTieredPricing.value = providerPricing
+  originalTieredPricing.value = JSON.stringify(tieredPricing.value)
+  tieredPricingModified.value = false
+  form.value.price_per_request = pricePerRequest
+  originalPricePerRequest.value = pricePerRequest
+  pricePerRequestModified.value = false
+  selectInitialBillingMode()
+}
 
 const canSubmitCreate = computed(() => {
   if (isEditing.value) return true
@@ -385,120 +361,69 @@ const canSubmitCreate = computed(() => {
 
 // 监听 open 变化
 watch(() => props.open, async (newOpen) => {
-  if (newOpen) {
-    resetForm()
-    if (props.editingModel) {
-      // 编辑模式：填充表单
-      form.value = {
-        global_model_id: props.editingModel.global_model_id || '',
-        provider_model_name: props.editingModel.provider_model_name || '',
-        manual_global_model_name: '',
-        manual_global_model_display_name: '',
-        // 显示有效的按次计费价格（继承自全局模型）
-        price_per_request: props.editingModel.effective_price_per_request ?? props.editingModel.price_per_request ?? undefined,
-        supports_vision: props.editingModel.supports_vision ?? undefined,
-        supports_function_calling: props.editingModel.supports_function_calling ?? undefined,
-        supports_streaming: props.editingModel.supports_streaming ?? undefined,
-        supports_extended_thinking: props.editingModel.supports_extended_thinking ?? undefined,
-        supports_image_generation: props.editingModel.supports_image_generation ?? undefined,
-        is_active: props.editingModel.is_active
+  if (!newOpen) return
+  resetForm()
+  if (!props.editingModel) {
+    await loadAvailableGlobalModels()
+    return
+  }
+  const m = props.editingModel
+  form.value = {
+    ...createDefaultForm(),
+    global_model_id: m.global_model_id || '',
+    provider_model_name: m.provider_model_name || '',
+    price_per_request: m.effective_price_per_request ?? m.price_per_request ?? undefined,
+    supports_vision: m.supports_vision ?? undefined,
+    supports_function_calling: m.supports_function_calling ?? undefined,
+    supports_streaming: m.supports_streaming ?? undefined,
+    supports_extended_thinking: m.supports_extended_thinking ?? undefined,
+    supports_image_generation: m.supports_image_generation ?? undefined,
+    is_active: m.is_active,
+  }
+  const providerPricing = m.tiered_pricing ? clonePricing(m.tiered_pricing) : null
+  let globalDefaultPricing = providerPricing ? null : m.effective_tiered_pricing
+  if (providerPricing && m.global_model_id) {
+    try {
+      globalDefaultPricing = (await getGlobalModel(m.global_model_id)).default_tiered_pricing
+    } catch (err: unknown) {
+      if (!providerPricing.tiers?.length) {
+        showError(parseApiError(err, t('ui.failedToLoadGlobalModelDefaultPricing')), t('ui.error'))
       }
-      // Provider 可以只覆盖 processing_tiers。此时后端 effective_tiered_pricing
-      // 仍是原始 partial JSON，需要取 GlobalModel 默认目录合成完整编辑视图。
-      const providerPricing = props.editingModel.tiered_pricing
-        ? JSON.parse(JSON.stringify(props.editingModel.tiered_pricing)) as ProviderTieredPricingConfig
-        : null
-      let globalDefaultPricing = providerPricing
-        ? null
-        : props.editingModel.effective_tiered_pricing
-      if (providerPricing && props.editingModel.global_model_id) {
-        try {
-          const globalModel = await getGlobalModel(props.editingModel.global_model_id)
-          globalDefaultPricing = globalModel.default_tiered_pricing
-        } catch (err: unknown) {
-          if (!providerPricing.tiers?.length) {
-            showError(parseApiError(err, t('ui.failedToLoadGlobalModelDefaultPricing')), t('ui.error'))
-          }
-        }
-      }
-      const pricing = mergeProviderTieredPricingForEditing(globalDefaultPricing, providerPricing)
-        || (props.editingModel.effective_tiered_pricing?.tiers?.length
-          ? props.editingModel.effective_tiered_pricing
-          : null)
-      if (pricing) {
-        tieredPricing.value = JSON.parse(JSON.stringify(pricing))
-      }
-      originalEditorTieredPricing.value = tieredPricing.value
-        ? JSON.parse(JSON.stringify(tieredPricing.value))
-        : null
-      originalProviderTieredPricing.value = providerPricing
-      originalTieredPricing.value = JSON.stringify(tieredPricing.value)
-      tieredPricingModified.value = false
-      originalPricePerRequest.value = form.value.price_per_request
-      pricePerRequestModified.value = false
-      selectInitialBillingMode()
-    } else {
-      // 添加模式：加载可用全局模型
-      await loadAvailableGlobalModels()
     }
   }
+  const fallbackEffectivePricing: TieredPricingConfig | null = m.effective_tiered_pricing?.tiers?.length
+    ? { ...m.effective_tiered_pricing, tiers: m.effective_tiered_pricing.tiers }
+    : null
+  const pricing = mergeProviderTieredPricingForEditing(globalDefaultPricing, providerPricing)
+    || fallbackEffectivePricing
+  setPricingSnapshot(pricing, providerPricing, form.value.price_per_request)
 })
 
 // 添加模式：选择全局模型时显示其阶梯计费配置（仅供预览）
-// 注意：为保持继承关系，添加时只有用户修改了配置才提交 tiered_pricing
 watch(() => form.value.global_model_id, (newId) => {
-  if (!isEditing.value && newId) {
-    const selectedModel = availableGlobalModels.value.find(m => m.id === newId)
-    if (selectedModel && !form.value.provider_model_name.trim()) {
-      form.value.provider_model_name = selectedModel.name
-    }
-    if (selectedModel?.default_tiered_pricing) {
-      // 深拷贝阶梯计费配置用于预览
-      const pricingCopy = JSON.parse(JSON.stringify(selectedModel.default_tiered_pricing))
-      tieredPricing.value = pricingCopy
-      originalEditorTieredPricing.value = JSON.parse(JSON.stringify(pricingCopy))
-      originalProviderTieredPricing.value = null
-      // 保存原始配置用于比较
-      originalTieredPricing.value = JSON.stringify(pricingCopy)
-    } else {
-      tieredPricing.value = null
-      originalEditorTieredPricing.value = null
-      originalProviderTieredPricing.value = null
-      originalTieredPricing.value = JSON.stringify(null)
-    }
-    tieredPricingModified.value = false
-    // 同时继承按次计费（仅供预览）
-    form.value.price_per_request = selectedModel?.default_price_per_request ?? undefined
-    originalPricePerRequest.value = form.value.price_per_request
-    pricePerRequestModified.value = false
-    selectInitialBillingMode()
+  if (isEditing.value || !newId) return
+  const selectedModel = availableGlobalModels.value.find(m => m.id === newId)
+  if (selectedModel && !form.value.provider_model_name.trim()) {
+    form.value.provider_model_name = selectedModel.name
   }
+  setPricingSnapshot(
+    selectedModel?.default_tiered_pricing ?? null,
+    null,
+    selectedModel?.default_price_per_request ?? undefined,
+  )
 })
 
 // 监听阶梯配置变化，标记为已修改
 watch(tieredPricing, (newValue) => {
   if (originalTieredPricing.value) {
-    const newJson = JSON.stringify(newValue)
-    tieredPricingModified.value = newJson !== originalTieredPricing.value
+    tieredPricingModified.value = JSON.stringify(newValue) !== originalTieredPricing.value
   }
 }, { deep: true })
 
 // 重置表单
 function resetForm() {
   imageGenerationExplicitOverride.value = null
-  form.value = {
-    global_model_id: '',
-    provider_model_name: '',
-    manual_global_model_name: '',
-    manual_global_model_display_name: '',
-    price_per_request: undefined,
-    supports_vision: undefined,
-    supports_function_calling: undefined,
-    supports_streaming: undefined,
-    supports_extended_thinking: undefined,
-    supports_image_generation: undefined,
-    is_active: true
-  }
+  form.value = createDefaultForm()
   tieredPricing.value = null
   tieredPricingModified.value = false
   originalTieredPricing.value = ''
@@ -641,7 +566,7 @@ async function handleSubmit() {
     return
   }
 
-  const pricingValidationError = tieredPricingEditorRef.value?.getValidationError()
+  const pricingValidationError = billingSectionRef.value?.getValidationError()
   if (pricingValidationError) {
     showError(pricingValidationError, t('ui.invalidPricingConfiguration'))
     return
@@ -650,7 +575,7 @@ async function handleSubmit() {
   submitting.value = true
   try {
     // 获取包含自动计算缓存价格的最终数据
-    const finalTieredPricing = tieredPricingEditorRef.value?.getFinalPricing() ?? tieredPricing.value
+    const finalTieredPricing = billingSectionRef.value?.getFinalPricing() ?? tieredPricing.value
     const providerTieredPricingOverride = tieredPricingModified.value
       ? buildProviderTieredPricingOverride(
           finalTieredPricing,
@@ -658,26 +583,25 @@ async function handleSubmit() {
           originalProviderTieredPricing.value,
         )
       : null
-    const supportsImageGeneration = form.value.supports_image_generation
+    const sharedCapabilities = {
+      supportsVision: form.value.supports_vision,
+      supportsFunctionCalling: form.value.supports_function_calling,
+      supportsStreaming: form.value.supports_streaming,
+      supportsExtendedThinking: form.value.supports_extended_thinking,
+      supportsImageGeneration: form.value.supports_image_generation,
+      isActive: form.value.is_active,
+    }
 
     if (isEditing.value && props.editingModel) {
-      // 编辑模式
-      // 仅提交实际修改的 Provider 覆盖；未修改字段继续继承全局模型。
       await updateModel(props.providerId, props.editingModel.id, buildProviderModelUpdatePayload({
         finalTieredPricing: providerTieredPricingOverride,
         tieredPricingModified: tieredPricingModified.value,
         pricePerRequest: form.value.price_per_request,
         pricePerRequestModified: pricePerRequestModified.value,
-        supportsVision: form.value.supports_vision,
-        supportsFunctionCalling: form.value.supports_function_calling,
-        supportsStreaming: form.value.supports_streaming,
-        supportsExtendedThinking: form.value.supports_extended_thinking,
-        supportsImageGeneration,
-        isActive: form.value.is_active
+        ...sharedCapabilities,
       }))
       showSuccess(t('ui.modelConfigurationUpdated'))
     } else {
-      // 添加模式：只有用户修改了配置才提交 tiered_pricing，否则保持继承关系
       const selectedModel = manualGlobalModelMode.value
         ? await createManualGlobalModel(finalTieredPricing)
         : availableGlobalModels.value.find(m => m.id === form.value.global_model_id)
@@ -692,12 +616,7 @@ async function handleSubmit() {
         tieredPricingModified: manualGlobalModelMode.value ? false : tieredPricingModified.value,
         pricePerRequest: manualGlobalModelMode.value ? undefined : form.value.price_per_request,
         pricePerRequestModified: manualGlobalModelMode.value ? false : pricePerRequestModified.value,
-        supportsVision: form.value.supports_vision,
-        supportsFunctionCalling: form.value.supports_function_calling,
-        supportsStreaming: form.value.supports_streaming,
-        supportsExtendedThinking: form.value.supports_extended_thinking,
-        supportsImageGeneration,
-        isActive: form.value.is_active
+        ...sharedCapabilities,
       }))
       showSuccess(t('ui.modelAdded'))
     }

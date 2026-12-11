@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use aether_ai_serving::{
+use aether_ai::serving::{
     run_ai_attempt_loop, AiAttemptExecutionOutcome, AiAttemptLoopOutcome, AiAttemptLoopPort,
     AiAttemptRetryScope, AiExecutionAttempt,
 };
-use aether_data_contracts::repository::candidates::RequestCandidateStatus;
-use aether_runtime::ConcurrencyPermit;
+use aether_common::runtime::ConcurrencyPermit;
+use aether_db::repository::candidates::RequestCandidateStatus;
 use aether_scheduler_core::{
     parse_request_candidate_report_context, SchedulerRequestCandidateStatusUpdate,
 };
@@ -30,6 +30,7 @@ use crate::executor::{
     attach_deferred_usage_context, build_local_execution_exhaustion,
     mark_deferred_upstream_response, LocalExecutionRequestOutcome,
 };
+use crate::frontdoor::short_request_id;
 use crate::orchestration::{
     local_execution_candidate_metadata_from_report_context,
     local_failover_policy_from_report_context, next_same_key_retry_attempt,
@@ -42,7 +43,6 @@ use crate::request_candidate_runtime::{
 };
 use crate::stage_metrics::observe_gateway_stage_ms;
 use crate::{AppState, GatewayError};
-use aether_gateway_frontdoor::short_request_id;
 
 const DEFAULT_STREAM_FIRST_BYTE_WATCHDOG_TIMEOUT_MS: u64 = 30_000;
 const UPSTREAM_EXECUTION_GATE_NAME: &str = "gateway_upstream_execution";
@@ -61,30 +61,6 @@ fn attach_redaction_execution_candidate(response: &mut Response<Body>, candidate
             .extensions_mut()
             .insert(RedactionExecutionCandidateId::new(candidate_id));
     }
-}
-
-pub(crate) async fn execute_sync_plan_and_reports<T>(
-    state: &AppState,
-    parts: &http::request::Parts,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    plan_and_reports: Vec<T>,
-) -> Result<LocalExecutionRequestOutcome, GatewayError>
-where
-    T: AiExecutionAttempt + Send + Sync + 'static,
-{
-    let execution_context = CandidateExecutionContext::default();
-    execute_sync_plan_and_reports_with_execution_context(
-        state,
-        parts,
-        trace_id,
-        decision,
-        plan_kind,
-        plan_and_reports,
-        &execution_context,
-    )
-    .await
 }
 
 pub(crate) async fn execute_sync_plan_and_reports_with_execution_context<T>(
@@ -145,31 +121,6 @@ where
         }
     }
     .instrument(span)
-    .await
-}
-
-pub(crate) async fn execute_sync_attempt_source<T, S>(
-    state: &AppState,
-    parts: &http::request::Parts,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    source: S,
-) -> Result<LocalExecutionRequestOutcome, GatewayError>
-where
-    T: AiExecutionAttempt + Send + Sync + 'static,
-    S: LocalExecutionAttemptSource<T>,
-{
-    let execution_context = CandidateExecutionContext::default();
-    execute_sync_attempt_source_with_execution_context(
-        state,
-        parts,
-        trace_id,
-        decision,
-        plan_kind,
-        source,
-        &execution_context,
-    )
     .await
 }
 
@@ -344,7 +295,7 @@ where
 
     async fn build_exhaustion(
         &self,
-        last_plan: aether_contracts::ExecutionPlan,
+        last_plan: aether_common::contracts::ExecutionPlan,
         last_report_context: Option<serde_json::Value>,
     ) -> Result<Self::Exhaustion, Self::Error> {
         warn!(
@@ -365,28 +316,6 @@ where
                 .await,
         )
     }
-}
-
-pub(crate) async fn execute_stream_plan_and_reports<T>(
-    state: &AppState,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    plan_and_reports: Vec<T>,
-) -> Result<LocalExecutionRequestOutcome, GatewayError>
-where
-    T: AiExecutionAttempt + Send + Sync + 'static,
-{
-    let execution_context = CandidateExecutionContext::default();
-    execute_stream_plan_and_reports_with_execution_context(
-        state,
-        trace_id,
-        decision,
-        plan_kind,
-        plan_and_reports,
-        &execution_context,
-    )
-    .await
 }
 
 pub(crate) async fn execute_stream_plan_and_reports_with_execution_context<T>(
@@ -445,29 +374,6 @@ where
         }
     }
     .instrument(span)
-    .await
-}
-
-pub(crate) async fn execute_stream_attempt_source<T, S>(
-    state: &AppState,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    source: S,
-) -> Result<LocalExecutionRequestOutcome, GatewayError>
-where
-    T: AiExecutionAttempt + Send + Sync + 'static,
-    S: LocalExecutionAttemptSource<T>,
-{
-    let execution_context = CandidateExecutionContext::default();
-    execute_stream_attempt_source_with_execution_context(
-        state,
-        trace_id,
-        decision,
-        plan_kind,
-        source,
-        &execution_context,
-    )
     .await
 }
 
@@ -560,7 +466,7 @@ impl GlobalTransferState {
         }
     }
 
-    fn changes_candidate(&self, plan: &aether_contracts::ExecutionPlan) -> bool {
+    fn changes_candidate(&self, plan: &aether_common::contracts::ExecutionPlan) -> bool {
         self.last_candidate
             .as_ref()
             .is_some_and(|(provider, endpoint, key)| {
@@ -570,7 +476,11 @@ impl GlobalTransferState {
             })
     }
 
-    fn record_attempt_started(&mut self, plan: &aether_contracts::ExecutionPlan, now: Instant) {
+    fn record_attempt_started(
+        &mut self,
+        plan: &aether_common::contracts::ExecutionPlan,
+        now: Instant,
+    ) {
         self.first_attempt_started_at.get_or_insert(now);
         if self.changes_candidate(plan) {
             self.transfer_count = self.transfer_count.saturating_add(1);
@@ -584,7 +494,7 @@ impl GlobalTransferState {
 
     fn check_before_attempt(
         &mut self,
-        plan: &aether_contracts::ExecutionPlan,
+        plan: &aether_common::contracts::ExecutionPlan,
         now: Instant,
     ) -> Option<(bool, bool)> {
         let limits = self.limits?;
@@ -621,7 +531,11 @@ struct ProviderTransferLimitReached {
 }
 
 impl ProviderTransferStateTracker {
-    fn record_attempt_started(&mut self, plan: &aether_contracts::ExecutionPlan, now: Instant) {
+    fn record_attempt_started(
+        &mut self,
+        plan: &aether_common::contracts::ExecutionPlan,
+        now: Instant,
+    ) {
         self.global.record_attempt_started(plan, now);
         match self.by_provider.entry(plan.provider_id.clone()) {
             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -656,7 +570,7 @@ impl ProviderTransferStateTracker {
 
     fn check_before_attempt(
         &mut self,
-        plan: &aether_contracts::ExecutionPlan,
+        plan: &aether_common::contracts::ExecutionPlan,
         now: Instant,
     ) -> Option<ProviderTransferLimitReached> {
         if self.exhausted_provider_ids.contains(&plan.provider_id) {
@@ -1236,7 +1150,7 @@ where
 
     async fn build_exhaustion(
         &self,
-        last_plan: aether_contracts::ExecutionPlan,
+        last_plan: aether_common::contracts::ExecutionPlan,
         last_report_context: Option<serde_json::Value>,
     ) -> Result<Self::Exhaustion, Self::Error> {
         warn!(
@@ -1259,7 +1173,7 @@ where
     }
 }
 
-fn prewarm_direct_reqwest_candidate_client(plan: &aether_contracts::ExecutionPlan) {
+fn prewarm_direct_reqwest_candidate_client(plan: &aether_common::contracts::ExecutionPlan) {
     let started_at = std::time::Instant::now();
     crate::execution_runtime::transport::prewarm_direct_reqwest_client_cache_for_plan(plan);
     observe_gateway_stage_ms(
@@ -1273,7 +1187,7 @@ async fn execution_plan_balance_capacity_response(
     trace_id: &str,
     decision: &GatewayControlDecision,
     daily_usage_outcome: &crate::daily_usage_limit::FrontdoorDailyUsageOutcome,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<Option<Response<Body>>, GatewayError> {
     if let crate::daily_usage_limit::FrontdoorDailyUsageOutcome::Rejected(rejection) =
@@ -1348,7 +1262,7 @@ where
 
 async fn mark_unused_local_candidate(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) {
     record_local_request_candidate_status(
@@ -1369,7 +1283,7 @@ async fn mark_unused_local_candidate(
 }
 
 fn resolve_stream_candidate_watchdog_timeout(
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     _report_context: Option<&serde_json::Value>,
 ) -> Duration {
     let timeout_ms = plan
@@ -1421,7 +1335,7 @@ fn should_record_candidate_admission_timeout(error: &GatewayError) -> bool {
 
 async fn record_stream_candidate_admission_timeout(
     state: &(impl RequestCandidateRuntimeWriter + ?Sized),
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
     candidate_started_unix_ms: u64,
     error: &GatewayError,
@@ -1447,7 +1361,7 @@ async fn record_stream_candidate_admission_timeout(
 fn log_stream_candidate_admission_timeout(
     trace_id: &str,
     plan_kind: &str,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
     error: &GatewayError,
 ) {
@@ -1493,7 +1407,7 @@ async fn execute_stream_candidate_with_watchdog<Fut>(
     state: &(impl RequestCandidateRuntimeWriter + UpstreamExecutionGateProvider + ?Sized),
     trace_id: &str,
     plan_kind: &str,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
     stop_on_transport_errors: bool,
     execute: impl FnOnce() -> Fut,
@@ -1766,12 +1680,12 @@ fn hold_response_upstream_execution_permit(
 }
 
 trait UpstreamExecutionGateProvider {
-    fn upstream_execution_gate(&self) -> Option<&aether_runtime::ConcurrencyGate>;
+    fn upstream_execution_gate(&self) -> Option<&aether_common::runtime::ConcurrencyGate>;
     fn upstream_execution_gate_queue_budget(&self) -> Duration;
 }
 
 impl UpstreamExecutionGateProvider for AppState {
-    fn upstream_execution_gate(&self) -> Option<&aether_runtime::ConcurrencyGate> {
+    fn upstream_execution_gate(&self) -> Option<&aether_common::runtime::ConcurrencyGate> {
         self.upstream_execution_gate.as_deref()
     }
 
@@ -1806,45 +1720,16 @@ async fn acquire_upstream_execution_gate(
     }
 }
 
-pub(crate) async fn mark_unused_local_candidate_items<T, FPlan, FContext>(
-    state: &AppState,
-    remaining: Vec<T>,
-    plan: FPlan,
-    report_context: FContext,
-) where
-    FPlan: Fn(&T) -> &aether_contracts::ExecutionPlan,
-    FContext: Fn(&T) -> Option<&serde_json::Value>,
-{
-    for item in remaining {
-        let report_context = report_context(&item);
-        record_local_request_candidate_status(
-            state,
-            plan(&item),
-            report_context,
-            SchedulerRequestCandidateStatusUpdate {
-                status: RequestCandidateStatus::Unused,
-                status_code: None,
-                error_type: None,
-                error_message: None,
-                latency_ms: None,
-                started_at_unix_ms: None,
-                finished_at_unix_ms: None,
-            },
-        )
-        .await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use aether_ai_serving::{
+    use aether_ai::serving::{
         AiAttemptExecutionOutcome, AiAttemptLoopPort, AiAttemptRetryScope, AiExecutionAttempt,
     };
-    use aether_contracts::ExecutionPlan;
+    use aether_common::contracts::ExecutionPlan;
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Response, StatusCode};
@@ -1990,7 +1875,7 @@ mod tests {
             headers: Default::default(),
             content_type: Some("application/json".to_string()),
             content_encoding: None,
-            body: aether_contracts::RequestBody::from_json(json!({})),
+            body: aether_common::contracts::RequestBody::from_json(json!({})),
             stream: false,
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "openai:chat".to_string(),

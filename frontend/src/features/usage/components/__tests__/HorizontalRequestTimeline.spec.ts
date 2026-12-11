@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
+import { cleanupMounted, flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import type { CandidateRecord, RequestTrace } from '@/api/requestTrace'
 import HorizontalRequestTimeline from '../HorizontalRequestTimeline.vue'
@@ -19,41 +20,9 @@ vi.mock('@/api/requestTrace', () => ({
   requestTraceApi: requestTraceApiMock,
 }))
 
-vi.mock('@/components/ui/card.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'CardStub',
-      setup(_, { slots }) {
-        return () => h('section', slots.default?.())
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/badge.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'BadgeStub',
-      setup(_, { slots }) {
-        return () => h('span', slots.default?.())
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/skeleton.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'SkeletonStub',
-      setup() {
-        return () => h('div')
-      },
-    }),
-  }
-})
+vi.mock('@/components/ui/card.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('section', 'CardStub') }))
+vi.mock('@/components/ui/badge.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('span', 'BadgeStub') }))
+vi.mock('@/components/ui/skeleton.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('div', 'SkeletonStub') }))
 
 vi.mock('../JsonContentPanel.vue', async () => {
   const { defineComponent, h } = await import('vue')
@@ -84,23 +53,10 @@ vi.mock('../JsonContentPanel.vue', async () => {
   }
 })
 
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'ChevronLeft', 'ChevronRight', 'ExternalLink',
+]))
 
-  return {
-    ChevronLeft: Icon,
-    ChevronRight: Icon,
-    ExternalLink: Icon,
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 type TimelineExpose = { refresh: () => Promise<void> | undefined }
 
 function buildCandidate(overrides: Partial<CandidateRecord> = {}): CandidateRecord {
@@ -132,50 +88,23 @@ function buildTrace(candidates: CandidateRecord[]): RequestTrace {
   }
 }
 
-async function flushPendingUpdates() {
-  await Promise.resolve()
-  await nextTick()
-  await Promise.resolve()
-  await nextTick()
+const flushPendingUpdates = () => flushPromises(2)
+
+function mountTimeline(traceData: RequestTrace, extraProps: Record<string, unknown> = {}) {
+  return mountComponent(HorizontalRequestTimeline, {
+    props: { requestId: traceData.request_id, traceData, ...extraProps },
+  }).root
 }
 
-function mountTimeline(
-  traceData: RequestTrace,
-  extraProps: Record<string, unknown> = {},
-) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(HorizontalRequestTimeline, {
-    requestId: traceData.request_id,
-    traceData,
-    ...extraProps,
-  })
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
-
-function mountTimelineFromApi(
-  requestId: string,
-  extraProps: Record<string, unknown> = {},
-) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
+function mountTimelineFromApi(requestId: string, extraProps: Record<string, unknown> = {}) {
   let timeline: TimelineExpose | null = null
-  const Host = defineComponent({
-    setup() {
-      return () => h(HorizontalRequestTimeline, {
-        ref: (value: unknown) => {
-          timeline = value as TimelineExpose | null
-        },
-        requestId,
-        ...extraProps,
-      })
-    },
-  })
-  const app = createApp(Host)
-  app.mount(root)
-  mountedApps.push({ app, root })
+  const { root } = mountComponent(defineComponent({
+    setup: () => () => h(HorizontalRequestTimeline, {
+      ref: (value: unknown) => { timeline = value as TimelineExpose | null },
+      requestId,
+      ...extraProps,
+    }),
+  }))
   return {
     root,
     refresh: async () => {
@@ -190,10 +119,6 @@ afterEach(() => {
   diagnosticCopyMock.prepare.mockReset()
   diagnosticCopyMock.copy.mockReset()
   vi.useRealTimers()
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('HorizontalRequestTimeline', () => {
@@ -233,8 +158,7 @@ describe('HorizontalRequestTimeline', () => {
     await nextTick()
     root.querySelector<HTMLButtonElement>('[data-copy-diagnostic]')!.click()
     await nextTick()
-    mountedApps.splice(mountedApps.findIndex(item => item.root === root), 1)[0].app.unmount()
-    root.remove()
+    cleanupMounted()
     const signal = diagnosticCopyMock.prepare.mock.calls[0][3] as AbortSignal
     expect(signal.aborted).toBe(true)
     finish({ reproduction: { status: 'sanitized_context' } })

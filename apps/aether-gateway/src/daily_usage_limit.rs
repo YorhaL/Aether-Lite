@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
-use aether_data_contracts::repository::usage::UsageDailyActualCostRollupQuery;
+use aether_db::repository::usage::StoredRequestUsageAudit;
+use aether_db::repository::usage::UsageDailyActualCostRollupQuery;
 use aether_runtime_state::{
     DailyUsageLimitCountInput, DailyUsageLimitIncrementInput, DailyUsageLimitRestoreEntry,
     DailyUsageLimitRestoreInput, RuntimeState,

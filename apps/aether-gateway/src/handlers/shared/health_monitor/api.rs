@@ -5,12 +5,12 @@ use super::publication::{HealthPublication, PUBLICATION_KEY};
 use crate::handlers::public::api_format_display_name;
 use crate::handlers::shared::{provider_key_health_summary_at, unix_ms_to_rfc3339};
 use crate::{AppState, GatewayError};
-use aether_data_contracts::repository::global_models::AdminGlobalModelListQuery;
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::global_models::AdminGlobalModelListQuery;
+use aether_db::repository::usage::{
     HealthObservationBucket, HealthObservationMetrics, HealthObservationObjectKind,
     HealthObservationQuery, HealthObservationSummary,
 };
-use aether_data_contracts::repository::users::StoredUserAuthRecord;
+use aether_db::repository::users::StoredUserAuthRecord;
 use aether_scheduler_core::{
     api_format_matches_allowed_value, provider_key_circuit_payload_is_active_open_at,
 };
@@ -782,11 +782,16 @@ async fn load_catalog_objects(
                         let refs = state
                             .list_active_global_model_ids_by_provider_ids(&provider_ids)
                             .await?;
-                        Some(refs.into_iter().map(|entry| entry.global_model_id).collect())
+                        Some(
+                            refs.into_iter()
+                                .map(|entry| entry.global_model_id)
+                                .collect(),
+                        )
                     }
                 }
             };
-            let allowed_models = user_policies.and_then(|policies| policies.allowed_models.as_ref());
+            let allowed_models =
+                user_policies.and_then(|policies| policies.allowed_models.as_ref());
             let mut offset = 0;
             loop {
                 let page = state
@@ -1058,7 +1063,10 @@ fn build_summary_payload(
                 .map(serialize_external_bucket)
                 .collect::<Vec<_>>()),
         );
-        payload.insert("requests".into(), serialize_external_object(&overall_projection));
+        payload.insert(
+            "requests".into(),
+            serialize_external_object(&overall_projection),
+        );
     } else {
         payload.insert("timeline".into(), json!(overall_projection.timeline));
         payload.insert("requests".into(), json!(overall_projection));
@@ -1115,8 +1123,7 @@ async fn build_health_payload(
         .iter()
         .map(|object| (object.value.clone(), *object))
         .collect();
-    let user_policies =
-        resolve_user_health_policies(state, audience, authenticated_user).await?;
+    let user_policies = resolve_user_health_policies(state, audience, authenticated_user).await?;
     let catalog = if public {
         CatalogObjects::default()
     } else {
@@ -1215,9 +1222,7 @@ async fn build_health_payload(
                 .all_names
                 .get(&object.object_value)
                 .cloned()
-                .unwrap_or_else(|| {
-                    default_object_display_name(request.kind, &object.object_value)
-                });
+                .unwrap_or_else(|| default_object_display_name(request.kind, &object.object_value));
             ordered_entries.push((object.object_value.clone(), label));
         }
         timeline_by_value.insert(object.object_value.clone(), object.timeline.as_slice());
@@ -1247,9 +1252,7 @@ async fn build_health_payload(
     let mut objects = Vec::with_capacity(ordered_entries.len());
     for (value, name) in ordered_entries {
         let default_metrics = HealthObservationMetrics::default();
-        let metrics = metrics_by_value
-            .remove(&value)
-            .unwrap_or(&default_metrics);
+        let metrics = metrics_by_value.remove(&value).unwrap_or(&default_metrics);
         let id = if public {
             published[&value].public_id.clone()
         } else {
@@ -1281,7 +1284,10 @@ async fn build_health_payload(
                     service.status = HealthStatus::Unavailable;
                     service.status_basis = "circuit_breaker";
                 } else if cb.open_keys > 0
-                    && matches!(service.status, HealthStatus::Healthy | HealthStatus::Unknown)
+                    && matches!(
+                        service.status,
+                        HealthStatus::Healthy | HealthStatus::Unknown
+                    )
                 {
                     service.status = HealthStatus::Degraded;
                     service.status_basis = "circuit_breaker";
@@ -1438,7 +1444,12 @@ fn format_probe_object_brief(object: &AdminHealthObject, redact_internal: bool) 
     let ratio = &object.service.service_availability;
     let status = health_status_label(object.service.status);
     match (ratio.value, redact_internal) {
-        (Some(value), true) => format!("{} ({}, {:.1}%)", object.service.name, status, value * 100.0),
+        (Some(value), true) => format!(
+            "{} ({}, {:.1}%)",
+            object.service.name,
+            status,
+            value * 100.0
+        ),
         (Some(value), false) => format!(
             "{} ({}, {:.1}% {}/{})",
             object.service.name,

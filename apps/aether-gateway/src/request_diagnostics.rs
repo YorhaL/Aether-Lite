@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use aether_data::DatabasePoolSummary;
+use aether_db::DatabasePoolSummary;
 use serde_json::{Map, Value};
 
 tokio::task_local! {
@@ -159,13 +159,6 @@ impl RequestDiagnostics {
 
         Some(Value::Object(metadata))
     }
-}
-
-pub(crate) async fn scope_request_diagnostics<F>(future: F) -> F::Output
-where
-    F: Future,
-{
-    scope_request_diagnostics_with(Some(Arc::new(RequestDiagnostics::default())), future).await
 }
 
 pub(crate) async fn scope_request_diagnostics_with<F>(
@@ -377,13 +370,6 @@ pub(crate) fn calibrate_candidate_first_byte_elapsed_ms(
             .saturating_add(execution_ttfb_ms)
             .min(candidate_elapsed_at_result_ms),
     )
-}
-
-pub(crate) fn attach_current_request_diagnostics_to_report_context(
-    report_context: Option<&Value>,
-) -> Option<Value> {
-    let diagnostics = current_request_diagnostics()?;
-    attach_request_diagnostics_to_report_context(report_context.cloned(), Some(&diagnostics))
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use aether_ai_serving::{
+use aether_ai::serving::{
     apply_ai_runtime_candidate_evaluation_progress,
     apply_ai_runtime_candidate_evaluation_progress_preserving_candidate_signal,
     apply_ai_runtime_candidate_evaluation_progress_to_diagnostic,
@@ -147,85 +147,6 @@ pub(crate) fn set_local_runtime_miss_diagnostic_reason(
     );
 }
 
-pub(crate) fn build_local_runtime_execution_exhausted_diagnostic(
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    requested_model: Option<&str>,
-    candidate_count: usize,
-) -> LocalExecutionRuntimeMissDiagnostic {
-    let port = GatewayRuntimeMissDiagnosticPort { state: None };
-    build_ai_runtime_execution_exhausted_diagnostic(
-        &port,
-        decision,
-        plan_kind,
-        requested_model,
-        candidate_count,
-    )
-}
-
-pub(crate) fn set_local_runtime_execution_exhausted_diagnostic(
-    state: &AppState,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    requested_model: Option<&str>,
-    candidate_count: usize,
-) {
-    let port = GatewayRuntimeMissDiagnosticPort { state: Some(state) };
-    set_ai_runtime_execution_exhausted_diagnostic(
-        &port,
-        trace_id,
-        decision,
-        plan_kind,
-        requested_model,
-        candidate_count,
-    );
-}
-
-pub(crate) fn build_local_runtime_candidate_evaluation_diagnostic(
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    requested_model: Option<&str>,
-    candidate_count: usize,
-) -> LocalExecutionRuntimeMissDiagnostic {
-    let port = GatewayRuntimeMissDiagnosticPort { state: None };
-    build_ai_runtime_candidate_evaluation_diagnostic(
-        &port,
-        decision,
-        plan_kind,
-        requested_model,
-        candidate_count,
-    )
-}
-
-pub(crate) fn set_local_runtime_candidate_evaluation_diagnostic(
-    state: &AppState,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    requested_model: Option<&str>,
-    candidate_count: usize,
-) {
-    let port = GatewayRuntimeMissDiagnosticPort { state: Some(state) };
-    set_ai_runtime_candidate_evaluation_diagnostic(
-        &port,
-        trace_id,
-        decision,
-        plan_kind,
-        requested_model,
-        candidate_count,
-    );
-}
-
-pub(crate) fn apply_local_runtime_candidate_evaluation_progress(
-    state: &AppState,
-    trace_id: &str,
-    candidate_count: usize,
-) {
-    let port = GatewayRuntimeMissDiagnosticPort { state: Some(state) };
-    apply_ai_runtime_candidate_evaluation_progress(&port, trace_id, candidate_count);
-}
-
 pub(crate) fn apply_local_runtime_candidate_evaluation_progress_preserving_candidate_signal(
     state: &AppState,
     trace_id: &str,
@@ -251,7 +172,7 @@ pub(crate) fn apply_local_runtime_candidate_terminal_reason(
 pub(crate) fn set_local_runtime_miss_diagnostic_routing_policy(
     state: &AppState,
     trace_id: &str,
-    routing_policy: Option<&aether_routing_core::ResolvedRoutingPolicy>,
+    routing_policy: Option<&aether_common::routing::ResolvedRoutingPolicy>,
 ) {
     let Some(policy) = routing_policy else {
         return;

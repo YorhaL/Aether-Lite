@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App, type PropType } from 'vue'
+import { h, nextTick, type PropType } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import type { ProviderWithEndpointsSummary } from '@/api/endpoints'
-import { createI18n } from '@/i18n'
+import { cleanupMounted, flushPromises, mountComponent } from '@/tests/helpers/mount'
 import ProviderManagement from '../ProviderManagement.vue'
 import { createSchedulingPolicy, writeSchedulingPolicies } from '@/features/routing/utils/schedulingPolicies'
 import { createEmptyRoutingGroupConfig, getDefaultModelPolicy, getModelPolicy, setModelProviderPriorityOverrides, type RoutingGroupConfig, type RoutingModelPolicy } from '@/features/routing/utils/routingPolicy'
@@ -221,31 +221,21 @@ function createProvider(overrides: Partial<ProviderWithEndpointsSummary> = {}): 
   }
 }
 
-let mountedApp: App | null = null
-let mountedRoot: HTMLElement | null = null
 let mountedRouter: Router | null = null
 
-async function settle() {
-  for (let index = 0; index < 8; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(8)
 
 async function mountView(path = '/admin/providers') {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  mountedRoot = root
   mountedRouter = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/admin/providers', name: 'ProviderManagement', component: ProviderManagement }],
   })
   await mountedRouter.push(path)
   await mountedRouter.isReady()
-  mountedApp = createApp({ render: () => h(RouterView) })
-  mountedApp.use(mountedRouter)
-  mountedApp.use(createI18n())
-  mountedApp.mount(root)
+  const { root } = mountComponent({ render: () => h(RouterView) }, {
+    plugins: [mountedRouter],
+    withI18n: true,
+  })
   await settle()
   await vi.waitFor(() => expect(root.querySelector('[data-scheduling-group]')).not.toBeNull())
   await settle()
@@ -253,10 +243,7 @@ async function mountView(path = '/admin/providers') {
 }
 
 function unmountView() {
-  mountedApp?.unmount()
-  mountedRoot?.remove()
-  mountedApp = null
-  mountedRoot = null
+  cleanupMounted()
   mountedRouter = null
 }
 
@@ -295,7 +282,7 @@ beforeEach(() => {
 const originalElementFromPoint = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
 
 afterEach(() => {
-  unmountView()
+  mountedRouter = null
   if (originalElementFromPoint) {
     Object.defineProperty(document, 'elementFromPoint', originalElementFromPoint)
   } else {

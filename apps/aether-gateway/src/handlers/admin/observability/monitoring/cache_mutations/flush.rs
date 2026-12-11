@@ -3,9 +3,9 @@ use super::super::cache_affinity::{
     delete_admin_monitoring_cache_affinity_raw_keys,
 };
 use super::super::cache_store::list_admin_monitoring_cache_affinity_records;
+use crate::admin_core::observability::monitoring::build_admin_monitoring_cache_flush_success_response;
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_admin::observability::monitoring::build_admin_monitoring_cache_flush_success_response;
 use axum::{body::Body, response::Response};
 
 pub(in super::super) async fn build_admin_monitoring_cache_flush_response(

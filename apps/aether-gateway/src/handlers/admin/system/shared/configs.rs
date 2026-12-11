@@ -1,10 +1,4 @@
-use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::shared::{
-    encrypt_smtp_password, smtp_password_binding, system_config_bool, system_config_string,
-    unix_secs_to_rfc3339,
-};
-use crate::GatewayError;
-use aether_admin::system::{
+use crate::admin_core::system::{
     admin_system_config_default_value as admin_system_config_default_value_pure,
     admin_system_config_delete_keys as admin_system_config_delete_keys_pure,
     build_admin_system_config_deleted_payload,
@@ -15,8 +9,14 @@ use aether_admin::system::{
     normalize_admin_system_config_key as normalize_admin_system_config_key_pure,
     parse_admin_system_config_update,
 };
-use aether_crypto::encrypt_fernet_plaintext;
-use aether_data::repository::admission::{
+use crate::handlers::admin::request::AdminAppState;
+use crate::handlers::shared::{
+    encrypt_smtp_password, smtp_password_binding, system_config_bool, system_config_string,
+    unix_secs_to_rfc3339,
+};
+use crate::GatewayError;
+use aether_common::crypto::encrypt_fernet_plaintext;
+use aether_db::repository::admission::{
     AdmissionPolicyDocument, AdmissionScopeKind, SYSTEM_ADMISSION_POLICY_SUBJECT,
 };
 use axum::body::Bytes;
@@ -41,7 +41,7 @@ fn admin_system_config_default_value(key: &str) -> Option<serde_json::Value> {
 
 pub(crate) async fn build_admin_system_configs_payload(
     state: &AdminAppState<'_>,
-    entries: &[aether_data::repository::system::StoredSystemConfigEntry],
+    entries: &[aether_db::repository::system::StoredSystemConfigEntry],
 ) -> Result<serde_json::Value, GatewayError> {
     let entries = merge_admission_system_config_entries(state, entries).await?;
     Ok(build_admin_system_configs_payload_pure(&entries))
@@ -49,8 +49,8 @@ pub(crate) async fn build_admin_system_configs_payload(
 
 pub(crate) async fn merge_admission_system_config_entries(
     state: &AdminAppState<'_>,
-    entries: &[aether_data::repository::system::StoredSystemConfigEntry],
-) -> Result<Vec<aether_data::repository::system::StoredSystemConfigEntry>, GatewayError> {
+    entries: &[aether_db::repository::system::StoredSystemConfigEntry],
+) -> Result<Vec<aether_db::repository::system::StoredSystemConfigEntry>, GatewayError> {
     let mut entries = entries
         .iter()
         .filter(|entry| !is_admission_config_key(&entry.key))
@@ -59,7 +59,7 @@ pub(crate) async fn merge_admission_system_config_entries(
     let document = system_admission_document(state).await?;
     for key in SYSTEM_ADMISSION_CONFIG_KEYS {
         if let Some(value) = system_admission_value(&document, key) {
-            entries.push(aether_data::repository::system::StoredSystemConfigEntry {
+            entries.push(aether_db::repository::system::StoredSystemConfigEntry {
                 key: key.to_string(),
                 value,
                 description: None,

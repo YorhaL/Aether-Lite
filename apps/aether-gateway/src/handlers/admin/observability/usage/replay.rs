@@ -1,10 +1,10 @@
-use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
-use crate::GatewayError;
-use aether_admin::observability::usage::{
+use crate::admin_core::observability::usage::{
     admin_usage_bad_request_response, admin_usage_data_unavailable_response,
     ADMIN_USAGE_DATA_UNAVAILABLE_DETAIL,
 };
-use aether_data_contracts::repository::{
+use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::GatewayError;
+use aether_db::repository::{
     provider_catalog::StoredProviderCatalogEndpoint,
     usage::{
         canonical_usage_body_ref_for, StoredRequestUsageAudit, UsageBodyCaptureState,
@@ -21,11 +21,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub(super) fn admin_usage_id_from_detail_path(request_path: &str) -> Option<String> {
-    aether_admin::observability::usage::admin_usage_id_from_detail_path(request_path)
+    crate::admin_core::observability::usage::admin_usage_id_from_detail_path(request_path)
 }
 
 pub(super) fn admin_usage_id_from_action_path(request_path: &str, action: &str) -> Option<String> {
-    aether_admin::observability::usage::admin_usage_id_from_action_path(request_path, action)
+    crate::admin_core::observability::usage::admin_usage_id_from_action_path(request_path, action)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -44,7 +44,7 @@ pub(super) fn admin_usage_resolve_request_capture_body(
     item: &StoredRequestUsageAudit,
     body_override: Option<serde_json::Value>,
 ) -> Option<serde_json::Value> {
-    aether_admin::observability::usage::admin_usage_resolve_request_capture_body(
+    crate::admin_core::observability::usage::admin_usage_resolve_request_capture_body(
         item,
         body_override,
     )
@@ -115,7 +115,7 @@ pub(super) fn build_admin_usage_curl_response(
     headers: &BTreeMap<String, String>,
     body: Option<&Value>,
 ) -> Response<Body> {
-    aether_admin::observability::usage::build_admin_usage_curl_response(
+    crate::admin_core::observability::usage::build_admin_usage_curl_response(
         item,
         url,
         headers_json,
@@ -126,7 +126,7 @@ pub(super) fn build_admin_usage_curl_response(
 
 pub(super) fn build_admin_usage_detail_payload(
     item: &StoredRequestUsageAudit,
-    users_by_id: &BTreeMap<String, aether_data::repository::users::StoredUserSummary>,
+    users_by_id: &BTreeMap<String, aether_db::repository::users::StoredUserSummary>,
     api_key_names: &BTreeMap<String, String>,
     auth_user_reader_available: bool,
     auth_api_key_reader_available: bool,
@@ -135,7 +135,7 @@ pub(super) fn build_admin_usage_detail_payload(
     request_body: Option<Value>,
     default_headers: &BTreeMap<String, String>,
 ) -> Value {
-    aether_admin::observability::usage::build_admin_usage_detail_payload(
+    crate::admin_core::observability::usage::build_admin_usage_detail_payload(
         item,
         users_by_id,
         api_key_names,
@@ -150,7 +150,7 @@ pub(super) fn build_admin_usage_detail_payload(
 
 pub(super) fn build_admin_usage_replay_plan_response(
     item: &StoredRequestUsageAudit,
-    target_provider: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
+    target_provider: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
     target_endpoint: &StoredProviderCatalogEndpoint,
     target_api_key_id: Option<String>,
     request_body: Option<Value>,
@@ -159,7 +159,7 @@ pub(super) fn build_admin_usage_replay_plan_response(
     same_provider: bool,
     same_endpoint: bool,
 ) -> Response<Body> {
-    aether_admin::observability::usage::build_admin_usage_replay_plan_response(
+    crate::admin_core::observability::usage::build_admin_usage_replay_plan_response(
         item,
         target_provider,
         target_endpoint,
@@ -344,11 +344,11 @@ pub(super) async fn build_admin_usage_replay_response(
 pub(super) fn admin_usage_headers_from_value(
     value: &serde_json::Value,
 ) -> Option<BTreeMap<String, String>> {
-    aether_admin::observability::usage::admin_usage_headers_from_value(value)
+    crate::admin_core::observability::usage::admin_usage_headers_from_value(value)
 }
 
 pub(super) fn admin_usage_curl_headers() -> BTreeMap<String, String> {
-    aether_admin::observability::usage::admin_usage_curl_headers()
+    crate::admin_core::observability::usage::admin_usage_curl_headers()
 }
 
 pub(super) fn admin_usage_curl_url(
@@ -389,14 +389,6 @@ pub(super) fn admin_usage_curl_url(
         }
         _ => endpoint.base_url.clone(),
     }
-}
-
-pub(super) fn admin_usage_build_curl_command(
-    url: Option<&str>,
-    headers: &BTreeMap<String, String>,
-    body: Option<&serde_json::Value>,
-) -> String {
-    aether_admin::observability::usage::admin_usage_build_curl_command(url, headers, body)
 }
 
 #[cfg(test)]

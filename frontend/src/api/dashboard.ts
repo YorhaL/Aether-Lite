@@ -13,20 +13,6 @@ export interface DashboardStat {
   icon: string
 }
 
-export interface RecentRequest {
-  id: string // UUID
-  user: string
-  model: string
-  tokens: number
-  time: string
-}
-
-export interface ProviderStatus {
-  name: string
-  status: 'active' | 'inactive'
-  requests: number
-}
-
 // 系统健康指标（管理员专用）
 export interface SystemHealth {
   avg_response_time: number
@@ -93,14 +79,6 @@ export interface DashboardStatsResponse {
   token_breakdown?: TokenBreakdown
   // 普通用户专用字段
   monthly_cost?: number
-}
-
-export interface RecentRequestsResponse {
-  requests: RecentRequest[]
-}
-
-export interface ProviderStatusResponse {
-  providers: ProviderStatus[]
 }
 
 export interface RequestErrorDomain {
@@ -432,26 +410,6 @@ export const dashboardApi = {
         return response.data
       },
       30 * 1000
-    )
-  },
-
-  // 获取最近的请求记录
-  async getRecentRequests(limit: number = 10): Promise<RecentRequest[]> {
-    const response = await apiClient.get<RecentRequestsResponse>('/api/dashboard/recent-requests', {
-      params: { limit }
-    })
-    return response.data.requests
-  },
-
-  // 获取提供商状态
-  async getProviderStatus(): Promise<ProviderStatus[]> {
-    return cachedRequest(
-      'dashboard:provider-status',
-      async () => {
-        const response = await apiClient.get<ProviderStatusResponse>('/api/dashboard/provider-status')
-        return response.data.providers
-      },
-      20 * 1000
     )
   },
 

@@ -1,128 +1,20 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import ModelDirectivesPanel from '../ModelDirectivesPanel.vue'
 import { createDefaultModelDirectivesConfig } from '../modelDirectivesConfig'
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const passthrough = (tag: string) => defineComponent({
-    inheritAttrs: false,
-    setup(_, { attrs, slots }) {
-      return () => h(tag, attrs, slots.default?.())
-    },
-  })
-  return {
-    Button: passthrough('button'),
-    Select: defineComponent({
-      inheritAttrs: false,
-      props: { modelValue: String, disabled: Boolean },
-      emits: ['update:modelValue'],
-      setup(props, { emit, slots }) {
-        return () => h('select', {
-          value: props.modelValue,
-          disabled: props.disabled,
-          onChange: (event: Event) => emit(
-            'update:modelValue',
-            (event.target as HTMLSelectElement).value,
-          ),
-        }, slots.default?.())
-      },
-    }),
-    SelectContent: passthrough('optgroup'),
-    SelectItem: defineComponent({
-      inheritAttrs: false,
-      props: { value: { type: String, required: true } },
-      setup(props, { slots }) {
-        return () => h('option', { value: props.value }, slots.default?.())
-      },
-    }),
-    SelectTrigger: defineComponent({ setup: () => () => null }),
-    SelectValue: defineComponent({ setup: () => () => null }),
-  }
-})
-
-vi.mock('@/components/ui/switch.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      inheritAttrs: false,
-      props: { modelValue: Boolean, disabled: Boolean },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('button', {
-          ...attrs,
-          type: 'button',
-          disabled: props.disabled,
-          'aria-pressed': props.modelValue,
-          onClick: () => emit('update:modelValue', !props.modelValue),
-        })
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/textarea.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      inheritAttrs: false,
-      props: { modelValue: String, disabled: Boolean },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('textarea', {
-          ...attrs,
-          value: props.modelValue,
-          disabled: props.disabled,
-          onInput: (event: Event) => emit(
-            'update:modelValue',
-            (event.target as HTMLTextAreaElement).value,
-          ),
-        })
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/input.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      inheritAttrs: false,
-      props: { modelValue: String, disabled: Boolean },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('input', {
-          ...attrs,
-          value: props.modelValue,
-          disabled: props.disabled,
-          onInput: (event: Event) => emit(
-            'update:modelValue',
-            (event.target as HTMLInputElement).value,
-          ),
-        })
-      },
-    }),
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
+vi.mock('@/components/ui/switch.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).SwitchStub }))
+vi.mock('@/components/ui/textarea.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).TextareaStub }))
+vi.mock('@/components/ui/input.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).InputStub }))
 
 function mountPanel(onSave?: (value: ReturnType<typeof createDefaultModelDirectivesConfig>) => void) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
   const config = ref(createDefaultModelDirectivesConfig())
-  const app = createApp(defineComponent({
-    setup() {
-      return () => h(ModelDirectivesPanel, {
-        config: config.value,
-        loading: false,
-        onSave,
-      })
-    },
+  const { root } = mountComponent(defineComponent({
+    setup: () => () => h(ModelDirectivesPanel, { config: config.value, loading: false, onSave }),
   }))
-  app.mount(root)
-  mountedApps.push({ app, root })
   return { config, root }
 }
 
@@ -130,13 +22,6 @@ function selectSuffix(select: HTMLSelectElement, suffix: string) {
   select.value = suffix
   select.dispatchEvent(new Event('change', { bubbles: true }))
 }
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-})
 
 describe('ModelDirectivesPanel', () => {
   it('shows Codex ultra and authoritative custom suffixes in the OpenAI selector', async () => {

@@ -1,14 +1,14 @@
 use super::AdminAppState;
+use crate::admin_core::provider::{
+    models as admin_provider_models_pure, models_write as admin_provider_models_write_pure,
+};
 use crate::handlers::admin::provider::shared::payloads::{
     AdminImportProviderModelsRequest, AdminProviderModelCreateRequest,
     AdminProviderModelUpdatePatch,
 };
 use crate::handlers::admin::shared::{normalize_json_array, normalize_json_object};
 use crate::GatewayError;
-use aether_admin::provider::{
-    models as admin_provider_models_pure, models_write as admin_provider_models_write_pure,
-};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     AdminProviderModelListQuery, StoredAdminProviderModel, UpsertAdminProviderModelRecord,
 };
 use axum::http;
@@ -94,7 +94,7 @@ impl<'a> AdminAppState<'a> {
         }
         let models = self
             .list_admin_provider_models(
-                &aether_data_contracts::repository::global_models::AdminProviderModelListQuery {
+                &aether_db::repository::global_models::AdminProviderModelListQuery {
                     provider_id: provider_id.to_string(),
                     is_active: None,
                     offset: 0,
@@ -111,8 +111,7 @@ impl<'a> AdminAppState<'a> {
     pub(crate) async fn resolve_admin_global_model_by_id_or_err(
         &self,
         global_model_id: &str,
-    ) -> Result<aether_data_contracts::repository::global_models::StoredAdminGlobalModel, String>
-    {
+    ) -> Result<aether_db::repository::global_models::StoredAdminGlobalModel, String> {
         self.get_admin_global_model_by_id(global_model_id)
             .await
             .map_err(|_| admin_model_repository_error("resolve_global_model_by_id"))?
@@ -512,139 +511,5 @@ impl<'a> AdminAppState<'a> {
         &self,
     ) -> Result<serde_json::Value, GatewayError> {
         crate::handlers::admin::model::clear_admin_external_models_cache(self).await
-    }
-
-    pub(crate) async fn list_admin_provider_models(
-        &self,
-        query: &aether_data_contracts::repository::global_models::AdminProviderModelListQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app.list_admin_provider_models(query).await
-    }
-
-    pub(crate) async fn list_admin_provider_available_source_models(
-        &self,
-        provider_id: &str,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app
-            .list_admin_provider_available_source_models(provider_id)
-            .await
-    }
-
-    pub(crate) async fn get_admin_provider_model(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app
-            .get_admin_provider_model(provider_id, model_id)
-            .await
-    }
-
-    pub(crate) async fn get_admin_global_model_by_id(
-        &self,
-        global_model_id: &str,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminGlobalModel>,
-        GatewayError,
-    > {
-        self.app.get_admin_global_model_by_id(global_model_id).await
-    }
-
-    pub(crate) async fn get_admin_global_model_by_name(
-        &self,
-        model_name: &str,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminGlobalModel>,
-        GatewayError,
-    > {
-        self.app.get_admin_global_model_by_name(model_name).await
-    }
-
-    pub(crate) async fn create_admin_provider_model(
-        &self,
-        record: &aether_data_contracts::repository::global_models::UpsertAdminProviderModelRecord,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app.create_admin_provider_model(record).await
-    }
-
-    pub(crate) async fn update_admin_provider_model(
-        &self,
-        record: &aether_data_contracts::repository::global_models::UpsertAdminProviderModelRecord,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app.update_admin_provider_model(record).await
-    }
-
-    pub(crate) async fn delete_admin_provider_model(
-        &self,
-        provider_id: &str,
-        model_id: &str,
-    ) -> Result<bool, GatewayError> {
-        self.app
-            .delete_admin_provider_model(provider_id, model_id)
-            .await
-    }
-
-    pub(crate) async fn create_admin_global_model(
-        &self,
-        record: &aether_data_contracts::repository::global_models::CreateAdminGlobalModelRecord,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminGlobalModel>,
-        GatewayError,
-    > {
-        self.app.create_admin_global_model(record).await
-    }
-
-    pub(crate) async fn list_admin_global_models(
-        &self,
-        query: &aether_data_contracts::repository::global_models::AdminGlobalModelListQuery,
-    ) -> Result<
-        aether_data_contracts::repository::global_models::StoredAdminGlobalModelPage,
-        GatewayError,
-    > {
-        self.app.list_admin_global_models(query).await
-    }
-
-    pub(crate) async fn list_admin_provider_models_by_global_model_id(
-        &self,
-        global_model_id: &str,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::global_models::StoredAdminProviderModel>,
-        GatewayError,
-    > {
-        self.app
-            .list_admin_provider_models_by_global_model_id(global_model_id)
-            .await
-    }
-
-    pub(crate) async fn update_admin_global_model(
-        &self,
-        record: &aether_data_contracts::repository::global_models::UpdateAdminGlobalModelRecord,
-    ) -> Result<
-        Option<aether_data_contracts::repository::global_models::StoredAdminGlobalModel>,
-        GatewayError,
-    > {
-        self.app.update_admin_global_model(record).await
-    }
-
-    pub(crate) async fn delete_admin_global_model(
-        &self,
-        global_model_id: &str,
-    ) -> Result<bool, GatewayError> {
-        self.app.delete_admin_global_model(global_model_id).await
     }
 }

@@ -1,6 +1,0 @@
-001_types_and_tables.sql
-002_defaults.sql
-003_constraints.sql
-004_indexes.sql
-005_foreign_keys.sql
-006_footer.sql

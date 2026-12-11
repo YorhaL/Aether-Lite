@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider;
+use aether_db::repository::provider_catalog::StoredProviderCatalogProvider;
 pub fn build_provider_concurrent_limit_map(
     providers: Vec<StoredProviderCatalogProvider>,
 ) -> BTreeMap<String, usize> {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use aether_runtime_state::RuntimeState;
 use chrono::NaiveDate;
 use hmac::Mac;
@@ -213,10 +213,6 @@ impl RedactionSessionConfig {
         }
     }
 
-    pub(crate) fn default_ttl(hmac_key: impl Into<Vec<u8>>, now_unix_secs: u64) -> Self {
-        Self::new(hmac_key, DEFAULT_REDACTION_TTL_SECONDS, now_unix_secs)
-    }
-
     fn bucket(&self) -> u64 {
         self.now_unix_secs / self.ttl_seconds
     }
@@ -225,11 +221,6 @@ impl RedactionSessionConfig {
         self.bucket()
             .saturating_add(1)
             .saturating_mul(self.ttl_seconds)
-    }
-
-    pub(crate) fn with_enabled_kinds(mut self, enabled_kinds: HashSet<RedactionKind>) -> Self {
-        self.enabled_kinds = Some(enabled_kinds);
-        self
     }
 
     fn with_sentinel_namespace(mut self, namespace: impl Into<String>) -> Self {
@@ -343,23 +334,6 @@ impl RedactionSession {
             options.preserve_deepseek_opaque_reasoning_state;
     }
 
-    /// Updates the provider-owned reasoning replay policy after the initial
-    /// request has been planned and its upstream binding authenticated.
-    ///
-    /// A new WebSocket chain has to redact its first event before planning, so
-    /// it starts with the conservative OpenAI item-id policy.  Once the
-    /// planner has selected the provider, response restoration must use that
-    /// trusted binding's policy as well; otherwise a DeepSeek opaque reasoning
-    /// item could have a PII sentinel restored inside provider-owned state.
-    pub(crate) fn set_reasoning_replay_policy(
-        &mut self,
-        policy: crate::ai_serving::OpenAiResponsesReasoningReplayPolicy,
-    ) {
-        self.apply_mask_options(
-            MaskChatRequestOptions::runtime().with_reasoning_replay_policy(policy),
-        );
-    }
-
     fn preserves_deepseek_opaque_reasoning_state(&self) -> bool {
         self.preserve_deepseek_opaque_reasoning_state
     }
@@ -377,18 +351,11 @@ impl RedactionSession {
         .is_empty()
     }
 
+    #[cfg(test)]
     pub(crate) fn redact_text(&mut self, input: &str) -> RedactedText {
-        self.redact_text_internal(input, None)
+        let mut scan_state = RedactionScanState;
+        poll_immediate_for_tests(self.redact_text_with_cache(input, &mut scan_state, None))
             .expect("unlimited redaction scan should not fail")
-    }
-
-    fn redact_text_checked(
-        &mut self,
-        input: &str,
-        scan_state: &mut RedactionScanState,
-    ) -> Result<RedactedText, Infallible> {
-        scan_state.record_scan(input)?;
-        self.redact_text_internal(input, Some(scan_state))
     }
 
     async fn redact_text_with_cache(
@@ -420,52 +387,6 @@ impl RedactionSession {
             let sentinel = self
                 .sentinel_for_candidate_with_cache(input, &candidate, cache)
                 .await;
-            redacted.push_str(&sentinel);
-            matches.push(RedactionMatch {
-                rule_label: candidate.rule_label,
-                kind: candidate.kind,
-                start: candidate.start,
-                end: candidate.end,
-                original: candidate.value,
-                sentinel,
-            });
-            cursor = candidate.end;
-        }
-        redacted.push_str(&input[cursor..]);
-
-        Ok(RedactedText {
-            text: redacted,
-            matches,
-        })
-    }
-
-    fn redact_text_internal(
-        &mut self,
-        input: &str,
-        mut scan_state: Option<&mut RedactionScanState>,
-    ) -> Result<RedactedText, Infallible> {
-        let candidates = select_non_overlapping(detect_candidates_for_session_config(
-            input,
-            &self.config,
-            None,
-        ));
-        if let Some(scan_state) = scan_state.as_mut() {
-            scan_state.record_detections(candidates.len())?;
-        }
-        if candidates.is_empty() {
-            return Ok(RedactedText {
-                text: input.to_string(),
-                matches: Vec::new(),
-            });
-        }
-
-        let mut redacted = String::with_capacity(input.len());
-        let mut cursor = 0;
-        let mut matches = Vec::with_capacity(candidates.len());
-
-        for candidate in candidates {
-            redacted.push_str(&input[cursor..candidate.start]);
-            let sentinel = self.sentinel_for_candidate(input, &candidate);
             redacted.push_str(&sentinel);
             matches.push(RedactionMatch {
                 rule_label: candidate.rule_label,
@@ -1457,6 +1378,20 @@ pub(crate) fn build_redaction_session_config(
         .with_rules(runtime_config.rules.clone())
 }
 
+#[cfg(test)]
+fn poll_immediate_for_tests<F: std::future::Future>(future: F) -> F::Output {
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => {
+            panic!("in-memory redaction future should complete immediately")
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn mask_chat_request_json_with_options(
     body: &[u8],
     config: RedactionSessionConfig,
@@ -1466,6 +1401,7 @@ pub(crate) fn mask_chat_request_json_with_options(
         .expect("chat redaction masking should be infallible")
 }
 
+#[cfg(test)]
 pub(crate) fn mask_chat_request_json(
     body: &[u8],
     config: RedactionSessionConfig,
@@ -1473,6 +1409,7 @@ pub(crate) fn mask_chat_request_json(
     mask_chat_request_json_with_options(body, config, MaskChatRequestOptions::runtime())
 }
 
+#[cfg(test)]
 pub(crate) fn try_mask_chat_request_json_with_options(
     body: &[u8],
     config: RedactionSessionConfig,
@@ -1486,6 +1423,7 @@ pub(crate) fn try_mask_chat_request_json_with_options(
     )
 }
 
+#[cfg(test)]
 pub(crate) async fn try_mask_chat_request_json_with_cache_options(
     body: &[u8],
     config: RedactionSessionConfig,
@@ -1502,88 +1440,49 @@ pub(crate) async fn try_mask_chat_request_json_with_cache_options(
     .await
 }
 
-pub(crate) fn try_mask_chat_pii_request_json_with_options(
-    body: &[u8],
-    format: ChatPiiRedactionRequestFormat,
-    config: RedactionSessionConfig,
-    options: MaskChatRequestOptions,
-) -> Result<MaskedChatRequest, RedactionMaskError> {
-    let mut session = RedactionSession::new(config);
-    session.apply_mask_options(options);
-    let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
-        return Ok(MaskedChatRequest {
-            body: body.to_vec(),
-            session,
-            redacted: false,
-        });
-    };
-
-    session.set_collision_corpus(request_collision_corpus(format, &value));
-    reject_sensitive_opaque_reasoning_state(format, &value, &session)?;
-    let mut scan_state = RedactionScanState;
-    let redacted = mask_request_value(format, &mut value, &mut session, &mut scan_state, options)
-        .unwrap_or_else(|never| match never {});
-
-    if !redacted {
-        return Ok(MaskedChatRequest {
-            body: body.to_vec(),
-            session,
-            redacted,
-        });
-    }
-
-    let body = serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec());
-    Ok(MaskedChatRequest {
-        body,
-        session,
-        redacted,
-    })
-}
-
-pub(crate) async fn try_mask_chat_pii_request_json_with_cache_options(
+#[cfg(test)]
+async fn try_mask_chat_pii_request_json_with_cache_options(
     body: &[u8],
     format: ChatPiiRedactionRequestFormat,
     config: RedactionSessionConfig,
     options: MaskChatRequestOptions,
     cache: Option<&RedisRedactionMappingCache<'_>>,
 ) -> Result<MaskedChatRequest, RedactionMaskError> {
-    let mut session = RedactionSession::new(config);
-    session.apply_mask_options(options);
-    let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        let mut session = RedactionSession::new(config);
+        session.apply_mask_options(options);
         return Ok(MaskedChatRequest {
             body: body.to_vec(),
             session,
             redacted: false,
         });
     };
-
-    session.set_collision_corpus(request_collision_corpus(format, &value));
-    reject_sensitive_opaque_reasoning_state(format, &value, &session)?;
-    let mut scan_state = RedactionScanState;
-    let redacted = mask_request_value_async(
-        format,
-        &mut value,
-        &mut session,
-        &mut scan_state,
-        options,
-        cache,
-    )
-    .await?;
-
-    if !redacted {
-        return Ok(MaskedChatRequest {
-            body: body.to_vec(),
-            session,
-            redacted,
-        });
-    }
-
-    let body = serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec());
+    let masked =
+        try_mask_chat_pii_request_value_with_cache_options(&value, format, config, options, cache)
+            .await?;
+    let body = match masked.body_json {
+        Some(value) if masked.redacted => {
+            serde_json::to_vec(&value).unwrap_or_else(|_| body.to_vec())
+        }
+        _ => body.to_vec(),
+    };
     Ok(MaskedChatRequest {
         body,
-        session,
-        redacted,
+        session: masked.session,
+        redacted: masked.redacted,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn try_mask_chat_pii_request_json_with_options(
+    body: &[u8],
+    format: ChatPiiRedactionRequestFormat,
+    config: RedactionSessionConfig,
+    options: MaskChatRequestOptions,
+) -> Result<MaskedChatRequest, RedactionMaskError> {
+    poll_immediate_for_tests(try_mask_chat_pii_request_json_with_cache_options(
+        body, format, config, options, None,
+    ))
 }
 
 pub(crate) async fn try_mask_chat_pii_request_value_with_cache_options(
@@ -1686,29 +1585,6 @@ fn json_value_has_redaction_candidate(value: &Value, session: &RedactionSession)
     }
 }
 
-fn mask_request_value(
-    format: ChatPiiRedactionRequestFormat,
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-    options: MaskChatRequestOptions,
-) -> Result<bool, Infallible> {
-    match format {
-        ChatPiiRedactionRequestFormat::OpenAiChat => {
-            mask_openai_chat_request_value(value, session, scan_state, options)
-        }
-        ChatPiiRedactionRequestFormat::OpenAiResponses => {
-            mask_openai_responses_request_value(value, session, scan_state)
-        }
-        ChatPiiRedactionRequestFormat::OpenAiSearch => {
-            mask_openai_search_request_value(value, session, scan_state)
-        }
-        ChatPiiRedactionRequestFormat::ClaudeMessages => {
-            mask_claude_messages_request_value(value, session, scan_state)
-        }
-    }
-}
-
 async fn mask_request_value_async(
     format: ChatPiiRedactionRequestFormat,
     value: &mut Value,
@@ -1731,26 +1607,6 @@ async fn mask_request_value_async(
             mask_claude_messages_request_value_async(value, session, scan_state, cache).await
         }
     }
-}
-
-fn mask_openai_chat_request_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-    options: MaskChatRequestOptions,
-) -> Result<bool, Infallible> {
-    let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) else {
-        return Ok(false);
-    };
-
-    let mut redacted = false;
-    let mut index = 0;
-    while index < messages.len() {
-        let message_redacted = mask_chat_message_value(&mut messages[index], session, scan_state)?;
-        redacted |= message_redacted;
-        index += 1;
-    }
-    Ok(redacted)
 }
 
 async fn mask_openai_chat_request_value_async(
@@ -1979,285 +1835,6 @@ fn response_textish_type(raw_type: Option<&str>) -> bool {
         raw_type,
         Some("text" | "input_text" | "output_text" | "summary_text" | "reasoning_text")
     )
-}
-
-fn mask_chat_message_value(
-    message: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(message) = message.as_object_mut() else {
-        return Ok(false);
-    };
-
-    let mut redacted = false;
-    if let Some(content) = message.get_mut("content") {
-        redacted |= mask_chat_content_value(content, session, scan_state)?;
-    }
-    if let Some(tool_calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
-        for tool_call in tool_calls {
-            redacted |= mask_tool_call_arguments(tool_call, session, scan_state)?;
-        }
-    }
-    Ok(redacted)
-}
-
-fn mask_chat_content_value(
-    content: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    match content {
-        Value::String(text) => mask_json_string(text, session, scan_state),
-        Value::Array(parts) => {
-            let mut redacted = false;
-            for part in parts {
-                redacted |= mask_chat_content_part(part, session, scan_state)?;
-            }
-            Ok(redacted)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn mask_chat_content_part(
-    part: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(part) = part.as_object_mut() else {
-        return Ok(false);
-    };
-    if part.get("type").and_then(Value::as_str) != Some("text") {
-        return Ok(false);
-    }
-    let Some(Value::String(text)) = part.get_mut("text") else {
-        return Ok(false);
-    };
-    mask_json_string(text, session, scan_state)
-}
-
-fn mask_tool_call_arguments(
-    tool_call: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(function) = tool_call.get_mut("function").and_then(Value::as_object_mut) else {
-        return Ok(false);
-    };
-    let Some(Value::String(arguments)) = function.get_mut("arguments") else {
-        return Ok(false);
-    };
-    mask_json_string(arguments, session, scan_state)
-}
-
-fn mask_claude_messages_request_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let mut redacted = false;
-    if let Some(system) = value.get_mut("system") {
-        redacted |= mask_claude_text_content_value(system, session, scan_state)?;
-    }
-    if let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages {
-            if let Some(content) = message.get_mut("content") {
-                redacted |= mask_claude_text_content_value(content, session, scan_state)?;
-            }
-        }
-    }
-    Ok(redacted)
-}
-
-fn mask_claude_text_content_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    match value {
-        Value::String(text) => mask_json_string(text, session, scan_state),
-        Value::Array(parts) => {
-            let mut redacted = false;
-            for part in parts {
-                redacted |= mask_claude_content_part(part, session, scan_state)?;
-            }
-            Ok(redacted)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn mask_claude_content_part(
-    part: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(part) = part.as_object_mut() else {
-        return Ok(false);
-    };
-    match part.get("type").and_then(Value::as_str) {
-        Some("text") => {
-            let Some(Value::String(text)) = part.get_mut("text") else {
-                return Ok(false);
-            };
-            mask_json_string(text, session, scan_state)
-        }
-        Some("tool_result") => {
-            let Some(content) = part.get_mut("content") else {
-                return Ok(false);
-            };
-            mask_claude_text_content_value(content, session, scan_state)
-        }
-        Some("tool_use") => {
-            let Some(Value::String(input)) = part.get_mut("input") else {
-                return Ok(false);
-            };
-            mask_json_string(input, session, scan_state)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn mask_openai_responses_request_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let mut redacted = false;
-    if let Some(Value::String(instructions)) = value.get_mut("instructions") {
-        redacted |= mask_json_string(instructions, session, scan_state)?;
-    }
-    if let Some(input) = value.get_mut("input") {
-        redacted |= mask_openai_responses_input_value(input, session, scan_state)?;
-    }
-    Ok(redacted)
-}
-
-fn mask_openai_search_request_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let mut redacted = false;
-    if let Some(input) = value.get_mut("input") {
-        redacted |= mask_openai_responses_input_value(input, session, scan_state)?;
-    }
-    let Some(commands) = value.get_mut("commands").and_then(Value::as_object_mut) else {
-        return Ok(redacted);
-    };
-    for (command, field) in OPENAI_SEARCH_COMMAND_TEXT_FIELDS {
-        let Some(entries) = commands.get_mut(command).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for entry in entries {
-            if let Some(Value::String(text)) = entry.get_mut(field) {
-                redacted |= mask_json_string(text, session, scan_state)?;
-            }
-        }
-    }
-    Ok(redacted)
-}
-
-fn mask_openai_responses_input_value(
-    value: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    match value {
-        Value::String(text) => mask_json_string(text, session, scan_state),
-        Value::Array(items) => {
-            let mut redacted = false;
-            for item in items {
-                redacted |= mask_openai_responses_input_item(item, session, scan_state)?;
-            }
-            Ok(redacted)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn mask_openai_responses_input_item(
-    item: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(item) = item.as_object_mut() else {
-        return Ok(false);
-    };
-    // Some Responses-compatible providers bind the clear-text reasoning
-    // payload to sibling opaque continuation state. The top-level validation
-    // rejects such an item when its text contains sensitive data; a safe item
-    // can then remain byte-identical for provider replay. Unbound reasoning
-    // text still follows the ordinary PII policy below.
-    if session.preserves_deepseek_opaque_reasoning_state()
-        && openai_responses_object_is_opaque_reasoning_state(item)
-    {
-        return Ok(false);
-    }
-    let mut redacted = false;
-    if let Some(content) = item.get_mut("content") {
-        redacted |= mask_openai_responses_content_value(content, session, scan_state)?;
-    }
-    if response_textish_type(item.get("type").and_then(Value::as_str)) {
-        if let Some(Value::String(text)) = item.get_mut("text") {
-            redacted |= mask_json_string(text, session, scan_state)?;
-        }
-    }
-    if item.get("type").and_then(Value::as_str) == Some("function_call") {
-        if let Some(Value::String(arguments)) = item.get_mut("arguments") {
-            redacted |= mask_json_string(arguments, session, scan_state)?;
-        }
-    }
-    Ok(redacted)
-}
-
-fn mask_openai_responses_content_value(
-    content: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    match content {
-        Value::String(text) => mask_json_string(text, session, scan_state),
-        Value::Array(parts) => {
-            let mut redacted = false;
-            for part in parts {
-                redacted |= mask_openai_responses_content_part(part, session, scan_state)?;
-            }
-            Ok(redacted)
-        }
-        _ => Ok(false),
-    }
-}
-
-fn mask_openai_responses_content_part(
-    part: &mut Value,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let Some(part) = part.as_object_mut() else {
-        return Ok(false);
-    };
-    if !response_textish_type(part.get("type").and_then(Value::as_str)) {
-        return Ok(false);
-    }
-    let Some(Value::String(text)) = part.get_mut("text") else {
-        return Ok(false);
-    };
-    mask_json_string(text, session, scan_state)
-}
-
-fn mask_json_string(
-    text: &mut String,
-    session: &mut RedactionSession,
-    scan_state: &mut RedactionScanState,
-) -> Result<bool, Infallible> {
-    let redacted = session.redact_text_checked(text, scan_state)?;
-    if redacted.matches.is_empty() {
-        return Ok(false);
-    }
-    *text = redacted.text;
-    Ok(true)
 }
 
 async fn mask_chat_message_value_async(
@@ -3095,8 +2672,6 @@ const MAX_STREAM_RESTORE_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 // pass-through chunk can be any size; only bytes introduced by replacing a
 // sentinel with its original value consume this budget.
 pub(crate) const MAX_STREAM_RESTORE_EXPANSION_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const MAX_STREAM_RESTORE_OUTPUT_BYTES: usize =
-    (16usize * 1024 * 1024).saturating_add(MAX_STREAM_RESTORE_EXPANSION_BYTES);
 
 impl<'a> StreamingResponseRestorer<'a> {
     pub(crate) fn new(
@@ -3740,16 +3315,6 @@ impl<'a> RedisRedactionMappingCache<'a> {
         Self {
             runtime_state,
             key_prefix: "privacy:redaction:mapping".to_string(),
-        }
-    }
-
-    pub(crate) fn with_key_prefix(
-        runtime_state: &'a RuntimeState,
-        key_prefix: impl Into<String>,
-    ) -> Self {
-        Self {
-            runtime_state,
-            key_prefix: key_prefix.into(),
         }
     }
 
@@ -4582,42 +4147,6 @@ fn normalized_value_cache_digest(normalized_value: &str) -> String {
     base32_no_pad(&digest[..HMAC96_BYTES])
 }
 
-fn parse_enabled_redaction_kinds(value: Option<&Value>) -> HashSet<RedactionKind> {
-    let Some(values) = value.and_then(Value::as_array) else {
-        return default_enabled_redaction_kinds();
-    };
-    values
-        .iter()
-        .filter_map(Value::as_str)
-        .flat_map(redaction_kinds_for_entity)
-        .collect::<HashSet<_>>()
-}
-
-fn default_enabled_redaction_kinds() -> HashSet<RedactionKind> {
-    [
-        RedactionKind::Email,
-        RedactionKind::ChinaMobile,
-        RedactionKind::ChinaLandline,
-        RedactionKind::Phone,
-        RedactionKind::ChinaResidentId,
-        RedactionKind::PaymentCard,
-        RedactionKind::Ipv4,
-        RedactionKind::Ipv6,
-        RedactionKind::OpenAiKey,
-        RedactionKind::AnthropicKey,
-        RedactionKind::GitHubToken,
-        RedactionKind::SlackToken,
-        RedactionKind::AwsKey,
-        RedactionKind::ApiKey,
-        RedactionKind::AccessToken,
-        RedactionKind::SecretKey,
-        RedactionKind::BearerToken,
-        RedactionKind::Jwt,
-    ]
-    .into_iter()
-    .collect()
-}
-
 fn redaction_kinds_for_entity(entity: &str) -> impl Iterator<Item = RedactionKind> {
     match entity.trim().to_ascii_lowercase().as_str() {
         "email" => vec![RedactionKind::Email],
@@ -4700,7 +4229,7 @@ mod tests {
     use std::time::Duration;
 
     use aether_runtime_state::{RedisClientConfig, RuntimeState};
-    use aether_test_support::ManagedRedisServer;
+    use aether_testkit::ManagedRedisServer;
     use serde_json::{json, Value};
 
     fn assert_debug_surface_hides_values(debug: &str, originals: &[&str], sentinels: &[String]) {

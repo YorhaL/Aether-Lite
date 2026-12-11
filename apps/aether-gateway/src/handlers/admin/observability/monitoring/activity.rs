@@ -1,10 +1,8 @@
+use crate::admin_core::observability::monitoring::build_admin_monitoring_system_status_payload_response;
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::build_admin_usage_counter_health_payload;
 use crate::GatewayError;
-use aether_admin::observability::monitoring::build_admin_monitoring_system_status_payload_response;
-use aether_data_contracts::repository::usage::{
-    UsageAuditSummaryQuery, UsageMonitoringErrorCountQuery,
-};
+use aether_db::repository::usage::{UsageAuditSummaryQuery, UsageMonitoringErrorCountQuery};
 use axum::{body::Body, response::Response};
 
 pub(super) async fn build_admin_monitoring_system_status_response(

@@ -1,10 +1,10 @@
 use super::resolve_admin_global_model_by_id_or_err;
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::{json_string_list, provider_catalog_key_supports_format};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     AdminProviderModelListQuery, UpsertAdminProviderModelRecord,
 };
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
 };
 use aether_scheduler_core::{

@@ -1,7 +1,7 @@
 use std::future::Future;
 
-use aether_crypto::looks_like_fernet_ciphertext;
-use aether_data::repository::oauth_providers::{
+use aether_common::crypto::looks_like_fernet_ciphertext;
+use aether_db::repository::oauth_providers::{
     validate_oauth_redirect_uri, StoredOAuthProviderConfig, UpsertOAuthProviderConfigRecord,
 };
 use url::{Host, Url};
@@ -381,10 +381,9 @@ mod tests {
         Arc,
     };
 
-    use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
-    use aether_data::repository::oauth_providers::{
-        EncryptedSecretUpdate, InMemoryOAuthProviderRepository, OAuthProviderReadRepository,
-        OAuthProviderWriteRepository, StoredOAuthProviderConfig, UpsertOAuthProviderConfigRecord,
+    use aether_common::crypto::DEVELOPMENT_ENCRYPTION_KEY;
+    use aether_db::repository::oauth_providers::{
+        EncryptedSecretUpdate, StoredOAuthProviderConfig, UpsertOAuthProviderConfigRecord,
     };
 
     use super::{
@@ -526,109 +525,6 @@ mod tests {
             )
             .is_err(),
             "stripping a foreign runtime envelope must not turn it into a legacy secret",
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_fernet_is_migrated_to_record_bound_v2() {
-        let bootstrap = state_with_encryption_key();
-        let legacy = encrypt_catalog_secret_with_fallbacks(&bootstrap, "legacy-secret")
-            .expect("legacy secret should encrypt");
-        let provider = sample_provider("linuxdo", &legacy);
-        let repository = Arc::new(InMemoryOAuthProviderRepository::seed([provider.clone()]));
-        let state = AppState::new()
-            .expect("test state should build")
-            .with_data_state_for_tests(
-                GatewayDataState::with_oauth_provider_repository_for_tests(Arc::clone(&repository))
-                    .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY),
-            );
-
-        assert_eq!(
-            decrypt_or_migrate_identity_oauth_provider_client_secret(&state, &provider)
-                .await
-                .expect("legacy secret should migrate")
-                .as_deref(),
-            Some("legacy-secret")
-        );
-        let stored = repository
-            .get_oauth_provider_config("linuxdo")
-            .await
-            .expect("provider should read")
-            .expect("provider should exist")
-            .client_secret_encrypted
-            .expect("secret should remain configured");
-        assert!(stored.starts_with(IDENTITY_OAUTH_CLIENT_SECRET_ENVELOPE_V3));
-    }
-
-    #[tokio::test]
-    async fn migration_cas_miss_rereads_and_preserves_concurrent_non_secret_update() {
-        let bootstrap = state_with_encryption_key();
-        let legacy_before = encrypt_catalog_secret_with_fallbacks(&bootstrap, "before")
-            .expect("legacy secret should encrypt");
-        let legacy_after = encrypt_catalog_secret_with_fallbacks(&bootstrap, "after")
-            .expect("rotated legacy secret should encrypt");
-        let provider = sample_provider("linuxdo", &legacy_before);
-        let repository = Arc::new(InMemoryOAuthProviderRepository::seed([provider.clone()]));
-        let state = AppState::new()
-            .expect("test state should build")
-            .with_data_state_for_tests(
-                GatewayDataState::with_oauth_provider_repository_for_tests(Arc::clone(&repository))
-                    .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY),
-            );
-        let first_compare = Arc::new(AtomicBool::new(true));
-        let repository_for_race = Arc::clone(&repository);
-        let legacy_after_for_race = legacy_after.clone();
-
-        let plaintext =
-            decrypt_or_migrate_identity_oauth_provider_client_secret_with_before_compare(
-                &state,
-                &provider,
-                move || {
-                    let first_compare = Arc::clone(&first_compare);
-                    let repository = Arc::clone(&repository_for_race);
-                    let legacy_after = legacy_after_for_race.clone();
-                    async move {
-                        if first_compare.swap(false, Ordering::SeqCst) {
-                            repository
-                                .upsert_oauth_provider_config(&sample_upsert(
-                                    "linuxdo",
-                                    EncryptedSecretUpdate::Set(legacy_after),
-                                    "concurrent display",
-                                ))
-                                .await
-                                .expect("concurrent provider update should persist");
-                        }
-                    }
-                },
-            )
-            .await
-            .expect("migration should retry after CAS miss")
-            .expect("secret should remain configured");
-        assert_eq!(plaintext, "after");
-
-        let current = repository
-            .get_oauth_provider_config("linuxdo")
-            .await
-            .expect("provider should read")
-            .expect("provider should exist");
-        assert_eq!(current.display_name, "concurrent display");
-        let stored = current
-            .client_secret_encrypted
-            .expect("secret should remain configured");
-        assert!(stored.starts_with(IDENTITY_OAUTH_CLIENT_SECRET_ENVELOPE_V3));
-        assert_eq!(
-            open_identity_oauth_provider_client_secret(
-                &state,
-                &repository
-                    .get_oauth_provider_config("linuxdo")
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                &stored
-            )
-            .expect("migrated secret should open")
-            .plaintext,
-            "after"
         );
     }
 }

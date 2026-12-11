@@ -4,7 +4,7 @@ Lite 仅支持 PostgreSQL（当前已同步至上游 `ae2b9c9a2`，上游同样�
 
 ## 两条迁移链
 
-核心迁移来自主版本，使用原目录（`crates/aether-data/adapters/postgres/migrations/`，当前共 84 份 SQL）和 `public._sqlx_migrations`，新增 SQL 与选定上游逐字节一致。被删除业务的历史表结构可以保留，业务代码不得重新暴露或依赖其功能。Lite 私有数据使用 `aether_lite` schema、独立迁移目录（`crates/aether-data/runtime/migrations/lite/postgres/`）和 `aether_lite._aether_lite_migrations` 记录，不修改核心表，不复用核心迁移版本。
+核心迁移来自主版本，统一归口在 `crates/aether-db/migrations/`（当前共 85 份 SQL）和 `public._sqlx_migrations`，新增 SQL 与选定上游逐字节一致。被删除业务的历史表结构可以保留，业务代码不得重新暴露或依赖其功能。Lite 私有数据使用 `aether_lite` schema、独立迁移目录（`crates/aether-db/migrations_lite/postgres/`）和 `aether_lite._aether_lite_migrations` 记录，不修改核心表，不复用核心迁移版本。
 
 应用先完成核心迁移，再执行 Lite 迁移；任一阶段失败都中止启动。Lite 不内置 S3 自动备份或恢复工具，生产环境应直接使用 `pg_dump` 或托管 PostgreSQL 快照，并确保同时覆盖核心 `public` schema 与 `aether_lite` schema；日常配置与用户迁移可使用后台交互式 JSON 导出/导入。
 

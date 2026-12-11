@@ -26,6 +26,7 @@
 )]
 
 mod admin_api;
+pub(crate) mod admin_core;
 mod ai_serving;
 mod allocator_metrics;
 mod api;
@@ -39,14 +40,19 @@ mod constants;
 mod control;
 mod daily_usage_limit;
 mod data;
-mod dispatch;
+#[doc(hidden)]
+pub use data::GatewayDataState;
+pub(crate) mod dispatch_core;
 mod email_delivery;
 mod error;
 mod execution_activity;
 mod execution_runtime;
 mod executor;
 mod fallback_metrics;
+pub mod frontdoor;
 mod frontdoor_loop_guard;
+pub(crate) mod gateway_control;
+pub(crate) mod gateway_execution;
 mod handlers;
 mod headers;
 mod hooks;
@@ -55,11 +61,16 @@ mod maintenance;
 mod management_token_auth;
 pub(crate) mod middleware;
 mod model_fetch;
+pub(crate) mod model_fetch_core;
 mod oauth;
+pub(crate) mod oauth_core;
 mod orchestration;
 mod privacy;
 mod provider_key_auth;
-pub(crate) use aether_provider_transport as provider_transport;
+pub(crate) mod task_core;
+pub(crate) mod task_engine;
+pub(crate) mod workers;
+pub(crate) use aether_ai::transport as provider_transport;
 mod rate_limit;
 mod request_activity;
 mod request_candidate_queue;
@@ -74,8 +85,6 @@ mod stage_metrics;
 mod state;
 mod system_features;
 mod task_runtime;
-#[cfg(feature = "testkit")]
-pub mod testkit;
 mod tokio_metrics;
 mod upstream_admission;
 mod usage;
@@ -90,14 +99,9 @@ pub(crate) use self::ai_serving::{
 };
 pub use self::data::GatewayDataConfig;
 pub(crate) use self::error::GatewayError;
+pub use self::execution_runtime::prewarm_direct_h2c_sender_cache_from_env_for_startup;
 pub(crate) use self::execution_runtime::{
-    append_local_failover_policy_to_value, MAX_ERROR_BODY_BYTES, MAX_STREAM_PREFETCH_FRAMES,
-};
-pub use self::execution_runtime::{
-    build_execution_runtime_router, build_execution_runtime_router_with_request_concurrency_limit,
-    build_execution_runtime_router_with_request_gates,
-    prewarm_direct_h2c_sender_cache_from_env_for_startup, serve_execution_runtime_tcp,
-    serve_execution_runtime_unix,
+    append_local_failover_policy_to_value, MAX_ERROR_BODY_BYTES,
 };
 pub(crate) use self::fallback_metrics::{GatewayFallbackMetricKind, GatewayFallbackReason};
 pub use self::frontdoor_loop_guard::set_gateway_frontdoor_app_port;

@@ -3,7 +3,7 @@ use super::{
     build_auth_error_response, query_param_value, resolve_authenticated_local_user, AppState,
     GatewayError, GatewayPublicRequestContext,
 };
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     StoredUsageCostSavingsSummary, StoredUsageDashboardDailyBreakdownRow,
     StoredUsageDashboardStatsSummary, StoredUsageDashboardSummary, UsageAuditAggregationGroupBy,
     UsageAuditAggregationQuery, UsageDashboardDailyBreakdownQuery,
@@ -482,32 +482,6 @@ async fn dashboard_summary_for_unix_range_raw(
     }
 }
 
-async fn dashboard_daily_breakdown_for_unix_range_raw(
-    state: &AppState,
-    created_from_unix_secs: u64,
-    created_until_unix_secs: u64,
-    tz_offset_minutes: i32,
-    user_id: Option<&str>,
-    error_context: &str,
-) -> Result<Vec<StoredUsageDashboardDailyBreakdownRow>, Response<Body>> {
-    match state
-        .list_dashboard_daily_breakdown(&UsageDashboardDailyBreakdownQuery {
-            created_from_unix_secs,
-            created_until_unix_secs,
-            tz_offset_minutes,
-            user_id: user_id.map(ToOwned::to_owned),
-        })
-        .await
-    {
-        Ok(value) => Ok(value),
-        Err(err) => Err(build_auth_error_response(
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error_context}: {err:?}"),
-            false,
-        )),
-    }
-}
-
 async fn dashboard_summary_for_range_raw(
     state: &AppState,
     range: DashboardDateRange,
@@ -810,7 +784,7 @@ async fn dashboard_load_api_key_counts(
         let standalone_keys = state
             .summarize_auth_api_key_export_standalone_records(now_unix_secs)
             .await?;
-        aether_data::repository::auth::AuthApiKeyExportSummary {
+        aether_db::repository::auth::AuthApiKeyExportSummary {
             total: user_keys.total.saturating_add(standalone_keys.total),
             active: user_keys.active.saturating_add(standalone_keys.active),
         }
@@ -1150,7 +1124,7 @@ pub(super) async fn handle_dashboard_stats_get(
 
     let wallet = if state.has_wallet_data_reader() {
         match state
-            .find_wallet(aether_data::repository::wallet::WalletLookupKey::UserId(
+            .find_wallet(aether_db::repository::wallet::WalletLookupKey::UserId(
                 auth.user.id.as_str(),
             ))
             .await
@@ -1356,7 +1330,7 @@ pub(super) async fn handle_dashboard_recent_requests_get(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let users_by_id: BTreeMap<String, aether_data::repository::users::StoredUserSummary> =
+    let users_by_id: BTreeMap<String, aether_db::repository::users::StoredUserSummary> =
         match state.resolve_auth_user_summaries_by_ids(&user_ids).await {
             Ok(value) => value,
             Err(err) => {

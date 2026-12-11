@@ -9,10 +9,9 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn build_admin_create_provider_key_record(
         &self,
-        provider: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
+        provider: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
         payload: crate::handlers::admin::provider::shared::payloads::AdminProviderKeyCreateRequest,
-    ) -> Result<aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey, String>
-    {
+    ) -> Result<aether_db::repository::provider_catalog::StoredProviderCatalogKey, String> {
         crate::handlers::admin::provider::write::keys::build_admin_create_provider_key_record(
             self, provider, payload,
         )
@@ -21,11 +20,10 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn build_admin_update_provider_key_record(
         &self,
-        provider: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
-        existing: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey,
+        provider: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
+        existing: &aether_db::repository::provider_catalog::StoredProviderCatalogKey,
         patch: crate::handlers::admin::provider::shared::payloads::AdminProviderKeyUpdatePatch,
-    ) -> Result<aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey, String>
-    {
+    ) -> Result<aether_db::repository::provider_catalog::StoredProviderCatalogKey, String> {
         crate::handlers::admin::provider::write::keys::build_admin_update_provider_key_record(
             self, provider, existing, patch,
         )
@@ -34,7 +32,7 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) fn build_admin_provider_key_response(
         &self,
-        key: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey,
+        key: &aether_db::repository::provider_catalog::StoredProviderCatalogKey,
         api_formats: &[String],
         now_unix_secs: u64,
     ) -> serde_json::Value {
@@ -48,7 +46,7 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) fn masked_catalog_api_key_for_provider(
         &self,
-        key: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey,
+        key: &aether_db::repository::provider_catalog::StoredProviderCatalogKey,
     ) -> String {
         crate::handlers::admin::shared::masked_catalog_api_key_for_provider(self.app, key)
     }
@@ -85,7 +83,7 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) fn build_admin_reveal_key_payload(
         &self,
-        key: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey,
+        key: &aether_db::repository::provider_catalog::StoredProviderCatalogKey,
     ) -> Result<serde_json::Value, String> {
         crate::handlers::admin::provider::write::reveal::build_admin_reveal_key_payload(self, key)
     }
@@ -118,7 +116,7 @@ impl<'a> AdminAppState<'a> {
         payload: crate::handlers::admin::provider::shared::payloads::AdminProviderCreateRequest,
     ) -> Result<
         (
-            aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
+            aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
             Option<i32>,
         ),
         String,
@@ -131,12 +129,10 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn build_admin_update_provider_record(
         &self,
-        existing: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
+        existing: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
         patch: crate::handlers::admin::provider::shared::payloads::AdminProviderUpdatePatch,
-    ) -> Result<
-        aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
-        String,
-    > {
+    ) -> Result<aether_db::repository::provider_catalog::StoredProviderCatalogProvider, String>
+    {
         crate::handlers::admin::provider::write::provider::build_admin_update_provider_record(
             self, existing, patch,
         )
@@ -171,17 +167,15 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn build_admin_create_provider_endpoint_record(
         &self,
-        provider: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
+        provider: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
         payload: crate::handlers::admin::provider::endpoints_admin::payloads::AdminProviderEndpointCreateRequest,
-    ) -> Result<
-        aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint,
-        String,
-    > {
+    ) -> Result<aether_db::repository::provider_catalog::StoredProviderCatalogEndpoint, String>
+    {
+        use crate::admin_core::provider::endpoints as admin_provider_endpoints_pure;
         use crate::api::ai::{
             admin_default_body_rules_for_signature, admin_endpoint_signature_parts,
         };
         use crate::handlers::public::normalize_admin_base_url;
-        use aether_admin::provider::endpoints as admin_provider_endpoints_pure;
 
         if payload.provider_id.trim() != provider.id {
             return Err("provider_id 不匹配".to_string());
@@ -240,16 +234,14 @@ impl<'a> AdminAppState<'a> {
 
     pub(crate) async fn build_admin_update_provider_endpoint_record(
         &self,
-        _provider: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider,
-        existing_endpoint: &aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint,
+        _provider: &aether_db::repository::provider_catalog::StoredProviderCatalogProvider,
+        existing_endpoint: &aether_db::repository::provider_catalog::StoredProviderCatalogEndpoint,
         patch: crate::handlers::admin::provider::endpoints_admin::payloads::AdminProviderEndpointUpdatePatch,
-    ) -> Result<
-        aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint,
-        String,
-    > {
+    ) -> Result<aether_db::repository::provider_catalog::StoredProviderCatalogEndpoint, String>
+    {
+        use crate::admin_core::provider::endpoints as admin_provider_endpoints_pure;
         use crate::api::ai::admin_endpoint_signature_parts;
         use crate::handlers::public::normalize_admin_base_url;
-        use aether_admin::provider::endpoints as admin_provider_endpoints_pure;
         let (fields, payload) = patch.into_parts();
         let mut update_fields = admin_provider_endpoints_pure::AdminProviderEndpointUpdateFields {
             base_url: payload.base_url,

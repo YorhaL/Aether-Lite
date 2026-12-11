@@ -1,4 +1,4 @@
-use aether_routing_core::RoutingGroupConfig;
+use aether_common::routing::RoutingGroupConfig;
 use axum::{
     body::Body,
     http,

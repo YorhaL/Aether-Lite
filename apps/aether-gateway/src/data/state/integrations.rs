@@ -1,21 +1,19 @@
 use aether_billing::enrich_usage_event_with_billing;
 use aether_billing::BillingModelContextLookup;
-use aether_data::repository::audit::RequestAuditReader;
-use aether_data::repository::auth::{
+use aether_db::repository::audit::RequestAuditReader;
+use aether_db::repository::auth::{
     AuthApiKeyLookupKey, ResolvedAuthApiKeySnapshotReader, StoredAuthApiKeySnapshot,
 };
-use aether_data::DataLayerError;
-use aether_data_contracts::repository::billing::StoredBillingModelContext;
-use aether_data_contracts::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
-use aether_data_contracts::repository::candidates::DecisionTrace;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::billing::StoredBillingModelContext;
+use aether_db::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
+use aether_db::repository::candidates::DecisionTrace;
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
+use aether_db::DataLayerError;
 
-use aether_data_contracts::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
-use aether_data_contracts::repository::usage::{
-    StoredRequestUsageAudit, UpsertUsageRecord, UsageWriteRepository,
-};
+use aether_db::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
+use aether_db::repository::usage::{StoredRequestUsageAudit, UpsertUsageRecord};
 use aether_runtime_state::RuntimeQueueStore;
 use aether_usage_runtime::{
     UsageBillingEventEnricher, UsageBodyCapturePolicy, UsageEvent, UsageRecordWriter,
@@ -76,7 +74,7 @@ impl RequestAuditReader for GatewayDataState {
         user_id: &str,
         api_key_id: &str,
         now_unix_secs: u64,
-    ) -> Result<Option<aether_data::repository::auth::ResolvedAuthApiKeySnapshot>, DataLayerError>
+    ) -> Result<Option<aether_db::repository::auth::ResolvedAuthApiKeySnapshot>, DataLayerError>
     {
         GatewayDataState::read_auth_api_key_snapshot(self, user_id, api_key_id, now_unix_secs).await
     }
@@ -131,21 +129,9 @@ impl MinimalCandidateSelectionRowSource for GatewayDataState {
             .await
     }
 
-    async fn read_minimal_candidate_selection_rows_for_api_format_and_requested_model(
-        &self,
-        api_format: &str,
-        requested_model_name: &str,
-    ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
-        self.list_minimal_candidate_selection_rows_for_requested_model(
-            api_format,
-            requested_model_name,
-        )
-        .await
-    }
-
     async fn read_minimal_candidate_selection_rows_for_api_format_and_requested_model_page(
         &self,
-        query: &aether_data_contracts::repository::candidate_selection::StoredRequestedModelCandidateRowsQuery,
+        query: &aether_db::repository::candidate_selection::StoredRequestedModelCandidateRowsQuery,
     ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
         self.list_minimal_candidate_selection_rows_for_requested_model_page(query)
             .await
@@ -159,13 +145,6 @@ impl MinimalCandidateSelectionRowSource for GatewayDataState {
             .await
     }
 
-    async fn read_minimal_candidate_selection_rows_for_api_format_page(
-        &self,
-        query: &aether_data_contracts::repository::candidate_selection::StoredApiFormatCandidateRowsQuery,
-    ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
-        self.list_minimal_candidate_selection_rows_for_api_format_page(query)
-            .await
-    }
     async fn read_reserved_global_model_name(
         &self,
         model_name: &str,
@@ -246,8 +225,8 @@ impl UsageRuntimeAccess for GatewayDataState {
     }
 
     fn supports_first_byte_usage_fast_path(&self) -> bool {
-        self.usage_writer
-            .as_ref()
+        self.pg()
+            .map(aether_db::PostgresBackend::usage)
             .is_some_and(|repository| repository.supports_first_byte_usage_fast_path())
     }
 
@@ -291,27 +270,27 @@ impl UsageRuntimeAccess for GatewayDataState {
 #[async_trait]
 impl UsageRecordWriter for GatewayDataState {
     fn supports_first_byte_usage_batch(&self) -> bool {
-        self.usage_writer
-            .as_ref()
+        self.pg()
+            .map(aether_db::PostgresBackend::usage)
             .is_some_and(|repository| repository.supports_first_byte_usage_batch())
     }
 
     fn first_byte_usage_writer_identity(&self) -> Option<usize> {
-        self.usage_writer
+        self.backend_identity
             .as_ref()
-            .map(|repository| std::sync::Arc::as_ptr(repository) as *const () as usize)
+            .map(|id| std::sync::Arc::as_ptr(id) as usize)
     }
 
     fn supports_pending_usage_batch(&self) -> bool {
-        self.usage_writer
-            .as_ref()
+        self.pg()
+            .map(aether_db::PostgresBackend::usage)
             .is_some_and(|repository| repository.supports_pending_usage_batch())
     }
 
     fn pending_usage_writer_identity(&self) -> Option<usize> {
-        self.usage_writer
+        self.backend_identity
             .as_ref()
-            .map(|repository| std::sync::Arc::as_ptr(repository) as *const () as usize)
+            .map(|id| std::sync::Arc::as_ptr(id) as usize)
     }
 
     async fn upsert_usage_record(

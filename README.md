@@ -168,7 +168,6 @@ Provider 使用管理员配置的 API 格式。运行时按原请求和响应格
 
 - [Lite 版本策略与裁剪边界](docs/architecture/lite-edition-strategy.md)
 - [Lite 数据库演进策略](docs/architecture/lite-database-strategy.md)
-- [数据访问层说明（`aether-data`）](crates/aether-data/runtime/README.md)
 
 ### 接口文档
 

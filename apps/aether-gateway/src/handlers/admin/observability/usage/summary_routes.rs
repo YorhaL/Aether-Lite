@@ -2,10 +2,7 @@ use super::super::resolve_usage_user_group_scope;
 use super::super::stats::resolve_usage_time_bounds;
 use super::analytics::admin_usage_api_key_names;
 use super::analytics::admin_usage_provider_key_names;
-use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
-use crate::handlers::admin::shared::query_param_value;
-use crate::GatewayError;
-use aether_admin::observability::usage::{
+use crate::admin_core::observability::usage::{
     admin_usage_bad_request_response, admin_usage_data_unavailable_response,
     admin_usage_has_fallback, admin_usage_is_failed, admin_usage_matches_search,
     admin_usage_matches_username, admin_usage_parse_ids, admin_usage_parse_limit,
@@ -13,8 +10,11 @@ use aether_admin::observability::usage::{
     build_admin_usage_active_requests_response, build_admin_usage_records_response,
     build_admin_usage_summary_stats_response_from_summary, ADMIN_USAGE_DATA_UNAVAILABLE_DETAIL,
 };
-use aether_data::repository::users::StoredUserSummary;
-use aether_data_contracts::repository::{
+use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::handlers::admin::shared::query_param_value;
+use crate::GatewayError;
+use aether_db::repository::users::StoredUserSummary;
+use aether_db::repository::{
     candidates::{
         sanitize_request_candidate_extra_data, RequestCandidateStatus, StoredRequestCandidate,
     },
@@ -45,7 +45,10 @@ async fn load_admin_usage_by_ids(
     requested_ids: &BTreeSet<String>,
 ) -> Result<Vec<StoredRequestUsageAudit>, GatewayError> {
     let usage_ids = requested_ids.iter().cloned().collect::<Vec<_>>();
-    state.list_request_usage_by_ids(&usage_ids).await
+    state
+        .list_request_usage_by_ids(&usage_ids)
+        .await
+        .map_err(GatewayError::from)
 }
 
 fn sort_usage_newest_first(items: &mut [StoredRequestUsageAudit]) {
@@ -965,10 +968,8 @@ pub(super) async fn maybe_build_local_admin_usage_summary_response(
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
-                let users_by_id: BTreeMap<
-                    String,
-                    aether_data::repository::users::StoredUserSummary,
-                > = state.resolve_auth_user_summaries_by_ids(&user_ids).await?;
+                let users_by_id: BTreeMap<String, aether_db::repository::users::StoredUserSummary> =
+                    state.resolve_auth_user_summaries_by_ids(&user_ids).await?;
                 let api_key_names = admin_usage_api_key_names(state, &usage).await?;
                 let attempt_flags_by_usage_id =
                     resolve_admin_usage_attempt_flags_by_usage_id(state, &usage).await?;
@@ -1097,7 +1098,7 @@ pub(super) async fn maybe_build_local_admin_usage_summary_response(
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            let users_by_id: BTreeMap<String, aether_data::repository::users::StoredUserSummary> =
+            let users_by_id: BTreeMap<String, aether_db::repository::users::StoredUserSummary> =
                 state.resolve_auth_user_summaries_by_ids(&user_ids).await?;
             let api_key_names = admin_usage_api_key_names(state, &usage).await?;
             let provider_key_names = admin_usage_provider_key_names(state, &usage).await?;
@@ -1211,10 +1212,8 @@ mod tests {
         }
     }
 
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateStatus, StoredRequestCandidate,
-    };
-    use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
+    use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
+    use aether_db::repository::usage::StoredRequestUsageAudit;
     use serde_json::json;
 
     use super::admin_usage_terminal_candidate_state_override;

@@ -1,76 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
+import { flushPromises as flushTicks, mountComponent } from '@/tests/helpers/mount'
 
 import ServerUserSelector from '../ServerUserSelector.vue'
 
 const getAllUsersMock = vi.hoisted(() => vi.fn())
 
-vi.mock('@/api/users', () => ({
-  usersApi: {
-    getAllUsers: getAllUsersMock,
-  },
-}))
+vi.mock('@/api/users', () => ({ usersApi: { getAllUsers: getAllUsersMock } }))
+vi.mock('@/components/ui', async () => ({ Input: (await import('@/tests/helpers/uiStubs')).InputStub }))
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'Check', 'ChevronDown', 'Search',
+]))
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
+const flushPromises = () => flushTicks(1)
 
-  return {
-    Input: defineComponent({
-      name: 'InputStub',
-      props: { modelValue: String },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('input', {
-          ...attrs,
-          value: props.modelValue ?? '',
-          onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
-        })
-      },
-    }),
-  }
-})
-
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
-
-  return {
-    Check: Icon,
-    ChevronDown: Icon,
-    Search: Icon,
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
-function flushPromises() {
-  return Promise.resolve().then(() => undefined)
-}
-
-function mountSelector(props: Record<string, unknown> = {}) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-
-  const app = createApp(defineComponent({
-    setup() {
-      return () => h(ServerUserSelector, {
-        modelValue: '__all__',
-        initialUsers: [],
-        dropdown: true,
-        ...props,
-      })
-    },
-  }))
-
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
+const mountSelector = (props: Record<string, unknown> = {}) => mountComponent(defineComponent({
+  setup: () => () => h(ServerUserSelector, { modelValue: '__all__', initialUsers: [], dropdown: true, ...props }),
+})).root
 
 beforeEach(() => {
   vi.useRealTimers()
@@ -78,10 +24,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
   vi.useRealTimers()
 })
 

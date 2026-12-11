@@ -9,7 +9,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use aether_data::repository::management_tokens::{
+use aether_db::repository::management_tokens::{
     CreateManagementTokenRecord, ManagementTokenListQuery, RegenerateManagementTokenSecret,
     StoredManagementTokenUserSummary, UpdateManagementTokenRecord,
 };
@@ -350,7 +350,7 @@ async fn list_users_me_management_tokens_for_user(
     user_id: &str,
     is_active: Option<bool>,
     limit: usize,
-) -> Result<aether_data::repository::management_tokens::StoredManagementTokenListPage, Response<Body>>
+) -> Result<aether_db::repository::management_tokens::StoredManagementTokenListPage, Response<Body>>
 {
     if !state.has_management_token_reader() {
         return Err(build_users_me_management_token_reader_unavailable_response());
@@ -376,7 +376,7 @@ async fn resolve_users_me_management_token(
     state: &AppState,
     user_id: &str,
     token_id: &str,
-) -> Result<aether_data::repository::management_tokens::StoredManagementTokenWithUser, Response<Body>>
+) -> Result<aether_db::repository::management_tokens::StoredManagementTokenWithUser, Response<Body>>
 {
     if !state.has_management_token_reader() {
         return Err(build_users_me_management_token_reader_unavailable_response());

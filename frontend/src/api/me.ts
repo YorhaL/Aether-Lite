@@ -1,5 +1,5 @@
 import apiClient from './client'
-import type { ImageProgress } from './requestTrace'
+import type { ActiveUsageRequest } from './usage'
 import type { ActivityHeatmap } from '@/types/activity'
 import type { TieredPricingConfig } from './endpoints/types'
 import { cachedRequest, buildCacheKey } from '@/utils/cache'
@@ -242,6 +242,30 @@ export interface ChangePasswordRequest {
   new_password: string
 }
 
+export interface UserAvailableModelsResponse {
+  models: Array<{
+    id: string
+    name: string
+    display_name: string | null
+    is_active: boolean
+    default_price_per_request: number | null
+    default_tiered_pricing: TieredPricingConfig | null
+    supported_capabilities: string[] | null
+    supports_embedding?: boolean | null
+    config: Record<string, unknown> | null
+    usage_count: number
+  }>
+  total: number
+}
+
+export interface UserIntervalTimelineResponse {
+  analysis_period_hours: number
+  total_points: number
+  truncated?: boolean
+  points: Array<{ x: string; y: number; model?: string }>
+  models?: string[]
+}
+
 export const meApi = {
   // 获取个人信息
   async getProfile(): Promise<Profile> {
@@ -301,14 +325,6 @@ export const meApi = {
 
   async createApiKey(data: { routing_group_id?: string | null; name: string; rate_limit?: number | null; daily_usage_limit_usd?: number | null; concurrent_limit?: number | null; ip_rules?: string[] | null; feature_settings?: FeatureSettingsMap | null }): Promise<ApiKey> {
     const response = await apiClient.post<ApiKey>('/api/users/me/api-keys', data)
-    return response.data
-  },
-
-  async getApiKeyDetail(keyId: string, includeKey: boolean = false): Promise<ApiKey & { key?: string }> {
-    const response = await apiClient.get<ApiKey & { key?: string }>(
-      `/api/users/me/api-keys/${keyId}`,
-      { params: { include_key: includeKey } }
-    )
     return response.data
   },
 
@@ -377,115 +393,9 @@ export const meApi = {
   },
 
   // 获取活跃请求状态（用于轮询更新）
-  async getActiveRequests(ids?: string): Promise<{
-    requests: Array<{
-      id: string
-      status: 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
-      input_tokens: number
-      effective_input_tokens?: number | null
-      output_tokens: number
-      cache_creation_input_tokens?: number | null
-      cache_creation_ephemeral_5m_input_tokens?: number | null
-      cache_creation_ephemeral_1h_input_tokens?: number | null
-      cache_read_input_tokens?: number | null
-      cost: number
-      actual_cost?: number | null
-      rate_multiplier?: number | null
-      billing_multiplier?: number | null
-      routing_group_id?: string | null
-      routing_group_name?: string | null
-      billing_cost?: number | null
-      response_time_ms: number | null
-      first_byte_time_ms: number | null
-      end_to_end_time_ms?: number | null
-      end_to_end_first_byte_time_ms?: number | null
-      updated_at?: string | null
-      response_time_updated_at?: string | null
-      status_code?: number | null
-      error_message?: string | null
-      api_format?: string | null
-      endpoint_api_format?: string | null
-      is_stream?: boolean | null
-      is_websocket?: boolean | null
-      websocket_transport?: string | null
-      usage_available?: boolean | null
-      usage_pricing_available?: boolean | null
-      input_audio_tokens?: number | null
-      output_audio_tokens?: number | null
-      upstream_is_stream?: boolean | null
-      client_requested_stream?: boolean | null
-      client_is_stream?: boolean | null
-      has_format_conversion?: boolean | null
-      has_fallback?: boolean | null
-      chat_pii_redaction?: boolean | null
-      target_model?: string | null
-      response_model?: string | null
-      request_type?: string | null
-      requested_reasoning_effort?: string | null
-      reasoning_effort?: string | null
-      service_tier?: string | null
-      actual_service_tier?: string | null
-      image_progress?: ImageProgress | null
-    }>
-  }> {
+  async getActiveRequests(ids?: string): Promise<{ requests: ActiveUsageRequest[] }> {
     const params = ids ? { ids } : {}
-    const response = await apiClient.get<{
-    requests: Array<{
-      id: string
-      status: 'pending' | 'streaming' | 'completed' | 'failed' | 'cancelled'
-      input_tokens: number
-      effective_input_tokens?: number | null
-      output_tokens: number
-      cache_creation_input_tokens?: number | null
-      cache_creation_ephemeral_5m_input_tokens?: number | null
-      cache_creation_ephemeral_1h_input_tokens?: number | null
-      cache_read_input_tokens?: number | null
-      cost: number
-      actual_cost?: number | null
-      rate_multiplier?: number | null
-      billing_multiplier?: number | null
-      routing_group_id?: string | null
-      routing_group_name?: string | null
-      billing_cost?: number | null
-      response_time_ms: number | null
-      first_byte_time_ms: number | null
-      end_to_end_time_ms?: number | null
-      end_to_end_first_byte_time_ms?: number | null
-      updated_at?: string | null
-      response_time_updated_at?: string | null
-      status_code?: number | null
-      error_message?: string | null
-      api_format?: string | null
-      endpoint_api_format?: string | null
-      is_stream?: boolean | null
-      is_websocket?: boolean | null
-      websocket_transport?: string | null
-      usage_available?: boolean | null
-      usage_pricing_available?: boolean | null
-      input_audio_tokens?: number | null
-      output_audio_tokens?: number | null
-      upstream_is_stream?: boolean | null
-      client_requested_stream?: boolean | null
-      client_is_stream?: boolean | null
-      has_format_conversion?: boolean | null
-      has_fallback?: boolean | null
-      chat_pii_redaction?: boolean | null
-      target_model?: string | null
-      response_model?: string | null
-      request_type?: string | null
-      requested_reasoning_effort?: string | null
-      reasoning_effort?: string | null
-      service_tier?: string | null
-      actual_service_tier?: string | null
-      image_progress?: ImageProgress | null
-    }>
-  }>('/api/users/me/usage/active', { params })
-    return response.data
-  },
-
-  // 获取可用的提供商
-  async getAvailableProviders(): Promise<Array<Record<string, unknown>>> {
-    const response = await apiClient.get<Array<Record<string, unknown>>>('/api/users/me/providers')
+    const response = await apiClient.get<{ requests: ActiveUsageRequest[] }>('/api/users/me/usage/active', { params })
     return response.data
   },
 
@@ -494,36 +404,8 @@ export const meApi = {
     skip?: number
     limit?: number
     search?: string
-  }): Promise<{
-    models: Array<{
-      id: string
-      name: string
-      display_name: string | null
-      is_active: boolean
-      default_price_per_request: number | null
-      default_tiered_pricing: TieredPricingConfig | null
-      supported_capabilities: string[] | null
-      supports_embedding?: boolean | null
-      config: Record<string, unknown> | null
-      usage_count: number
-    }>
-    total: number
-  }> {
-    const response = await apiClient.get<{
-    models: Array<{
-      id: string
-      name: string
-      display_name: string | null
-      is_active: boolean
-      default_price_per_request: number | null
-      default_tiered_pricing: TieredPricingConfig | null
-      supported_capabilities: string[] | null
-      supports_embedding?: boolean | null
-      config: Record<string, unknown> | null
-      usage_count: number
-    }>
-    total: number
-  }>('/api/users/me/available-models', { params })
+  }): Promise<UserAvailableModelsResponse> {
+    const response = await apiClient.get<UserAvailableModelsResponse>('/api/users/me/available-models', { params })
     return response.data
   },
 
@@ -538,71 +420,15 @@ export const meApi = {
     return response.data
   },
 
-  // 提供商绑定管理相关方法已移除，改为直接从可用提供商中选择
-
-  // API密钥提供商关联
-  async updateApiKeyProviders(keyId: string, data: {
-    allowed_providers?: ProviderConfig[]
-  }): Promise<{ message: string }> {
-    const response = await apiClient.put<{ message: string }>(`/api/users/me/api-keys/${keyId}/providers`, data)
-    return response.data
-  },
-
-  // API密钥能力配置
-  async updateApiKeyCapabilities(keyId: string, data: {
-    force_capabilities?: Record<string, boolean> | null
-  }): Promise<{ message: string; force_capabilities?: Record<string, boolean> | null }> {
-    const response = await apiClient.put<{ message: string; force_capabilities?: Record<string, boolean> | null }>(`/api/users/me/api-keys/${keyId}/capabilities`, data)
-    return response.data
-  },
-
-  // 模型能力配置
-  async getModelCapabilitySettings(): Promise<{
-    model_capability_settings: Record<string, Record<string, boolean>>
-  }> {
-    const response = await apiClient.get<{
-    model_capability_settings: Record<string, Record<string, boolean>>
-  }>('/api/users/me/model-capabilities')
-    return response.data
-  },
-
-  async updateModelCapabilitySettings(data: {
-    model_capability_settings: Record<string, Record<string, boolean>> | null
-  }): Promise<{
-    message: string
-    model_capability_settings: Record<string, Record<string, boolean>> | null
-  }> {
-    const response = await apiClient.put<{
-    message: string
-    model_capability_settings: Record<string, Record<string, boolean>> | null
-  }>('/api/users/me/model-capabilities', data)
-    return response.data
-  },
-
   // 获取请求间隔时间线（用于散点图）
   async getIntervalTimeline(params?: {
     hours?: number
     limit?: number
-  }): Promise<{
-    analysis_period_hours: number
-    total_points: number
-    truncated?: boolean
-    points: Array<{ x: string; y: number; model?: string }>
-    models?: string[]
-  }> {
+  }): Promise<UserIntervalTimelineResponse> {
     const cacheKey = buildCacheKey('me:interval-timeline', params as Record<string, unknown> | undefined)
     return cachedRequest(
       cacheKey,
-      async () => {
-        const response = await apiClient.get<{
-          analysis_period_hours: number
-          total_points: number
-          truncated?: boolean
-          points: Array<{ x: string; y: number; model?: string }>
-          models?: string[]
-        }>('/api/users/me/usage/interval-timeline', { params })
-        return response.data
-      },
+      async () => (await apiClient.get<UserIntervalTimelineResponse>('/api/users/me/usage/interval-timeline', { params })).data,
       30000
     )
   },

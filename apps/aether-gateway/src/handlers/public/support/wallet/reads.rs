@@ -4,15 +4,15 @@ use super::{
     GatewayPublicRequestContext, Response,
 };
 use crate::handlers::shared::round_to;
-use aether_data::repository::wallet::stored_timestamp_unix_secs;
-use aether_data_contracts::repository::usage::UsageSettledCostSummaryQuery;
+use aether_db::repository::usage::UsageSettledCostSummaryQuery;
+use aether_db::repository::wallet::stored_timestamp_unix_secs;
 use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 const WALLET_USAGE_TIMEZONE: &str = "Asia/Shanghai";
 
 fn build_wallet_balance_payload(
-    wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
     let wallet_payload = build_auth_wallet_summary_payload(wallet);
     let balance = wallet_payload
@@ -47,7 +47,7 @@ fn build_wallet_balance_payload(
 pub(in crate::handlers::public::support) async fn build_wallet_balance_payload_for_user(
     _state: &AppState,
     _user_id: &str,
-    wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
     build_wallet_balance_payload(wallet)
 }
@@ -56,7 +56,7 @@ pub(in crate::handlers::public::support) async fn build_wallet_balance_payload_f
     _state: &AppState,
     _user_id: &str,
     _api_key_is_standalone: bool,
-    wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
     build_wallet_balance_payload(wallet)
 }

@@ -58,6 +58,19 @@ if (typeof globalThis.cancelAnimationFrame !== 'function') {
   })
 }
 
+if (typeof globalThis.ResizeObserver !== 'function') {
+  class NoopResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    value: NoopResizeObserver,
+    configurable: true,
+    writable: true,
+  })
+}
+
 beforeEach(async () => {
   localStorage.clear()
   sessionStorage.clear()

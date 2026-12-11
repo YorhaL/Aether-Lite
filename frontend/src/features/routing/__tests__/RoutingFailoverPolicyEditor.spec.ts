@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, h, nextTick, ref, type App } from 'vue'
+import { describe, expect, it } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import RoutingFailoverPolicyEditor from '../components/RoutingFailoverPolicyEditor.vue'
 import { normalizeRoutingFailoverPolicy, type RoutingFailoverPolicy } from '../utils/routingFailover'
-
-const mounted: Array<{ app: App, root: HTMLElement }> = []
 
 function mountEditor() {
   const policy = ref(normalizeRoutingFailoverPolicy())
@@ -11,9 +10,7 @@ function mountEditor() {
   const pending = ref(false)
   const generation = ref(0)
   const disabled = ref(false)
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp({
+  const { root } = mountComponent({
     setup: () => () => h(RoutingFailoverPolicyEditor, {
       ref: editor,
       key: generation.value,
@@ -23,8 +20,6 @@ function mountEditor() {
       onPendingChange: (value: boolean) => { pending.value = value },
     }),
   })
-  app.mount(root)
-  mounted.push({ app, root })
   return { root, policy, editor, pending, generation, disabled }
 }
 
@@ -39,13 +34,6 @@ function control<T extends HTMLElement>(root: HTMLElement, label: string): T {
   if (!element) throw new Error(`Missing control: ${label}`)
   return element
 }
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-})
 
 describe('RoutingFailoverPolicyEditor', () => {
   it.each(['{}', '{"success_failover_pattern":[]}', '{"failover_rules":{"error_stop_patterns":[]}}'])('rejects missing JSON sections instead of silently clearing rules: %s', async draft => {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use aether_data_contracts::repository::candidates::StoredRequestCandidate;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::candidates::StoredRequestCandidate;
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use aether_scheduler_core::SchedulerAffinityTarget;
@@ -49,13 +49,4 @@ pub(crate) trait SchedulerRuntimeState {
         ttl: Duration,
         max_entries: usize,
     );
-
-    fn remember_scheduler_affinity_target_for_epoch(
-        &self,
-        cache_key: &str,
-        target: SchedulerAffinityTarget,
-        ttl: Duration,
-        max_entries: usize,
-        expected_epoch: Option<u64>,
-    ) -> bool;
 }

@@ -1,6 +1,6 @@
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
+use aether_db::repository::usage::StoredRequestUsageAudit;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(in super::super) async fn admin_usage_provider_key_names(

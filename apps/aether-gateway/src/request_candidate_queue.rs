@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use aether_data_contracts::repository::candidates::{
+use aether_common::runtime::MetricSample;
+use aether_db::repository::candidates::{
     RequestCandidateStatus, RequestCandidateWriteRepository, UpsertRequestCandidateRecord,
 };
-use aether_runtime::{MetricKind, MetricSample};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::time::{interval, Instant, MissedTickBehavior};
 use tracing::{debug, warn};
@@ -286,7 +286,7 @@ impl RequestCandidateQueueRuntime {
     pub(crate) async fn enqueue_or_fallback(
         &self,
         record: UpsertRequestCandidateRecord,
-    ) -> Result<(), aether_data::DataLayerError> {
+    ) -> Result<(), aether_db::DataLayerError> {
         let worker_index = self.worker_index_for(&record);
         if request_candidate_status_is_priority(record.status) {
             return self
@@ -342,7 +342,7 @@ impl RequestCandidateQueueRuntime {
         &self,
         worker_index: usize,
         record: UpsertRequestCandidateRecord,
-    ) -> Result<(), aether_data::DataLayerError> {
+    ) -> Result<(), aether_db::DataLayerError> {
         warn!(
             event_name = "request_candidate_queue_full",
             log_type = "event",
@@ -394,7 +394,7 @@ impl RequestCandidateQueueRuntime {
         &self,
         worker_index: usize,
         record: UpsertRequestCandidateRecord,
-    ) -> Result<(), aether_data::DataLayerError> {
+    ) -> Result<(), aether_db::DataLayerError> {
         let record = match self
             .enqueue_priority_with_backpressure(worker_index, record)
             .await
@@ -662,227 +662,44 @@ impl RequestCandidateQueueRuntime {
     }
 
     pub(crate) fn metric_samples(&self) -> Vec<MetricSample> {
-        vec![
-            MetricSample::new(
-                "request_candidate_queue_depth",
-                "Current number of request candidate records waiting in the async persistence queue.",
-                MetricKind::Gauge,
-                self.metrics.queued_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_pending_depth",
-                "Current number of request candidate records accepted into the async persistence queue but not yet flushed.",
-                MetricKind::Gauge,
-                self.metrics.pending_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_depth",
-                "Current number of lifecycle request candidate records waiting in the priority persistence queue.",
-                MetricKind::Gauge,
-                self.metrics.priority_queued_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_pending_depth",
-                "Current number of lifecycle request candidate records accepted into the priority persistence queue but not yet flushed.",
-                MetricKind::Gauge,
-                self.metrics.priority_pending_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_active_queue_depth",
-                "Current number of pending or streaming request candidate records waiting in the active lifecycle lane.",
-                MetricKind::Gauge,
-                self.metrics.active_queued_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_active_queue_pending_depth",
-                "Current number of active lifecycle records accepted but not yet flushed.",
-                MetricKind::Gauge,
-                self.metrics.active_pending_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_active_queue_max_depth",
-                "Maximum observed active lifecycle backlog depth since process start.",
-                MetricKind::Gauge,
-                self.metrics.active_max_queued.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_terminal_queue_depth",
-                "Current number of terminal request candidate records waiting in the terminal lifecycle lane.",
-                MetricKind::Gauge,
-                self.metrics.terminal_queued_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_terminal_queue_pending_depth",
-                "Current number of terminal lifecycle records accepted but not yet flushed.",
-                MetricKind::Gauge,
-                self.metrics.terminal_pending_current.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_terminal_queue_max_depth",
-                "Maximum observed terminal lifecycle backlog depth since process start.",
-                MetricKind::Gauge,
-                self.metrics.terminal_max_queued.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_terminal_barrier_pending",
-                "Current number of terminal records waiting for earlier active lifecycle writes to commit.",
-                MetricKind::Gauge,
-                self.metrics
-                    .terminal_barrier_pending
-                    .load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_terminal_barrier_max_pending",
-                "Maximum observed number of unresolved terminal ordering barriers since process start.",
-                MetricKind::Gauge,
-                self.metrics
-                    .terminal_barrier_max_pending
-                    .load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_capacity",
-                "Configured request candidate async persistence queue capacity.",
-                MetricKind::Gauge,
-                self.config.capacity as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_capacity",
-                "Configured hard admission limit shared by the active and terminal lifecycle queues.",
-                MetricKind::Gauge,
-                self.priority_capacity as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_soft_limit",
-                "Compatibility alias for the bounded priority lifecycle admission limit.",
-                MetricKind::Gauge,
-                self.priority_capacity as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_max_depth",
-                "Maximum observed priority lifecycle backlog depth since process start.",
-                MetricKind::Gauge,
-                self.metrics.priority_max_queued.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_over_limit_depth",
-                "Current priority lifecycle backlog above its configured admission limit; expected to remain zero.",
-                MetricKind::Gauge,
-                self.metrics
-                    .priority_queued_current
-                    .load(Ordering::Acquire)
-                    .saturating_sub(self.priority_capacity) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_enqueued_total",
-                "Total request candidate records accepted into the async persistence queue.",
-                MetricKind::Counter,
-                self.metrics.enqueued_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_enqueued_total",
-                "Total lifecycle request candidate records accepted into the priority persistence queue.",
-                MetricKind::Counter,
-                self.metrics.priority_enqueued_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_async_overflow_total",
-                "Total lifecycle enqueue attempts that encountered bounded queue backpressure.",
-                MetricKind::Counter,
-                self.metrics
-                    .priority_async_overflow_total
-                    .load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_dropped_total",
-                "Total request candidate records dropped because the async persistence queue was full.",
-                MetricKind::Counter,
-                self.metrics.dropped_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_flushed_total",
-                "Total request candidate records flushed by async persistence workers.",
-                MetricKind::Counter,
-                self.metrics.flushed_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_priority_queue_flushed_total",
-                "Total lifecycle request candidate records flushed by priority persistence workers.",
-                MetricKind::Counter,
-                self.metrics.priority_flushed_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_flush_failed_total",
-                "Total request candidate records that failed during async persistence flush.",
-                MetricKind::Counter,
-                self.metrics.flush_failed_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_permanent_dropped_total",
-                "Total request candidate records dropped after isolation identified a non-retryable persistence error.",
-                MetricKind::Counter,
-                self.metrics.permanent_dropped_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_flush_batches_total",
-                "Total async request candidate persistence flush batches.",
-                MetricKind::Counter,
-                self.metrics.flush_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_flush_sql_ops_total",
-                "Total repository batch upsert operations issued by async request candidate persistence workers after compaction.",
-                MetricKind::Counter,
-                self.metrics.flush_sql_ops_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_flush_sql_records_total",
-                "Total request candidate records submitted to repository batch upsert operations after compaction.",
-                MetricKind::Counter,
-                self.metrics.flush_sql_records_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_db_batch_size",
-                "Maximum request candidate records submitted in one async DB batch upsert after compaction.",
-                MetricKind::Gauge,
-                self.config.db_batch_size as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_db_write_concurrency_limit",
-                "Maximum concurrent request candidate async DB write batches; zero means unlimited.",
-                MetricKind::Gauge,
-                self.config.db_write_concurrency_limit.unwrap_or_default() as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_db_write_in_flight",
-                "Current request candidate async DB write batches in flight.",
-                MetricKind::Gauge,
-                self.metrics.db_write_in_flight.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_db_write_max_in_flight",
-                "Maximum observed request candidate async DB write batches in flight.",
-                MetricKind::Gauge,
-                self.metrics.db_write_max_in_flight.load(Ordering::Acquire) as u64,
-            ),
-            MetricSample::new(
-                "request_candidate_queue_db_write_wait_total",
-                "Total request candidate async DB write batches that had to wait for the DB write gate.",
-                MetricKind::Counter,
-                self.metrics.db_write_wait_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_compacted_total",
-                "Total request candidate records compacted before async persistence because a later queued record covered the same request candidate slot.",
-                MetricKind::Counter,
-                self.metrics.compacted_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "request_candidate_queue_sync_fallback_total",
-                "Total request candidate records synchronously persisted after async queue fallback.",
-                MetricKind::Counter,
-                self.metrics.sync_fallback_total.load(Ordering::Acquire),
-            ),
-        ]
+        let m = &self.metrics;
+        aether_common::metric_samples! {
+            Gauge "request_candidate_queue_depth" => m.queued_current.load(Ordering::Acquire) as u64, "Current number of request candidate records waiting in the async persistence queue.";
+            Gauge "request_candidate_queue_pending_depth" => m.pending_current.load(Ordering::Acquire) as u64, "Current number of request candidate records accepted into the async persistence queue but not yet flushed.";
+            Gauge "request_candidate_priority_queue_depth" => m.priority_queued_current.load(Ordering::Acquire) as u64, "Current number of lifecycle request candidate records waiting in the priority persistence queue.";
+            Gauge "request_candidate_priority_queue_pending_depth" => m.priority_pending_current.load(Ordering::Acquire) as u64, "Current number of lifecycle request candidate records accepted into the priority persistence queue but not yet flushed.";
+            Gauge "request_candidate_active_queue_depth" => m.active_queued_current.load(Ordering::Acquire) as u64, "Current number of pending or streaming request candidate records waiting in the active lifecycle lane.";
+            Gauge "request_candidate_active_queue_pending_depth" => m.active_pending_current.load(Ordering::Acquire) as u64, "Current number of active lifecycle records accepted but not yet flushed.";
+            Gauge "request_candidate_active_queue_max_depth" => m.active_max_queued.load(Ordering::Acquire) as u64, "Maximum observed active lifecycle backlog depth since process start.";
+            Gauge "request_candidate_terminal_queue_depth" => m.terminal_queued_current.load(Ordering::Acquire) as u64, "Current number of terminal request candidate records waiting in the terminal lifecycle lane.";
+            Gauge "request_candidate_terminal_queue_pending_depth" => m.terminal_pending_current.load(Ordering::Acquire) as u64, "Current number of terminal lifecycle records accepted but not yet flushed.";
+            Gauge "request_candidate_terminal_queue_max_depth" => m.terminal_max_queued.load(Ordering::Acquire) as u64, "Maximum observed terminal lifecycle backlog depth since process start.";
+            Gauge "request_candidate_terminal_barrier_pending" => m.terminal_barrier_pending.load(Ordering::Acquire) as u64, "Current number of terminal records waiting for earlier active lifecycle writes to commit.";
+            Gauge "request_candidate_terminal_barrier_max_pending" => m.terminal_barrier_max_pending.load(Ordering::Acquire) as u64, "Maximum observed number of unresolved terminal ordering barriers since process start.";
+            Gauge "request_candidate_queue_capacity" => self.config.capacity as u64, "Configured request candidate async persistence queue capacity.";
+            Gauge "request_candidate_priority_queue_capacity" => self.priority_capacity as u64, "Configured hard admission limit shared by the active and terminal lifecycle queues.";
+            Gauge "request_candidate_priority_queue_soft_limit" => self.priority_capacity as u64, "Compatibility alias for the bounded priority lifecycle admission limit.";
+            Gauge "request_candidate_priority_queue_max_depth" => m.priority_max_queued.load(Ordering::Acquire) as u64, "Maximum observed priority lifecycle backlog depth since process start.";
+            Gauge "request_candidate_priority_queue_over_limit_depth" => m.priority_queued_current.load(Ordering::Acquire).saturating_sub(self.priority_capacity) as u64, "Current priority lifecycle backlog above its configured admission limit; expected to remain zero.";
+            Counter "request_candidate_queue_enqueued_total" => m.enqueued_total.load(Ordering::Acquire), "Total request candidate records accepted into the async persistence queue.";
+            Counter "request_candidate_priority_queue_enqueued_total" => m.priority_enqueued_total.load(Ordering::Acquire), "Total lifecycle request candidate records accepted into the priority persistence queue.";
+            Counter "request_candidate_priority_queue_async_overflow_total" => m.priority_async_overflow_total.load(Ordering::Acquire), "Total lifecycle enqueue attempts that encountered bounded queue backpressure.";
+            Counter "request_candidate_queue_dropped_total" => m.dropped_total.load(Ordering::Acquire), "Total request candidate records dropped because the async persistence queue was full.";
+            Counter "request_candidate_queue_flushed_total" => m.flushed_total.load(Ordering::Acquire), "Total request candidate records flushed by async persistence workers.";
+            Counter "request_candidate_priority_queue_flushed_total" => m.priority_flushed_total.load(Ordering::Acquire), "Total lifecycle request candidate records flushed by priority persistence workers.";
+            Counter "request_candidate_queue_flush_failed_total" => m.flush_failed_total.load(Ordering::Acquire), "Total request candidate records that failed during async persistence flush.";
+            Counter "request_candidate_queue_permanent_dropped_total" => m.permanent_dropped_total.load(Ordering::Acquire), "Total request candidate records dropped after isolation identified a non-retryable persistence error.";
+            Counter "request_candidate_queue_flush_batches_total" => m.flush_batches_total.load(Ordering::Acquire), "Total async request candidate persistence flush batches.";
+            Counter "request_candidate_queue_flush_sql_ops_total" => m.flush_sql_ops_total.load(Ordering::Acquire), "Total repository batch upsert operations issued by async request candidate persistence workers after compaction.";
+            Counter "request_candidate_queue_flush_sql_records_total" => m.flush_sql_records_total.load(Ordering::Acquire), "Total request candidate records submitted to repository batch upsert operations after compaction.";
+            Gauge "request_candidate_queue_db_batch_size" => self.config.db_batch_size as u64, "Maximum request candidate records submitted in one async DB batch upsert after compaction.";
+            Gauge "request_candidate_queue_db_write_concurrency_limit" => self.config.db_write_concurrency_limit.unwrap_or_default() as u64, "Maximum concurrent request candidate async DB write batches; zero means unlimited.";
+            Gauge "request_candidate_queue_db_write_in_flight" => m.db_write_in_flight.load(Ordering::Acquire) as u64, "Current request candidate async DB write batches in flight.";
+            Gauge "request_candidate_queue_db_write_max_in_flight" => m.db_write_max_in_flight.load(Ordering::Acquire) as u64, "Maximum observed request candidate async DB write batches in flight.";
+            Counter "request_candidate_queue_db_write_wait_total" => m.db_write_wait_total.load(Ordering::Acquire), "Total request candidate async DB write batches that had to wait for the DB write gate.";
+            Counter "request_candidate_queue_compacted_total" => m.compacted_total.load(Ordering::Acquire), "Total request candidate records compacted before async persistence because a later queued record covered the same request candidate slot.";
+            Counter "request_candidate_queue_sync_fallback_total" => m.sync_fallback_total.load(Ordering::Acquire), "Total request candidate records synchronously persisted after async queue fallback.";
+        }
     }
 
     fn spawn_workers(
@@ -1475,9 +1292,9 @@ enum RequestCandidateWriteErrorDisposition {
 }
 
 fn request_candidate_write_error_disposition(
-    error: &aether_data_contracts::DataLayerError,
+    error: &aether_db::DataLayerError,
 ) -> RequestCandidateWriteErrorDisposition {
-    use aether_data_contracts::DataLayerError;
+    use aether_db::DataLayerError;
 
     match error {
         DataLayerError::InvalidConfiguration(_) => RequestCandidateWriteErrorDisposition::DropBatch,
@@ -1529,10 +1346,8 @@ fn database_error_sqlstate(message: &str) -> Option<&str> {
     .then_some(code)
 }
 
-fn request_candidate_write_error_kind(
-    error: &aether_data_contracts::DataLayerError,
-) -> &'static str {
-    use aether_data_contracts::DataLayerError;
+fn request_candidate_write_error_kind(error: &aether_db::DataLayerError) -> &'static str {
+    use aether_db::DataLayerError;
 
     match error {
         DataLayerError::InvalidConfiguration(_) => "invalid_configuration",
@@ -1545,8 +1360,8 @@ fn request_candidate_write_error_kind(
     }
 }
 
-fn request_candidate_write_error_sqlstate(error: &aether_data_contracts::DataLayerError) -> &str {
-    use aether_data_contracts::DataLayerError;
+fn request_candidate_write_error_sqlstate(error: &aether_db::DataLayerError) -> &str {
+    use aether_db::DataLayerError;
 
     match error {
         DataLayerError::Postgres(message) | DataLayerError::Sql(message) => {
@@ -2522,16 +2337,178 @@ mod tests {
         RequestCandidateTerminalQueueRecord, RequestCandidateWriteErrorDisposition,
         MAX_CONSECUTIVE_ACTIVE_FLUSHES, MAX_CONSECUTIVE_PRIORITY_FLUSHES,
     };
-    use aether_data::repository::candidates::InMemoryRequestCandidateRepository;
-    use aether_data::DataLayerError;
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateReadRepository, RequestCandidateStatus, RequestCandidateWriteRepository,
-        StoredRequestCandidate, UpsertRequestCandidateRecord,
+    use aether_db::repository::candidates::{
+        request_candidate_lifecycle_would_regress, RequestCandidateStatus,
+        RequestCandidateWriteRepository, StoredRequestCandidate, UpsertRequestCandidateRecord,
     };
+    use aether_db::DataLayerError;
+    use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::Semaphore;
+
+    #[derive(Default)]
+    struct InMemoryRequestCandidateRepository {
+        rows: Mutex<HashMap<(String, u32, u32), StoredRequestCandidate>>,
+    }
+
+    impl InMemoryRequestCandidateRepository {
+        async fn list_by_request_id(
+            &self,
+            request_id: &str,
+        ) -> Result<Vec<StoredRequestCandidate>, DataLayerError> {
+            let mut rows = self
+                .rows
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|row| row.request_id == request_id)
+                .cloned()
+                .collect::<Vec<_>>();
+            rows.sort_by_key(|row| (row.candidate_index, row.retry_index));
+            Ok(rows)
+        }
+
+        async fn upsert_many_inner(
+            &self,
+            candidates: Vec<UpsertRequestCandidateRecord>,
+        ) -> Result<usize, DataLayerError> {
+            let count = candidates.len();
+            for candidate in candidates {
+                self.upsert(candidate).await?;
+            }
+            Ok(count)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RequestCandidateWriteRepository for InMemoryRequestCandidateRepository {
+        async fn upsert(
+            &self,
+            mut candidate: UpsertRequestCandidateRecord,
+        ) -> Result<StoredRequestCandidate, DataLayerError> {
+            candidate.validate()?;
+            candidate.sanitize_for_persistence();
+            let mut map = self.rows.lock().unwrap();
+            let key = (
+                candidate.request_id.clone(),
+                candidate.candidate_index,
+                candidate.retry_index,
+            );
+            if let Some(existing) = map.get(&key) {
+                if request_candidate_lifecycle_would_regress(existing.status, candidate.status) {
+                    return Ok(existing.clone());
+                }
+            }
+            let stored = StoredRequestCandidate {
+                id: candidate.id,
+                request_id: candidate.request_id,
+                user_id: candidate.user_id,
+                api_key_id: candidate.api_key_id,
+                username: candidate.username,
+                api_key_name: candidate.api_key_name,
+                candidate_index: candidate.candidate_index,
+                retry_index: candidate.retry_index,
+                provider_id: candidate.provider_id,
+                endpoint_id: candidate.endpoint_id,
+                key_id: candidate.key_id,
+                status: candidate.status,
+                skip_reason: candidate.skip_reason,
+                is_cached: candidate.is_cached.unwrap_or(false),
+                status_code: candidate.status_code,
+                error_type: candidate.error_type,
+                error_message: candidate.error_message,
+                latency_ms: candidate.latency_ms,
+                concurrent_requests: candidate.concurrent_requests,
+                extra_data: candidate.extra_data,
+                required_capabilities: candidate.required_capabilities,
+                created_at_unix_ms: candidate.created_at_unix_ms.unwrap_or(0),
+                started_at_unix_ms: candidate.started_at_unix_ms,
+                finished_at_unix_ms: candidate.finished_at_unix_ms,
+            };
+            map.insert(key, stored.clone());
+            Ok(stored)
+        }
+
+        async fn delete_created_before(
+            &self,
+            created_before_unix_secs: u64,
+            limit: usize,
+        ) -> Result<usize, DataLayerError> {
+            let cutoff_ms = created_before_unix_secs.saturating_mul(1000);
+            let mut map = self.rows.lock().unwrap();
+            let keys = map
+                .iter()
+                .filter(|(_, row)| row.created_at_unix_ms < cutoff_ms)
+                .take(limit)
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            for k in &keys {
+                map.remove(k);
+            }
+            Ok(keys.len())
+        }
+    }
+
+    macro_rules! impl_batch_write_repo {
+        (delegate $ty:ty, |$this:ident, $candidates:ident| $body:block) => {
+            #[async_trait::async_trait]
+            impl RequestCandidateWriteRepository for $ty {
+                async fn upsert(
+                    &self,
+                    candidate: UpsertRequestCandidateRecord,
+                ) -> Result<StoredRequestCandidate, DataLayerError> {
+                    self.inner.upsert(candidate).await
+                }
+
+                async fn delete_created_before(
+                    &self,
+                    created_before_unix_secs: u64,
+                    limit: usize,
+                ) -> Result<usize, DataLayerError> {
+                    self.inner
+                        .delete_created_before(created_before_unix_secs, limit)
+                        .await
+                }
+
+                async fn upsert_many(
+                    &self,
+                    $candidates: Vec<UpsertRequestCandidateRecord>,
+                ) -> Result<usize, DataLayerError> {
+                    let $this = self;
+                    $body
+                }
+            }
+        };
+        (stub $ty:ty, |$this:ident, $candidates:ident| $body:block) => {
+            #[async_trait::async_trait]
+            impl RequestCandidateWriteRepository for $ty {
+                async fn upsert(
+                    &self,
+                    _candidate: UpsertRequestCandidateRecord,
+                ) -> Result<StoredRequestCandidate, DataLayerError> {
+                    unreachable!("queue tests use batched candidate persistence")
+                }
+
+                async fn delete_created_before(
+                    &self,
+                    _created_before_unix_secs: u64,
+                    _limit: usize,
+                ) -> Result<usize, DataLayerError> {
+                    Ok(0)
+                }
+
+                async fn upsert_many(
+                    &self,
+                    $candidates: Vec<UpsertRequestCandidateRecord>,
+                ) -> Result<usize, DataLayerError> {
+                    let $this = self;
+                    $body
+                }
+            }
+        };
+    }
 
     #[derive(Default)]
     struct DelayedPendingRequestCandidateRepository {
@@ -2609,107 +2586,37 @@ mod tests {
         attempts: AtomicUsize,
     }
 
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for PoisonPendingRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
+    impl_batch_write_repo!(delegate PoisonPendingRequestCandidateRepository, |this, candidates| {
+        this.attempts.fetch_add(1, Ordering::AcqRel);
+        if candidates.iter().any(|candidate| {
+            candidate.request_id == "poison" && candidate.status == RequestCandidateStatus::Pending
+        }) {
+            this.poison_attempts.fetch_add(1, Ordering::AcqRel);
+            return Err(DataLayerError::Postgres(
+                "error returned from database: unsupported Unicode escape sequence (SQLSTATE 22P05)"
+                    .to_string(),
+            ));
         }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            self.attempts.fetch_add(1, Ordering::AcqRel);
-            if candidates.iter().any(|candidate| {
-                candidate.request_id == "poison"
-                    && candidate.status == RequestCandidateStatus::Pending
-            }) {
-                self.poison_attempts.fetch_add(1, Ordering::AcqRel);
-                return Err(DataLayerError::Postgres(
-                    "error returned from database: unsupported Unicode escape sequence (SQLSTATE 22P05)"
-                        .to_string(),
-                ));
-            }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
-        }
+    impl_batch_write_repo!(stub GlobalFailureRequestCandidateRepository, |this, _candidates| {
+        this.attempts.fetch_add(1, Ordering::AcqRel);
+        Err(DataLayerError::Postgres(
+            "relation does not exist (SQLSTATE 42P01)".to_string(),
+        ))
+    });
 
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for GlobalFailureRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            _candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            unreachable!("queue tests use batched candidate persistence")
-        }
-
-        async fn upsert_many(
-            &self,
-            _candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            self.attempts.fetch_add(1, Ordering::AcqRel);
-            Err(DataLayerError::Postgres(
+    impl_batch_write_repo!(stub RetryThenGlobalFailureRequestCandidateRepository, |this, _candidates| {
+        match this.attempts.fetch_add(1, Ordering::AcqRel) {
+            0 => Err(DataLayerError::TimedOut(
+                "injected retryable database failure".to_string(),
+            )),
+            _ => Err(DataLayerError::Postgres(
                 "relation does not exist (SQLSTATE 42P01)".to_string(),
-            ))
+            )),
         }
-
-        async fn delete_created_before(
-            &self,
-            _created_before_unix_secs: u64,
-            _limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            Ok(0)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for RetryThenGlobalFailureRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            _candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            unreachable!("queue tests use batched candidate persistence")
-        }
-
-        async fn upsert_many(
-            &self,
-            _candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            match self.attempts.fetch_add(1, Ordering::AcqRel) {
-                0 => Err(DataLayerError::TimedOut(
-                    "injected retryable database failure".to_string(),
-                )),
-                _ => Err(DataLayerError::Postgres(
-                    "relation does not exist (SQLSTATE 42P01)".to_string(),
-                )),
-            }
-        }
-
-        async fn delete_created_before(
-            &self,
-            _created_before_unix_secs: u64,
-            _limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            Ok(0)
-        }
-    }
+    });
 
     impl Default for FailUntilReleasedRequestCandidateRepository {
         fn default() -> Self {
@@ -2722,44 +2629,17 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for FailUntilReleasedRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
+    impl_batch_write_repo!(delegate FailUntilReleasedRequestCandidateRepository, |this, candidates| {
+        if this.attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+            this.first_attempt.notify_one();
         }
-
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            if self.attempts.fetch_add(1, Ordering::AcqRel) == 0 {
-                self.first_attempt.notify_one();
-            }
-            if self.failing.load(Ordering::Acquire) {
-                return Err(DataLayerError::TimedOut(
-                    "injected sustained request candidate failure".to_string(),
-                ));
-            }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
+        if this.failing.load(Ordering::Acquire) {
+            return Err(DataLayerError::TimedOut(
+                "injected sustained request candidate failure".to_string(),
+            ));
         }
-
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
     #[derive(Default)]
     struct FailThenBlockPendingRetryRequestCandidateRepository {
@@ -2781,96 +2661,42 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for BlockingStreamingBatchRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
+    impl_batch_write_repo!(delegate BlockingStreamingBatchRequestCandidateRepository, |this, candidates| {
+        if candidates
+            .first()
+            .is_some_and(|candidate| candidate.status == RequestCandidateStatus::Streaming)
+            && this.block_streaming.swap(false, Ordering::AcqRel)
+        {
+            this.streaming_batch_started.notify_one();
+            this.release_streaming_batch.notified().await;
         }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            if candidates
-                .first()
-                .is_some_and(|candidate| candidate.status == RequestCandidateStatus::Streaming)
-                && self.block_streaming.swap(false, Ordering::AcqRel)
-            {
-                self.streaming_batch_started.notify_one();
-                self.release_streaming_batch.notified().await;
-            }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
-        }
-
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for FailThenBlockPendingRetryRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
-        }
-
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            self.batches
-                .lock()
-                .expect("pending retry batch recorder lock")
-                .push(candidates.clone());
-            if candidates
-                .first()
-                .is_some_and(|candidate| candidate.status == RequestCandidateStatus::Pending)
-            {
-                match self.pending_attempts.fetch_add(1, Ordering::AcqRel) {
-                    0 => {
-                        return Err(DataLayerError::TimedOut(
-                            "injected pending batch failure".to_string(),
-                        ));
-                    }
-                    1 => {
-                        self.retry_started.notify_one();
-                        self.release_retry.notified().await;
-                    }
-                    _ => {}
+    impl_batch_write_repo!(delegate FailThenBlockPendingRetryRequestCandidateRepository, |this, candidates| {
+        this.batches
+            .lock()
+            .expect("pending retry batch recorder lock")
+            .push(candidates.clone());
+        if candidates
+            .first()
+            .is_some_and(|candidate| candidate.status == RequestCandidateStatus::Pending)
+        {
+            match this.pending_attempts.fetch_add(1, Ordering::AcqRel) {
+                0 => {
+                    return Err(DataLayerError::TimedOut(
+                        "injected pending batch failure".to_string(),
+                    ));
                 }
+                1 => {
+                    this.retry_started.notify_one();
+                    this.release_retry.notified().await;
+                }
+                _ => {}
             }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
         }
-
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
     #[derive(Default)]
     struct RecordingBatchRequestCandidateRepository {
@@ -2889,46 +2715,19 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for RecordingBatchRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
+    impl_batch_write_repo!(delegate RecordingBatchRequestCandidateRepository, |this, candidates| {
+        assert!(super::request_candidate_slots_are_unique(&candidates));
+        this.batches
+            .lock()
+            .expect("batch recorder lock")
+            .push(candidates.clone());
+        if this.fail_next_batch.swap(false, Ordering::AcqRel) {
+            return Err(DataLayerError::TimedOut(
+                "injected request candidate batch failure".to_string(),
+            ));
         }
-
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            assert!(super::request_candidate_slots_are_unique(&candidates));
-            self.batches
-                .lock()
-                .expect("batch recorder lock")
-                .push(candidates.clone());
-            if self.fail_next_batch.swap(false, Ordering::AcqRel) {
-                return Err(DataLayerError::TimedOut(
-                    "injected request candidate batch failure".to_string(),
-                ));
-            }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
-        }
-
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
     impl Default for BlockingFirstBatchRequestCandidateRepository {
         fn default() -> Self {
@@ -2942,44 +2741,17 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl RequestCandidateWriteRepository for BlockingFirstBatchRequestCandidateRepository {
-        async fn upsert(
-            &self,
-            candidate: UpsertRequestCandidateRecord,
-        ) -> Result<StoredRequestCandidate, DataLayerError> {
-            self.inner.upsert(candidate).await
+    impl_batch_write_repo!(delegate BlockingFirstBatchRequestCandidateRepository, |this, candidates| {
+        this.batches
+            .lock()
+            .expect("batch recorder lock")
+            .push(candidates.clone());
+        if this.block_first.swap(false, Ordering::AcqRel) {
+            this.first_batch_started.notify_one();
+            this.release_first_batch.notified().await;
         }
-
-        async fn upsert_many(
-            &self,
-            candidates: Vec<UpsertRequestCandidateRecord>,
-        ) -> Result<usize, DataLayerError> {
-            self.batches
-                .lock()
-                .expect("batch recorder lock")
-                .push(candidates.clone());
-            if self.block_first.swap(false, Ordering::AcqRel) {
-                self.first_batch_started.notify_one();
-                self.release_first_batch.notified().await;
-            }
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
-            Ok(count)
-        }
-
-        async fn delete_created_before(
-            &self,
-            created_before_unix_secs: u64,
-            limit: usize,
-        ) -> Result<usize, DataLayerError> {
-            self.inner
-                .delete_created_before(created_before_unix_secs, limit)
-                .await
-        }
-    }
+        this.inner.upsert_many_inner(candidates).await
+    });
 
     #[async_trait::async_trait]
     impl RequestCandidateWriteRepository for CountingBatchRequestCandidateRepository {
@@ -3000,10 +2772,7 @@ mod tests {
             self.max_active_upsert_many
                 .fetch_max(active, Ordering::AcqRel);
             tokio::time::sleep(Duration::from_millis(30)).await;
-            let count = candidates.len();
-            for candidate in candidates {
-                self.inner.upsert(candidate).await?;
-            }
+            let count = self.inner.upsert_many_inner(candidates).await?;
             self.active_upsert_many.fetch_sub(1, Ordering::AcqRel);
             Ok(count)
         }
@@ -3017,6 +2786,43 @@ mod tests {
                 .delete_created_before(created_before_unix_secs, limit)
                 .await
         }
+    }
+
+    fn async_test_config(
+        capacity: usize,
+        batch_size: usize,
+        db_batch_size: usize,
+        flush_interval: Duration,
+        full_policy: super::RequestCandidateQueueFullPolicy,
+    ) -> RequestCandidateQueueConfig {
+        RequestCandidateQueueConfig {
+            mode: super::RequestCandidateWriteMode::Async,
+            capacity,
+            batch_size,
+            db_batch_size,
+            flush_interval,
+            workers: 1,
+            db_write_concurrency_limit: None,
+            full_policy,
+        }
+    }
+
+    fn assert_lifecycle_lanes_drained(metrics: &RequestCandidateQueueMetrics) {
+        assert_eq!(metrics.active_queued_current.load(Ordering::Acquire), 0);
+        assert_eq!(metrics.active_pending_current.load(Ordering::Acquire), 0);
+        assert_eq!(metrics.terminal_queued_current.load(Ordering::Acquire), 0);
+        assert_eq!(metrics.terminal_pending_current.load(Ordering::Acquire), 0);
+        assert_eq!(metrics.terminal_barrier_pending.load(Ordering::Acquire), 0);
+    }
+
+    async fn wait_for_pending_zero(runtime: &RequestCandidateQueueRuntime, timeout_msg: &str) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while runtime.metrics.pending_current.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect(timeout_msg);
     }
 
     fn record(
@@ -3846,16 +3652,13 @@ mod tests {
         repository.fail_next_batch();
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 4,
-                batch_size: 1,
-                db_batch_size: 1,
-                flush_interval: Duration::from_secs(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                4,
+                1,
+                1,
+                Duration::from_secs(5),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         runtime
@@ -4203,16 +4006,13 @@ mod tests {
         let repository = Arc::new(FailThenBlockPendingRetryRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 16,
-                db_batch_size: 16,
-                flush_interval: Duration::from_millis(10),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Sync,
-            },
+            async_test_config(
+                16,
+                16,
+                16,
+                Duration::from_millis(10),
+                super::RequestCandidateQueueFullPolicy::Sync,
+            ),
         );
 
         for status in [
@@ -4251,13 +4051,7 @@ mod tests {
             .all(|candidate| candidate.status == RequestCandidateStatus::Pending));
 
         repository.release_retry.notify_one();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while runtime.metrics.pending_current.load(Ordering::Acquire) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("active retry and terminal lane should drain");
+        wait_for_pending_zero(&runtime, "active retry and terminal lane should drain").await;
 
         let statuses = repository
             .batches
@@ -4343,16 +4137,13 @@ mod tests {
         let repository = Arc::new(InMemoryRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 2,
-                db_batch_size: 128,
-                flush_interval: Duration::from_millis(10),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                16,
+                2,
+                128,
+                Duration::from_millis(10),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         runtime
@@ -4377,16 +4168,13 @@ mod tests {
         let repository = Arc::new(InMemoryRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 64,
-                batch_size: 64,
-                db_batch_size: 64,
-                flush_interval: Duration::from_secs(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                64,
+                64,
+                64,
+                Duration::from_secs(5),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         runtime
@@ -4460,16 +4248,13 @@ mod tests {
         let repository = Arc::new(BlockingFirstBatchRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 64,
-                batch_size: 64,
-                db_batch_size: 64,
-                flush_interval: Duration::from_secs(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Sync,
-            },
+            async_test_config(
+                64,
+                64,
+                64,
+                Duration::from_secs(5),
+                super::RequestCandidateQueueFullPolicy::Sync,
+            ),
         );
 
         runtime
@@ -4508,13 +4293,7 @@ mod tests {
         }
 
         repository.release_first_batch.notify_one();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while runtime.metrics.pending_current.load(Ordering::Acquire) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("split lifecycle lanes should fully drain");
+        wait_for_pending_zero(&runtime, "split lifecycle lanes should fully drain").await;
 
         let batches = repository
             .batches
@@ -4538,41 +4317,7 @@ mod tests {
         assert!(pending_index < streaming_index);
         assert!(streaming_index < terminal_index);
         assert!(streaming_index < backlog_index);
-        assert_eq!(
-            runtime
-                .metrics
-                .active_queued_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .active_pending_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_queued_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_pending_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_barrier_pending
-                .load(Ordering::Acquire),
-            0
-        );
+        assert_lifecycle_lanes_drained(&runtime.metrics);
     }
 
     #[tokio::test]
@@ -4580,16 +4325,13 @@ mod tests {
         let repository = Arc::new(BlockingFirstBatchRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 2,
-                batch_size: 1,
-                db_batch_size: 1,
-                flush_interval: Duration::from_secs(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Sync,
-            },
+            async_test_config(
+                2,
+                1,
+                1,
+                Duration::from_secs(5),
+                super::RequestCandidateQueueFullPolicy::Sync,
+            ),
         );
 
         runtime
@@ -4669,16 +4411,11 @@ mod tests {
             .await
             .expect("bounded lifecycle tail should resume after DB progress")
             .expect("bounded lifecycle tail task should complete");
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if runtime.metrics.pending_current.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("ordered priority lane should drain after the first DB batch is released");
+        wait_for_pending_zero(
+            &runtime,
+            "ordered priority lane should drain after the first DB batch is released",
+        )
+        .await;
 
         let statuses = repository
             .batches
@@ -4697,41 +4434,7 @@ mod tests {
                 RequestCandidateStatus::Success,
             ]
         );
-        assert_eq!(
-            runtime
-                .metrics
-                .active_queued_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .active_pending_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_queued_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_pending_current
-                .load(Ordering::Acquire),
-            0
-        );
-        assert_eq!(
-            runtime
-                .metrics
-                .terminal_barrier_pending
-                .load(Ordering::Acquire),
-            0
-        );
+        assert_lifecycle_lanes_drained(&runtime.metrics);
         assert_eq!(runtime.priority_admission.available_permits(), 2);
     }
 
@@ -4740,16 +4443,13 @@ mod tests {
         let repository = Arc::new(FailUntilReleasedRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 2,
-                batch_size: 1,
-                db_batch_size: 1,
-                flush_interval: Duration::from_millis(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                2,
+                1,
+                1,
+                Duration::from_millis(5),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         runtime
@@ -4844,16 +4544,13 @@ mod tests {
         let repository = Arc::new(FailUntilReleasedRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 2,
-                batch_size: 1,
-                db_batch_size: 1,
-                flush_interval: Duration::from_millis(5),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                2,
+                1,
+                1,
+                Duration::from_millis(5),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         runtime
@@ -4936,16 +4633,13 @@ mod tests {
         let repository = Arc::new(RecordingBatchRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 16,
-                db_batch_size: 16,
-                flush_interval: Duration::from_millis(10),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Sync,
-            },
+            async_test_config(
+                16,
+                16,
+                16,
+                Duration::from_millis(10),
+                super::RequestCandidateQueueFullPolicy::Sync,
+            ),
         );
 
         for status in [
@@ -4958,13 +4652,7 @@ mod tests {
                 .try_enqueue_priority_status(record("terminal-last-write", 0, 0, status))
                 .expect("lifecycle status should enter its split lane");
         }
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while runtime.metrics.pending_current.load(Ordering::Acquire) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("terminal last-write lifecycle should drain");
+        wait_for_pending_zero(&runtime, "terminal last-write lifecycle should drain").await;
 
         let stored = repository
             .inner
@@ -5016,16 +4704,13 @@ mod tests {
             priority_admission: Arc::new(Semaphore::new(1)),
             priority_capacity: 1,
             repository: repository.clone(),
-            config: RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 1,
-                batch_size: 1,
-                db_batch_size: 1,
-                flush_interval: Duration::from_secs(1),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Sync,
-            },
+            config: async_test_config(
+                1,
+                1,
+                1,
+                Duration::from_secs(1),
+                super::RequestCandidateQueueFullPolicy::Sync,
+            ),
             metrics: Arc::clone(&metrics),
             db_write_gate: None,
         };
@@ -5053,11 +4738,7 @@ mod tests {
         assert_eq!(metrics.pending_current.load(Ordering::Acquire), 0);
         assert_eq!(metrics.priority_queued_current.load(Ordering::Acquire), 0);
         assert_eq!(metrics.priority_pending_current.load(Ordering::Acquire), 0);
-        assert_eq!(metrics.active_queued_current.load(Ordering::Acquire), 0);
-        assert_eq!(metrics.active_pending_current.load(Ordering::Acquire), 0);
-        assert_eq!(metrics.terminal_queued_current.load(Ordering::Acquire), 0);
-        assert_eq!(metrics.terminal_pending_current.load(Ordering::Acquire), 0);
-        assert_eq!(metrics.terminal_barrier_pending.load(Ordering::Acquire), 0);
+        assert_lifecycle_lanes_drained(&metrics);
         assert_eq!(metrics.sync_fallback_total.load(Ordering::Acquire), 4);
     }
 
@@ -5066,16 +4747,13 @@ mod tests {
         let repository = Arc::new(CountingBatchRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 4,
-                db_batch_size: 128,
-                flush_interval: Duration::from_millis(100),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                16,
+                4,
+                128,
+                Duration::from_millis(100),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         for index in 0..4 {
@@ -5129,16 +4807,13 @@ mod tests {
         let repository = Arc::new(CountingBatchRequestCandidateRepository::default());
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
-            RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 5,
-                db_batch_size: 2,
-                flush_interval: Duration::from_millis(100),
-                workers: 1,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
-            },
+            async_test_config(
+                16,
+                5,
+                2,
+                Duration::from_millis(100),
+                super::RequestCandidateQueueFullPolicy::Drop,
+            ),
         );
 
         for index in 0..5 {
@@ -5185,14 +4860,15 @@ mod tests {
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
             RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 64,
-                batch_size: 1,
-                db_batch_size: 128,
-                flush_interval: Duration::from_millis(100),
                 workers: 4,
                 db_write_concurrency_limit: Some(2),
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
+                ..async_test_config(
+                    64,
+                    1,
+                    128,
+                    Duration::from_millis(100),
+                    super::RequestCandidateQueueFullPolicy::Drop,
+                )
             },
         );
 
@@ -5233,14 +4909,14 @@ mod tests {
         let runtime = RequestCandidateQueueRuntime::spawn(
             repository.clone(),
             RequestCandidateQueueConfig {
-                mode: super::RequestCandidateWriteMode::Async,
-                capacity: 16,
-                batch_size: 1,
-                db_batch_size: 128,
-                flush_interval: Duration::from_millis(100),
                 workers: 2,
-                db_write_concurrency_limit: None,
-                full_policy: super::RequestCandidateQueueFullPolicy::Drop,
+                ..async_test_config(
+                    16,
+                    1,
+                    128,
+                    Duration::from_millis(100),
+                    super::RequestCandidateQueueFullPolicy::Drop,
+                )
             },
         );
 

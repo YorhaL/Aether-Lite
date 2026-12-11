@@ -361,11 +361,6 @@ export const usersApi = {
     return response.items
   },
 
-  async getUser(userId: string): Promise<User> {
-    const response = await apiClient.get<User>(`/api/admin/users/${userId}`)
-    return response.data
-  },
-
   async createUser(user: CreateUserRequest): Promise<User> {
     const response = await apiClient.post<User>('/api/admin/users', user)
     return response.data

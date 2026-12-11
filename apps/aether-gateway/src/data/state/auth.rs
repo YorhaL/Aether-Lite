@@ -1,4 +1,3 @@
-use super::ActivateManagementTokenIfMatches;
 use super::StoredAuthApiKeyExportRecord;
 use super::{
     AuthApiKeyLookupKey, CreateManagementTokenRecord, DataLayerError,
@@ -10,13 +9,13 @@ use super::{
     StoredWalletSnapshot, UpdateManagementTokenRecord, UpsertOAuthProviderConfigRecord,
 };
 use crate::LocalMutationOutcome;
-use aether_data::backend::PrivacyDataState;
-use aether_data::repository::auth::ResolvedAuthApiKeySnapshotReader;
-use aether_data::repository::users::BindUserOAuthLinkOutcome;
-use aether_data::repository::users::BindUserOAuthLinkSessionExpectation;
-use aether_data::repository::users::DeleteUserOAuthLinkOutcome;
-use aether_data::repository::users::ResolveOAuthLinkedUserOutcome;
-use aether_data::repository::wallet::InitializeAuthWalletOutcome;
+use aether_db::backend::PrivacyDataState;
+use aether_db::repository::auth::ResolvedAuthApiKeySnapshotReader;
+use aether_db::repository::users::BindUserOAuthLinkOutcome;
+use aether_db::repository::users::BindUserOAuthLinkSessionExpectation;
+use aether_db::repository::users::DeleteUserOAuthLinkOutcome;
+use aether_db::repository::users::ResolveOAuthLinkedUserOutcome;
+use aether_db::repository::wallet::InitializeAuthWalletOutcome;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GatewayUserEffectiveListPolicies {
@@ -47,7 +46,7 @@ impl GatewayDataState {
         email: &str,
         user_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(false);
         };
         Ok(repository
@@ -61,7 +60,7 @@ impl GatewayDataState {
         username: &str,
         user_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(false);
         };
         Ok(repository
@@ -70,51 +69,11 @@ impl GatewayDataState {
             .is_some_and(|user| user.id != user_id))
     }
 
-    pub(crate) async fn find_active_user_auth_by_email_ci(
-        &self,
-        email: &str,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.find_active_user_auth_by_email_ci(email).await
-    }
-
-    pub(crate) async fn find_user_auth_by_username(
-        &self,
-        username: &str,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.find_user_auth_by_username(username).await
-    }
-
-    pub(crate) async fn find_user_auth_by_id(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.find_user_auth_by_id(user_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn find_user_auth_by_identifier(
-        &self,
-        identifier: &str,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.find_user_auth_by_identifier(identifier).await,
-            None => Ok(None),
-        }
-    }
-
     pub(crate) async fn list_user_groups(&self) -> Result<Vec<GatewayUserGroup>, DataLayerError> {
-        let groups = match &self.user_reader {
-            Some(repository) => repository.list_user_groups().await,
-            None => Ok(Vec::new()),
-        }?;
+        let groups = match self.pg() {
+            Some(pg) => pg.users().list_user_groups().await?,
+            None => Vec::new(),
+        };
         self.enrich_user_groups(groups).await
     }
 
@@ -122,10 +81,10 @@ impl GatewayDataState {
         &self,
         group_id: &str,
     ) -> Result<Option<GatewayUserGroup>, DataLayerError> {
-        let group = match &self.user_reader {
-            Some(repository) => repository.find_user_group_by_id(group_id).await,
-            None => Ok(None),
-        }?;
+        let group = match self.pg() {
+            Some(pg) => pg.users().find_user_group_by_id(group_id).await?,
+            None => None,
+        };
         Ok(self
             .enrich_user_groups(group.into_iter().collect())
             .await?
@@ -137,19 +96,19 @@ impl GatewayDataState {
         &self,
         group_ids: &[String],
     ) -> Result<Vec<GatewayUserGroup>, DataLayerError> {
-        let groups = match &self.user_reader {
-            Some(repository) => repository.list_user_groups_by_ids(group_ids).await,
-            None => Ok(Vec::new()),
-        }?;
+        let groups = match self.pg() {
+            Some(pg) => pg.users().list_user_groups_by_ids(group_ids).await?,
+            None => Vec::new(),
+        };
         self.enrich_user_groups(groups).await
     }
 
     pub(crate) async fn create_user_group(
         &self,
-        record: aether_data::repository::users::UpsertUserGroupRecord,
-        admission_policy: aether_data::repository::admission::AdmissionPolicyDocument,
+        record: aether_db::repository::users::UpsertUserGroupRecord,
+        admission_policy: aether_db::repository::admission::AdmissionPolicyDocument,
     ) -> Result<Option<GatewayUserGroup>, DataLayerError> {
-        let created = match &self.user_reader {
+        let created = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.create_user_group(record).await,
             None => Ok(None),
         }?;
@@ -158,13 +117,13 @@ impl GatewayDataState {
         };
         if let Err(error) = self
             .store_scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::UserGroup,
+                aether_db::repository::admission::AdmissionScopeKind::UserGroup,
                 &created.id,
                 &admission_policy,
             )
             .await
         {
-            if let Some(repository) = &self.user_reader {
+            if let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) {
                 let _ = repository.delete_user_group(&created.id).await;
             }
             return Err(error);
@@ -179,10 +138,10 @@ impl GatewayDataState {
     pub(crate) async fn update_user_group(
         &self,
         group_id: &str,
-        record: aether_data::repository::users::UpsertUserGroupRecord,
-        admission_policy: aether_data::repository::admission::AdmissionPolicyDocument,
+        record: aether_db::repository::users::UpsertUserGroupRecord,
+        admission_policy: aether_db::repository::admission::AdmissionPolicyDocument,
     ) -> Result<Option<GatewayUserGroup>, DataLayerError> {
-        let updated = match &self.user_reader {
+        let updated = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.update_user_group(group_id, record).await,
             None => Ok(None),
         }?;
@@ -190,7 +149,7 @@ impl GatewayDataState {
             return Ok(None);
         };
         self.store_scoped_admission_document(
-            aether_data::repository::admission::AdmissionScopeKind::UserGroup,
+            aether_db::repository::admission::AdmissionScopeKind::UserGroup,
             group_id,
             &admission_policy,
         )
@@ -203,71 +162,29 @@ impl GatewayDataState {
     }
 
     pub(crate) async fn delete_user_group(&self, group_id: &str) -> Result<bool, DataLayerError> {
-        let deleted = match &self.user_reader {
+        let deleted = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.delete_user_group(group_id).await,
             None => Ok(false),
         }?;
         if deleted {
-            self.delete_admission_policy(
-                &aether_data::repository::admission::AdmissionPolicyScope {
-                    kind: aether_data::repository::admission::AdmissionScopeKind::UserGroup,
-                    subject_id: group_id.to_string(),
-                },
-            )
+            self.delete_admission_policy(&aether_db::repository::admission::AdmissionPolicyScope {
+                kind: aether_db::repository::admission::AdmissionScopeKind::UserGroup,
+                subject_id: group_id.to_string(),
+            })
             .await?;
         }
         Ok(deleted)
-    }
-
-    pub(crate) async fn list_user_group_members(
-        &self,
-        group_id: &str,
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMember>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.list_user_group_members(group_id).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn replace_user_group_members(
-        &self,
-        group_id: &str,
-        user_ids: &[String],
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMember>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => {
-                repository
-                    .replace_user_group_members(group_id, user_ids)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
     }
 
     pub(crate) async fn list_user_groups_for_user(
         &self,
         user_id: &str,
     ) -> Result<Vec<GatewayUserGroup>, DataLayerError> {
-        let groups = match &self.user_reader {
+        let groups = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.list_user_groups_for_user(user_id).await,
             None => Ok(Vec::new()),
         }?;
         self.enrich_user_groups(groups).await
-    }
-
-    pub(crate) async fn list_user_group_memberships_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroupMembership>, DataLayerError>
-    {
-        match &self.user_reader {
-            Some(repository) => {
-                repository
-                    .list_user_group_memberships_by_user_ids(user_ids)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
     }
 
     pub(crate) async fn replace_user_groups_for_user(
@@ -275,7 +192,7 @@ impl GatewayDataState {
         user_id: &str,
         group_ids: &[String],
     ) -> Result<Vec<GatewayUserGroup>, DataLayerError> {
-        let groups = match &self.user_reader {
+        let groups = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => {
                 repository
                     .replace_user_groups_for_user(user_id, group_ids)
@@ -286,115 +203,6 @@ impl GatewayDataState {
         self.enrich_user_groups(groups).await
     }
 
-    pub(crate) async fn add_user_to_group(
-        &self,
-        group_id: &str,
-        user_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.add_user_to_group(group_id, user_id).await,
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn list_user_oauth_links(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<StoredUserOAuthLinkSummary>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(Vec::new());
-        };
-        repository.list_user_oauth_links(user_id).await
-    }
-
-    pub(crate) async fn find_oauth_linked_user(
-        &self,
-        provider_type: &str,
-        provider_user_id: &str,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .find_oauth_linked_user(provider_type, provider_user_id)
-            .await
-    }
-
-    pub(crate) async fn touch_oauth_link(
-        &self,
-        provider_type: &str,
-        provider_user_id: &str,
-        provider_username: Option<&str>,
-        provider_email: Option<&str>,
-        extra_data: Option<serde_json::Value>,
-        touched_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .touch_oauth_link(
-                provider_type,
-                provider_user_id,
-                provider_username,
-                provider_email,
-                extra_data,
-                touched_at,
-            )
-            .await
-    }
-
-    pub(crate) async fn create_oauth_auth_user(
-        &self,
-        email: Option<String>,
-        email_verified: bool,
-        username: String,
-        created_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .create_oauth_auth_user(email, email_verified, username, created_at)
-            .await
-    }
-
-    pub(crate) async fn find_oauth_link_owner(
-        &self,
-        provider_type: &str,
-        provider_user_id: &str,
-    ) -> Result<Option<String>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .find_oauth_link_owner(provider_type, provider_user_id)
-            .await
-    }
-
-    pub(crate) async fn has_user_oauth_provider_link(
-        &self,
-        user_id: &str,
-        provider_type: &str,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .has_user_oauth_provider_link(user_id, provider_type)
-            .await
-    }
-
-    pub(crate) async fn count_user_oauth_links(
-        &self,
-        user_id: &str,
-    ) -> Result<u64, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(0);
-        };
-        repository.count_user_oauth_links(user_id).await
-    }
-
     pub(crate) async fn delete_user_oauth_link(
         &self,
         user_id: &str,
@@ -402,53 +210,13 @@ impl GatewayDataState {
         local_password_login_allowed: bool,
         enabled_provider_types_snapshot: &[String],
     ) -> Result<DeleteUserOAuthLinkOutcome, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(DeleteUserOAuthLinkOutcome::NotFound);
         };
+        let _ = enabled_provider_types_snapshot;
         repository
-            .delete_user_oauth_link(
-                user_id,
-                provider_type,
-                local_password_login_allowed,
-                enabled_provider_types_snapshot,
-            )
+            .delete_user_oauth_link(user_id, provider_type, local_password_login_allowed)
             .await
-    }
-
-    pub(crate) async fn read_user_preferences(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<StoredUserPreferenceRecord>, DataLayerError> {
-        if let Some(store) = &self.user_preferences {
-            return Ok(store
-                .read()
-                .expect("user preference store should lock")
-                .get(user_id)
-                .cloned());
-        }
-
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.read_user_preferences(user_id).await
-    }
-
-    pub(crate) async fn write_user_preferences(
-        &self,
-        preferences: &StoredUserPreferenceRecord,
-    ) -> Result<Option<StoredUserPreferenceRecord>, DataLayerError> {
-        if let Some(store) = &self.user_preferences {
-            store
-                .write()
-                .expect("user preference store should lock")
-                .insert(preferences.user_id.clone(), preferences.clone());
-            return Ok(Some(preferences.clone()));
-        }
-
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.write_user_preferences(preferences).await
     }
 
     pub(crate) async fn find_active_provider_name(
@@ -460,109 +228,6 @@ impl GatewayDataState {
             .into_iter()
             .find(|provider| provider.id == provider_id)
             .map(|provider| provider.name))
-    }
-
-    pub(crate) async fn find_user_session(
-        &self,
-        user_id: &str,
-        session_id: &str,
-    ) -> Result<Option<StoredUserSessionRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.find_user_session(user_id, session_id).await
-    }
-
-    pub(crate) async fn list_user_sessions(
-        &self,
-        user_id: &str,
-    ) -> Result<Vec<StoredUserSessionRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(Vec::new());
-        };
-        repository.list_user_sessions(user_id).await
-    }
-
-    pub(crate) async fn create_user_session(
-        &self,
-        session: &StoredUserSessionRecord,
-    ) -> Result<Option<StoredUserSessionRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository.create_user_session(session).await
-    }
-
-    pub(crate) async fn update_user_model_capability_settings(
-        &self,
-        user_id: &str,
-        settings: Option<serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_user_model_capability_settings(user_id, settings)
-            .await
-    }
-
-    pub(crate) async fn update_user_feature_settings(
-        &self,
-        user_id: &str,
-        settings: Option<serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_user_feature_settings(user_id, settings)
-            .await
-    }
-
-    pub(crate) async fn update_local_auth_user_profile(
-        &self,
-        user_id: &str,
-        email_present: bool,
-        email: Option<String>,
-        email_verified: Option<bool>,
-        username: Option<String>,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_local_auth_user_profile(user_id, email_present, email, email_verified, username)
-            .await
-    }
-
-    pub(crate) async fn update_local_auth_user_password_hash(
-        &self,
-        user_id: &str,
-        password_hash: String,
-        updated_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_local_auth_user_password_hash(user_id, password_hash, updated_at)
-            .await
-    }
-
-    #[allow(dead_code)]
-    pub(crate) async fn create_local_auth_user(
-        &self,
-        email: Option<String>,
-        email_verified: bool,
-        username: String,
-        password_hash: String,
-    ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .create_local_auth_user(email, email_verified, username, password_hash)
-            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -578,7 +243,7 @@ impl GatewayDataState {
         allowed_models: Option<Vec<String>>,
         rate_limit: Option<i32>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(None);
         };
         let user = repository
@@ -598,11 +263,11 @@ impl GatewayDataState {
             return Ok(None);
         };
         if let Some(rate_limit) = rate_limit {
-            let document = aether_data::repository::admission::AdmissionPolicyDocument::default()
+            let document = aether_db::repository::admission::AdmissionPolicyDocument::default()
                 .with_requests_per_minute(Some(rate_limit.max(0) as u32));
             if let Err(error) = self
                 .store_scoped_admission_document(
-                    aether_data::repository::admission::AdmissionScopeKind::User,
+                    aether_db::repository::admission::AdmissionScopeKind::User,
                     &user.id,
                     &document,
                 )
@@ -630,7 +295,7 @@ impl GatewayDataState {
         rate_limit: Option<i32>,
         is_active: Option<bool>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(None);
         };
         let updated = repository
@@ -651,14 +316,14 @@ impl GatewayDataState {
         if updated.is_some() && rate_limit_present {
             let mut document = self
                 .scoped_admission_document(
-                    aether_data::repository::admission::AdmissionScopeKind::User,
+                    aether_db::repository::admission::AdmissionScopeKind::User,
                     user_id,
                 )
                 .await?;
             document =
                 document.with_requests_per_minute(rate_limit.map(|value| value.max(0) as u32));
             self.store_scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::User,
+                aether_db::repository::admission::AdmissionScopeKind::User,
                 user_id,
                 &document,
             )
@@ -675,7 +340,7 @@ impl GatewayDataState {
         allowed_models_mode: Option<String>,
         rate_limit_mode: Option<String>,
     ) -> Result<Option<StoredUserAuthRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(None);
         };
         let updated = repository
@@ -694,13 +359,13 @@ impl GatewayDataState {
         {
             let document = self
                 .scoped_admission_document(
-                    aether_data::repository::admission::AdmissionScopeKind::User,
+                    aether_db::repository::admission::AdmissionScopeKind::User,
                     user_id,
                 )
                 .await?
                 .with_requests_per_minute(None);
             self.store_scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::User,
+                aether_db::repository::admission::AdmissionScopeKind::User,
                 user_id,
                 &document,
             )
@@ -709,151 +374,11 @@ impl GatewayDataState {
         Ok(updated)
     }
 
-    pub(crate) async fn touch_auth_user_last_login(
-        &self,
-        user_id: &str,
-        logged_in_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .touch_auth_user_last_login(user_id, logged_in_at)
-            .await
-    }
-
-    #[allow(dead_code)]
-    pub(crate) async fn initialize_auth_user_wallet(
-        &self,
-        user_id: &str,
-        initial_balance_usd: f64,
-        unlimited: bool,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .initialize_auth_user_wallet(user_id, initial_balance_usd, unlimited)
-            .await
-    }
-
-    pub(crate) async fn initialize_auth_api_key_wallet(
-        &self,
-        api_key_id: &str,
-        initial_balance_usd: f64,
-        unlimited: bool,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .initialize_auth_api_key_wallet(api_key_id, initial_balance_usd, unlimited)
-            .await
-    }
-
-    pub(crate) async fn update_auth_user_wallet_limit_mode(
-        &self,
-        user_id: &str,
-        limit_mode: &str,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_auth_user_wallet_limit_mode(user_id, limit_mode)
-            .await
-    }
-
-    pub(crate) async fn update_auth_api_key_wallet_limit_mode(
-        &self,
-        api_key_id: &str,
-        limit_mode: &str,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_auth_api_key_wallet_limit_mode(api_key_id, limit_mode)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn update_auth_user_wallet_snapshot(
-        &self,
-        user_id: &str,
-        balance: f64,
-        limit_mode: &str,
-        currency: &str,
-        status: &str,
-        total_consumed: f64,
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_auth_user_wallet_snapshot(
-                user_id,
-                balance,
-                limit_mode,
-                currency,
-                status,
-                total_consumed,
-                updated_at_unix_secs,
-            )
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn update_auth_api_key_wallet_snapshot(
-        &self,
-        api_key_id: &str,
-        balance: f64,
-        limit_mode: &str,
-        currency: &str,
-        status: &str,
-        total_consumed: f64,
-        updated_at_unix_secs: Option<u64>,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .update_auth_api_key_wallet_snapshot(
-                api_key_id,
-                balance,
-                limit_mode,
-                currency,
-                status,
-                total_consumed,
-                updated_at_unix_secs,
-            )
-            .await
-    }
-
-    pub(crate) async fn count_active_admin_users(&self) -> Result<u64, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(0);
-        };
-        repository.count_active_admin_users().await
-    }
-
-    pub(crate) async fn count_active_local_admin_users_with_valid_password(
-        &self,
-    ) -> Result<u64, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(0);
-        };
-        repository
-            .count_active_local_admin_users_with_valid_password()
-            .await
-    }
-
     pub(crate) async fn delete_local_auth_user(
         &self,
         user_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(false);
         };
         let api_keys = self
@@ -861,175 +386,20 @@ impl GatewayDataState {
             .await?;
         let deleted = repository.delete_local_auth_user(user_id).await?;
         if deleted {
-            let scopes =
-                std::iter::once(aether_data::repository::admission::AdmissionPolicyScope {
-                    kind: aether_data::repository::admission::AdmissionScopeKind::User,
-                    subject_id: user_id.to_string(),
-                })
-                .chain(api_keys.into_iter().map(|api_key| {
-                    aether_data::repository::admission::AdmissionPolicyScope {
-                        kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
-                        subject_id: api_key.into_stored().api_key_id,
-                    }
-                }))
-                .collect::<Vec<_>>();
+            let scopes = std::iter::once(aether_db::repository::admission::AdmissionPolicyScope {
+                kind: aether_db::repository::admission::AdmissionScopeKind::User,
+                subject_id: user_id.to_string(),
+            })
+            .chain(api_keys.into_iter().map(|api_key| {
+                aether_db::repository::admission::AdmissionPolicyScope {
+                    kind: aether_db::repository::admission::AdmissionScopeKind::ApiKey,
+                    subject_id: api_key.into_stored().api_key_id,
+                }
+            }))
+            .collect::<Vec<_>>();
             self.delete_admission_policies(&scopes).await?;
         }
         Ok(deleted)
-    }
-
-    pub(crate) async fn register_local_auth_user(
-        &self,
-        email: Option<String>,
-        email_verified: bool,
-        username: String,
-        password_hash: String,
-        initial_balance_usd: f64,
-        unlimited: bool,
-    ) -> Result<Option<(StoredUserAuthRecord, StoredWalletSnapshot)>, DataLayerError> {
-        let Some(user) = self
-            .create_local_auth_user(email, email_verified, username, password_hash)
-            .await?
-        else {
-            return Ok(None);
-        };
-
-        match self
-            .initialize_auth_user_wallet(&user.id, initial_balance_usd, unlimited)
-            .await
-        {
-            Ok(Some(wallet)) => Ok(Some((user, wallet))),
-            Ok(None) => {
-                let _ = self.delete_local_auth_user(&user.id).await;
-                Ok(None)
-            }
-            Err(err) => {
-                let _ = self.delete_local_auth_user(&user.id).await;
-                Err(err)
-            }
-        }
-    }
-
-    pub(crate) async fn touch_user_session(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        touched_at: chrono::DateTime<chrono::Utc>,
-        ip_address: Option<&str>,
-        user_agent: Option<&str>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .touch_user_session(user_id, session_id, touched_at, ip_address, user_agent)
-            .await
-    }
-
-    pub(crate) async fn update_user_session_device_label(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        device_label: &str,
-        updated_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .update_user_session_device_label(user_id, session_id, device_label, updated_at)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn rotate_user_session_refresh_token(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        previous_refresh_token_hash: &str,
-        next_refresh_token_hash: &str,
-        rotated_at: chrono::DateTime<chrono::Utc>,
-        expires_at: chrono::DateTime<chrono::Utc>,
-        ip_address: Option<&str>,
-        user_agent: Option<&str>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .rotate_user_session_refresh_token(
-                user_id,
-                session_id,
-                previous_refresh_token_hash,
-                next_refresh_token_hash,
-                rotated_at,
-                expires_at,
-                ip_address,
-                user_agent,
-            )
-            .await
-    }
-
-    pub(crate) async fn revoke_user_session(
-        &self,
-        user_id: &str,
-        session_id: &str,
-        revoked_at: chrono::DateTime<chrono::Utc>,
-        reason: &str,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .revoke_user_session(user_id, session_id, revoked_at, reason)
-            .await
-    }
-
-    pub(crate) async fn revoke_all_user_sessions(
-        &self,
-        user_id: &str,
-        revoked_at: chrono::DateTime<chrono::Utc>,
-        reason: &str,
-    ) -> Result<u64, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(0);
-        };
-        repository
-            .revoke_all_user_sessions(user_id, revoked_at, reason)
-            .await
-    }
-
-    pub(crate) async fn list_oauth_provider_configs(
-        &self,
-    ) -> Result<Vec<StoredOAuthProviderConfig>, DataLayerError> {
-        match &self.oauth_provider_reader {
-            Some(repository) => repository.list_oauth_provider_configs().await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn get_oauth_provider_config(
-        &self,
-        provider_type: &str,
-    ) -> Result<Option<StoredOAuthProviderConfig>, DataLayerError> {
-        match &self.oauth_provider_reader {
-            Some(repository) => repository.get_oauth_provider_config(provider_type).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn count_locked_users_if_oauth_provider_disabled(
-        &self,
-        provider_type: &str,
-    ) -> Result<usize, DataLayerError> {
-        match &self.oauth_provider_reader {
-            Some(repository) => {
-                repository
-                    .count_locked_users_if_provider_disabled(provider_type, false)
-                    .await
-            }
-            None => Ok(0),
-        }
     }
 
     pub(crate) async fn upsert_oauth_provider_config(
@@ -1038,10 +408,10 @@ impl GatewayDataState {
         force_disable: bool,
         locked_users_snapshot: usize,
     ) -> Result<
-        Option<aether_data::repository::oauth_providers::UpsertOAuthProviderConfigOutcome>,
+        Option<aether_db::repository::oauth_providers::UpsertOAuthProviderConfigOutcome>,
         DataLayerError,
     > {
-        match &self.oauth_provider_writer {
+        match self.pg().map(aether_db::PostgresBackend::oauth_providers) {
             Some(repository) => repository
                 .upsert_oauth_provider_config_guarded(
                     record,
@@ -1055,40 +425,14 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn list_management_tokens(
-        &self,
-        query: &ManagementTokenListQuery,
-    ) -> Result<StoredManagementTokenListPage, DataLayerError> {
-        match &self.management_token_reader {
-            Some(repository) => repository.list_management_tokens(query).await,
-            None => Ok(StoredManagementTokenListPage {
-                items: Vec::new(),
-                total: 0,
-            }),
-        }
-    }
-
-    pub(crate) async fn get_management_token_with_user(
-        &self,
-        token_id: &str,
-    ) -> Result<Option<StoredManagementTokenWithUser>, DataLayerError> {
-        match &self.management_token_reader {
-            Some(repository) => repository.get_management_token_with_user(token_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn get_management_token_with_user_by_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<StoredManagementTokenWithUser>, DataLayerError> {
-        match &self.management_token_reader {
-            Some(repository) => {
-                repository
-                    .get_management_token_with_user_by_hash(token_hash)
-                    .await
-            }
-            None => Ok(None),
+    fn map_opt_mutation<T>(
+        result: Result<Option<T>, DataLayerError>,
+    ) -> Result<LocalMutationOutcome<T>, DataLayerError> {
+        match result {
+            Ok(Some(value)) => Ok(LocalMutationOutcome::Applied(value)),
+            Ok(None) => Ok(LocalMutationOutcome::NotFound),
+            Err(DataLayerError::InvalidInput(detail)) => Ok(LocalMutationOutcome::Invalid(detail)),
+            Err(err) => Err(err),
         }
     }
 
@@ -1096,43 +440,25 @@ impl GatewayDataState {
         &self,
         record: &CreateManagementTokenRecord,
     ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => match repository.create_management_token(record).await {
-                Ok(token) => Ok(LocalMutationOutcome::Applied(token)),
-                Err(DataLayerError::InvalidInput(detail)) => {
-                    Ok(LocalMutationOutcome::Invalid(detail))
-                }
-                Err(err) => Err(err),
-            },
-            None => Ok(LocalMutationOutcome::Unavailable),
-        }
+        let Some(pg) = self.pg() else {
+            return Ok(LocalMutationOutcome::Unavailable);
+        };
+        Self::map_opt_mutation(
+            pg.management_tokens()
+                .create_management_token(record)
+                .await
+                .map(Some),
+        )
     }
 
     pub(crate) async fn update_management_token(
         &self,
         record: &UpdateManagementTokenRecord,
     ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => match repository.update_management_token(record).await {
-                Ok(Some(token)) => Ok(LocalMutationOutcome::Applied(token)),
-                Ok(None) => Ok(LocalMutationOutcome::NotFound),
-                Err(DataLayerError::InvalidInput(detail)) => {
-                    Ok(LocalMutationOutcome::Invalid(detail))
-                }
-                Err(err) => Err(err),
-            },
-            None => Ok(LocalMutationOutcome::Unavailable),
-        }
-    }
-
-    pub(crate) async fn delete_management_token(
-        &self,
-        token_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => repository.delete_management_token(token_id).await,
-            None => Ok(false),
-        }
+        let Some(pg) = self.pg() else {
+            return Ok(LocalMutationOutcome::Unavailable);
+        };
+        Self::map_opt_mutation(pg.management_tokens().update_management_token(record).await)
     }
 
     pub(crate) async fn record_management_token_usage(
@@ -1140,8 +466,9 @@ impl GatewayDataState {
         token_id: &str,
         last_used_ip: Option<&str>,
     ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        if let Some(repository) = &self.usage_writer {
-            let enqueued = repository
+        if let Some(pg) = self.pg() {
+            let enqueued = pg
+                .usage()
                 .enqueue_management_token_counter_delta(ManagementTokenCounterDelta {
                     token_id: token_id.to_string(),
                     usage_count_delta: 1,
@@ -1152,93 +479,26 @@ impl GatewayDataState {
             if enqueued {
                 return Ok(None);
             }
+            return pg
+                .management_tokens()
+                .record_management_token_usage(token_id, last_used_ip)
+                .await;
         }
-
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .record_management_token_usage(token_id, last_used_ip)
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn set_management_token_active(
-        &self,
-        token_id: &str,
-        is_active: bool,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .set_management_token_active(token_id, is_active)
-                    .await
-            }
-            None => Ok(None),
-        }
+        Ok(None)
     }
 
     pub(crate) async fn regenerate_management_token_secret(
         &self,
         mutation: &RegenerateManagementTokenSecret,
     ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => match repository
+        let Some(pg) = self.pg() else {
+            return Ok(LocalMutationOutcome::Unavailable);
+        };
+        Self::map_opt_mutation(
+            pg.management_tokens()
                 .regenerate_management_token_secret(mutation)
-                .await
-            {
-                Ok(Some(token)) => Ok(LocalMutationOutcome::Applied(token)),
-                Ok(None) => Ok(LocalMutationOutcome::NotFound),
-                Err(DataLayerError::InvalidInput(detail)) => {
-                    Ok(LocalMutationOutcome::Invalid(detail))
-                }
-                Err(err) => Err(err),
-            },
-            None => Ok(LocalMutationOutcome::Unavailable),
-        }
-    }
-
-    pub(in crate::data) async fn find_auth_api_key_snapshot(
-        &self,
-        key: AuthApiKeyLookupKey<'_>,
-    ) -> Result<Option<StoredAuthApiKeySnapshot>, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => repository.find_api_key_snapshot(key).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_auth_api_key_snapshots_by_ids(
-        &self,
-        api_key_ids: &[String],
-    ) -> Result<Vec<StoredAuthApiKeySnapshot>, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => repository.list_api_key_snapshots_by_ids(api_key_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_auth_api_key_export_records_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let records = match &self.auth_api_key_reader {
-            Some(repository) => repository.list_export_api_keys_by_user_ids(user_ids).await,
-            None => Ok(Vec::new()),
-        }?;
-        self.enrich_api_key_export_records(records).await
-    }
-
-    pub(crate) async fn list_auth_api_key_export_records_by_ids(
-        &self,
-        api_key_ids: &[String],
-    ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let records = match &self.auth_api_key_reader {
-            Some(repository) => repository.list_export_api_keys_by_ids(api_key_ids).await,
-            None => Ok(Vec::new()),
-        }?;
-        self.enrich_api_key_export_records(records).await
+                .await,
+        )
     }
 
     pub(crate) async fn read_auth_api_key_feature_settings(
@@ -1262,138 +522,18 @@ impl GatewayDataState {
             .and_then(|record| record.into_stored().feature_settings))
     }
 
-    pub(crate) async fn list_auth_api_key_export_records_by_name_search(
-        &self,
-        name_search: &str,
-    ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let records = match &self.auth_api_key_reader {
-            Some(repository) => {
-                repository
-                    .list_export_api_keys_by_name_search(name_search)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }?;
-        self.enrich_api_key_export_records(records).await
-    }
-
-    pub(crate) async fn list_auth_api_key_export_standalone_records_page(
-        &self,
-        query: &aether_data::repository::auth::StandaloneApiKeyExportListQuery,
-    ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let records = match &self.auth_api_key_reader {
-            Some(repository) => repository.list_export_standalone_api_keys_page(query).await,
-            None => Ok(Vec::new()),
-        }?;
-        self.enrich_api_key_export_records(records).await
-    }
-
-    pub(crate) async fn count_auth_api_key_export_standalone_records(
-        &self,
-        is_active: Option<bool>,
-    ) -> Result<u64, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => repository.count_export_standalone_api_keys(is_active).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn summarize_auth_api_key_export_records_by_user_ids(
-        &self,
-        user_ids: &[String],
-        now_unix_secs: u64,
-    ) -> Result<aether_data::repository::auth::AuthApiKeyExportSummary, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => {
-                repository
-                    .summarize_export_api_keys_by_user_ids(user_ids, now_unix_secs)
-                    .await
-            }
-            None => Ok(aether_data::repository::auth::AuthApiKeyExportSummary::default()),
-        }
-    }
-
-    pub(crate) async fn summarize_auth_api_key_export_non_standalone_records(
-        &self,
-        now_unix_secs: u64,
-    ) -> Result<aether_data::repository::auth::AuthApiKeyExportSummary, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => {
-                repository
-                    .summarize_export_non_standalone_api_keys(now_unix_secs)
-                    .await
-            }
-            None => Ok(aether_data::repository::auth::AuthApiKeyExportSummary::default()),
-        }
-    }
-
-    pub(crate) async fn list_auth_api_key_export_standalone_records(
-        &self,
-    ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let records = match &self.auth_api_key_reader {
-            Some(repository) => repository.list_export_standalone_api_keys().await,
-            None => Ok(Vec::new()),
-        }?;
-        self.enrich_api_key_export_records(records).await
-    }
-
-    pub(crate) async fn summarize_auth_api_key_export_standalone_records(
-        &self,
-        now_unix_secs: u64,
-    ) -> Result<aether_data::repository::auth::AuthApiKeyExportSummary, DataLayerError> {
-        match &self.auth_api_key_reader {
-            Some(repository) => {
-                repository
-                    .summarize_export_standalone_api_keys(now_unix_secs)
-                    .await
-            }
-            None => Ok(aether_data::repository::auth::AuthApiKeyExportSummary::default()),
-        }
-    }
-
-    pub(crate) async fn find_auth_api_key_export_standalone_record_by_id(
-        &self,
-        api_key_id: &str,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_reader {
-            Some(repository) => {
-                repository
-                    .find_export_standalone_api_key_by_id(api_key_id)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        match record {
-            Some(record) => self.enrich_api_key_export_record(record).await.map(Some),
-            None => Ok(None),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn synchronize_user_api_key_owner_for_tests(
-        &self,
-        user: &aether_data::repository::users::StoredUserAuthRecord,
-    ) -> Result<(), DataLayerError> {
-        if let Some(writer) = &self.auth_api_key_writer {
-            writer
-                .synchronize_user_api_key_owner_for_tests(user)
-                .await?;
-        }
-        Ok(())
-    }
-
     pub(crate) async fn create_user_api_key(
         &self,
-        record: aether_data::repository::auth::CreateUserApiKeyRecord,
+        record: aether_db::repository::auth::CreateUserApiKeyRecord,
         daily_usage_limit_usd: Option<f64>,
     ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
         let scope_id = record.api_key_id.clone();
         let user_id = record.user_id.clone();
-        let document = aether_data::repository::admission::AdmissionPolicyDocument::default()
+        let document = aether_db::repository::admission::AdmissionPolicyDocument::default()
             .with_requests_per_minute(Some(record.rate_limit.max(0) as u32))
             .with_concurrent_requests(record.concurrent_limit.map(|value| value.max(0) as u32))
             .with_daily_usage_limit_usd(daily_usage_limit_usd);
-        let created = match &self.auth_api_key_writer {
+        let created = match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => repository.create_user_api_key(record).await,
             None => Ok(None),
         }?;
@@ -1402,13 +542,13 @@ impl GatewayDataState {
         };
         if let Err(error) = self
             .store_scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                 &scope_id,
                 &document,
             )
             .await
         {
-            if let Some(repository) = &self.auth_api_key_writer {
+            if let Some(repository) = self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
                 let _ = repository.delete_user_api_key(&user_id, &scope_id).await;
             }
             return Err(error);
@@ -1418,15 +558,15 @@ impl GatewayDataState {
 
     pub(crate) async fn create_standalone_api_key(
         &self,
-        record: aether_data::repository::auth::CreateStandaloneApiKeyRecord,
+        record: aether_db::repository::auth::CreateStandaloneApiKeyRecord,
         daily_usage_limit_usd: Option<f64>,
     ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
         let scope_id = record.api_key_id.clone();
-        let document = aether_data::repository::admission::AdmissionPolicyDocument::default()
+        let document = aether_db::repository::admission::AdmissionPolicyDocument::default()
             .with_requests_per_minute(record.rate_limit.map(|value| value.max(0) as u32))
             .with_concurrent_requests(record.concurrent_limit.map(|value| value.max(0) as u32))
             .with_daily_usage_limit_usd(daily_usage_limit_usd);
-        let created = match &self.auth_api_key_writer {
+        let created = match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => repository.create_standalone_api_key(record).await,
             None => Ok(None),
         }?;
@@ -1435,13 +575,13 @@ impl GatewayDataState {
         };
         if let Err(error) = self
             .store_scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                 &scope_id,
                 &document,
             )
             .await
         {
-            if let Some(repository) = &self.auth_api_key_writer {
+            if let Some(repository) = self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
                 let _ = repository.delete_standalone_api_key(&scope_id).await;
             }
             return Err(error);
@@ -1451,12 +591,12 @@ impl GatewayDataState {
 
     pub(crate) async fn update_user_api_key_basic(
         &self,
-        record: aether_data::repository::auth::UpdateUserApiKeyBasicRecord,
+        record: aether_db::repository::auth::UpdateUserApiKeyBasicRecord,
         daily_usage_limit_usd: Option<Option<f64>>,
     ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
         let mut document = self
             .scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                 &record.api_key_id,
             )
             .await?;
@@ -1472,7 +612,7 @@ impl GatewayDataState {
             document = document.with_daily_usage_limit_usd(daily_usage_limit_usd);
         }
         let api_key_id = record.api_key_id.clone();
-        let updated = match &self.auth_api_key_writer {
+        let updated = match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => repository.update_user_api_key_basic(record).await,
             None => Ok(None),
         }?;
@@ -1480,7 +620,7 @@ impl GatewayDataState {
             return Ok(None);
         };
         self.store_scoped_admission_document(
-            aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+            aether_db::repository::admission::AdmissionScopeKind::ApiKey,
             &api_key_id,
             &document,
         )
@@ -1490,12 +630,12 @@ impl GatewayDataState {
 
     pub(crate) async fn update_standalone_api_key_basic(
         &self,
-        record: aether_data::repository::auth::UpdateStandaloneApiKeyBasicRecord,
+        record: aether_db::repository::auth::UpdateStandaloneApiKeyBasicRecord,
         daily_usage_limit_usd: Option<Option<f64>>,
     ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
         let mut document = self
             .scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                 &record.api_key_id,
             )
             .await?;
@@ -1511,7 +651,7 @@ impl GatewayDataState {
             document = document.with_daily_usage_limit_usd(daily_usage_limit_usd);
         }
         let api_key_id = record.api_key_id.clone();
-        let updated = match &self.auth_api_key_writer {
+        let updated = match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => repository.update_standalone_api_key_basic(record).await,
             None => Ok(None),
         }?;
@@ -1519,7 +659,7 @@ impl GatewayDataState {
             return Ok(None);
         };
         self.store_scoped_admission_document(
-            aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+            aether_db::repository::admission::AdmissionScopeKind::ApiKey,
             &api_key_id,
             &document,
         )
@@ -1527,143 +667,16 @@ impl GatewayDataState {
         self.enrich_api_key_export_record(updated).await.map(Some)
     }
 
-    pub(crate) async fn set_user_api_key_active(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        is_active: bool,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_active(user_id, api_key_id, is_active)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_standalone_api_key_active(
+    async fn delete_api_key_admission_policy(
         &self,
         api_key_id: &str,
-        is_active: bool,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_standalone_api_key_active(api_key_id, is_active)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_user_api_key_locked(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        is_locked: bool,
-    ) -> Result<bool, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_locked(user_id, api_key_id, is_locked)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn set_user_api_key_allowed_providers(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        allowed_providers: Option<Vec<String>>,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_allowed_providers(user_id, api_key_id, allowed_providers)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_user_api_key_force_capabilities(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        force_capabilities: Option<serde_json::Value>,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_force_capabilities(user_id, api_key_id, force_capabilities)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_user_api_key_feature_settings(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        feature_settings: Option<serde_json::Value>,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_feature_settings(user_id, api_key_id, feature_settings)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_api_key_usage_totals(
-        &self,
-        api_key_id: &str,
-        total_requests: u64,
-        total_tokens: u64,
-        total_cost_usd: f64,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_api_key_usage_totals(
-                        api_key_id,
-                        total_requests,
-                        total_tokens,
-                        total_cost_usd,
-                    )
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
-    }
-
-    pub(crate) async fn set_standalone_api_key_feature_settings(
-        &self,
-        api_key_id: &str,
-        feature_settings: Option<serde_json::Value>,
-    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
-        let record = match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_standalone_api_key_feature_settings(api_key_id, feature_settings)
-                    .await
-            }
-            None => Ok(None),
-        }?;
-        self.enrich_optional_api_key_export_record(record).await
+    ) -> Result<(), DataLayerError> {
+        self.delete_admission_policy(&aether_db::repository::admission::AdmissionPolicyScope {
+            kind: aether_db::repository::admission::AdmissionScopeKind::ApiKey,
+            subject_id: api_key_id.to_string(),
+        })
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn delete_user_api_key(
@@ -1671,18 +684,16 @@ impl GatewayDataState {
         user_id: &str,
         api_key_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.auth_api_key_writer {
-            Some(repository) => repository.delete_user_api_key(user_id, api_key_id).await,
-            None => Ok(false),
-        }?;
+        let deleted = match self.pg() {
+            Some(pg) => {
+                pg.auth_api_keys()
+                    .delete_user_api_key(user_id, api_key_id)
+                    .await?
+            }
+            None => false,
+        };
         if deleted {
-            self.delete_admission_policy(
-                &aether_data::repository::admission::AdmissionPolicyScope {
-                    kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
-                    subject_id: api_key_id.to_string(),
-                },
-            )
-            .await?;
+            self.delete_api_key_admission_policy(api_key_id).await?;
         }
         Ok(deleted)
     }
@@ -1691,18 +702,16 @@ impl GatewayDataState {
         &self,
         api_key_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.auth_api_key_writer {
-            Some(repository) => repository.delete_standalone_api_key(api_key_id).await,
-            None => Ok(false),
-        }?;
+        let deleted = match self.pg() {
+            Some(pg) => {
+                pg.auth_api_keys()
+                    .delete_standalone_api_key(api_key_id)
+                    .await?
+            }
+            None => false,
+        };
         if deleted {
-            self.delete_admission_policy(
-                &aether_data::repository::admission::AdmissionPolicyScope {
-                    kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
-                    subject_id: api_key_id.to_string(),
-                },
-            )
-            .await?;
+            self.delete_api_key_admission_policy(api_key_id).await?;
         }
         Ok(deleted)
     }
@@ -1749,7 +758,7 @@ impl GatewayDataState {
         let Some(mut snapshot) = snapshot else {
             return Ok(None);
         };
-        let groups = if let Some(repository) = self.user_reader.as_ref() {
+        let groups = if let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) {
             if let Some(user) = crate::request_diagnostics::observe_db_operation(
                 "auth_user_policy",
                 self.database_pool_summary(),
@@ -1797,7 +806,7 @@ impl GatewayDataState {
             return Ok(GatewayUserEffectiveListPolicies::default());
         }
 
-        let groups = if self.user_reader.is_some() {
+        let groups = if self.pg().is_some() {
             self.effective_user_groups_for_user(&user.id).await?
         } else {
             Vec::new()
@@ -1808,8 +817,8 @@ impl GatewayDataState {
     async fn effective_user_groups_for_user(
         &self,
         user_id: &str,
-    ) -> Result<Vec<aether_data::repository::users::StoredUserGroup>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+    ) -> Result<Vec<aether_db::repository::users::StoredUserGroup>, DataLayerError> {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(Vec::new());
         };
         let mut groups = repository.list_user_groups_for_user(user_id).await?;
@@ -1845,7 +854,7 @@ impl GatewayDataState {
         if user_ids.is_empty() {
             return Ok(std::collections::BTreeMap::new());
         }
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(group_ids_by_user
                 .into_keys()
                 .map(|user_id| (user_id, GatewayUserGroupPolicySets::default()))
@@ -1902,7 +911,7 @@ impl GatewayDataState {
 // Per-user list policy columns are retained only for legacy import/export compatibility.
 // Runtime authorization and user-facing catalogs must both treat group policies as authoritative.
 fn resolve_group_effective_list_policies(
-    groups: &[aether_data::repository::users::StoredUserGroup],
+    groups: &[aether_db::repository::users::StoredUserGroup],
 ) -> GatewayUserEffectiveListPolicies {
     GatewayUserEffectiveListPolicies {
         allowed_providers: resolve_effective_list_policy(None, "unrestricted", groups, |group| {
@@ -1931,10 +940,8 @@ fn resolve_group_effective_list_policies(
 fn resolve_effective_list_policy(
     user_values: Option<Vec<String>>,
     user_mode: &str,
-    groups: &[aether_data::repository::users::StoredUserGroup],
-    group_field: impl Fn(
-        &aether_data::repository::users::StoredUserGroup,
-    ) -> (&str, Option<Vec<String>>),
+    groups: &[aether_db::repository::users::StoredUserGroup],
+    group_field: impl Fn(&aether_db::repository::users::StoredUserGroup) -> (&str, Option<Vec<String>>),
 ) -> Option<Vec<String>> {
     let group_policy = union_group_list_policies(groups, group_field);
     let user_policy = list_restriction_from_mode(user_mode, user_values);
@@ -1944,10 +951,8 @@ fn resolve_effective_list_policy(
 fn resolve_effective_api_format_policy(
     user_values: Option<Vec<String>>,
     user_mode: &str,
-    groups: &[aether_data::repository::users::StoredUserGroup],
-    group_field: impl Fn(
-        &aether_data::repository::users::StoredUserGroup,
-    ) -> (&str, Option<Vec<String>>),
+    groups: &[aether_db::repository::users::StoredUserGroup],
+    group_field: impl Fn(&aether_db::repository::users::StoredUserGroup) -> (&str, Option<Vec<String>>),
 ) -> Option<Vec<String>> {
     let group_policy = union_group_list_policies(groups, group_field);
     let user_policy = list_restriction_from_mode(user_mode, user_values);
@@ -1955,10 +960,8 @@ fn resolve_effective_api_format_policy(
 }
 
 fn union_group_list_policies(
-    groups: &[aether_data::repository::users::StoredUserGroup],
-    group_field: impl Fn(
-        &aether_data::repository::users::StoredUserGroup,
-    ) -> (&str, Option<Vec<String>>),
+    groups: &[aether_db::repository::users::StoredUserGroup],
+    group_field: impl Fn(&aether_db::repository::users::StoredUserGroup) -> (&str, Option<Vec<String>>),
 ) -> Option<Vec<String>> {
     let mut saw_restrictive_group = false;
     let mut values = std::collections::BTreeSet::new();
@@ -2024,171 +1027,12 @@ fn intersect_api_format_list_policies(
 }
 
 impl GatewayDataState {
-    pub(crate) async fn activate_management_token_if_matches(
-        &self,
-        mutation: &ActivateManagementTokenIfMatches,
-    ) -> Result<bool, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .activate_management_token_if_matches(mutation)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn bind_user_oauth_link(
-        &self,
-        user_id: &str,
-        provider_type: &str,
-        provider_user_id: &str,
-        provider_username: Option<&str>,
-        provider_email: Option<&str>,
-        extra_data: Option<serde_json::Value>,
-        linked_at: chrono::DateTime<chrono::Utc>,
-        provider_enabled_snapshot: bool,
-        session_expectation: Option<&BindUserOAuthLinkSessionExpectation>,
-    ) -> Result<BindUserOAuthLinkOutcome, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(BindUserOAuthLinkOutcome::UserNotFound);
-        };
-        repository
-            .bind_user_oauth_link_if_provider_enabled(
-                user_id,
-                provider_type,
-                provider_user_id,
-                provider_username,
-                provider_email,
-                extra_data,
-                linked_at,
-                provider_enabled_snapshot,
-                session_expectation,
-            )
-            .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn change_local_auth_password_and_revoke_sessions(
-        &self,
-        user_id: &str,
-        current_session_id: &str,
-        expected_password_hash: Option<&str>,
-        next_password_hash: String,
-        changed_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .change_local_auth_password_and_revoke_sessions(
-                user_id,
-                current_session_id,
-                expected_password_hash,
-                next_password_hash,
-                changed_at,
-            )
-            .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn compare_and_swap_api_key_ciphertext(
-        &self,
-        mutation: &aether_data::repository::auth::CompareAndSwapAuthApiKeyCiphertext,
-    ) -> Result<bool, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .compare_and_swap_api_key_ciphertext(mutation)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn compare_and_swap_oauth_provider_client_secret(
-        &self,
-        provider_type: &str,
-        expected: &str,
-        replacement: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.oauth_provider_writer {
-            Some(repository) => {
-                repository
-                    .compare_and_swap_oauth_provider_client_secret(
-                        provider_type,
-                        expected,
-                        replacement,
-                    )
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn create_user_session_if_password_matches(
-        &self,
-        session: &StoredUserSessionRecord,
-        expected_password_hash: &str,
-    ) -> Result<Option<StoredUserSessionRecord>, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .create_user_session_if_password_matches(session, expected_password_hash)
-            .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn delete_inactive_management_token_if_matches(
-        &self,
-        mutation: &ActivateManagementTokenIfMatches,
-    ) -> Result<bool, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .delete_inactive_management_token_if_matches(mutation)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn delete_management_token_for_user(
-        &self,
-        token_id: &str,
-        user_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .delete_management_token_for_user(token_id, user_id)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
     pub(crate) async fn delete_oauth_provider_config_if_unlinked(
         &self,
         provider_type: &str,
     ) -> Result<bool, DataLayerError> {
         let has_links_snapshot = self.has_oauth_links_for_provider(provider_type).await?;
-        match &self.oauth_provider_writer {
+        match self.pg().map(aether_db::PostgresBackend::oauth_providers) {
             Some(repository) => {
                 repository
                     .delete_oauth_provider_config_if_unlinked(provider_type, has_links_snapshot)
@@ -2205,7 +1049,7 @@ impl GatewayDataState {
         user_id: &str,
         api_key_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let deleted = match &self.auth_api_key_writer {
+        let deleted = match self.pg().map(aether_db::PostgresBackend::auth_api_keys) {
             Some(repository) => {
                 repository
                     .delete_user_api_key_if_unlocked(user_id, api_key_id)
@@ -2214,27 +1058,13 @@ impl GatewayDataState {
             None => Ok(false),
         }?;
         if deleted {
-            self.delete_admission_policy(
-                &aether_data::repository::admission::AdmissionPolicyScope {
-                    kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
-                    subject_id: api_key_id.to_string(),
-                },
-            )
+            self.delete_admission_policy(&aether_db::repository::admission::AdmissionPolicyScope {
+                kind: aether_db::repository::admission::AdmissionScopeKind::ApiKey,
+                subject_id: api_key_id.to_string(),
+            })
             .await?;
         }
         Ok(deleted)
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn has_oauth_links_for_provider(
-        &self,
-        provider_type: &str,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository.has_oauth_links_for_provider(provider_type).await
     }
 }
 
@@ -2244,7 +1074,7 @@ impl GatewayDataState {
         mutation: &RegenerateManagementTokenSecret,
         user_id: &str,
     ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
+        match self.pg().map(aether_db::PostgresBackend::management_tokens) {
             Some(repository) => match repository
                 .regenerate_management_token_secret_for_user(mutation, user_id)
                 .await
@@ -2316,22 +1146,6 @@ impl GatewayDataState {
 }
 
 impl GatewayDataState {
-    pub(crate) async fn reset_local_auth_user_password_and_revoke_sessions(
-        &self,
-        user_id: &str,
-        password_hash: String,
-        changed_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .reset_local_auth_user_password_and_revoke_sessions(user_id, password_hash, changed_at)
-            .await
-    }
-}
-
-impl GatewayDataState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_enabled_oauth_linked_user(
         &self,
@@ -2344,9 +1158,10 @@ impl GatewayDataState {
         touched_at: chrono::DateTime<chrono::Utc>,
         provider_enabled_snapshot: bool,
     ) -> Result<ResolveOAuthLinkedUserOutcome, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
             return Ok(ResolveOAuthLinkedUserOutcome::ProviderUnavailable);
         };
+        let _ = provider_enabled_snapshot;
         repository
             .resolve_enabled_oauth_linked_user(
                 provider_type,
@@ -2356,216 +1171,8 @@ impl GatewayDataState {
                 extra_data,
                 verified_email,
                 touched_at,
-                provider_enabled_snapshot,
             )
             .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn restore_api_key_if_matches(
-        &self,
-        expected: &StoredAuthApiKeyExportRecord,
-        restored: &StoredAuthApiKeyExportRecord,
-    ) -> Result<bool, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .restore_api_key_if_matches(expected, restored)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn restore_local_auth_user_password_hash_if_matches(
-        &self,
-        user_id: &str,
-        expected_password_hash: Option<&str>,
-        password_hash: Option<String>,
-        updated_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .restore_local_auth_user_password_hash_if_matches(
-                user_id,
-                expected_password_hash,
-                password_hash,
-                updated_at,
-            )
-            .await
-    }
-}
-
-impl GatewayDataState {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn restore_local_auth_user_state_if_matches(
-        &self,
-        expected_auth: &aether_data::repository::users::StoredUserAuthRecord,
-        restored_auth: &aether_data::repository::users::StoredUserAuthRecord,
-        expected_export: &aether_data::repository::users::StoredUserExportRow,
-        restored_export: &aether_data::repository::users::StoredUserExportRow,
-        expected_model_capability_settings: Option<&serde_json::Value>,
-        restored_model_capability_settings: Option<serde_json::Value>,
-        expected_feature_settings: Option<&serde_json::Value>,
-        restored_feature_settings: Option<serde_json::Value>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .restore_local_auth_user_state_if_matches(
-                expected_auth,
-                restored_auth,
-                expected_export,
-                restored_export,
-                expected_model_capability_settings,
-                restored_model_capability_settings,
-                expected_feature_settings,
-                restored_feature_settings,
-            )
-            .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn restore_user_group_if_matches(
-        &self,
-        expected: &aether_data::repository::users::StoredUserGroup,
-        restored: &aether_data::repository::users::StoredUserGroup,
-    ) -> Result<bool, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => {
-                repository
-                    .restore_user_group_if_matches(expected, restored)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn restore_user_groups_if_matches(
-        &self,
-        user_id: &str,
-        expected_group_ids: &[String],
-        restored_group_ids: &[String],
-    ) -> Result<bool, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => {
-                repository
-                    .restore_user_groups_if_matches(user_id, expected_group_ids, restored_group_ids)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn set_management_token_active_for_user(
-        &self,
-        token_id: &str,
-        user_id: &str,
-        is_active: bool,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => {
-                repository
-                    .set_management_token_active_for_user(token_id, user_id, is_active)
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn set_user_api_key_active_if_unlocked(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        is_active: bool,
-    ) -> Result<Option<StoredAuthApiKeyExportRecord>, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_active_if_unlocked(user_id, api_key_id, is_active)
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn set_user_api_key_allowed_providers_if_unlocked(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        allowed_providers: Option<Vec<String>>,
-    ) -> Result<Option<StoredAuthApiKeyExportRecord>, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_allowed_providers_if_unlocked(
-                        user_id,
-                        api_key_id,
-                        allowed_providers,
-                    )
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn set_user_api_key_feature_settings_if_unlocked(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        feature_settings: Option<serde_json::Value>,
-    ) -> Result<Option<StoredAuthApiKeyExportRecord>, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_feature_settings_if_unlocked(
-                        user_id,
-                        api_key_id,
-                        feature_settings,
-                    )
-                    .await
-            }
-            None => Ok(None),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn set_user_api_key_force_capabilities_if_unlocked(
-        &self,
-        user_id: &str,
-        api_key_id: &str,
-        force_capabilities: Option<serde_json::Value>,
-    ) -> Result<Option<StoredAuthApiKeyExportRecord>, DataLayerError> {
-        match &self.auth_api_key_writer {
-            Some(repository) => {
-                repository
-                    .set_user_api_key_force_capabilities_if_unlocked(
-                        user_id,
-                        api_key_id,
-                        force_capabilities,
-                    )
-                    .await
-            }
-            None => Ok(None),
-        }
     }
 }
 
@@ -2575,32 +1182,26 @@ impl GatewayDataState {
         record: &UpdateManagementTokenRecord,
         user_id: &str,
     ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match &self.management_token_writer {
-            Some(repository) => match repository
+        let Some(pg) = self.pg() else {
+            return Ok(LocalMutationOutcome::Unavailable);
+        };
+        Self::map_opt_mutation(
+            pg.management_tokens()
                 .update_management_token_for_user(record, user_id)
-                .await
-            {
-                Ok(Some(token)) => Ok(LocalMutationOutcome::Applied(token)),
-                Ok(None) => Ok(LocalMutationOutcome::NotFound),
-                Err(DataLayerError::InvalidInput(detail)) => {
-                    Ok(LocalMutationOutcome::Invalid(detail))
-                }
-                Err(err) => Err(err),
-            },
-            None => Ok(LocalMutationOutcome::Unavailable),
-        }
+                .await,
+        )
     }
 }
 
 impl GatewayDataState {
     pub(crate) async fn update_user_api_key_basic_if_unlocked(
         &self,
-        record: aether_data::repository::auth::UpdateUserApiKeyBasicRecord,
+        record: aether_db::repository::auth::UpdateUserApiKeyBasicRecord,
         daily: Option<Option<f64>>,
     ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
         let mut document = self
             .scoped_admission_document(
-                aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                 &record.api_key_id,
             )
             .await?;
@@ -2616,7 +1217,7 @@ impl GatewayDataState {
             document = document.with_daily_usage_limit_usd(daily);
         }
         document.validate()?;
-        let Some(repository) = &self.auth_api_key_writer else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::auth_api_keys) else {
             return Ok(None);
         };
         let id = record.api_key_id.clone();
@@ -2630,7 +1231,7 @@ impl GatewayDataState {
                 .await?;
             if updated.is_some() {
                 self.store_scoped_admission_document(
-                    aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                    aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                     &id,
                     &document,
                 )
@@ -2642,104 +1243,114 @@ impl GatewayDataState {
     }
 }
 
-impl GatewayDataState {
-    pub(crate) async fn upgrade_oauth_email_verification_if_matches(
-        &self,
-        user_id: &str,
-        verified_email: &str,
-        verified_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .upgrade_oauth_email_verification_if_matches(user_id, verified_email, verified_at)
-            .await
-    }
+macro_rules! auth_api_key_reader_delegate {
+    ($(
+        $vis:vis $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty
+            => $method:ident($($call:expr),*) else $default:expr;
+    )*) => {
+        impl GatewayDataState {
+            $(
+                $vis async fn $name(&self, $($arg: $ty),*) -> Result<$ret, DataLayerError> {
+                    match &self.auth_api_key_reader {
+                        Some(repository) => repository.$method($($call),*).await,
+                        None => $default,
+                    }
+                }
+            )*
+        }
+    };
+}
+
+macro_rules! auth_api_key_enriched_reader_delegate {
+    ($(
+        $name:ident($($arg:ident: $ty:ty),* $(,)?) => $method:ident($($call:expr),*);
+    )*) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $name(
+                    &self,
+                    $($arg: $ty),*
+                ) -> Result<Vec<GatewayAuthApiKeyExportRecord>, DataLayerError> {
+                    let records = match &self.auth_api_key_reader {
+                        Some(repository) => repository.$method($($call),*).await?,
+                        None => Vec::new(),
+                    };
+                    self.enrich_api_key_export_records(records).await
+                }
+            )*
+        }
+    };
+}
+
+macro_rules! auth_api_key_enriched_pg_delegate {
+    ($(
+        $name:ident($($arg:ident: $ty:ty),* $(,)?) => $method:ident($($call:expr),*);
+    )*) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $name(
+                    &self,
+                    $($arg: $ty),*
+                ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
+                    let record = match self.pg() {
+                        Some(pg) => pg.auth_api_keys().$method($($call),*).await?,
+                        None => None,
+                    };
+                    self.enrich_optional_api_key_export_record(record).await
+                }
+            )*
+        }
+    };
+}
+
+auth_api_key_reader_delegate! {
+    pub(in crate::data) find_auth_api_key_snapshot(key: AuthApiKeyLookupKey<'_>) -> Option<StoredAuthApiKeySnapshot> => find_api_key_snapshot(key) else Ok(None);
+    pub(crate) list_auth_api_key_snapshots_by_ids(api_key_ids: &[String]) -> Vec<StoredAuthApiKeySnapshot> => list_api_key_snapshots_by_ids(api_key_ids) else Ok(Vec::new());
+    pub(crate) count_auth_api_key_export_standalone_records(is_active: Option<bool>) -> u64 => count_export_standalone_api_keys(is_active) else Ok(0);
+    pub(crate) summarize_auth_api_key_export_records_by_user_ids(user_ids: &[String], now_unix_secs: u64) -> aether_db::repository::auth::AuthApiKeyExportSummary => summarize_export_api_keys_by_user_ids(user_ids, now_unix_secs) else Ok(aether_db::repository::auth::AuthApiKeyExportSummary::default());
+    pub(crate) summarize_auth_api_key_export_non_standalone_records(now_unix_secs: u64) -> aether_db::repository::auth::AuthApiKeyExportSummary => summarize_export_non_standalone_api_keys(now_unix_secs) else Ok(aether_db::repository::auth::AuthApiKeyExportSummary::default());
+    pub(crate) summarize_auth_api_key_export_standalone_records(now_unix_secs: u64) -> aether_db::repository::auth::AuthApiKeyExportSummary => summarize_export_standalone_api_keys(now_unix_secs) else Ok(aether_db::repository::auth::AuthApiKeyExportSummary::default());
+}
+
+auth_api_key_enriched_reader_delegate! {
+    list_auth_api_key_export_records_by_user_ids(user_ids: &[String]) => list_export_api_keys_by_user_ids(user_ids);
+    list_auth_api_key_export_records_by_ids(api_key_ids: &[String]) => list_export_api_keys_by_ids(api_key_ids);
+    list_auth_api_key_export_records_by_name_search(name_search: &str) => list_export_api_keys_by_name_search(name_search);
+    list_auth_api_key_export_standalone_records_page(query: &aether_db::repository::auth::StandaloneApiKeyExportListQuery) => list_export_standalone_api_keys_page(query);
+    list_auth_api_key_export_standalone_records() => list_export_standalone_api_keys();
+}
+
+auth_api_key_enriched_pg_delegate! {
+    set_user_api_key_active(user_id: &str, api_key_id: &str, is_active: bool) => set_user_api_key_active(user_id, api_key_id, is_active);
+    set_standalone_api_key_active(api_key_id: &str, is_active: bool) => set_standalone_api_key_active(api_key_id, is_active);
+    set_user_api_key_allowed_providers(user_id: &str, api_key_id: &str, allowed_providers: Option<Vec<String>>) => set_user_api_key_allowed_providers(user_id, api_key_id, allowed_providers);
+    set_user_api_key_force_capabilities(user_id: &str, api_key_id: &str, force_capabilities: Option<serde_json::Value>) => set_user_api_key_force_capabilities(user_id, api_key_id, force_capabilities);
+    set_user_api_key_feature_settings(user_id: &str, api_key_id: &str, feature_settings: Option<serde_json::Value>) => set_user_api_key_feature_settings(user_id, api_key_id, feature_settings);
+    set_api_key_usage_totals(api_key_id: &str, total_requests: u64, total_tokens: u64, total_cost_usd: f64) => set_api_key_usage_totals(api_key_id, total_requests, total_tokens, total_cost_usd);
+    set_standalone_api_key_feature_settings(api_key_id: &str, feature_settings: Option<serde_json::Value>) => set_standalone_api_key_feature_settings(api_key_id, feature_settings);
 }
 
 impl GatewayDataState {
-    pub(crate) async fn initialize_auth_user_wallet_with_outcome(
-        &self,
-        user_id: &str,
-        initial_gift_usd: f64,
-        unlimited: bool,
-    ) -> Result<Option<InitializeAuthWalletOutcome>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
-        };
-        repository
-            .initialize_auth_user_wallet_with_outcome(user_id, initial_gift_usd, unlimited)
-            .await
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn initialize_auth_api_key_wallet_with_outcome(
+    pub(crate) async fn find_auth_api_key_export_standalone_record_by_id(
         &self,
         api_key_id: &str,
-        initial_gift_usd: f64,
-        unlimited: bool,
-    ) -> Result<Option<InitializeAuthWalletOutcome>, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
-            return Ok(None);
+    ) -> Result<Option<GatewayAuthApiKeyExportRecord>, DataLayerError> {
+        let record = match &self.auth_api_key_reader {
+            Some(repository) => {
+                repository
+                    .find_export_standalone_api_key_by_id(api_key_id)
+                    .await?
+            }
+            None => None,
         };
-        repository
-            .initialize_auth_api_key_wallet_with_outcome(api_key_id, initial_gift_usd, unlimited)
-            .await
+        self.enrich_optional_api_key_export_record(record).await
     }
 }
 
-impl GatewayDataState {
-    pub(crate) async fn delete_wallet_if_unreferenced(
-        &self,
-        wallet_id: &str,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
-    ) -> Result<bool, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => {
-                repository
-                    .delete_wallet_if_unreferenced(wallet_id, owner)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn delete_wallet_if_snapshot_matches_and_unreferenced(
-        &self,
-        expected: &StoredWalletSnapshot,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
-    ) -> Result<bool, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => {
-                repository
-                    .delete_wallet_if_snapshot_matches_and_unreferenced(expected, owner)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn restore_wallet_if_snapshot_matches(
-        &self,
-        before: &StoredWalletSnapshot,
-        after: &StoredWalletSnapshot,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
-    ) -> Result<bool, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => {
-                repository
-                    .restore_wallet_if_snapshot_matches(before, after, owner)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
+pg_delegate! {
+    delete_wallet_if_unreferenced(wallet_id: &str, owner: aether_db::repository::wallet::WalletLookupKey<'_>) -> bool => wallets.delete_wallet_if_unreferenced(wallet_id, owner) else Ok(false);
+    delete_wallet_if_snapshot_matches_and_unreferenced(expected: &StoredWalletSnapshot, owner: aether_db::repository::wallet::WalletLookupKey<'_>) -> bool => wallets.delete_wallet_if_snapshot_matches_and_unreferenced(expected, owner) else Ok(false);
+    restore_wallet_if_snapshot_matches(before: &StoredWalletSnapshot, after: &StoredWalletSnapshot, owner: aether_db::repository::wallet::WalletLookupKey<'_>) -> bool => wallets.restore_wallet_if_snapshot_matches(before, after, owner) else Ok(false);
 }
 
 impl GatewayDataState {
@@ -2768,14 +1379,14 @@ impl GatewayDataState {
                 // not enough to justify deleting the user: the row may be
                 // funded, attached to another owner, or simply ineligible
                 // for provisional cleanup.
-                let exact_wallet_exists = match &self.wallet_reader {
+                let exact_wallet_exists = match self.pg().map(aether_db::PostgresBackend::wallets) {
                     Some(repository) => repository
-                        .find(aether_data::repository::wallet::WalletLookupKey::WalletId(
+                        .find(aether_db::repository::wallet::WalletLookupKey::WalletId(
                             wallet_id,
                         ))
                         .await?
                         .is_some(),
-                    None => self.wallet_writer.is_some(),
+                    None => self.pg().is_some(),
                 };
                 if exact_wallet_exists {
                     return Err(DataLayerError::UnexpectedValue(format!(
@@ -2829,49 +1440,18 @@ fn auth_user_wallet_matches(wallet: &StoredWalletSnapshot, user_id: &str) -> boo
 }
 
 impl GatewayDataState {
-    pub(crate) async fn delete_provisional_auth_user_wallet(
-        &self,
-        wallet_id: &str,
-        user_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => {
-                repository
-                    .delete_provisional_auth_user_wallet(wallet_id, user_id)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-}
-
-impl GatewayDataState {
-    pub(crate) async fn delete_local_auth_user_if_wallet_absent(
-        &self,
-        user_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.user_reader.as_ref() else {
-            return Ok(false);
-        };
-        repository
-            .delete_local_auth_user_if_wallet_absent(user_id)
-            .await
-    }
-}
-
-impl GatewayDataState {
     async fn wallet_exists_for_user_or_api_key(
         &self,
         user_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.wallet_reader.as_ref() else {
+        let Some(repository) = self.pg().map(aether_db::PostgresBackend::wallets) else {
             // A writer without a reader cannot prove wallet absence. Preserve
             // the existing conservative behavior used by rollback callers.
-            return Ok(self.wallet_writer.is_some());
+            return Ok(self.pg().is_some());
         };
 
         if repository
-            .find(aether_data::repository::wallet::WalletLookupKey::UserId(
+            .find(aether_db::repository::wallet::WalletLookupKey::UserId(
                 user_id,
             ))
             .await?
@@ -2901,7 +1481,7 @@ impl GatewayDataState {
         // A single-row page is enough to establish that an API-key wallet
         // exists while avoiding an unbounded read during error compensation.
         let page = repository
-            .list_admin_wallets(&aether_data::repository::wallet::AdminWalletListQuery {
+            .list_admin_wallets(&aether_db::repository::wallet::AdminWalletListQuery {
                 user_id: None,
                 status: None,
                 owner_type: Some("api_key".to_string()),
@@ -2911,4 +1491,77 @@ impl GatewayDataState {
             .await?;
         Ok(page.total > 0)
     }
+}
+
+pg_delegate! {
+    find_active_user_auth_by_email_ci(email: &str) -> Option<StoredUserAuthRecord> => users.find_active_user_auth_by_email_ci(email) else Ok(None);
+    find_user_auth_by_username(username: &str) -> Option<StoredUserAuthRecord> => users.find_user_auth_by_username(username) else Ok(None);
+    find_user_auth_by_id(user_id: &str) -> Option<StoredUserAuthRecord> => users.find_user_auth_by_id(user_id) else Ok(None);
+    find_user_auth_by_identifier(identifier: &str) -> Option<StoredUserAuthRecord> => users.find_user_auth_by_identifier(identifier) else Ok(None);
+    list_user_group_members(group_id: &str) -> Vec<aether_db::repository::users::StoredUserGroupMember> => users.list_user_group_members(group_id) else Ok(Vec::new());
+    replace_user_group_members(group_id: &str, user_ids: &[String]) -> Vec<aether_db::repository::users::StoredUserGroupMember> => users.replace_user_group_members(group_id, user_ids) else Ok(Vec::new());
+    list_user_group_memberships_by_user_ids(user_ids: &[String]) -> Vec<aether_db::repository::users::StoredUserGroupMembership> => users.list_user_group_memberships_by_user_ids(user_ids) else Ok(Vec::new());
+    add_user_to_group(group_id: &str, user_id: &str) -> bool => users.add_user_to_group(group_id, user_id) else Ok(false);
+    list_user_oauth_links(user_id: &str) -> Vec<StoredUserOAuthLinkSummary> => users.list_user_oauth_links(user_id) else Ok(Vec::new());
+    create_oauth_auth_user(email: Option<String>, email_verified: bool, username: String, created_at: chrono::DateTime<chrono::Utc>) -> Option<StoredUserAuthRecord> => users.create_oauth_auth_user(email, email_verified, username, created_at) else Ok(None);
+    read_user_preferences(user_id: &str) -> Option<StoredUserPreferenceRecord> => users.read_user_preferences(user_id) else Ok(None);
+    write_user_preferences(preferences: &StoredUserPreferenceRecord) -> Option<StoredUserPreferenceRecord> => users.write_user_preferences(preferences) else Ok(None);
+    find_user_session(user_id: &str, session_id: &str) -> Option<StoredUserSessionRecord> => users.find_user_session(user_id, session_id) else Ok(None);
+    list_user_sessions(user_id: &str) -> Vec<StoredUserSessionRecord> => users.list_user_sessions(user_id) else Ok(Vec::new());
+    create_user_session(session: &StoredUserSessionRecord) -> Option<StoredUserSessionRecord> => users.create_user_session(session) else Ok(None);
+    update_user_model_capability_settings(user_id: &str, settings: Option<serde_json::Value>) -> Option<serde_json::Value> => users.update_user_model_capability_settings(user_id, settings) else Ok(None);
+    update_user_feature_settings(user_id: &str, settings: Option<serde_json::Value>) -> Option<serde_json::Value> => users.update_user_feature_settings(user_id, settings) else Ok(None);
+    update_local_auth_user_profile(user_id: &str, email_present: bool, email: Option<String>, email_verified: Option<bool>, username: Option<String>) -> Option<StoredUserAuthRecord> => users.update_local_auth_user_profile(user_id, email_present, email, email_verified, username) else Ok(None);
+    #[allow(dead_code)]
+    create_local_auth_user(email: Option<String>, email_verified: bool, username: String, password_hash: String) -> Option<StoredUserAuthRecord> => users.create_local_auth_user(email, email_verified, username, password_hash) else Ok(None);
+    touch_auth_user_last_login(user_id: &str, logged_in_at: chrono::DateTime<chrono::Utc>) -> bool => users.touch_auth_user_last_login(user_id, logged_in_at) else Ok(false);
+    #[allow(dead_code)]
+    initialize_auth_user_wallet(user_id: &str, initial_balance_usd: f64, unlimited: bool) -> Option<StoredWalletSnapshot> => wallets.initialize_auth_user_wallet(user_id, initial_balance_usd, unlimited) else Ok(None);
+    initialize_auth_api_key_wallet(api_key_id: &str, initial_balance_usd: f64, unlimited: bool) -> Option<StoredWalletSnapshot> => wallets.initialize_auth_api_key_wallet(api_key_id, initial_balance_usd, unlimited) else Ok(None);
+    update_auth_user_wallet_limit_mode(user_id: &str, limit_mode: &str) -> Option<StoredWalletSnapshot> => wallets.update_auth_user_wallet_limit_mode(user_id, limit_mode) else Ok(None);
+    update_auth_api_key_wallet_limit_mode(api_key_id: &str, limit_mode: &str) -> Option<StoredWalletSnapshot> => wallets.update_auth_api_key_wallet_limit_mode(api_key_id, limit_mode) else Ok(None);
+    #[allow(clippy::too_many_arguments)]
+    update_auth_user_wallet_snapshot(user_id: &str, balance: f64, limit_mode: &str, currency: &str, status: &str, total_consumed: f64, updated_at_unix_secs: Option<u64>) -> Option<StoredWalletSnapshot> => wallets.update_auth_user_wallet_snapshot(user_id, balance, limit_mode, currency, status, total_consumed, updated_at_unix_secs) else Ok(None);
+    #[allow(clippy::too_many_arguments)]
+    update_auth_api_key_wallet_snapshot(api_key_id: &str, balance: f64, limit_mode: &str, currency: &str, status: &str, total_consumed: f64, updated_at_unix_secs: Option<u64>) -> Option<StoredWalletSnapshot> => wallets.update_auth_api_key_wallet_snapshot(api_key_id, balance, limit_mode, currency, status, total_consumed, updated_at_unix_secs) else Ok(None);
+    count_active_admin_users() -> u64 => users.count_active_admin_users() else Ok(0);
+    touch_user_session(user_id: &str, session_id: &str, touched_at: chrono::DateTime<chrono::Utc>, ip_address: Option<&str>, user_agent: Option<&str>) -> bool => users.touch_user_session(user_id, session_id, touched_at, ip_address, user_agent) else Ok(false);
+    update_user_session_device_label(user_id: &str, session_id: &str, device_label: &str, updated_at: chrono::DateTime<chrono::Utc>) -> bool => users.update_user_session_device_label(user_id, session_id, device_label, updated_at) else Ok(false);
+    #[allow(clippy::too_many_arguments)]
+    rotate_user_session_refresh_token(user_id: &str, session_id: &str, previous_refresh_token_hash: &str, next_refresh_token_hash: &str, rotated_at: chrono::DateTime<chrono::Utc>, expires_at: chrono::DateTime<chrono::Utc>, ip_address: Option<&str>, user_agent: Option<&str>) -> bool => users.rotate_user_session_refresh_token(user_id, session_id, previous_refresh_token_hash, next_refresh_token_hash, rotated_at, expires_at, ip_address, user_agent) else Ok(false);
+    revoke_user_session(user_id: &str, session_id: &str, revoked_at: chrono::DateTime<chrono::Utc>, reason: &str) -> bool => users.revoke_user_session(user_id, session_id, revoked_at, reason) else Ok(false);
+    revoke_all_user_sessions(user_id: &str, revoked_at: chrono::DateTime<chrono::Utc>, reason: &str) -> u64 => users.revoke_all_user_sessions(user_id, revoked_at, reason) else Ok(0);
+    list_oauth_provider_configs() -> Vec<StoredOAuthProviderConfig> => oauth_providers.list_oauth_provider_configs() else Ok(Vec::new());
+    get_oauth_provider_config(provider_type: &str) -> Option<StoredOAuthProviderConfig> => oauth_providers.get_oauth_provider_config(provider_type) else Ok(None);
+    count_locked_users_if_oauth_provider_disabled(provider_type: &str) -> usize => oauth_providers.count_locked_users_if_provider_disabled(provider_type, false) else Ok(0);
+    list_management_tokens(query: &ManagementTokenListQuery) -> StoredManagementTokenListPage => management_tokens.list_management_tokens(query) else Ok(StoredManagementTokenListPage { items: Vec::new(), total: 0, });
+    get_management_token_with_user(token_id: &str) -> Option<StoredManagementTokenWithUser> => management_tokens.get_management_token_with_user(token_id) else Ok(None);
+    get_management_token_with_user_by_hash(token_hash: &str) -> Option<StoredManagementTokenWithUser> => management_tokens.get_management_token_with_user_by_hash(token_hash) else Ok(None);
+    delete_management_token(token_id: &str) -> bool => management_tokens.delete_management_token(token_id) else Ok(false);
+    set_management_token_active(token_id: &str, is_active: bool) -> Option<StoredManagementToken> => management_tokens.set_management_token_active(token_id, is_active) else Ok(None);
+    set_user_api_key_locked(user_id: &str, api_key_id: &str, is_locked: bool) -> bool => auth_api_keys.set_user_api_key_locked(user_id, api_key_id, is_locked) else Ok(false);
+    #[allow(clippy::too_many_arguments)]
+    bind_user_oauth_link(user_id: &str, provider_type: &str, provider_user_id: &str, provider_username: Option<&str>, provider_email: Option<&str>, extra_data: Option<serde_json::Value>, linked_at: chrono::DateTime<chrono::Utc>, provider_enabled_snapshot: bool, session_expectation: Option<&BindUserOAuthLinkSessionExpectation>) -> BindUserOAuthLinkOutcome => users.bind_user_oauth_link_if_provider_enabled(user_id, provider_type, provider_user_id, provider_username, provider_email, extra_data, linked_at, provider_enabled_snapshot, session_expectation) else Ok(BindUserOAuthLinkOutcome::UserNotFound);
+    change_local_auth_password_and_revoke_sessions(user_id: &str, current_session_id: &str, expected_password_hash: Option<&str>, next_password_hash: String, changed_at: chrono::DateTime<chrono::Utc>) -> bool => users.change_local_auth_password_and_revoke_sessions(user_id, current_session_id, expected_password_hash, next_password_hash, changed_at) else Ok(false);
+    compare_and_swap_api_key_ciphertext(mutation: &aether_db::repository::auth::CompareAndSwapAuthApiKeyCiphertext) -> bool => auth_api_keys.compare_and_swap_api_key_ciphertext(mutation) else Ok(false);
+    compare_and_swap_oauth_provider_client_secret(provider_type: &str, expected: &str, replacement: &str) -> bool => oauth_providers.compare_and_swap_oauth_provider_client_secret(provider_type, expected, replacement) else Ok(false);
+    create_user_session_if_password_matches(session: &StoredUserSessionRecord, expected_password_hash: &str) -> Option<StoredUserSessionRecord> => users.create_user_session_if_password_matches(session, expected_password_hash) else Ok(None);
+    delete_management_token_for_user(token_id: &str, user_id: &str) -> bool => management_tokens.delete_management_token_for_user(token_id, user_id) else Ok(false);
+    has_oauth_links_for_provider(provider_type: &str) -> bool => users.has_oauth_links_for_provider(provider_type) else Ok(false);
+    reset_local_auth_user_password_and_revoke_sessions(user_id: &str, password_hash: String, changed_at: chrono::DateTime<chrono::Utc>) -> bool => users.reset_local_auth_user_password_and_revoke_sessions(user_id, password_hash, changed_at) else Ok(false);
+    restore_api_key_if_matches(expected: &StoredAuthApiKeyExportRecord, restored: &StoredAuthApiKeyExportRecord) -> bool => auth_api_keys.restore_api_key_if_matches(expected, restored) else Ok(false);
+    restore_local_auth_user_password_hash_if_matches(user_id: &str, expected_password_hash: Option<&str>, password_hash: Option<String>, updated_at: chrono::DateTime<chrono::Utc>) -> bool => users.restore_local_auth_user_password_hash_if_matches(user_id, expected_password_hash, password_hash, updated_at) else Ok(false);
+    #[allow(clippy::too_many_arguments)]
+    restore_local_auth_user_state_if_matches(expected_auth: &aether_db::repository::users::StoredUserAuthRecord, restored_auth: &aether_db::repository::users::StoredUserAuthRecord, expected_export: &aether_db::repository::users::StoredUserExportRow, restored_export: &aether_db::repository::users::StoredUserExportRow, expected_model_capability_settings: Option<&serde_json::Value>, restored_model_capability_settings: Option<serde_json::Value>, expected_feature_settings: Option<&serde_json::Value>, restored_feature_settings: Option<serde_json::Value>) -> bool => users.restore_local_auth_user_state_if_matches(expected_auth, restored_auth, expected_export, restored_export, expected_model_capability_settings, restored_model_capability_settings, expected_feature_settings, restored_feature_settings) else Ok(false);
+    restore_user_group_if_matches(expected: &aether_db::repository::users::StoredUserGroup, restored: &aether_db::repository::users::StoredUserGroup) -> bool => users.restore_user_group_if_matches(expected, restored) else Ok(false);
+    restore_user_groups_if_matches(user_id: &str, expected_group_ids: &[String], restored_group_ids: &[String]) -> bool => users.restore_user_groups_if_matches(user_id, expected_group_ids, restored_group_ids) else Ok(false);
+    set_management_token_active_for_user(token_id: &str, user_id: &str, is_active: bool) -> Option<StoredManagementToken> => management_tokens.set_management_token_active_for_user(token_id, user_id, is_active) else Ok(None);
+    set_user_api_key_active_if_unlocked(user_id: &str, api_key_id: &str, is_active: bool) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_active_if_unlocked(user_id, api_key_id, is_active) else Ok(None);
+    set_user_api_key_allowed_providers_if_unlocked(user_id: &str, api_key_id: &str, allowed_providers: Option<Vec<String>>) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_allowed_providers_if_unlocked(user_id, api_key_id, allowed_providers) else Ok(None);
+    set_user_api_key_force_capabilities_if_unlocked(user_id: &str, api_key_id: &str, force_capabilities: Option<serde_json::Value>) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_force_capabilities_if_unlocked(user_id, api_key_id, force_capabilities) else Ok(None);
+    upgrade_oauth_email_verification_if_matches(user_id: &str, verified_email: &str, verified_at: chrono::DateTime<chrono::Utc>) -> bool => users.upgrade_oauth_email_verification_if_matches(user_id, verified_email, verified_at) else Ok(false);
+    initialize_auth_user_wallet_with_outcome(user_id: &str, initial_gift_usd: f64, unlimited: bool) -> Option<InitializeAuthWalletOutcome> => wallets.initialize_auth_user_wallet_with_outcome(user_id, initial_gift_usd, unlimited) else Ok(None);
+    initialize_auth_api_key_wallet_with_outcome(api_key_id: &str, initial_gift_usd: f64, unlimited: bool) -> Option<InitializeAuthWalletOutcome> => wallets.initialize_auth_api_key_wallet_with_outcome(api_key_id, initial_gift_usd, unlimited) else Ok(None);
+    delete_provisional_auth_user_wallet(wallet_id: &str, user_id: &str) -> bool => wallets.delete_provisional_auth_user_wallet(wallet_id, user_id) else Ok(false);
+    delete_local_auth_user_if_wallet_absent(user_id: &str) -> bool => users.delete_local_auth_user_if_wallet_absent(user_id) else Ok(false);
 }

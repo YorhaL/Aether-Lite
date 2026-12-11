@@ -1,9 +1,10 @@
-use aether_data_contracts::repository::usage::UpsertUsageRecord;
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::UpsertUsageRecord;
+use aether_db::repository::usage::{
     USAGE_AVAILABLE_METADATA_KEY, USAGE_PRICING_AVAILABLE_METADATA_KEY,
 };
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 
+use crate::body_capture::sanitize_usage_body_ref as empty_to_none;
 use crate::request_metadata::{
     attach_client_request_body_metadata, attach_provider_request_body_metadata,
     attach_provider_response_model_metadata, clear_client_request_body_metadata,
@@ -212,7 +213,7 @@ fn lifecycle_status_and_billing(
         UsageEventType::Completed => ("completed", "pending"),
         UsageEventType::Failed => ("failed", "void"),
         UsageEventType::Cancelled
-            if aether_data_contracts::repository::usage::cancelled_request_fee_is_billable(
+            if aether_db::repository::usage::cancelled_request_fee_is_billable(
                 request_metadata,
             ) =>
         {
@@ -222,26 +223,20 @@ fn lifecycle_status_and_billing(
     }
 }
 
-fn empty_to_none(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+fn metadata_bool_is_false(request_metadata: Option<&serde_json::Value>, key: &str) -> bool {
+    request_metadata
+        .and_then(serde_json::Value::as_object)
+        .and_then(|metadata| metadata.get(key))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
 }
 
 fn usage_is_explicitly_unavailable(request_metadata: Option<&serde_json::Value>) -> bool {
-    request_metadata
-        .and_then(serde_json::Value::as_object)
-        .and_then(|metadata| metadata.get(USAGE_AVAILABLE_METADATA_KEY))
-        .and_then(serde_json::Value::as_bool)
-        == Some(false)
+    metadata_bool_is_false(request_metadata, USAGE_AVAILABLE_METADATA_KEY)
 }
 
 fn usage_pricing_is_explicitly_unavailable(request_metadata: Option<&serde_json::Value>) -> bool {
-    request_metadata
-        .and_then(serde_json::Value::as_object)
-        .and_then(|metadata| metadata.get(USAGE_PRICING_AVAILABLE_METADATA_KEY))
-        .and_then(serde_json::Value::as_bool)
-        == Some(false)
+    metadata_bool_is_false(request_metadata, USAGE_PRICING_AVAILABLE_METADATA_KEY)
 }
 
 fn clear_unavailable_usage_fields(data: &mut crate::UsageEventData) {
@@ -252,10 +247,7 @@ fn clear_unavailable_usage_fields(data: &mut crate::UsageEventData) {
     data.cache_creation_ephemeral_5m_input_tokens = None;
     data.cache_creation_ephemeral_1h_input_tokens = None;
     data.cache_read_input_tokens = None;
-    data.cache_creation_cost_usd = None;
-    data.cache_read_cost_usd = None;
-    data.total_cost_usd = None;
-    data.actual_total_cost_usd = None;
+    clear_unavailable_pricing_fields(data);
 }
 
 fn clear_unavailable_pricing_fields(data: &mut crate::UsageEventData) {
@@ -267,17 +259,37 @@ fn clear_unavailable_pricing_fields(data: &mut crate::UsageEventData) {
 
 #[cfg(test)]
 mod tests {
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+    use aether_db::repository::usage::UsageBodyCaptureState;
+    use serde_json::json;
 
     use crate::{UsageEvent, UsageEventData, UsageEventType};
 
     use super::build_upsert_usage_record_from_event;
 
+    fn openai_event(
+        event_type: UsageEventType,
+        request_id: impl Into<String>,
+        data: UsageEventData,
+    ) -> UsageEvent {
+        UsageEvent {
+            event_type,
+            request_id: request_id.into(),
+            timestamp_ms: 1_700_000_000_000,
+            data,
+        }
+    }
+
+    fn openai_data() -> UsageEventData {
+        UsageEventData {
+            provider_name: "OpenAI".to_string(),
+            model: "gpt-5".to_string(),
+            ..UsageEventData::default()
+        }
+    }
+
     #[test]
     fn capture_retention_follows_event_bodies_into_record_and_its_clones() {
-        use aether_data_contracts::repository::usage::{
-            usage_json_heap_estimate, UsageCaptureMemoryBudget,
-        };
+        use aether_db::repository::usage::{usage_json_heap_estimate, UsageCaptureMemoryBudget};
         use std::sync::Arc;
 
         let body = serde_json::Value::String("retained diagnostic".repeat(8));
@@ -318,105 +330,67 @@ mod tests {
 
     #[test]
     fn builds_upsert_record_from_terminal_event() {
-        let record = build_upsert_usage_record_from_event(&UsageEvent {
-            event_type: UsageEventType::Completed,
-            request_id: "req-1".to_string(),
-            timestamp_ms: 1_700_000_000_000,
-            data: UsageEventData {
+        let record = build_upsert_usage_record_from_event(&openai_event(
+            UsageEventType::Completed,
+            "req-1",
+            UsageEventData {
                 user_id: Some("user-1".to_string()),
                 api_key_id: Some("key-1".to_string()),
-                provider_name: "OpenAI".to_string(),
-                model: "gpt-5".to_string(),
                 api_format: Some("openai:chat".to_string()),
                 endpoint_api_format: Some("openai:chat".to_string()),
                 input_tokens: Some(10),
                 output_tokens: Some(20),
                 total_tokens: Some(30),
                 status_code: Some(200),
-                request_body: Some(serde_json::json!({
-                    "reasoning": { "effort": "xhigh" }
-                })),
-                provider_request_body: Some(serde_json::json!({
-                    "reasoning": { "effort": "max" },
-                    "service_tier": "priority"
-                })),
-                request_metadata: Some(serde_json::json!({
-                    "provider_actual_service_tier": "default"
-                })),
-                ..UsageEventData::default()
+                request_body: Some(json!({"reasoning": {"effort": "xhigh"}})),
+                provider_request_body: Some(
+                    json!({"reasoning": {"effort": "max"}, "service_tier": "priority"}),
+                ),
+                request_metadata: Some(json!({"provider_actual_service_tier": "default"})),
+                ..openai_data()
             },
-        })
+        ))
         .expect("record should build");
 
         assert_eq!(record.request_id, "req-1");
         assert_eq!(record.status, "completed");
         assert_eq!(record.billing_status, "pending");
         assert_eq!(record.total_tokens, Some(30));
-        assert_eq!(
-            record
-                .request_metadata
-                .as_ref()
-                .and_then(|value| value.get("requested_reasoning_effort"))
-                .and_then(serde_json::Value::as_str),
-            Some("xhigh")
-        );
-        assert_eq!(
-            record
-                .request_metadata
-                .as_ref()
-                .and_then(|value| value.get("provider_reasoning_effort"))
-                .and_then(serde_json::Value::as_str),
-            Some("max")
-        );
-        assert_eq!(
-            record
-                .request_metadata
-                .as_ref()
-                .and_then(|value| value.get("provider_service_tier"))
-                .and_then(serde_json::Value::as_str),
-            Some("priority")
-        );
-        assert_eq!(
-            record
-                .request_metadata
-                .as_ref()
-                .and_then(|value| value.get("provider_actual_service_tier"))
-                .and_then(serde_json::Value::as_str),
-            Some("default")
-        );
+        let metadata = record.request_metadata.as_ref().expect("metadata");
+        assert_eq!(metadata["requested_reasoning_effort"], "xhigh");
+        assert_eq!(metadata["provider_reasoning_effort"], "max");
+        assert_eq!(metadata["provider_service_tier"], "priority");
+        assert_eq!(metadata["provider_actual_service_tier"], "default");
         assert_eq!(record.finalized_at_unix_secs, Some(1_700_000_000));
     }
 
     #[test]
     fn truncated_request_placeholders_preserve_pre_capture_request_facts() {
-        let truncated = serde_json::json!({
+        let truncated = json!({
             "truncated": true,
             "reason": "body_capture_limit_exceeded",
             "max_bytes": 128,
             "source_bytes": 2048,
             "value_kind": "object"
         });
-        let record = build_upsert_usage_record_from_event(&UsageEvent {
-            event_type: UsageEventType::Completed,
-            request_id: "req-truncated-request-facts".to_string(),
-            timestamp_ms: 1_700_000_000_000,
-            data: UsageEventData {
-                provider_name: "OpenAI".to_string(),
-                model: "gpt-5".to_string(),
+        let record = build_upsert_usage_record_from_event(&openai_event(
+            UsageEventType::Completed,
+            "req-truncated-request-facts",
+            UsageEventData {
                 api_format: Some("openai:responses".to_string()),
                 endpoint_api_format: Some("openai:responses".to_string()),
                 request_body: Some(truncated.clone()),
                 request_body_state: Some(UsageBodyCaptureState::Truncated),
                 provider_request_body: Some(truncated),
                 provider_request_body_state: Some(UsageBodyCaptureState::Truncated),
-                request_metadata: Some(serde_json::json!({
+                request_metadata: Some(json!({
                     "requested_reasoning_effort": "xhigh",
                     "provider_reasoning_effort": "max",
                     "provider_service_tier": "priority"
                 })),
-                ..UsageEventData::default()
+                ..openai_data()
             },
-        })
+        ))
         .expect("record should build");
 
         let metadata = record
@@ -435,23 +409,20 @@ mod tests {
             UsageBodyCaptureState::Reference,
             UsageBodyCaptureState::Unavailable,
         ] {
-            let record = build_upsert_usage_record_from_event(&UsageEvent {
-                event_type: UsageEventType::Completed,
-                request_id: format!("req-preserved-{state:?}"),
-                timestamp_ms: 1_700_000_000_000,
-                data: UsageEventData {
-                    provider_name: "OpenAI".to_string(),
-                    model: "gpt-5".to_string(),
+            let record = build_upsert_usage_record_from_event(&openai_event(
+                UsageEventType::Completed,
+                format!("req-preserved-{state:?}"),
+                UsageEventData {
                     request_body_state: Some(state),
                     provider_request_body_state: Some(state),
-                    request_metadata: Some(serde_json::json!({
+                    request_metadata: Some(json!({
                         "requested_reasoning_effort": "xhigh",
                         "provider_reasoning_effort": "max",
                         "provider_service_tier": "priority"
                     })),
-                    ..UsageEventData::default()
+                    ..openai_data()
                 },
-            })
+            ))
             .expect("record should build");
 
             let metadata = record
@@ -471,41 +442,35 @@ mod tests {
             (
                 "typed-missing-with-stale-body",
                 Some(UsageBodyCaptureState::None),
-                Some(serde_json::json!({
-                    "reasoning_effort": "xhigh",
-                    "service_tier": "priority"
-                })),
+                Some(json!({"reasoning_effort": "xhigh", "service_tier": "priority"})),
             ),
             ("untyped-missing", None, None),
             (
                 "inline-without-facts",
                 Some(UsageBodyCaptureState::Inline),
-                Some(serde_json::json!({"model": "gpt-5"})),
+                Some(json!({"model": "gpt-5"})),
             ),
         ];
 
         for (name, state, body) in cases {
-            let record = build_upsert_usage_record_from_event(&UsageEvent {
-                event_type: UsageEventType::Completed,
-                request_id: format!("req-clear-{name}"),
-                timestamp_ms: 1_700_000_000_000,
-                data: UsageEventData {
-                    provider_name: "OpenAI".to_string(),
-                    model: "gpt-5".to_string(),
+            let record = build_upsert_usage_record_from_event(&openai_event(
+                UsageEventType::Completed,
+                format!("req-clear-{name}"),
+                UsageEventData {
                     request_body: body.clone(),
                     request_body_state: state,
                     provider_request_body: body,
                     provider_request_body_state: state,
-                    request_metadata: Some(serde_json::json!({
+                    request_metadata: Some(json!({
                         "trace_id": "trace-1",
                         "requested_reasoning_effort": "xhigh",
                         "provider_reasoning_effort": "max",
                         "provider_service_tier": "priority",
                         "provider_actual_service_tier": "priority"
                     })),
-                    ..UsageEventData::default()
+                    ..openai_data()
                 },
-            })
+            ))
             .expect("record should build");
 
             let metadata = record
@@ -522,13 +487,10 @@ mod tests {
 
     #[test]
     fn cancelled_terminal_record_is_void_for_billing() {
-        let record = build_upsert_usage_record_from_event(&UsageEvent {
-            event_type: UsageEventType::Cancelled,
-            request_id: "req-cancelled".to_string(),
-            timestamp_ms: 1_700_000_000_000,
-            data: UsageEventData {
-                provider_name: "OpenAI".to_string(),
-                model: "gpt-5".to_string(),
+        let record = build_upsert_usage_record_from_event(&openai_event(
+            UsageEventType::Cancelled,
+            "req-cancelled",
+            UsageEventData {
                 input_tokens: Some(10),
                 output_tokens: Some(20),
                 total_tokens: Some(30),
@@ -537,9 +499,9 @@ mod tests {
                 status_code: Some(499),
                 response_time_ms: Some(200),
                 first_byte_time_ms: Some(50),
-                ..UsageEventData::default()
+                ..openai_data()
             },
-        })
+        ))
         .expect("record should build");
 
         assert_eq!(record.status, "cancelled");
@@ -554,47 +516,43 @@ mod tests {
 
     #[test]
     fn sanitizes_request_metadata_before_building_upsert_record() {
-        let record = build_upsert_usage_record_from_event(&UsageEvent {
-            event_type: UsageEventType::Completed,
-            request_id: "req-2".to_string(),
-            timestamp_ms: 1_700_000_000_000,
-            data: UsageEventData {
-                provider_name: "OpenAI".to_string(),
-                model: "gpt-5".to_string(),
-                request_metadata: Some(serde_json::json!({
+        let record = build_upsert_usage_record_from_event(&openai_event(
+            UsageEventType::Completed,
+            "req-2",
+            UsageEventData {
+                request_metadata: Some(json!({
                     "request_id": "req-2",
                     "provider_id": "provider-1",
                     "candidate_id": "cand-2",
                     "key_name": "upstream-primary",
-                    "billing_snapshot": { "status": "complete" }
+                    "billing_snapshot": {"status": "complete"}
                 })),
-                ..UsageEventData::default()
+                ..openai_data()
             },
-        })
+        ))
         .expect("record should build");
 
         assert_eq!(record.candidate_id.as_deref(), Some("cand-2"));
         assert_eq!(record.key_name.as_deref(), Some("upstream-primary"));
         assert_eq!(
             record.request_metadata,
-            Some(serde_json::json!({
-                "billing_snapshot": { "status": "complete" },
+            Some(json!({
+                "billing_snapshot": {"status": "complete"},
                 "billing_snapshot_status": "complete"
             }))
         );
     }
+
     #[test]
     fn cancelled_request_fee_keeps_cancelled_status_and_pending_billing() {
         let event = UsageEvent::new(
             UsageEventType::Cancelled,
             "req-cancelled-fee",
             UsageEventData {
-                provider_name: "OpenAI".to_string(),
-                model: "gpt-5".to_string(),
                 total_cost_usd: Some(0.02),
                 actual_total_cost_usd: Some(0.01),
-                request_metadata: Some(serde_json::json!({"cancelled_request_fee": true})),
-                ..Default::default()
+                request_metadata: Some(json!({"cancelled_request_fee": true})),
+                ..openai_data()
             },
         );
         let record = build_upsert_usage_record_from_event(&event).unwrap();

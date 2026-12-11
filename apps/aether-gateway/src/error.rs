@@ -170,6 +170,12 @@ pub(crate) enum GatewayError {
     Internal(String),
 }
 
+impl From<aether_db::DataLayerError> for GatewayError {
+    fn from(error: aether_db::DataLayerError) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
 impl GatewayError {
     pub(crate) fn into_message(self) -> String {
         match self {

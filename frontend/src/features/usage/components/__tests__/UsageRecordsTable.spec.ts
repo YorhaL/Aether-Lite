@@ -1,115 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import UsageRecordsTable from '../UsageRecordsTable.vue'
 import type { UsageRecord } from '../../types'
 
 vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-
-  const passthrough = (name: string, tag = 'div') => defineComponent({
-    name,
-    setup(_, { slots }) {
-      return () => h(tag, [
-        slots.default?.(),
-        slots.actions?.(),
-        slots.pagination?.(),
-        slots.filter?.({ close: () => undefined }),
-      ])
-    },
+  const { createUiStubs, passthroughStub } = await import('@/tests/helpers/uiStubs')
+  return createUiStubs({
+    Select: passthroughStub('div', 'SelectStub'),
+    SelectTrigger: passthroughStub('div', 'SelectTriggerStub'),
+    SelectValue: passthroughStub('span', 'SelectValueStub'),
+    SelectContent: passthroughStub('div', 'SelectContentStub'),
+    SelectItem: passthroughStub('div', 'SelectItemStub'),
   })
-
-  return {
-    TableCard: passthrough('TableCardStub', 'section'),
-    Badge: passthrough('BadgeStub', 'span'),
-    Button: passthrough('ButtonStub', 'button'),
-    Input: defineComponent({
-      name: 'InputStub',
-      props: { modelValue: String },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('input', {
-          ...attrs,
-          value: props.modelValue ?? '',
-          onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
-        })
-      },
-    }),
-    Select: passthrough('SelectStub'),
-    SelectTrigger: passthrough('SelectTriggerStub'),
-    SelectValue: passthrough('SelectValueStub', 'span'),
-    SelectContent: passthrough('SelectContentStub'),
-    SelectItem: passthrough('SelectItemStub'),
-    Table: passthrough('TableStub', 'table'),
-    TableHeader: passthrough('TableHeaderStub', 'thead'),
-    TableBody: passthrough('TableBodyStub', 'tbody'),
-    TableRow: passthrough('TableRowStub', 'tr'),
-    TableHead: passthrough('TableHeadStub', 'th'),
-    TableCell: passthrough('TableCellStub', 'td'),
-    Pagination: passthrough('PaginationStub'),
-    SortableTableHead: passthrough('SortableTableHeadStub', 'th'),
-    TableFilterMenu: passthrough('TableFilterMenuStub'),
-  }
 })
-
 vi.mock('@/components/common', async () => {
-  const { defineComponent, h } = await import('vue')
-
-  return {
-    MultiSelect: defineComponent({
-      name: 'MultiSelectStub',
-      setup() {
-        return () => h('div')
-      },
-    }),
-    TimeRangePicker: defineComponent({
-      name: 'TimeRangePickerStub',
-      setup() {
-        return () => h('div')
-      },
-    }),
-  }
+  const { passthroughStub } = await import('@/tests/helpers/uiStubs')
+  return { MultiSelect: passthroughStub('div', 'MultiSelectStub'), TimeRangePicker: passthroughStub('div', 'TimeRangePickerStub') }
 })
-
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup(_, { attrs }) {
-      return () => h('span', attrs)
-    },
-  })
-
-  return {
-    RefreshCcw: Icon,
-    EyeOff: Icon,
-    Search: Icon,
-    Shuffle: Icon,
-    Ban: Icon,
-    ShieldCheck: Icon,
-    ChevronDown: Icon,
-    Check: Icon,
-  }
-})
-
-vi.mock('../ElapsedTimeText.vue', () => ({
-  default: defineComponent({
-    name: 'ElapsedTimeTextStub',
-    setup() {
-      return () => h('span', 'elapsed')
-    },
-  }),
-}))
-
-vi.mock('../ServerUserSelector.vue', () => ({
-  default: defineComponent({
-    name: 'ServerUserSelectorStub',
-    setup() {
-      return () => h('div', 'user selector')
-    },
-  }),
-}))
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'RefreshCcw', 'EyeOff', 'Search', 'Shuffle', 'Ban', 'ShieldCheck', 'ChevronDown', 'Check',
+]))
+vi.mock('../ElapsedTimeText.vue', () => ({ default: defineComponent({ name: 'ElapsedTimeTextStub', setup: () => () => h('span', 'elapsed') }) }))
+vi.mock('../ServerUserSelector.vue', () => ({ default: defineComponent({ name: 'ServerUserSelectorStub', setup: () => () => h('div', 'user selector') }) }))
 
 function buildRecord(overrides: Partial<UsageRecord> = {}): UsageRecord {
   return {
@@ -130,38 +43,33 @@ function buildRecord(overrides: Partial<UsageRecord> = {}): UsageRecord {
 }
 
 function mountUsageRecordsTable(records: UsageRecord[], overrides: Record<string, unknown> = {}) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-
-  const app = createApp(UsageRecordsTable, {
-    records,
-    isAdmin: true,
-    showActualCost: false,
-    loading: false,
-    timeRange: { preset: 'today', tz_offset_minutes: 0 },
-    filterSearch: '',
-    filterUser: '__all__',
-    filterModel: '__all__',
-    filterProvider: '__all__',
-    filterApiFormat: '__all__',
-    filterStatus: '__all__',
-    filterClientFamily: '__all__',
-    availableUsers: [],
-    availableModels: [],
-    availableProviders: [],
-    availableClientFamilies: [],
-    currentPage: 1,
-    pageSize: 20,
-    totalRecords: records.length,
-    pageSizeOptions: [20, 50],
-    autoRefresh: false,
-    hideUnknownRecords: false,
-    ...overrides,
-  })
-
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
+  return mountComponent(UsageRecordsTable, {
+    props: {
+      records,
+      isAdmin: true,
+      showActualCost: false,
+      loading: false,
+      timeRange: { preset: 'today', tz_offset_minutes: 0 },
+      filterSearch: '',
+      filterUser: '__all__',
+      filterModel: '__all__',
+      filterProvider: '__all__',
+      filterApiFormat: '__all__',
+      filterStatus: '__all__',
+      filterClientFamily: '__all__',
+      availableUsers: [],
+      availableModels: [],
+      availableProviders: [],
+      availableClientFamilies: [],
+      currentPage: 1,
+      pageSize: 20,
+      totalRecords: records.length,
+      pageSizeOptions: [20, 50],
+      autoRefresh: false,
+      hideUnknownRecords: false,
+      ...overrides,
+    },
+  }).root
 }
 
 function expectServiceTierBadge(root: HTMLElement, label: string): HTMLElement {
@@ -173,10 +81,6 @@ function expectServiceTierBadge(root: HTMLElement, label: string): HTMLElement {
 }
 
 afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
   vi.useRealTimers()
 })
 

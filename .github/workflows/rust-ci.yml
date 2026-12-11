@@ -234,7 +234,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo clippy -p aether-data --all-targets -- -D warnings
+        run: cargo clippy -p aether-db --all-targets -- -D warnings
 
       - name: Show sccache stats
         if: always()
@@ -270,7 +270,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo clippy --workspace --exclude aether-gateway --exclude aether-data --exclude aether-integration-tests --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude aether-gateway --exclude aether-db --all-targets -- -D warnings
 
       - name: Show sccache stats
         if: always()
@@ -358,10 +358,14 @@ jobs:
 
       # 只运行独立 integration targets；显式列出目标，避免 --tests 再次执行 lib/bin 测试。
       - name: Test integration targets
+        env:
+          AETHER_REQUIRE_LOCAL_POSTGRES_TESTS: "true"
+          JWT_SECRET_KEY: "aether-ci-v04-smoke-jwt-secret-key-at-least-32-bytes"
         run: >-
           cargo nextest run -p aether-gateway
           --test admin_unsigned_identity_headers
           --test architecture_guard
+          --test v04_smoke
 
       - name: Show sccache stats
         if: always()
@@ -403,7 +407,7 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           AETHER_REQUIRE_LOCAL_POSTGRES_TESTS: "true"
-        run: cargo nextest run -p aether-data
+        run: cargo nextest run -p aether-db
 
       - name: Show sccache stats
         if: always()
@@ -443,7 +447,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo check -p aether-data --no-default-features --features ${{ matrix.feature }}
+        run: cargo check -p aether-db --no-default-features --features ${{ matrix.feature }}
 
       - name: Show sccache stats
         if: always()
@@ -484,88 +488,7 @@ jobs:
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
-        run: cargo nextest run --workspace --exclude aether-gateway --exclude aether-data --exclude aether-integration-tests
-
-      - name: Show sccache stats
-        if: always()
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-        run: sccache --show-stats
-
-  test_data_adapters:
-    name: Test (Data Adapter - ${{ matrix.package }})
-    needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        package:
-          - aether-data-postgres
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: 1.95.0
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          shared-key: rust-ci-${{ runner.os }}
-          workspaces: . -> target
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
-
-      - name: Install nextest
-        uses: taiki-e/install-action@d5f9268ff7620505a81ada10ddf18cdd72240185 # nextest
-
-      - name: Test adapter
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-        run: cargo nextest run -p ${{ matrix.package }}
-
-      - name: Show sccache stats
-        if: always()
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-        run: sccache --show-stats
-
-  check_integration_scenarios:
-    name: Test (Integration Scenarios)
-    needs: changes
-    if: ${{ needs.changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: 1.95.0
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-        with:
-          shared-key: rust-ci-${{ runner.os }}
-          workspaces: . -> target
-
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
-
-      - name: Expose PostgreSQL test binaries
-        run: pg_config --bindir >> "$GITHUB_PATH"
-
-      - name: Test scenario binaries
-        env:
-          RUSTC_WRAPPER: sccache
-          SCCACHE_GHA_ENABLED: "true"
-        run: cargo test -p aether-integration-tests --bins
+        run: cargo nextest run --workspace --exclude aether-gateway --exclude aether-db
 
       - name: Show sccache stats
         if: always()
@@ -583,8 +506,6 @@ jobs:
       - test_data
       - check_data_features
       - test_rest
-      - test_data_adapters
-      - check_integration_scenarios
     if: ${{ always() }}
     steps:
       - name: Verify test jobs
@@ -596,9 +517,7 @@ jobs:
           if [ "${{ needs.test_gateway.result }}" != "success" ] || \
              [ "${{ needs.test_data.result }}" != "success" ] || \
              [ "${{ needs.check_data_features.result }}" != "success" ] || \
-             [ "${{ needs.test_rest.result }}" != "success" ] || \
-             [ "${{ needs.test_data_adapters.result }}" != "success" ] || \
-             [ "${{ needs.check_integration_scenarios.result }}" != "success" ]; then
+             [ "${{ needs.test_rest.result }}" != "success" ]; then
             echo "Tests failed"
             exit 1
           fi
@@ -650,19 +569,19 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           AETHER_TEST_POSTGRES_URL: postgres://aether:aether@127.0.0.1:5432/aether_test
-        run: cargo test -p aether-data --all-features postgres_migrations_create_core_config_tables_when_url_is_set --lib -- --nocapture
+        run: cargo test -p aether-db --all-features postgres_migrations_create_core_config_tables_when_url_is_set --lib -- --nocapture
 
       - name: Run Postgres provider metadata migration smoke test
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           AETHER_TEST_POSTGRES_URL: postgres://aether:aether@127.0.0.1:5432/aether_test
-        run: cargo test -p aether-data --all-features postgres_provider_upstream_metadata_migration_preserves_json_when_url_is_set --lib -- --nocapture
+        run: cargo test -p aether-db --all-features postgres_provider_upstream_metadata_migration_preserves_json_when_url_is_set --lib -- --nocapture
 
       - name: Run Lite migration, policy and quota regressions
         env:
           AETHER_REQUIRE_LOCAL_POSTGRES_TESTS: "true"
-        run: cargo test -p aether-data --all-features lite_merge --lib -- --nocapture
+        run: cargo test -p aether-db --all-features lite_merge --lib -- --nocapture
 
       - name: Run Postgres API key lifecycle tests
         env:
@@ -670,18 +589,18 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
           AETHER_REQUIRE_LOCAL_POSTGRES_TESTS: "true"
         run: |
-          cargo test -p aether-data --all-features lifecycle::migrate::tests::postgres_request_candidates_preserve_deleted_api_key_identity --lib -- --exact --nocapture
-          cargo test -p aether-data --all-features lifecycle::migrate::tests::postgres_request_candidate_migration_decouples_legacy_api_key_foreign_key --lib -- --exact --nocapture
-          cargo test -p aether-data --all-features lifecycle::migrate::tests::postgres_stats_daily_api_key_migration_decouples_legacy_foreign_key --lib -- --exact --nocapture
-          cargo test -p aether-data --all-features lifecycle::migrate::tests::postgres_expired_api_key_cleanup_preserves_historical_identity --lib -- --exact --nocapture
-          cargo test -p aether-data --all-features lifecycle::migrate::tests::postgres_api_key_leaderboard_user_filter_preserves_aggregate_history --lib -- --exact --nocapture
+          cargo test -p aether-db --all-features lifecycle::migrate::tests::postgres_request_candidates_preserve_deleted_api_key_identity --lib -- --exact --nocapture
+          cargo test -p aether-db --all-features lifecycle::migrate::tests::postgres_request_candidate_migration_decouples_legacy_api_key_foreign_key --lib -- --exact --nocapture
+          cargo test -p aether-db --all-features lifecycle::migrate::tests::postgres_stats_daily_api_key_migration_decouples_legacy_foreign_key --lib -- --exact --nocapture
+          cargo test -p aether-db --all-features lifecycle::migrate::tests::postgres_expired_api_key_cleanup_preserves_historical_identity --lib -- --exact --nocapture
+          cargo test -p aether-db --all-features lifecycle::migrate::tests::postgres_api_key_leaderboard_user_filter_preserves_aggregate_history --lib -- --exact --nocapture
 
       - name: Run Postgres core export smoke test
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           AETHER_TEST_POSTGRES_URL: postgres://aether:aether@127.0.0.1:5432/aether_test
-        run: cargo test -p aether-data --all-features postgres_core_export_reads_migrated_database_rows_when_url_is_set --lib -- --nocapture
+        run: cargo test -p aether-db --all-features postgres_core_export_reads_migrated_database_rows_when_url_is_set --lib -- --nocapture
 
       - name: Show sccache stats
         if: always()

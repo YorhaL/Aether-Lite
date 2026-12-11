@@ -101,7 +101,7 @@ pub(crate) async fn request_model_local_rejection(
 pub(crate) async fn execution_plan_balance_capacity_rejection(
     state: &AppState,
     decision: &GatewayControlDecision,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<Option<GatewayLocalAuthRejection>, GatewayError> {
     let started_at = std::time::Instant::now();
@@ -118,7 +118,7 @@ pub(crate) async fn execution_plan_balance_capacity_rejection(
 async fn execution_plan_balance_capacity_rejection_inner(
     state: &AppState,
     decision: &GatewayControlDecision,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<Option<GatewayLocalAuthRejection>, GatewayError> {
     let Some(auth_context) = decision.auth_context.as_ref() else {
@@ -159,13 +159,13 @@ async fn execution_plan_balance_capacity_rejection_inner(
 
 async fn validate_execution_plan_pricing_configuration_for_plan(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<(), GatewayError> {
     let model_id = report_context_string_field(report_context, "model_id");
     let global_model_name = report_context_string_field(report_context, "global_model_name");
     let requested_processing_tier =
-        aether_data_contracts::repository::usage::extract_provider_service_tier_from_body(
+        aether_db::repository::usage::extract_provider_service_tier_from_body(
             plan.body.json_body.as_ref(),
         );
     validate_execution_plan_pricing_for_unavailable_estimate(
@@ -215,7 +215,7 @@ async fn available_balance_capacity_usd(
 }
 
 fn wallet_finite_available_usd(
-    wallet: &aether_data::repository::wallet::StoredWalletSnapshot,
+    wallet: &aether_db::repository::wallet::StoredWalletSnapshot,
 ) -> Option<f64> {
     if !wallet.status.eq_ignore_ascii_case("active")
         || wallet.limit_mode.eq_ignore_ascii_case("unlimited")
@@ -227,13 +227,13 @@ fn wallet_finite_available_usd(
 
 pub(crate) async fn estimate_execution_plan_cost_upper_bound_usd(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<Option<f64>, GatewayError> {
     let started_at = std::time::Instant::now();
     let result = async {
         let multiplier_snapshot =
-            aether_data_contracts::repository::usage::billing_multiplier_snapshot(report_context)
+            aether_db::repository::usage::billing_multiplier_snapshot(report_context)
                 .map_err(|error| GatewayError::Internal(error.to_string()))?;
         let estimate = estimate_execution_plan_cost_upper_bound_usd_inner(
             state,
@@ -266,7 +266,7 @@ pub(crate) async fn estimate_execution_plan_cost_upper_bound_usd(
 
 pub(crate) async fn execution_plan_cost_is_proven_zero(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> bool {
     matches!(
@@ -277,16 +277,14 @@ pub(crate) async fn execution_plan_cost_is_proven_zero(
 
 async fn estimate_execution_plan_cost_upper_bound_usd_inner(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&serde_json::Value>,
     use_base_cost: bool,
 ) -> Result<Option<f64>, GatewayError> {
     let api_format = crate::ai_serving::normalize_api_format_alias(&plan.provider_api_format);
     let body_json = plan.body.json_body.as_ref();
     let requested_processing_tier =
-        aether_data_contracts::repository::usage::extract_provider_service_tier_from_body(
-            body_json,
-        );
+        aether_db::repository::usage::extract_provider_service_tier_from_body(body_json);
     let model_id = report_context_string_field(report_context, "model_id");
     let global_model_name = report_context_string_field(report_context, "global_model_name");
     let Some(task_type) = authorization_task_type(&api_format, report_context) else {
@@ -337,13 +335,12 @@ async fn estimate_execution_plan_cost_upper_bound_usd_inner(
     let max_output_tokens = max_output_tokens_from_request(body_json)
         .map(|value| value.saturating_mul(output_choice_count_upper_bound(&api_format, body_json)))
         .and_then(|value| i64::try_from(value).ok());
-    let cache_ttl_minutes =
-        aether_data_contracts::repository::usage::resolve_provider_cache_ttl_minutes(
-            Some(&api_format),
-            plan.model_name.as_deref(),
-            global_model_name,
-            Some(body_json),
-        );
+    let cache_ttl_minutes = aether_db::repository::usage::resolve_provider_cache_ttl_minutes(
+        Some(&api_format),
+        plan.model_name.as_deref(),
+        global_model_name,
+        Some(body_json),
+    );
     if model_id.is_none() && global_model_name.is_none() {
         return Ok(None);
     }
@@ -405,7 +402,7 @@ async fn estimate_execution_plan_cost_upper_bound_usd_inner(
 #[allow(clippy::too_many_arguments)]
 async fn calculate_execution_plan_cost_upper_bound(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     api_format: &str,
@@ -438,7 +435,7 @@ async fn calculate_execution_plan_cost_upper_bound(
 
 async fn validate_execution_plan_pricing_for_unavailable_estimate(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     requested_processing_tier: Option<&str>,
@@ -461,7 +458,7 @@ async fn validate_execution_plan_pricing_for_unavailable_estimate(
 
 async fn validate_execution_plan_pricing_for_unavailable_estimate_inner(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     requested_processing_tier: Option<&str>,
@@ -532,7 +529,7 @@ async fn validate_execution_plan_pricing_for_unavailable_estimate_inner(
 
 async fn validate_execution_plan_pricing_uncached(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     requested_processing_tier: Option<&str>,
@@ -550,13 +547,10 @@ async fn validate_execution_plan_pricing_uncached(
 
 async fn load_execution_plan_billing_context(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
-) -> Result<
-    Option<aether_data_contracts::repository::billing::StoredBillingModelContext>,
-    GatewayError,
-> {
+) -> Result<Option<aether_db::repository::billing::StoredBillingModelContext>, GatewayError> {
     let context = match model_id {
         Some(model_id) => state
             .data
@@ -577,7 +571,7 @@ async fn load_execution_plan_billing_context(
 }
 
 fn execution_plan_cost_upper_bound_cache_key(
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     api_format: &str,
@@ -605,7 +599,7 @@ fn execution_plan_cost_upper_bound_cache_key(
 }
 
 fn execution_plan_pricing_validation_cache_key(
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     model_id: Option<&str>,
     global_model_name: Option<&str>,
     requested_processing_tier: Option<&str>,

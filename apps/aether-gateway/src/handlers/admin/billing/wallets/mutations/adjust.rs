@@ -7,7 +7,7 @@ use super::super::shared::{
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::attach_admin_audit_response;
 use crate::GatewayError;
-use aether_data::repository::wallet::stored_timestamp_unix_secs;
+use aether_db::repository::wallet::stored_timestamp_unix_secs;
 use axum::{
     body::Body,
     response::{IntoResponse, Response},
@@ -37,7 +37,7 @@ pub(in super::super) async fn build_admin_wallet_adjust_response(
         Err(detail) => return Ok(build_admin_wallets_bad_request_response(detail)),
     };
     let Some(_existing_wallet) = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::WalletId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::WalletId(
             &wallet_id,
         ))
         .await?

@@ -1,5 +1,5 @@
-use aether_contracts::ExecutionPlan;
-use aether_data_contracts::repository::candidates::{
+use aether_common::contracts::ExecutionPlan;
+use aether_db::repository::candidates::{
     RequestCandidateStatus, StoredRequestCandidate, UpsertRequestCandidateRecord,
 };
 use aether_scheduler_core::{
@@ -20,8 +20,8 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::clock::current_unix_ms;
+use crate::frontdoor::short_request_id;
 use crate::GatewayError;
-use aether_gateway_frontdoor::short_request_id;
 
 const REQUEST_CANDIDATE_PERSISTENCE_ENV: &str = "AETHER_GATEWAY_REQUEST_CANDIDATE_PERSISTENCE";
 const REQUEST_CANDIDATE_SEED_WRITE_TIMEOUT_ENV: &str =
@@ -705,99 +705,6 @@ pub(crate) async fn ensure_execution_request_candidate_slot(
         seed.report_context,
         &candidate_id,
     ));
-}
-
-pub(crate) async fn persist_available_local_candidate(
-    state: &(impl RequestCandidateRuntimeWriter + ?Sized),
-    trace_id: &str,
-    user_id: &str,
-    api_key_id: &str,
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-    candidate_index: u32,
-    retry_index: u32,
-    candidate_id: &str,
-    required_capabilities: Option<&Value>,
-    extra_data: Option<serde_json::Value>,
-    created_at_unix_ms: u64,
-    error_context: &'static str,
-) -> String {
-    if !should_persist_request_candidate_status(RequestCandidateStatus::Available) {
-        return candidate_id.to_string();
-    }
-    match state
-        .upsert_request_candidate(UpsertRequestCandidateRecord {
-            id: candidate_id.to_string(),
-            request_id: trace_id.to_string(),
-            user_id: Some(user_id.to_string()),
-            api_key_id: Some(api_key_id.to_string()),
-            username: None,
-            api_key_name: None,
-            candidate_index,
-            retry_index,
-            provider_id: Some(candidate.provider_id.clone()),
-            endpoint_id: Some(candidate.endpoint_id.clone()),
-            key_id: Some(candidate.key_id.clone()),
-            status: RequestCandidateStatus::Available,
-            skip_reason: None,
-            is_cached: Some(false),
-            status_code: None,
-            error_type: None,
-            error_message: None,
-            latency_ms: None,
-            concurrent_requests: None,
-            extra_data,
-            required_capabilities: required_capabilities.cloned(),
-            created_at_unix_ms: Some(created_at_unix_ms),
-            started_at_unix_ms: None,
-            finished_at_unix_ms: None,
-        })
-        .await
-    {
-        Ok(Some(stored)) => {
-            debug!(
-                event_name = "request_candidate_status_persisted",
-                log_type = "event",
-                request_id = %short_request_id(trace_id),
-                candidate_id = %stored.id,
-                candidate_index,
-                retry_index,
-                status = "available",
-                source = "planner_available",
-                provider_id = %candidate.provider_id,
-                endpoint_id = %candidate.endpoint_id,
-                key_id = %candidate.key_id,
-                has_required_capabilities = required_capabilities.is_some(),
-                "gateway persisted available local request candidate"
-            );
-            stored.id
-        }
-        Ok(None) => {
-            warn!(
-                event_name = "request_candidate_writer_unavailable",
-                log_type = "event",
-                request_id = %short_request_id(trace_id),
-                candidate_id = %candidate_id,
-                candidate_index,
-                retry_index,
-                status = "available",
-                source = "planner_available",
-                provider_id = %candidate.provider_id,
-                endpoint_id = %candidate.endpoint_id,
-                key_id = %candidate.key_id,
-                "gateway skipped request candidate persistence because writer is unavailable"
-            );
-            candidate_id.to_string()
-        }
-        Err(err) => {
-            warn!(
-                trace_id = %trace_id,
-                candidate_id = %candidate_id,
-                error = ?err,
-                "{error_context}"
-            );
-            candidate_id.to_string()
-        }
-    }
 }
 
 pub(crate) async fn persist_skipped_local_candidate(

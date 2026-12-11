@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::usage::UsageCounterHealthSnapshot;
+use aether_db::repository::usage::UsageCounterHealthSnapshot;
 use serde_json::{json, Value};
 
 pub(crate) fn build_admin_usage_counter_health_payload(
@@ -29,7 +29,7 @@ pub(crate) fn build_admin_usage_counter_health_payload(
 mod tests {
     use std::collections::BTreeMap;
 
-    use aether_data_contracts::repository::usage::UsageCounterHealthSnapshot;
+    use aether_db::repository::usage::UsageCounterHealthSnapshot;
     use serde_json::json;
 
     use super::build_admin_usage_counter_health_payload;

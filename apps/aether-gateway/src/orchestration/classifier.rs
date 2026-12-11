@@ -552,12 +552,12 @@ mod tests {
     #[test]
     fn routing_rules_precede_provider_rules_and_keep_provider_fallback() {
         let policy = super::LocalFailoverPolicy {
-            routing_rules: aether_routing_core::RoutingFailoverRules {
-                success_failover_patterns: vec![aether_routing_core::RoutingFailoverRule {
+            routing_rules: aether_common::routing::RoutingFailoverRules {
+                success_failover_patterns: vec![aether_common::routing::RoutingFailoverRule {
                     pattern: "(?i)capacity.*exhausted".to_string(),
                     ..Default::default()
                 }],
-                error_stop_patterns: vec![aether_routing_core::RoutingFailoverRule {
+                error_stop_patterns: vec![aether_common::routing::RoutingFailoverRule {
                     pattern: "invalid.*parameter".to_string(),
                     status_codes: [400].into_iter().collect(),
                 }],

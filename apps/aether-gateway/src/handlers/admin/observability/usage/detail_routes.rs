@@ -10,14 +10,14 @@ use super::replay::{
 use super::summary_routes::{
     admin_usage_terminal_candidate_state_override, apply_admin_usage_state_override,
 };
-use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
-use crate::handlers::admin::shared::{attach_admin_audit_response, query_param_bool};
-use crate::GatewayError;
-use aether_admin::observability::usage::{
+use crate::admin_core::observability::usage::{
     admin_usage_bad_request_response, admin_usage_data_unavailable_response,
     admin_usage_provider_key_name, ADMIN_USAGE_DATA_UNAVAILABLE_DETAIL,
 };
-use aether_data_contracts::repository::usage::{
+use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
+use crate::handlers::admin::shared::{attach_admin_audit_response, query_param_bool};
+use crate::GatewayError;
+use aether_db::repository::usage::{
     canonical_usage_body_ref_for, StoredRequestUsageAudit, StoredUsageBodyPayload,
     UsageBodyCaptureState, UsageBodyField, MAX_DECOMPRESSED_USAGE_JSON_BYTES,
 };
@@ -440,7 +440,7 @@ pub(super) async fn maybe_build_local_admin_usage_detail_response(
 
             let user_ids = item.user_id.clone().into_iter().collect::<Vec<_>>();
             let (users_by_id, provider_key_names, api_key_names): (
-                BTreeMap<String, aether_data::repository::users::StoredUserSummary>,
+                BTreeMap<String, aether_db::repository::users::StoredUserSummary>,
                 BTreeMap<String, String>,
                 BTreeMap<String, String>,
             ) = try_join!(

@@ -1,29 +1,8 @@
+use crate::admin_core::provider::models as admin_provider_models_pure;
 use crate::handlers::admin::request::AdminAppState;
 use crate::GatewayError;
-use aether_admin::provider::models as admin_provider_models_pure;
-use aether_data_contracts::repository::global_models::{
-    AdminProviderModelListQuery, StoredAdminProviderModel,
-};
+use aether_db::repository::global_models::{AdminProviderModelListQuery, StoredAdminProviderModel};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-pub(super) fn admin_provider_model_effective_input_price(
-    model: &StoredAdminProviderModel,
-) -> Option<f64> {
-    admin_provider_models_pure::admin_provider_model_effective_input_price(model)
-}
-
-pub(super) fn admin_provider_model_effective_output_price(
-    model: &StoredAdminProviderModel,
-) -> Option<f64> {
-    admin_provider_models_pure::admin_provider_model_effective_output_price(model)
-}
-
-pub(super) fn admin_provider_model_effective_capability(
-    model: &StoredAdminProviderModel,
-    capability: &str,
-) -> bool {
-    admin_provider_models_pure::admin_provider_model_effective_capability(model, capability)
-}
 
 pub(super) fn build_admin_provider_model_response(
     model: &StoredAdminProviderModel,

@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
-use aether_data::repository::admission::{
+use aether_db::repository::admission::{
     AdmissionPolicyDocument, AdmissionPolicyScope, AdmissionScopeKind, ResolvedAdmissionPolicy,
     StoredAdmissionPolicy,
 };
-use aether_data::repository::auth::StoredAuthApiKeyExportRecord;
-use aether_data::repository::users::StoredUserExportRow;
-use aether_data::repository::users::StoredUserGroup;
-use aether_data::DataLayerError;
+use aether_db::repository::auth::StoredAuthApiKeyExportRecord;
+use aether_db::repository::users::StoredUserExportRow;
+use aether_db::repository::users::StoredUserGroup;
+use aether_db::DataLayerError;
 
 use super::GatewayDataState;
 
@@ -133,7 +133,8 @@ impl GatewayDataState {
         if let Some(repository) = self
             .backends
             .as_ref()
-            .and_then(|b| b.write().admission_policies())
+            .and_then(aether_db::DataBackends::postgres)
+            .map(aether_db::PostgresBackend::admission_policies)
         {
             return repository
                 .compare_exchange_policy(scope, expected, replacement)
@@ -170,7 +171,8 @@ impl GatewayDataState {
         let Some(repository) = self
             .backends
             .as_ref()
-            .and_then(|backends| backends.read().admission_policies())
+            .and_then(aether_db::DataBackends::postgres)
+            .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
             return Ok(self
@@ -192,7 +194,8 @@ impl GatewayDataState {
         let Some(repository) = self
             .backends
             .as_ref()
-            .and_then(|backends| backends.read().admission_policies())
+            .and_then(aether_db::DataBackends::postgres)
+            .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
             return Ok(scopes
@@ -213,7 +216,8 @@ impl GatewayDataState {
         let Some(repository) = self
             .backends
             .as_ref()
-            .and_then(|backends| backends.write().admission_policies())
+            .and_then(aether_db::DataBackends::postgres)
+            .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
             {
@@ -243,7 +247,8 @@ impl GatewayDataState {
         let Some(repository) = self
             .backends
             .as_ref()
-            .and_then(|backends| backends.write().admission_policies())
+            .and_then(aether_db::DataBackends::postgres)
+            .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
             return Ok(self

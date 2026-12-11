@@ -29,22 +29,18 @@ mod usage_cleanup;
 mod usage_counter_flush;
 #[path = "runtime/workers.rs"]
 mod workers;
-pub(crate) use aether_data_contracts::repository::usage::{
-    UsageCleanupSummary, UsageCleanupWindow,
-};
+pub(crate) use aether_db::repository::usage::{UsageCleanupSummary, UsageCleanupWindow};
 pub(crate) use cleanup_runs::{
     list_admin_cleanup_run_records, record_admin_cleanup_run, record_completed_cleanup_run,
-    record_failed_cleanup_run, start_admin_request_body_cleanup_task,
-    start_admin_system_purge_task, AdminCleanupRunRecord, AdminCleanupTaskKind, USAGE_CLEANUP_KIND,
+    record_failed_cleanup_run, start_admin_system_purge_task, AdminCleanupRunRecord,
+    AdminCleanupTaskKind, USAGE_CLEANUP_KIND,
 };
 use config::*;
 use db_maintenance::*;
 use pending_cleanup::*;
 use request_candidate_cleanup::*;
 use runners::*;
-pub(crate) use runners::{
-    run_manual_usage_cleanup_once, start_manual_usage_cleanup_task, ManualUsageCleanupError,
-};
+pub(crate) use runners::{start_manual_usage_cleanup_task, ManualUsageCleanupError};
 use schedule::*;
 use stats_daily::*;
 use stats_hourly::*;
@@ -58,15 +54,8 @@ pub(crate) use usage_counter_flush::{
 };
 pub(crate) use workers::*;
 
-pub(super) fn postgres_error(
-    error: impl std::fmt::Display,
-) -> aether_data_contracts::DataLayerError {
-    aether_data_contracts::DataLayerError::postgres(error)
-}
-
 const PENDING_CLEANUP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const POOL_MONITOR_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const PROVIDER_QUOTA_ALERT_CONCURRENCY: usize = 3;
 const REQUEST_CANDIDATE_CLEANUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const STATS_DAILY_AGGREGATION_HOUR: u32 = 0;
 const STATS_DAILY_AGGREGATION_MINUTE: u32 = 5;
@@ -108,7 +97,7 @@ pub(crate) struct AdminStatsRebuildSummary {
 
 pub(crate) async fn run_admin_system_cleanup_once(
     data: &GatewayDataState,
-) -> Result<AdminSystemCleanupSummary, aether_data::DataLayerError> {
+) -> Result<AdminSystemCleanupSummary, aether_db::DataLayerError> {
     let request_candidates_deleted = cleanup_request_candidates_once(data).await?;
     let pending = cleanup_stale_pending_requests_once(data).await?;
     let usage = perform_usage_cleanup_once(data).await?;
@@ -123,12 +112,12 @@ pub(crate) async fn run_admin_system_cleanup_once(
 
 pub(crate) async fn rebuild_admin_stats_once(
     data: &GatewayDataState,
-) -> Result<AdminStatsRebuildSummary, aether_data::DataLayerError> {
+) -> Result<AdminStatsRebuildSummary, aether_db::DataLayerError> {
     let now_utc = chrono::Utc::now();
     let mut summary = AdminStatsRebuildSummary::default();
 
     if data.has_stats_hourly_aggregation_backend() {
-        let input = aether_data::StatsHourlyAggregationInput {
+        let input = aether_db::StatsHourlyAggregationInput {
             target_hour_utc: stats_hourly_aggregation_target_hour(now_utc),
             aggregated_at: now_utc,
         };
@@ -142,7 +131,7 @@ pub(crate) async fn rebuild_admin_stats_once(
     }
 
     if data.has_stats_daily_aggregation_backend() {
-        let input = aether_data::StatsDailyAggregationInput {
+        let input = aether_db::StatsDailyAggregationInput {
             target_day_utc: stats_aggregation_target_day(now_utc),
             aggregated_at: now_utc,
         };
@@ -158,7 +147,7 @@ pub(crate) async fn rebuild_admin_stats_once(
     Ok(summary)
 }
 
-fn summarize_database_pool(data: &GatewayDataState) -> Option<aether_data::DatabasePoolSummary> {
+fn summarize_database_pool(data: &GatewayDataState) -> Option<aether_db::DatabasePoolSummary> {
     data.database_pool_summary()
 }
 

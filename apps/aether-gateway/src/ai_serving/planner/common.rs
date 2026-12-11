@@ -15,7 +15,7 @@ pub(crate) use crate::ai_serving::{
     OPENAI_RESPONSES_SYNC_PLAN_KIND, OPENAI_SEARCH_SYNC_PLAN_KIND,
 };
 
-pub(crate) use aether_ai_serving::AiRequestedModelFamily as RequestedModelFamily;
+pub(crate) use aether_ai::serving::AiRequestedModelFamily as RequestedModelFamily;
 
 pub(crate) fn parse_direct_request_body(
     parts: &http::request::Parts,
@@ -31,7 +31,7 @@ pub(crate) fn parse_direct_request_body(
 }
 
 pub(crate) fn extract_standard_requested_model(body_json: &serde_json::Value) -> Option<String> {
-    aether_ai_serving::extract_ai_standard_requested_model(body_json)
+    aether_ai::serving::extract_ai_standard_requested_model(body_json)
 }
 
 pub(crate) fn extract_requested_model_from_request(
@@ -39,7 +39,7 @@ pub(crate) fn extract_requested_model_from_request(
     body_json: &serde_json::Value,
     family: RequestedModelFamily,
 ) -> Option<String> {
-    aether_ai_serving::extract_ai_requested_model_from_request_path(
+    aether_ai::serving::extract_ai_requested_model_from_request_path(
         parts.uri.path(),
         body_json,
         family,

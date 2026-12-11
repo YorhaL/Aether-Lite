@@ -1,12 +1,12 @@
-use aether_ai_serving::{
+use crate::dispatch_core::{DispatchSequence, DispatchSequenceItem};
+use aether_ai::serving::{
     ai_candidate_extra_data_with_ranking, run_ai_available_candidate_persistence,
     run_ai_candidate_materialization, run_ai_skipped_candidate_persistence,
     AiAvailableCandidatePersistencePort, AiCandidateMaterializationOutcome,
     AiCandidateMaterializationPort, AiCandidatePreselectionOutcome,
     AiSkippedCandidatePersistencePort,
 };
-use aether_dispatch_core::{DispatchSequence, DispatchSequenceItem};
-use aether_routing_core::{
+use aether_common::routing::{
     rank_vector_for_candidate, CandidateKind, ResolvedRoutingPolicy, RoutingCandidateFacts,
     RoutingCandidateTrace, RoutingDecisionTrace, RoutingExecutionPolicy,
 };
@@ -29,21 +29,11 @@ use crate::ai_serving::planner::candidate_resolution::{
     resolve_and_rank_local_execution_candidates_with_optional_model,
     EligibleLocalExecutionCandidate, SkippedLocalExecutionCandidate,
 };
-use crate::ai_serving::planner::candidate_source::{
-    LocalCandidatePreselectionKeyMode, LocalCandidatePreselectionPageCursor,
-};
 use crate::ai_serving::planner::materialization_policy::LocalCandidatePersistencePolicy;
 use crate::ai_serving::planner::runtime_miss::record_local_runtime_candidate_skip_reason;
 use crate::ai_serving::planner::CandidateFailureDiagnostic;
 use crate::ai_serving::{GatewayAuthApiKeySnapshot, PlannerAppState};
-use crate::cache::{
-    candidate_page_cache_stale_ttl, candidate_page_cache_ttl_from_env,
-    record_candidate_page_resolve_cache_follower_wait, record_candidate_page_resolve_cache_hit,
-    record_candidate_page_resolve_cache_load, record_candidate_page_resolve_cache_miss,
-    CacheLoadObserver, CandidateResolvedPageCacheKey, CandidateResolvedPageSnapshot,
-};
 use crate::clock::current_unix_ms;
-use crate::dispatch::refs::dispatch_ref_for_local_candidate;
 use crate::orchestration::ExecutionAttemptIdentity;
 use crate::scheduler::candidate::is_auth_api_key_concurrency_limit_skip_reason;
 use crate::scheduler::config::SchedulerSchedulingMode;
@@ -62,10 +52,11 @@ pub(crate) struct LocalExecutionCandidateAttempt {
 }
 
 pub(crate) struct LocalExecutionCandidateAttemptSource<'a> {
-    items: VecDeque<LocalExecutionCandidateAttemptSourceItem<'a>>,
+    items: VecDeque<LocalExecutionCandidateAttemptSourceItem>,
     skipped_provider_ids: BTreeSet<String>,
     skipped_endpoint_ids: BTreeSet<String>,
     skipped_credential_ids: BTreeSet<String>,
+    _marker: std::marker::PhantomData<&'a ()>,
 }
 
 type DecorateSkippedCandidateFn<'a> = Arc<
@@ -92,33 +83,13 @@ pub(crate) trait LocalExecutionAttemptSource<T>: Send {
     async fn skip_provider(&mut self, provider_id: &str) -> Result<(), GatewayError>;
 }
 
-enum LocalExecutionCandidateAttemptSourceItem<'a> {
+enum LocalExecutionCandidateAttemptSourceItem {
     Static {
         attempts: DispatchSequence<LocalExecutionCandidateAttempt>,
-    },
-    RequestedModelPage {
-        cursor: Box<RequestedModelAttemptPageCursor<'a>>,
     },
 }
 
 impl<'a> LocalExecutionCandidateAttemptSource<'a> {
-    pub(crate) fn from_static_attempts_for_image_bridge(
-        attempts: Vec<LocalExecutionCandidateAttempt>,
-    ) -> Self {
-        let mut items = VecDeque::new();
-        if !attempts.is_empty() {
-            items.push_back(LocalExecutionCandidateAttemptSourceItem::Static {
-                attempts: dispatch_sequence_from_attempts(attempts),
-            });
-        }
-        Self {
-            items,
-            skipped_provider_ids: BTreeSet::new(),
-            skipped_endpoint_ids: BTreeSet::new(),
-            skipped_credential_ids: BTreeSet::new(),
-        }
-    }
-
     pub(crate) async fn next_attempt(
         &mut self,
     ) -> Result<Option<LocalExecutionCandidateAttempt>, GatewayError> {
@@ -145,22 +116,6 @@ impl<'a> LocalExecutionCandidateAttemptSource<'a> {
                     }
                     self.items.pop_front();
                 }
-                LocalExecutionCandidateAttemptSourceItem::RequestedModelPage { cursor } => {
-                    for provider_id in &self.skipped_provider_ids {
-                        cursor.skip_provider(provider_id);
-                    }
-                    for endpoint_id in &self.skipped_endpoint_ids {
-                        cursor.skip_endpoint(endpoint_id);
-                    }
-                    for key_id in &self.skipped_credential_ids {
-                        cursor.skip_credential(key_id);
-                    }
-                    let Some(attempt) = cursor.next_attempt().await? else {
-                        self.items.pop_front();
-                        continue;
-                    };
-                    return Ok(Some(attempt));
-                }
             }
         }
     }
@@ -176,11 +131,6 @@ impl<'a> LocalExecutionCandidateAttemptSource<'a> {
             return;
         }
         self.skipped_provider_ids.insert(provider_id.to_string());
-        for item in &mut self.items {
-            if let LocalExecutionCandidateAttemptSourceItem::RequestedModelPage { cursor } = item {
-                cursor.skip_provider(provider_id);
-            }
-        }
     }
 
     pub(crate) fn skip_endpoint(&mut self, endpoint_id: &str) {
@@ -189,11 +139,6 @@ impl<'a> LocalExecutionCandidateAttemptSource<'a> {
             return;
         }
         self.skipped_endpoint_ids.insert(endpoint_id.to_string());
-        for item in &mut self.items {
-            if let LocalExecutionCandidateAttemptSourceItem::RequestedModelPage { cursor } = item {
-                cursor.skip_endpoint(endpoint_id);
-            }
-        }
     }
 
     pub(crate) fn skip_credential(&mut self, key_id: &str) {
@@ -202,11 +147,6 @@ impl<'a> LocalExecutionCandidateAttemptSource<'a> {
             return;
         }
         self.skipped_credential_ids.insert(key_id.to_string());
-        for item in &mut self.items {
-            if let LocalExecutionCandidateAttemptSourceItem::RequestedModelPage { cursor } = item {
-                cursor.skip_credential(key_id);
-            }
-        }
     }
 }
 
@@ -233,32 +173,6 @@ pub(crate) struct LocalSkippedCandidatePersistenceContext<'a> {
     pub(crate) record_runtime_miss_diagnostic: bool,
 }
 
-struct GatewayLocalCandidateMaterializationPort<'a, F, G> {
-    state: PlannerAppState<'a>,
-    trace_id: &'a str,
-    client_api_format: &'a str,
-    requested_model: Option<&'a str>,
-    auth_snapshot: Option<&'a GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&'a ClientSessionAffinity>,
-    required_capabilities: Option<&'a Value>,
-    routing_policy: Option<&'a ResolvedRoutingPolicy>,
-    persistence_policy: LocalCandidatePersistencePolicy<'a>,
-    scheduler_cache_affinity_enabled: bool,
-    build_available_extra_data: F,
-    decorate_skipped_candidate: G,
-}
-
-struct GatewayAvailableCandidatePersistencePort<'a, F> {
-    state: PlannerAppState<'a>,
-    trace_id: &'a str,
-    user_id: &'a str,
-    api_key_id: &'a str,
-    required_capabilities: Option<&'a Value>,
-    error_context: &'static str,
-    created_at_unix_ms: u64,
-    build_extra_data: F,
-}
-
 struct GatewaySkippedCandidatePersistencePort<'a> {
     state: &'a AppState,
     trace_id: &'a str,
@@ -267,158 +181,6 @@ struct GatewaySkippedCandidatePersistencePort<'a> {
     required_capabilities: Option<&'a Value>,
     error_context: &'static str,
     record_runtime_miss_diagnostic: bool,
-}
-
-#[async_trait]
-impl<F, G> AiCandidateMaterializationPort for GatewayLocalCandidateMaterializationPort<'_, F, G>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-    G: Fn(SkippedLocalExecutionCandidate) -> SkippedLocalExecutionCandidate + Send + Sync,
-{
-    type Candidate = SchedulerMinimalCandidateSelectionCandidate;
-    type Eligible = EligibleLocalExecutionCandidate;
-    type Skipped = SkippedLocalExecutionCandidate;
-    type Attempt = LocalExecutionCandidateAttempt;
-    type Error = Infallible;
-
-    async fn resolve_and_rank_candidates(
-        &self,
-        candidates: Vec<Self::Candidate>,
-    ) -> Result<(Vec<Self::Eligible>, Vec<Self::Skipped>), Self::Error> {
-        let resolved = resolve_and_rank_local_execution_candidates_with_optional_model(
-            self.state,
-            candidates,
-            self.client_api_format,
-            self.requested_model,
-            self.auth_snapshot,
-            self.client_session_affinity,
-            self.required_capabilities,
-            self.routing_policy,
-        )
-        .await;
-        Ok(resolved)
-    }
-
-    fn decorate_skipped_candidate(&self, skipped: Self::Skipped) -> Self::Skipped {
-        (self.decorate_skipped_candidate)(skipped)
-    }
-
-    fn remember_first_candidate_affinity(&self, candidates: &[Self::Eligible]) {
-        if !self.scheduler_cache_affinity_enabled {
-            return;
-        }
-        remember_first_local_candidate_affinity(
-            self.state,
-            self.auth_snapshot,
-            self.client_session_affinity,
-            self.client_api_format,
-            self.requested_model,
-            self.routing_policy,
-            candidates,
-        );
-    }
-
-    async fn persist_available_candidates(
-        &self,
-        candidates: Vec<Self::Eligible>,
-    ) -> Result<Vec<Self::Attempt>, Self::Error> {
-        Ok(materialize_local_execution_candidate_attempts(
-            self.state,
-            self.trace_id,
-            self.persistence_policy.available,
-            candidates,
-            self.routing_policy,
-            self.client_api_format,
-            &self.build_available_extra_data,
-        )
-        .await)
-    }
-
-    async fn persist_skipped_candidates(
-        &self,
-        starting_candidate_index: u32,
-        skipped_candidates: Vec<Self::Skipped>,
-    ) -> Result<(), Self::Error> {
-        let skipped_candidates = attach_routing_trace_to_skipped_candidates(
-            self.routing_policy,
-            self.client_api_format,
-            starting_candidate_index,
-            skipped_candidates,
-        );
-        persist_skipped_local_execution_candidates_with_context(
-            self.state.app(),
-            self.trace_id,
-            self.persistence_policy.skipped,
-            starting_candidate_index,
-            skipped_candidates,
-        )
-        .await;
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl<F> AiAvailableCandidatePersistencePort for GatewayAvailableCandidatePersistencePort<'_, F>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    type Candidate = EligibleLocalExecutionCandidate;
-    type Attempt = LocalExecutionCandidateAttempt;
-    type ExtraData = Value;
-    type Error = Infallible;
-
-    fn build_extra_data(&self, candidate: &Self::Candidate) -> Option<Self::ExtraData> {
-        available_candidate_extra_data_with_dispatch_ref(candidate, &self.build_extra_data)
-    }
-
-    fn generate_candidate_id(&self) -> String {
-        Uuid::new_v4().to_string()
-    }
-
-    fn should_persist_available_candidate(&self, candidate: &Self::Candidate) -> bool {
-        should_persist_available_local_candidate(candidate)
-    }
-
-    async fn persist_available_candidate(
-        &self,
-        candidate: &Self::Candidate,
-        candidate_index: u32,
-        retry_index: u32,
-        generated_candidate_id: &str,
-        extra_data: Option<Self::ExtraData>,
-    ) -> Result<String, Self::Error> {
-        Ok(self
-            .state
-            .persist_available_local_candidate(
-                self.trace_id,
-                self.user_id,
-                self.api_key_id,
-                &candidate.candidate,
-                candidate_index,
-                retry_index,
-                generated_candidate_id,
-                self.required_capabilities,
-                extra_data,
-                self.created_at_unix_ms,
-                self.error_context,
-            )
-            .await)
-    }
-
-    fn build_attempt(
-        &self,
-        candidate: Self::Candidate,
-        candidate_index: u32,
-        retry_index: u32,
-        candidate_id: String,
-    ) -> Self::Attempt {
-        LocalExecutionCandidateAttempt {
-            eligible: candidate,
-            candidate_index,
-            retry_index,
-            candidate_id,
-        }
-    }
 }
 
 #[async_trait]
@@ -465,50 +227,6 @@ impl AiSkippedCandidatePersistencePort for GatewaySkippedCandidatePersistencePor
         )
         .await;
         Ok(())
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn materialize_local_execution_candidates_with_serving<F, G>(
-    state: PlannerAppState<'_>,
-    trace_id: &str,
-    client_api_format: &str,
-    requested_model: Option<&str>,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    required_capabilities: Option<&Value>,
-    routing_policy: Option<&ResolvedRoutingPolicy>,
-    _request_auth_channel: Option<&str>,
-    persistence_policy: LocalCandidatePersistencePolicy<'_>,
-    candidates: Vec<SchedulerMinimalCandidateSelectionCandidate>,
-    preselection_skipped: Vec<SkippedLocalExecutionCandidate>,
-    build_available_extra_data: F,
-    decorate_skipped_candidate: G,
-) -> AiCandidateMaterializationOutcome<LocalExecutionCandidateAttempt>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-    G: Fn(SkippedLocalExecutionCandidate) -> SkippedLocalExecutionCandidate + Send + Sync,
-{
-    let scheduler_cache_affinity_enabled =
-        scheduler_cache_affinity_enabled(state, routing_policy).await;
-    let port = GatewayLocalCandidateMaterializationPort {
-        state,
-        trace_id,
-        client_api_format,
-        requested_model,
-        auth_snapshot,
-        client_session_affinity,
-        required_capabilities,
-        routing_policy,
-        persistence_policy,
-        scheduler_cache_affinity_enabled,
-        build_available_extra_data,
-        decorate_skipped_candidate,
-    };
-
-    match run_ai_candidate_materialization(&port, candidates, preselection_skipped).await {
-        Ok(outcome) => outcome,
-        Err(error) => match error {},
     }
 }
 
@@ -589,15 +307,16 @@ where
             skipped_provider_ids: BTreeSet::new(),
             skipped_endpoint_ids: BTreeSet::new(),
             skipped_credential_ids: BTreeSet::new(),
+            _marker: std::marker::PhantomData,
         },
         candidate_count,
     )
 }
 
-fn build_candidate_items<'a>(
+fn build_candidate_items(
     candidates: Vec<EligibleLocalExecutionCandidate>,
     starting_candidate_index: u32,
-) -> (VecDeque<LocalExecutionCandidateAttemptSourceItem<'a>>, u32) {
+) -> (VecDeque<LocalExecutionCandidateAttemptSourceItem>, u32) {
     let mut items = VecDeque::new();
     let mut next_candidate_index = starting_candidate_index;
     for candidate in candidates {
@@ -612,374 +331,6 @@ fn build_candidate_items<'a>(
         }
     }
     (items, next_candidate_index)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn build_lazy_requested_model_execution_candidate_attempt_source_with_serving<
-    'a,
-    F,
-    G,
->(
-    state: PlannerAppState<'a>,
-    model_directive_policy: &crate::system_features::ModelDirectivePolicySnapshot,
-    trace_id: &str,
-    client_api_format: &str,
-    requested_model: &str,
-    request_operation: Option<&str>,
-    require_streaming: bool,
-    auth_snapshot: &GatewayAuthApiKeySnapshot,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    required_capabilities: Option<&Value>,
-    routing_policy: Option<&ResolvedRoutingPolicy>,
-    request_auth_channel: Option<&str>,
-    persistence_policy: LocalCandidatePersistencePolicy<'_>,
-    use_api_format_alias_match: bool,
-    key_mode: LocalCandidatePreselectionKeyMode,
-    build_available_extra_data: F,
-    decorate_skipped_candidate: G,
-) -> (LocalExecutionCandidateAttemptSource<'a>, usize)
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync + 'a,
-    G: Fn(SkippedLocalExecutionCandidate) -> SkippedLocalExecutionCandidate + Send + Sync + 'a,
-{
-    let scheduler_cache_affinity_enabled =
-        scheduler_cache_affinity_enabled(state, routing_policy).await;
-    let _ = build_available_extra_data;
-    let decorate_skipped_candidate = Arc::new(decorate_skipped_candidate);
-    let record_runtime_miss_diagnostic = persistence_policy.skipped.record_runtime_miss_diagnostic;
-    let page_cursor = LocalCandidatePreselectionPageCursor::new(
-        state,
-        model_directive_policy,
-        client_api_format,
-        requested_model,
-        request_operation,
-        require_streaming,
-        required_capabilities,
-        auth_snapshot,
-        routing_policy,
-        client_session_affinity,
-        request_auth_channel,
-        use_api_format_alias_match,
-        key_mode,
-        true,
-        Some(trace_id),
-    )
-    .await;
-    let mut cursor = RequestedModelAttemptPageCursor {
-        state,
-        trace_id: trace_id.to_string(),
-        client_api_format: client_api_format.to_string(),
-        requested_model: requested_model.to_string(),
-        auth_snapshot: auth_snapshot.clone(),
-        client_session_affinity: client_session_affinity.cloned(),
-        required_capabilities: required_capabilities.cloned(),
-        routing_policy: routing_policy.cloned(),
-        request_auth_channel: request_auth_channel.map(str::to_string),
-        skipped_user_id: persistence_policy.skipped.user_id.to_string(),
-        skipped_api_key_id: persistence_policy.skipped.api_key_id.to_string(),
-        skipped_required_capabilities: persistence_policy.skipped.required_capabilities.cloned(),
-        skipped_error_context: persistence_policy.skipped.error_context,
-        record_runtime_miss_diagnostic,
-        decorate_skipped_candidate,
-        page_cursor,
-        pending_items: VecDeque::new(),
-        skipped_provider_ids: BTreeSet::new(),
-        skipped_endpoint_ids: BTreeSet::new(),
-        skipped_credential_ids: BTreeSet::new(),
-        candidate_count: 0,
-        next_candidate_index: 0,
-        remembered_affinity: false,
-        scheduler_cache_affinity_enabled,
-        auth_api_key_concurrency_wait_deadline: None,
-        deferred_error: None,
-    };
-    if let Err(error) = cursor.load_next_page().await {
-        cursor.deferred_error = Some(error);
-    }
-    let candidate_count = cursor.candidate_count;
-    let mut items = VecDeque::new();
-    if !cursor.pending_items.is_empty() || cursor.deferred_error.is_some() {
-        items.push_back(
-            LocalExecutionCandidateAttemptSourceItem::RequestedModelPage {
-                cursor: Box::new(cursor),
-            },
-        );
-    }
-    (
-        LocalExecutionCandidateAttemptSource {
-            items,
-            skipped_provider_ids: BTreeSet::new(),
-            skipped_endpoint_ids: BTreeSet::new(),
-            skipped_credential_ids: BTreeSet::new(),
-        },
-        candidate_count,
-    )
-}
-
-struct RequestedModelAttemptPageCursor<'a> {
-    state: PlannerAppState<'a>,
-    trace_id: String,
-    client_api_format: String,
-    requested_model: String,
-    auth_snapshot: GatewayAuthApiKeySnapshot,
-    client_session_affinity: Option<ClientSessionAffinity>,
-    required_capabilities: Option<Value>,
-    routing_policy: Option<ResolvedRoutingPolicy>,
-    request_auth_channel: Option<String>,
-    skipped_user_id: String,
-    skipped_api_key_id: String,
-    skipped_required_capabilities: Option<Value>,
-    skipped_error_context: &'static str,
-    record_runtime_miss_diagnostic: bool,
-    decorate_skipped_candidate: DecorateSkippedCandidateFn<'a>,
-    page_cursor: LocalCandidatePreselectionPageCursor<'a>,
-    pending_items: VecDeque<LocalExecutionCandidateAttemptSourceItem<'a>>,
-    skipped_provider_ids: BTreeSet<String>,
-    skipped_endpoint_ids: BTreeSet<String>,
-    skipped_credential_ids: BTreeSet<String>,
-    candidate_count: usize,
-    next_candidate_index: u32,
-    remembered_affinity: bool,
-    scheduler_cache_affinity_enabled: bool,
-    auth_api_key_concurrency_wait_deadline: Option<Instant>,
-    deferred_error: Option<GatewayError>,
-}
-
-impl<'a> RequestedModelAttemptPageCursor<'a> {
-    fn skip_provider(&mut self, provider_id: &str) {
-        self.skipped_provider_ids.insert(provider_id.to_string());
-    }
-
-    fn skip_endpoint(&mut self, endpoint_id: &str) {
-        self.skipped_endpoint_ids.insert(endpoint_id.to_string());
-    }
-
-    fn skip_credential(&mut self, key_id: &str) {
-        self.skipped_credential_ids.insert(key_id.to_string());
-    }
-
-    async fn next_attempt(
-        &mut self,
-    ) -> Result<Option<LocalExecutionCandidateAttempt>, GatewayError> {
-        if let Some(error) = self.deferred_error.take() {
-            return Err(error);
-        }
-        loop {
-            if let Some(attempt) = pop_attempt_from_items(
-                &mut self.pending_items,
-                &self.skipped_provider_ids,
-                &self.skipped_endpoint_ids,
-                &self.skipped_credential_ids,
-            )
-            .await
-            {
-                return Ok(Some(attempt));
-            }
-            if !self.load_next_page().await? {
-                return Ok(None);
-            }
-        }
-    }
-
-    async fn load_next_page(&mut self) -> Result<bool, GatewayError> {
-        loop {
-            let page_started_at = std::time::Instant::now();
-            let page = match self.page_cursor.next_page().await {
-                Ok(Some(page)) => page,
-                Ok(None) => {
-                    observe_gateway_stage_ms(
-                        "candidate_page_load",
-                        page_started_at.elapsed().as_millis() as u64,
-                    );
-                    return Ok(false);
-                }
-                Err(error) => {
-                    observe_gateway_stage_ms(
-                        "candidate_page_load",
-                        page_started_at.elapsed().as_millis() as u64,
-                    );
-                    return Err(error);
-                }
-            };
-            observe_gateway_stage_ms(
-                "candidate_page_load",
-                page_started_at.elapsed().as_millis() as u64,
-            );
-
-            if page_is_exact_auth_api_key_concurrency_limited(&page) {
-                if self.wait_for_auth_api_key_concurrency_retry().await? {
-                    continue;
-                }
-                self.persist_final_auth_api_key_concurrency_skips(page.skipped_candidates)
-                    .await;
-                return Ok(false);
-            }
-
-            let resolve_started_at = std::time::Instant::now();
-            let (candidates, resolved_skipped) =
-                resolve_priority_candidate_page_with_cache(self, page.candidates).await;
-            observe_gateway_stage_ms(
-                "candidate_page_resolve",
-                resolve_started_at.elapsed().as_millis() as u64,
-            );
-            let skipped_candidates = page
-                .skipped_candidates
-                .into_iter()
-                .chain(resolved_skipped)
-                .map(|skipped| (self.decorate_skipped_candidate)(skipped))
-                .collect::<Vec<_>>();
-            let skipped_candidate_count = skipped_candidates.len();
-            self.candidate_count = self
-                .candidate_count
-                .saturating_add(candidates.len() + skipped_candidate_count);
-            if self.scheduler_cache_affinity_enabled
-                && !self.remembered_affinity
-                && !candidates.is_empty()
-            {
-                remember_first_local_candidate_affinity(
-                    self.state,
-                    Some(&self.auth_snapshot),
-                    self.client_session_affinity.as_ref(),
-                    &self.client_api_format,
-                    Some(&self.requested_model),
-                    self.routing_policy.as_ref(),
-                    &candidates,
-                );
-                self.remembered_affinity = true;
-            }
-            let (items, next_candidate_index) =
-                build_candidate_items(candidates, self.next_candidate_index);
-            self.next_candidate_index = next_candidate_index
-                .saturating_add(u32::try_from(skipped_candidate_count).unwrap_or(u32::MAX));
-            if !items.is_empty() {
-                self.pending_items = items;
-                return Ok(true);
-            }
-            let skipped_starting_candidate_index = next_candidate_index;
-            let skipped_persistence = LocalSkippedCandidatePersistenceContext {
-                user_id: self.skipped_user_id.as_str(),
-                api_key_id: self.skipped_api_key_id.as_str(),
-                required_capabilities: self.skipped_required_capabilities.as_ref(),
-                error_context: self.skipped_error_context,
-                record_runtime_miss_diagnostic: self.record_runtime_miss_diagnostic,
-            };
-            persist_skipped_local_execution_candidates_with_context(
-                self.state.app(),
-                &self.trace_id,
-                skipped_persistence,
-                skipped_starting_candidate_index,
-                attach_routing_trace_to_skipped_candidates(
-                    self.routing_policy.as_ref(),
-                    &self.client_api_format,
-                    skipped_starting_candidate_index,
-                    skipped_candidates,
-                ),
-            )
-            .await;
-        }
-    }
-
-    async fn wait_for_auth_api_key_concurrency_retry(&mut self) -> Result<bool, GatewayError> {
-        let now = Instant::now();
-        let deadline = *self
-            .auth_api_key_concurrency_wait_deadline
-            .get_or_insert(now + AUTH_API_KEY_CONCURRENCY_WAIT_BUDGET);
-        if !crate::scheduler::candidate::wait_for_auth_api_key_concurrency_retry(
-            self.state.app(),
-            Some(&self.auth_snapshot),
-            deadline.into(),
-            AUTH_API_KEY_CONCURRENCY_RETRY_DELAY,
-        )
-        .await?
-        {
-            return Ok(false);
-        }
-        self.page_cursor.restart_scan();
-        Ok(true)
-    }
-
-    async fn persist_final_auth_api_key_concurrency_skips(
-        &mut self,
-        skipped_candidates: Vec<SkippedLocalExecutionCandidate>,
-    ) {
-        let skipped_candidates = skipped_candidates
-            .into_iter()
-            .map(|skipped| (self.decorate_skipped_candidate)(skipped))
-            .collect::<Vec<_>>();
-        let skipped_candidate_count = skipped_candidates.len();
-        self.candidate_count = self.candidate_count.saturating_add(skipped_candidate_count);
-        let skipped_persistence = LocalSkippedCandidatePersistenceContext {
-            user_id: self.skipped_user_id.as_str(),
-            api_key_id: self.skipped_api_key_id.as_str(),
-            required_capabilities: self.skipped_required_capabilities.as_ref(),
-            error_context: self.skipped_error_context,
-            record_runtime_miss_diagnostic: self.record_runtime_miss_diagnostic,
-        };
-        persist_skipped_local_execution_candidates_with_context(
-            self.state.app(),
-            &self.trace_id,
-            skipped_persistence,
-            self.next_candidate_index,
-            attach_routing_trace_to_skipped_candidates(
-                self.routing_policy.as_ref(),
-                &self.client_api_format,
-                self.next_candidate_index,
-                skipped_candidates,
-            ),
-        )
-        .await;
-        self.next_candidate_index = self
-            .next_candidate_index
-            .saturating_add(u32::try_from(skipped_candidate_count).unwrap_or(u32::MAX));
-    }
-}
-
-fn page_is_exact_auth_api_key_concurrency_limited(
-    page: &AiCandidatePreselectionOutcome<
-        SchedulerMinimalCandidateSelectionCandidate,
-        SkippedLocalExecutionCandidate,
-    >,
-) -> bool {
-    page.candidates.is_empty()
-        && !page.skipped_candidates.is_empty()
-        && page
-            .skipped_candidates
-            .iter()
-            .all(|skipped| is_auth_api_key_concurrency_limit_skip_reason(skipped.skip_reason))
-}
-
-async fn pop_attempt_from_items(
-    items: &mut VecDeque<LocalExecutionCandidateAttemptSourceItem<'_>>,
-    skipped_provider_ids: &BTreeSet<String>,
-    skipped_endpoint_ids: &BTreeSet<String>,
-    skipped_credential_ids: &BTreeSet<String>,
-) -> Option<LocalExecutionCandidateAttempt> {
-    loop {
-        let front = items.front_mut()?;
-        match front {
-            LocalExecutionCandidateAttemptSourceItem::Static { attempts } => {
-                if dispatch_sequence_candidate_is_skipped(
-                    attempts,
-                    skipped_provider_ids,
-                    skipped_endpoint_ids,
-                    skipped_credential_ids,
-                ) {
-                    items.pop_front();
-                    continue;
-                }
-                if let Some(attempt) = next_attempt_from_dispatch_sequence(attempts) {
-                    if dispatch_sequence_exhausted(attempts) {
-                        items.pop_front();
-                    }
-                    return Some(attempt);
-                }
-                items.pop_front();
-            }
-            LocalExecutionCandidateAttemptSourceItem::RequestedModelPage { .. } => {
-                items.pop_front();
-            }
-        }
-    }
 }
 
 async fn scheduler_cache_affinity_enabled(
@@ -1018,348 +369,8 @@ pub(crate) fn remember_first_local_candidate_affinity(
     );
 }
 
-async fn resolve_priority_candidate_page_with_cache(
-    cursor: &RequestedModelAttemptPageCursor<'_>,
-    page_candidates: Vec<SchedulerMinimalCandidateSelectionCandidate>,
-) -> (
-    Vec<EligibleLocalExecutionCandidate>,
-    Vec<SkippedLocalExecutionCandidate>,
-) {
-    if !should_cache_resolved_candidate_page(cursor) {
-        return resolve_and_rank_local_execution_candidates_with_optional_model(
-            cursor.state,
-            page_candidates,
-            &cursor.client_api_format,
-            Some(&cursor.requested_model),
-            Some(&cursor.auth_snapshot),
-            cursor.client_session_affinity.as_ref(),
-            cursor.required_capabilities.as_ref(),
-            cursor.routing_policy.as_ref(),
-        )
-        .await;
-    }
-
-    let key = CandidateResolvedPageCacheKey::new(
-        &cursor.requested_model,
-        cursor.page_cursor.resolved_page_cache_request_operation(),
-        &cursor.client_api_format,
-        true,
-        &cursor.auth_snapshot,
-        cursor.required_capabilities.as_ref(),
-        cursor.routing_policy.as_ref(),
-        cursor.request_auth_channel.as_deref(),
-        cursor.state.app().scheduler_affinity_epoch(),
-        cursor.page_cursor.resolved_page_cache_preselection_mode(),
-        cursor
-            .page_cursor
-            .resolved_page_cache_use_api_format_alias_match(),
-        cursor.client_session_affinity.as_ref(),
-        cursor
-            .page_cursor
-            .resolved_page_cache_model_directive_policy_hash(),
-    );
-    let page_candidates_for_fallback = page_candidates;
-    let app = cursor.state.app();
-    let cache = app.candidate_resolved_page_cache.clone();
-    let ttl = candidate_page_cache_ttl_from_env();
-    let stale_ttl = candidate_page_cache_stale_ttl(ttl);
-    // Keep request-owned planner inputs borrowed until the cache tells us a
-    // cold load or stale refresh is actually needed. Fresh hits must not pay
-    // for deep copies of candidate pages and auth/routing snapshots.
-    let client_api_format = cursor.client_api_format.as_str();
-    let requested_model = cursor.requested_model.as_str();
-    let auth_snapshot = &cursor.auth_snapshot;
-    let client_session_affinity = cursor.client_session_affinity.as_ref();
-    let required_capabilities = cursor.required_capabilities.as_ref();
-    let routing_policy = cursor.routing_policy.as_ref();
-    let request_auth_channel = cursor.request_auth_channel.as_deref();
-    let cached = cache
-        .get_or_load_once_stale_while_revalidating(
-            key,
-            ttl,
-            stale_ttl,
-            || {
-                resolve_candidate_page_snapshot(
-                    (*app).clone(),
-                    page_candidates_for_fallback.clone(),
-                    client_api_format.to_owned(),
-                    requested_model.to_owned(),
-                    auth_snapshot.clone(),
-                    client_session_affinity.cloned(),
-                    required_capabilities.cloned(),
-                    routing_policy.cloned(),
-                    request_auth_channel.map(ToOwned::to_owned),
-                )
-            },
-            || {
-                resolve_candidate_page_snapshot(
-                    (*app).clone(),
-                    page_candidates_for_fallback.clone(),
-                    client_api_format.to_owned(),
-                    requested_model.to_owned(),
-                    auth_snapshot.clone(),
-                    client_session_affinity.cloned(),
-                    required_capabilities.cloned(),
-                    routing_policy.cloned(),
-                    request_auth_channel.map(ToOwned::to_owned),
-                )
-            },
-            CacheLoadObserver::new()
-                .on_hit(record_candidate_page_resolve_cache_hit)
-                .on_miss(record_candidate_page_resolve_cache_miss)
-                .on_load(record_candidate_page_resolve_cache_load)
-                .on_follower_wait(record_candidate_page_resolve_cache_follower_wait),
-        )
-        .await
-        .unwrap_or(None);
-
-    match cached {
-        Some(snapshot) => (
-            snapshot.candidates.clone(),
-            snapshot.resolved_skipped.clone(),
-        ),
-        None => {
-            if page_candidates_for_fallback.is_empty() {
-                return (Vec::new(), Vec::new());
-            }
-            resolve_and_rank_local_execution_candidates_with_optional_model(
-                cursor.state,
-                page_candidates_for_fallback,
-                &cursor.client_api_format,
-                Some(&cursor.requested_model),
-                Some(&cursor.auth_snapshot),
-                cursor.client_session_affinity.as_ref(),
-                cursor.required_capabilities.as_ref(),
-                cursor.routing_policy.as_ref(),
-            )
-            .await
-        }
-    }
-}
-
-async fn resolve_candidate_page_snapshot(
-    app: AppState,
-    page_candidates: Vec<SchedulerMinimalCandidateSelectionCandidate>,
-    client_api_format: String,
-    requested_model: String,
-    auth_snapshot: GatewayAuthApiKeySnapshot,
-    client_session_affinity: Option<ClientSessionAffinity>,
-    required_capabilities: Option<Value>,
-    routing_policy: Option<ResolvedRoutingPolicy>,
-    _request_auth_channel: Option<String>,
-) -> Result<Option<Arc<CandidateResolvedPageSnapshot>>, GatewayError> {
-    let state = PlannerAppState::new(&app);
-    let (candidates, resolved_skipped) =
-        resolve_and_rank_local_execution_candidates_with_optional_model(
-            state,
-            page_candidates,
-            &client_api_format,
-            Some(&requested_model),
-            Some(&auth_snapshot),
-            client_session_affinity.as_ref(),
-            required_capabilities.as_ref(),
-            routing_policy.as_ref(),
-        )
-        .await;
-    Ok(Some(Arc::new(CandidateResolvedPageSnapshot {
-        candidates,
-        resolved_skipped,
-    })))
-}
-
-fn should_cache_resolved_candidate_page(cursor: &RequestedModelAttemptPageCursor<'_>) -> bool {
-    cursor
-        .page_cursor
-        .should_cache_current_priority_resolved_page()
-}
-
-fn should_persist_available_local_candidate(_eligible: &EligibleLocalExecutionCandidate) -> bool {
-    true
-}
-
 fn should_persist_skipped_local_candidate(_candidate: &SkippedLocalExecutionCandidate) -> bool {
     true
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn persist_available_local_execution_candidates<F>(
-    state: PlannerAppState<'_>,
-    trace_id: &str,
-    user_id: &str,
-    api_key_id: &str,
-    required_capabilities: Option<&Value>,
-    candidates: Vec<EligibleLocalExecutionCandidate>,
-    error_context: &'static str,
-    build_extra_data: F,
-) -> Vec<LocalExecutionCandidateAttempt>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    let port = GatewayAvailableCandidatePersistencePort {
-        state,
-        trace_id,
-        user_id,
-        api_key_id,
-        required_capabilities,
-        error_context,
-        created_at_unix_ms: current_unix_ms(),
-        build_extra_data,
-    };
-
-    match run_ai_available_candidate_persistence(&port, candidates).await {
-        Ok(attempts) => attempts,
-        Err(error) => match error {},
-    }
-}
-
-pub(crate) async fn persist_available_local_execution_candidates_with_context<F>(
-    state: PlannerAppState<'_>,
-    trace_id: &str,
-    context: LocalAvailableCandidatePersistenceContext<'_>,
-    candidates: Vec<EligibleLocalExecutionCandidate>,
-    build_extra_data: F,
-) -> Vec<LocalExecutionCandidateAttempt>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    persist_available_local_execution_candidates(
-        state,
-        trace_id,
-        context.user_id,
-        context.api_key_id,
-        context.required_capabilities,
-        candidates,
-        context.error_context,
-        build_extra_data,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn materialize_local_execution_candidate_attempts<F>(
-    state: PlannerAppState<'_>,
-    trace_id: &str,
-    context: LocalAvailableCandidatePersistenceContext<'_>,
-    candidates: Vec<EligibleLocalExecutionCandidate>,
-    routing_policy: Option<&ResolvedRoutingPolicy>,
-    client_api_format: &str,
-    build_extra_data: &F,
-) -> Vec<LocalExecutionCandidateAttempt>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    let mut attempts = Vec::new();
-
-    for (candidate_index, candidate) in candidates.into_iter().enumerate() {
-        let candidate_index = u32::try_from(candidate_index).unwrap_or(u32::MAX);
-        attempts.extend(
-            persist_available_local_execution_candidate_at_index(
-                state,
-                trace_id,
-                context,
-                candidate,
-                candidate_index,
-                routing_policy,
-                client_api_format,
-                build_extra_data,
-            )
-            .await,
-        );
-    }
-
-    attempts
-}
-
-async fn persist_available_local_execution_candidate_at_index<F>(
-    state: PlannerAppState<'_>,
-    trace_id: &str,
-    context: LocalAvailableCandidatePersistenceContext<'_>,
-    candidate: EligibleLocalExecutionCandidate,
-    candidate_index: u32,
-    routing_policy: Option<&ResolvedRoutingPolicy>,
-    client_api_format: &str,
-    build_extra_data: &F,
-) -> Vec<LocalExecutionCandidateAttempt>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    // Exactly one attempt is materialized per candidate; same-key retries are
-    // derived lazily by the attempt loop after a failure.
-    let extra_data = ai_candidate_extra_data_with_ranking(
-        available_candidate_base_extra_data_with_dispatch_ref(&candidate, build_extra_data),
-        candidate.ranking.as_ref(),
-    );
-    let extra_data = attach_routing_trace_to_extra_data(
-        routing_policy,
-        client_api_format,
-        &candidate.candidate,
-        candidate.ranking.as_ref(),
-        None,
-        Some(candidate_index),
-        extra_data,
-    );
-    let retry_index = 0;
-    let generated_candidate_id = Uuid::new_v4().to_string();
-    let candidate_id = if should_persist_available_local_candidate(&candidate) {
-        state
-            .persist_available_local_candidate(
-                trace_id,
-                context.user_id,
-                context.api_key_id,
-                &candidate.candidate,
-                candidate_index,
-                retry_index,
-                generated_candidate_id.as_str(),
-                context.required_capabilities,
-                extra_data,
-                current_unix_ms(),
-                context.error_context,
-            )
-            .await
-    } else {
-        generated_candidate_id
-    };
-
-    vec![LocalExecutionCandidateAttempt {
-        eligible: candidate,
-        candidate_index,
-        retry_index,
-        candidate_id,
-    }]
-}
-
-fn available_candidate_extra_data_with_dispatch_ref<F>(
-    candidate: &EligibleLocalExecutionCandidate,
-    build_extra_data: &F,
-) -> Option<Value>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    ai_candidate_extra_data_with_ranking(
-        available_candidate_base_extra_data_with_dispatch_ref(candidate, build_extra_data),
-        candidate.ranking.as_ref(),
-    )
-}
-
-fn available_candidate_base_extra_data_with_dispatch_ref<F>(
-    candidate: &EligibleLocalExecutionCandidate,
-    build_extra_data: &F,
-) -> Option<Value>
-where
-    F: Fn(&EligibleLocalExecutionCandidate) -> Option<Value> + Send + Sync,
-{
-    let dispatch_ref = serde_json::to_value(dispatch_ref_for_local_candidate(candidate)).ok()?;
-    let mut object = match build_extra_data(candidate) {
-        Some(Value::Object(object)) => object,
-        Some(value) => {
-            let mut object = serde_json::Map::new();
-            object.insert("extra".to_string(), value);
-            object
-        }
-        None => serde_json::Map::new(),
-    };
-    object.insert("dispatch_ref".to_string(), dispatch_ref);
-    Some(Value::Object(object))
 }
 
 fn attach_routing_trace_to_skipped_candidates(
@@ -1499,7 +510,7 @@ fn dispatch_sequence_from_attempts(
                 candidate_index: attempt.candidate_index,
                 retry_index: attempt.retry_index,
                 candidate: attempt,
-                mark: aether_dispatch_core::DispatchSequenceMark::Pending,
+                mark: crate::dispatch_core::DispatchSequenceMark::Pending,
             })
             .collect(),
     )

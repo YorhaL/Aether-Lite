@@ -7,9 +7,8 @@ repository.workspace = true
 description = "Pure scheduler health and quota logic extracted from aether-gateway"
 
 [dependencies]
-aether-api-metadata.workspace = true
-aether-contracts.workspace = true
-aether-data-contracts.workspace = true
+aether-common.workspace = true
+aether-db.workspace = true
 chrono.workspace = true
 regex.workspace = true
 serde.workspace = true

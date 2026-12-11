@@ -1,44 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import ProviderKeyActionCluster from '@/features/providers/components/ProviderKeyActionCluster.vue'
 import type { EndpointAPIKey } from '@/api/endpoints'
-import { createI18n } from '@/i18n'
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-
-  const passthrough = (name: string) => defineComponent({
-    name,
-    setup(_, { slots }) {
-      return () => h('div', slots.default?.())
-    },
-  })
-
-  return {
-    Popover: passthrough('PopoverStub'),
-    PopoverTrigger: passthrough('PopoverTriggerStub'),
-    PopoverContent: passthrough('PopoverContentStub'),
-  }
-})
-
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
-
-  return {
-    Edit: Icon,
-    Power: Icon,
-    RefreshCw: Icon,
-    Shield: Icon,
-    Trash2: Icon,
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'Edit', 'Power', 'RefreshCw', 'Shield', 'Trash2',
+]))
 
 function createProviderKey(overrides: Partial<EndpointAPIKey> = {}): EndpointAPIKey {
   return {
@@ -66,28 +35,15 @@ function createProviderKey(overrides: Partial<EndpointAPIKey> = {}): EndpointAPI
 }
 
 function mount(props: InstanceType<typeof ProviderKeyActionCluster>['$props']) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(defineComponent({
-    setup() {
-      return () => h(ProviderKeyActionCluster, props)
-    },
-  }))
-  app.use(createI18n())
-  app.mount(root)
-
-  return {
-    root,
-    unmount: () => {
-      app.unmount()
-      root.remove()
-    },
-  }
+  return mountComponent(ProviderKeyActionCluster, {
+    props: props as unknown as Record<string, unknown>,
+    withI18n: true,
+  })
 }
 
 describe('ProviderKeyActionCluster', () => {
   it('renders circuit, health and key actions', () => {
-    const { root, unmount } = mount({
+    const { root } = mount({
       apiKey: createProviderKey({
         circuit_breaker_open: true,
       }),
@@ -103,8 +59,6 @@ describe('ProviderKeyActionCluster', () => {
     expect(root.querySelector('[data-testid="provider-key-health"]')?.textContent).toContain('42%')
     expect(root.querySelector('button[title="Recover key"]')).toBeTruthy()
     expect(root.querySelector('[data-testid="provider-key-toggle-active"]')?.getAttribute('aria-label')).toBe('点击停用')
-
-    unmount()
   })
 
   it('emits key operation events without owning business logic', () => {
@@ -114,7 +68,7 @@ describe('ProviderKeyActionCluster', () => {
     const onToggleActive = vi.fn()
     const onDelete = vi.fn()
 
-    const { root, unmount } = mount({
+    const { root } = mount({
       apiKey: createProviderKey(),
       recoverable: true,
       recoverTitle: 'Recover key',
@@ -136,13 +90,11 @@ describe('ProviderKeyActionCluster', () => {
     expect(onEdit).toHaveBeenCalledTimes(1)
     expect(onToggleActive).toHaveBeenCalledTimes(1)
     expect(onDelete).toHaveBeenCalledTimes(1)
-
-    unmount()
   })
 
   it('offers an enable action for an inactive account', () => {
     const onToggleActive = vi.fn()
-    const { root, unmount } = mount({
+    const { root } = mount({
       apiKey: createProviderKey({ is_active: false }),
       onToggleActive,
     })
@@ -154,7 +106,5 @@ describe('ProviderKeyActionCluster', () => {
 
     enableButton?.click()
     expect(onToggleActive).toHaveBeenCalledTimes(1)
-
-    unmount()
   })
 })

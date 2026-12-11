@@ -67,14 +67,6 @@ async fn claude_method_not_allowed(request: Request) -> Result<Response<Body>, G
     Ok(response)
 }
 
-pub(crate) fn public_api_format_local_path(api_format: &str) -> &'static str {
-    let normalized = api_format.trim().to_ascii_lowercase();
-    openai::local_path(&normalized)
-        .or_else(|| claude::local_path(&normalized))
-        .or_else(|| gemini::local_path(&normalized))
-        .unwrap_or("/")
-}
-
 pub(crate) fn normalize_admin_endpoint_signature(api_format: &str) -> Option<&'static str> {
     let normalized = api_format.trim().to_ascii_lowercase();
     openai::normalized_signature(&normalized)
@@ -99,33 +91,22 @@ pub(crate) fn admin_default_body_rules_for_signature(
 
 #[cfg(test)]
 mod tests {
-    use super::{admin_endpoint_signature_parts, public_api_format_local_path};
+    use super::admin_endpoint_signature_parts;
 
     #[test]
-    fn supports_data_api_endpoint_signatures_and_public_paths() {
-        for (api_format, family, kind, path) in [
-            ("openai:embedding", "openai", "embedding", "/v1/embeddings"),
-            (
-                "gemini:interactions",
-                "gemini",
-                "interactions",
-                "/v1/interactions",
-            ),
-            (
-                "gemini:embedding",
-                "gemini",
-                "embedding",
-                "/v1beta/models/{model}:{action}",
-            ),
-            ("openai:rerank", "openai", "rerank", "/v1/rerank"),
-            ("openai:realtime", "openai", "realtime", "/v1/realtime"),
-            ("openai:search", "openai", "search", "/v1/alpha/search"),
+    fn supports_data_api_endpoint_signatures() {
+        for (api_format, family, kind) in [
+            ("openai:embedding", "openai", "embedding"),
+            ("gemini:interactions", "gemini", "interactions"),
+            ("gemini:embedding", "gemini", "embedding"),
+            ("openai:rerank", "openai", "rerank"),
+            ("openai:realtime", "openai", "realtime"),
+            ("openai:search", "openai", "search"),
         ] {
             assert_eq!(
                 admin_endpoint_signature_parts(api_format),
                 Some((api_format, family, kind))
             );
-            assert_eq!(public_api_format_local_path(api_format), path);
         }
     }
 }

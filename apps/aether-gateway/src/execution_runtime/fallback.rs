@@ -1,4 +1,4 @@
-use aether_contracts::{ExecutionPlan, ExecutionResult};
+use aether_common::contracts::{ExecutionPlan, ExecutionResult};
 use serde_json::Value;
 
 use crate::orchestration::{
@@ -21,29 +21,6 @@ fn response_body_has_explicit_error(body_json: Option<&Value>) -> bool {
     body_json
         .and_then(|body| body.get("error"))
         .is_some_and(|error| !error.is_null())
-}
-
-pub(crate) async fn should_retry_next_local_candidate_sync(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    plan_kind: &str,
-    report_context: Option<&serde_json::Value>,
-    result: &ExecutionResult,
-    response_text: Option<&str>,
-) -> bool {
-    matches!(
-        analyze_local_candidate_failover_sync(
-            state,
-            plan,
-            plan_kind,
-            report_context,
-            result,
-            response_text,
-        )
-        .await
-        .decision,
-        LocalFailoverDecision::RetryNextCandidate
-    )
 }
 
 pub(crate) async fn analyze_local_candidate_failover_sync(
@@ -75,31 +52,6 @@ pub(crate) async fn analyze_local_candidate_failover_sync(
         response_text,
     )
     .await
-}
-
-pub(crate) async fn should_stop_local_candidate_failover_sync(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    plan_kind: &str,
-    report_context: Option<&serde_json::Value>,
-    result: &ExecutionResult,
-    response_text: Option<&str>,
-) -> bool {
-    matches!(
-        analyze_local_candidate_failover_sync(
-            state,
-            plan,
-            plan_kind,
-            report_context,
-            result,
-            response_text,
-        )
-        .await,
-        LocalFailoverAnalysis {
-            decision: LocalFailoverDecision::StopLocalFailover,
-            ..
-        }
-    )
 }
 
 pub(crate) fn should_fallback_to_control_sync(
@@ -172,93 +124,6 @@ pub(crate) fn resolve_core_sync_error_finalize_report_kind(
     Some(report_kind.to_string())
 }
 
-pub(crate) async fn should_retry_next_local_candidate_stream(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    _plan_kind: &str,
-    report_context: Option<&serde_json::Value>,
-    status_code: u16,
-    response_text: Option<&str>,
-) -> bool {
-    matches!(
-        resolve_local_candidate_failover_analysis_stream(
-            state,
-            plan,
-            report_context,
-            status_code,
-            response_text,
-        )
-        .await,
-        LocalFailoverAnalysis {
-            decision: LocalFailoverDecision::RetryNextCandidate,
-            ..
-        }
-    )
-}
-
-pub(crate) async fn should_stop_local_candidate_failover_stream(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    _plan_kind: &str,
-    report_context: Option<&serde_json::Value>,
-    status_code: u16,
-    response_text: Option<&str>,
-) -> bool {
-    matches!(
-        resolve_local_candidate_failover_analysis_stream(
-            state,
-            plan,
-            report_context,
-            status_code,
-            response_text,
-        )
-        .await,
-        LocalFailoverAnalysis {
-            decision: LocalFailoverDecision::StopLocalFailover,
-            ..
-        }
-    )
-}
-
-pub(crate) async fn resolve_local_candidate_failover_analysis_stream(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    report_context: Option<&serde_json::Value>,
-    status_code: u16,
-    response_text: Option<&str>,
-) -> LocalFailoverAnalysis {
-    if openai_image_success_disables_local_success_failover(plan, status_code) {
-        return LocalFailoverAnalysis::use_default();
-    }
-
-    resolve_local_failover_analysis_for_attempt(
-        state,
-        plan,
-        report_context,
-        status_code,
-        response_text,
-    )
-    .await
-}
-
-pub(crate) async fn resolve_local_candidate_failover_decision_stream(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    report_context: Option<&serde_json::Value>,
-    status_code: u16,
-    response_text: Option<&str>,
-) -> LocalFailoverDecision {
-    resolve_local_candidate_failover_analysis_stream(
-        state,
-        plan,
-        report_context,
-        status_code,
-        response_text,
-    )
-    .await
-    .decision
-}
-
 pub(crate) fn local_failover_response_text(
     body_json: Option<&serde_json::Value>,
     body_bytes: &[u8],
@@ -274,27 +139,6 @@ pub(crate) fn local_failover_response_text(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
-}
-
-pub(crate) fn should_fallback_to_control_stream(
-    plan_kind: &str,
-    status_code: u16,
-    mapped_error_finalize: bool,
-) -> bool {
-    if mapped_error_finalize {
-        return false;
-    }
-
-    matches!(
-        plan_kind,
-        "openai_chat_stream"
-            | "claude_chat_stream"
-            | "gemini_chat_stream"
-            | "openai_responses_stream"
-            | "openai_responses_compact_stream"
-            | "claude_cli_stream"
-            | "gemini_cli_stream"
-    ) && status_code >= 400
 }
 
 pub(crate) fn resolve_core_stream_error_finalize_report_kind(
@@ -339,7 +183,7 @@ pub(crate) fn resolve_core_stream_direct_finalize_report_kind(plan_kind: &str) -
 
 #[cfg(test)]
 mod tests {
-    use aether_contracts::ExecutionResult;
+    use aether_common::contracts::ExecutionResult;
     use serde_json::json;
 
     use super::{resolve_core_sync_error_finalize_report_kind, should_fallback_to_control_sync};

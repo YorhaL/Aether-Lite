@@ -11,7 +11,7 @@ pub(crate) use self::websocket::realtime::realtime_websocket;
 pub(crate) use self::websocket::responses::responses_websocket;
 pub(crate) use super::public::matches_model_mapping_for_models;
 use crate::api::response::{
-    build_client_response, build_client_response_from_parts, build_local_auth_rejection_response,
+    build_client_response_from_parts, build_local_auth_rejection_response,
     build_local_http_error_response, build_local_http_error_response_with_request_path,
     build_local_overloaded_response, build_local_user_rpm_limited_response,
     insert_request_id_header_if_present,
@@ -45,7 +45,6 @@ use crate::frontdoor_loop_guard::{
 use crate::handlers::shared::{
     build_admin_proxy_auth_required_response, build_admin_route_not_found_response, ip_rules_allow,
     json_ip_rules_allow, local_proxy_route_requires_buffered_body, request_enables_control_execute,
-    should_strip_forwarded_provider_credential_header, should_strip_forwarded_trusted_admin_header,
 };
 use crate::headers::{
     effective_client_ip, extract_or_generate_trace_id, request_origin_from_headers_and_remote_addr,
@@ -93,8 +92,6 @@ const PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS: &[&str] = &[
 ];
 const LOCAL_EXECUTION_PLANNING_TIMEOUT_DETAIL: &str =
     "当前 AI 请求在本地执行规划阶段超时，请稍后重试";
-const MANAGEMENT_TOKEN_PREFIX: &str = "ae-";
-const LEGACY_MANAGEMENT_TOKEN_PREFIX: &str = "ae_";
 
 fn finalize_request_body_buffer_rejection(
     state: &AppState,
@@ -102,7 +99,7 @@ fn finalize_request_body_buffer_rejection(
     remote_addr: &std::net::SocketAddr,
     started_at: &std::time::Instant,
     trace_id: &str,
-    request_permit: Option<aether_runtime::AdmissionPermit>,
+    request_permit: Option<aether_common::runtime::AdmissionPermit>,
     error: &RequestBodyBufferError,
 ) -> Result<Response<Body>, GatewayError> {
     let response = build_request_body_buffer_error_response(trace_id, request_context, error)?;
@@ -150,7 +147,7 @@ fn finalize_local_execution_planning_timeout(
     started_at: &std::time::Instant,
     trace_id: &str,
     request_id: &str,
-    request_permit: Option<aether_runtime::AdmissionPermit>,
+    request_permit: Option<aether_common::runtime::AdmissionPermit>,
     control_decision: Option<&GatewayControlDecision>,
     phase: &'static str,
     timeout_ms: u64,
@@ -218,14 +215,6 @@ fn local_execution_response_path(
 fn request_hits_execution_loop_guard(parts: &http::request::Parts) -> bool {
     request_has_execution_runtime_loop_guard(&parts.headers)
         && frontdoor_self_loop_public_ai_path(parts.uri.path())
-}
-
-fn execution_runtime_candidate_header_value(decision: &GatewayControlDecision) -> &'static str {
-    if decision.is_execution_runtime_candidate() {
-        "true"
-    } else {
-        "false"
-    }
 }
 
 fn api_key_remote_ip_allowed(ip_rules: Option<&[String]>, remote_ip: std::net::IpAddr) -> bool {
@@ -311,7 +300,7 @@ fn request_is_stream(
 }
 
 fn collect_response_headers(headers: &http::HeaderMap) -> BTreeMap<String, String> {
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         headers
             .get_all(http::header::CONNECTION)
             .iter()
@@ -456,13 +445,13 @@ async fn proxy_request_inner(
     let trace_id = extract_or_generate_trace_id(request.headers());
     let accepted_at = request
         .extensions()
-        .get::<aether_gateway_frontdoor::GatewayRequestAcceptedAt>()
+        .get::<crate::frontdoor::GatewayRequestAcceptedAt>()
         .map(|accepted_at| accepted_at.0)
         .unwrap_or(started_at);
     crate::request_diagnostics::record_request_accepted_at(accepted_at);
     if request
         .extensions()
-        .get::<aether_gateway_frontdoor::GatewayRequestAcceptedAt>()
+        .get::<crate::frontdoor::GatewayRequestAcceptedAt>()
         .is_some()
     {
         observe_gateway_stage_ms(
@@ -472,10 +461,9 @@ async fn proxy_request_inner(
     }
     let mut request_permit = match state.try_acquire_request_permit().await {
         Ok(permit) => permit,
-        Err(RequestAdmissionError::Local(aether_runtime::ConcurrencyError::Saturated {
-            gate,
-            limit,
-        })) => {
+        Err(RequestAdmissionError::Local(
+            aether_common::runtime::ConcurrencyError::Saturated { gate, limit },
+        )) => {
             let trace_id = extract_or_generate_trace_id(request.headers());
             let response = build_local_overloaded_response(
                 &trace_id,
@@ -502,7 +490,9 @@ async fn proxy_request_inner(
                 None,
             ));
         }
-        Err(RequestAdmissionError::Local(aether_runtime::ConcurrencyError::Closed { gate })) => {
+        Err(RequestAdmissionError::Local(aether_common::runtime::ConcurrencyError::Closed {
+            gate,
+        })) => {
             return Err(GatewayError::Internal(format!(
                 "gateway request concurrency gate {gate} is closed"
             )));
@@ -1110,7 +1100,7 @@ async fn proxy_request_inner(
     }) {
         let activity = state.request_activity.begin().into_admission_permit();
         crate::request_lifecycle::track_request_activity(activity.clone());
-        request_permit = aether_runtime::AdmissionPermit::combine(
+        request_permit = aether_common::runtime::AdmissionPermit::combine(
             request_permit.into_iter().chain(Some(activity)),
         );
     }
@@ -1984,10 +1974,10 @@ mod tests {
         let body =
             Bytes::from_static(br#"{"model":"gpt-5.6-sol","input":"find docs","stream":true}"#);
         let is_stream = request_is_stream(&parts, &decision, &body);
-        let timeouts = aether_contracts::ExecutionTimeouts {
-            total_ms: Some(aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS),
+        let timeouts = aether_common::contracts::ExecutionTimeouts {
+            total_ms: Some(aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS),
             first_byte_ms: Some(10),
-            ..aether_contracts::ExecutionTimeouts::default()
+            ..aether_common::contracts::ExecutionTimeouts::default()
         };
 
         assert!(!is_stream);
@@ -1998,7 +1988,7 @@ mod tests {
                 Some(&timeouts),
             ),
             Some(Duration::from_millis(
-                aether_contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS
+                aether_common::contracts::MAX_EXECUTION_REQUEST_TIMEOUT_MS
             ))
         );
         assert_eq!(
@@ -2606,496 +2596,5 @@ mod tests {
         assert!(diagnostic_is_auth_api_key_concurrency_limited(Some(
             &diagnostic
         )));
-    }
-
-    async fn start_test_http_server(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
-        let listener = crate::test_support::bind_loopback_listener()
-            .await
-            .expect("test listener should bind");
-        let addr = listener.local_addr().expect("local addr should resolve");
-        let handle = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .expect("test server should run");
-        });
-        (format!("http://{addr}"), handle)
-    }
-
-    fn test_sha256_hex(value: &str) -> String {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(value.as_bytes());
-        format!("{:x}", hasher.finalize())
-    }
-
-    async fn wait_for_stored_usage_status<T>(
-        repository: &T,
-        request_id: &str,
-        expected_status: &str,
-    ) -> aether_data_contracts::repository::usage::StoredRequestUsageAudit
-    where
-        T: aether_data_contracts::repository::usage::UsageReadRepository + ?Sized,
-    {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let stored = repository
-                .find_by_request_id(request_id)
-                .await
-                .expect("usage lookup should succeed");
-            if let Some(usage) = stored {
-                if usage.status == expected_status {
-                    return usage;
-                }
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "usage for {request_id} did not reach status {expected_status}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    fn build_reused_trace_id_test_gateway_state(
-        upstream_base_url: String,
-        api_key_secret: &str,
-        include_model_mapping: bool,
-    ) -> (
-        crate::AppState,
-        Arc<aether_data::repository::usage::InMemoryUsageReadRepository>,
-        Arc<aether_data::repository::candidates::InMemoryRequestCandidateRepository>,
-    ) {
-        use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
-        use aether_data::repository::auth::{
-            InMemoryAuthApiKeySnapshotRepository, StoredAuthApiKeySnapshot,
-        };
-        use aether_data::repository::candidate_selection::InMemoryMinimalCandidateSelectionReadRepository;
-        use aether_data::repository::candidates::InMemoryRequestCandidateRepository;
-        use aether_data::repository::provider_catalog::InMemoryProviderCatalogReadRepository;
-        use aether_data::repository::usage::InMemoryUsageReadRepository;
-        use aether_data_contracts::repository::candidate_selection::{
-            StoredMinimalCandidateSelectionRow, StoredProviderModelMapping,
-        };
-        use aether_data_contracts::repository::provider_catalog::{
-            StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
-        };
-
-        let usage_repository = Arc::new(InMemoryUsageReadRepository::default());
-        let request_candidate_repository = Arc::new(InMemoryRequestCandidateRepository::default());
-        let auth_repository = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed(vec![(
-            Some(test_sha256_hex(api_key_secret)),
-            StoredAuthApiKeySnapshot::new(
-                "user-reused-trace".to_string(),
-                "guichuan.chen".to_string(),
-                Some("guichuan@example.com".to_string()),
-                "user".to_string(),
-                "local".to_string(),
-                true,
-                false,
-                None,
-                None,
-                None,
-                "api-key-reused-trace".to_string(),
-                Some("gpt".to_string()),
-                true,
-                false,
-                false,
-                Some(4_102_444_800),
-                None,
-                None,
-                None,
-            )
-            .expect("auth snapshot should build"),
-        )]));
-
-        let candidate_rows = if include_model_mapping {
-            vec![StoredMinimalCandidateSelectionRow {
-                provider_id: "provider-cmc".to_string(),
-                provider_name: "DeepSeek - CMC".to_string(),
-                provider_priority: 10,
-                provider_is_active: true,
-                endpoint_id: "endpoint-cmc-chat".to_string(),
-                endpoint_api_format: "openai:chat".to_string(),
-                endpoint_api_family: Some("openai".to_string()),
-                endpoint_kind: Some("chat".to_string()),
-                endpoint_is_active: true,
-                key_id: "key-cmc-jp".to_string(),
-                key_name: "JP".to_string(),
-                key_auth_type: "api_key".to_string(),
-                key_is_active: true,
-                key_api_formats: Some(vec!["openai:chat".to_string()]),
-                key_allowed_models: None,
-                key_capabilities: None,
-                key_internal_priority: 10,
-                key_global_priority_by_format: Some(serde_json::json!({"openai:chat": 1})),
-                model_id: "model-ds-flash".to_string(),
-                global_model_id: "global-model-ds-flash".to_string(),
-                global_model_name: "deepseek-flash".to_string(),
-                global_model_mappings: None,
-                global_model_supports_streaming: Some(true),
-                model_provider_model_name: "deepseek/deepseek-v4.1-flash-fast".to_string(),
-                model_provider_model_mappings: Some(vec![StoredProviderModelMapping {
-                    name: "deepseek/deepseek-v4.1-flash-fast".to_string(),
-                    priority: 1,
-                    api_formats: Some(vec!["openai:chat".to_string()]),
-                    endpoint_ids: None,
-                    operations: None,
-                }]),
-                model_supports_streaming: Some(true),
-                model_is_active: true,
-                model_is_available: true,
-            }]
-        } else {
-            Vec::new()
-        };
-        let candidate_selection_repository = Arc::new(
-            InMemoryMinimalCandidateSelectionReadRepository::seed(candidate_rows),
-        );
-        let provider_catalog_repository = Arc::new(InMemoryProviderCatalogReadRepository::seed(
-            vec![StoredProviderCatalogProvider::new(
-                "provider-cmc".to_string(),
-                "DeepSeek - CMC".to_string(),
-                Some("https://commandcode.ai".to_string()),
-            )
-            .expect("provider should build")
-            .with_transport_fields(true, None, Some(1), Some(20.0), None, None)],
-            vec![StoredProviderCatalogEndpoint::new(
-                "endpoint-cmc-chat".to_string(),
-                "provider-cmc".to_string(),
-                "openai:chat".to_string(),
-                Some("openai".to_string()),
-                Some("chat".to_string()),
-                true,
-            )
-            .expect("endpoint should build")
-            .with_transport_fields(upstream_base_url, None, None, Some(1), None, None)
-            .expect("endpoint transport should build")],
-            vec![StoredProviderCatalogKey::new(
-                "key-cmc-jp".to_string(),
-                "provider-cmc".to_string(),
-                "JP".to_string(),
-                "api_key".to_string(),
-                None,
-                true,
-            )
-            .expect("key should build")
-            .with_transport_fields(
-                Some(serde_json::json!(["openai:chat"])),
-                encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, "sk-upstream-jp")
-                    .expect("api key should encrypt"),
-                None,
-                Some(serde_json::json!({"openai:chat": 1})),
-                None,
-                None,
-                None,
-            )
-            .expect("key transport should build")],
-        ));
-
-        let gateway_state = crate::AppState::new()
-            .expect("gateway state should build")
-            .with_data_state_for_tests(
-                crate::data::GatewayDataState::with_auth_candidate_selection_provider_catalog_request_candidates_and_usage_for_tests(
-                    auth_repository,
-                    candidate_selection_repository,
-                    provider_catalog_repository,
-                    Arc::clone(&request_candidate_repository),
-                    Arc::clone(&usage_repository),
-                    DEVELOPMENT_ENCRYPTION_KEY,
-                ),
-            )
-            .with_usage_runtime_for_tests(crate::UsageRuntimeConfig {
-                enabled: true,
-                ..crate::UsageRuntimeConfig::default()
-            });
-        (
-            gateway_state,
-            usage_repository,
-            request_candidate_repository,
-        )
-    }
-
-    #[tokio::test]
-    async fn proxy_assigns_unique_request_ids_when_client_reuses_x_trace_id_sync() {
-        use aether_data_contracts::repository::candidates::{
-            RequestCandidateReadRepository, RequestCandidateStatus,
-        };
-        use aether_data_contracts::repository::usage::UsageReadRepository;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let turn_counter = Arc::new(AtomicUsize::new(0));
-        let turn_counter_clone = Arc::clone(&turn_counter);
-        let upstream = axum::Router::new().route(
-            "/v1/chat/completions",
-            axum::routing::post(move |_request: axum::extract::Request| {
-                let counter = Arc::clone(&turn_counter_clone);
-                async move {
-                    let turn = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                    let (prompt_tokens, completion_tokens) =
-                        if turn == 1 { (10, 5) } else { (20, 5) };
-                    axum::Json(serde_json::json!({
-                        "id": format!("chatcmpl-turn-{turn}"),
-                        "object": "chat.completion",
-                        "model": "deepseek/deepseek-v4.1-flash-fast",
-                        "choices": [],
-                        "usage": {
-                            "prompt_tokens": prompt_tokens,
-                            "completion_tokens": completion_tokens,
-                            "total_tokens": prompt_tokens + completion_tokens
-                        }
-                    }))
-                }
-            }),
-        );
-        let (upstream_url, upstream_handle) = start_test_http_server(upstream).await;
-        let (gateway_state, usage_repository, candidate_repository) =
-            build_reused_trace_id_test_gateway_state(
-                format!("{upstream_url}/v1"),
-                "sk-workbuddy-sync",
-                true,
-            );
-        let (gateway_url, gateway_handle) =
-            start_test_http_server(crate::build_router_with_state(gateway_state)).await;
-
-        let shared_trace_id = "5ad0b471151b49818e8a2c0b292017da";
-        let client = reqwest::Client::new();
-        let mut request_ids = Vec::new();
-        for _ in 0..2 {
-            let response = client
-                .post(format!("{gateway_url}/v1/chat/completions"))
-                .header(http::header::CONTENT_TYPE, "application/json")
-                .header(http::header::AUTHORIZATION, "Bearer sk-workbuddy-sync")
-                .header(crate::constants::TRACE_ID_HEADER, shared_trace_id)
-                .body("{\"model\":\"deepseek-flash\",\"messages\":[]}")
-                .send()
-                .await
-                .expect("request should succeed");
-            assert_eq!(response.status(), http::StatusCode::OK);
-            let headers = response.headers().clone();
-            assert_eq!(
-                headers
-                    .get(crate::constants::TRACE_ID_HEADER)
-                    .and_then(|value| value.to_str().ok()),
-                Some(shared_trace_id)
-            );
-            let request_id = headers
-                .get(crate::constants::CONTROL_REQUEST_ID_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .expect("response must include x-aether-control-request-id")
-                .to_string();
-            assert_ne!(request_id, shared_trace_id);
-            assert!(uuid::Uuid::parse_str(&request_id).is_ok());
-            request_ids.push(request_id);
-        }
-
-        assert_ne!(request_ids[0], request_ids[1]);
-
-        let usage_1 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[0], "completed")
-                .await;
-        let usage_2 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[1], "completed")
-                .await;
-        assert_eq!(usage_1.total_tokens, 15);
-        assert_eq!(usage_2.total_tokens, 25);
-        assert_eq!(usage_1.trace_id(), Some(shared_trace_id));
-        assert_eq!(usage_2.trace_id(), Some(shared_trace_id));
-        assert!(usage_repository
-            .find_by_request_id(shared_trace_id)
-            .await
-            .expect("lookup should succeed")
-            .is_none());
-
-        for request_id in &request_ids {
-            let candidates = candidate_repository
-                .list_by_request_id(request_id)
-                .await
-                .expect("candidate lookup should succeed");
-            assert_eq!(candidates.len(), 1);
-            assert_eq!(candidates[0].status, RequestCandidateStatus::Success);
-        }
-        assert!(candidate_repository
-            .list_by_request_id(shared_trace_id)
-            .await
-            .expect("candidate lookup should succeed")
-            .is_empty());
-
-        gateway_handle.abort();
-        upstream_handle.abort();
-    }
-
-    #[tokio::test]
-    async fn proxy_assigns_unique_request_ids_when_client_reuses_x_trace_id_stream() {
-        use aether_data_contracts::repository::candidates::{
-            RequestCandidateReadRepository, RequestCandidateStatus,
-        };
-        use aether_data_contracts::repository::usage::UsageReadRepository;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let turn_counter = Arc::new(AtomicUsize::new(0));
-        let turn_counter_clone = Arc::clone(&turn_counter);
-        let upstream = axum::Router::new().route(
-            "/v1/chat/completions",
-            axum::routing::post(move |_request: axum::extract::Request| {
-                let counter = Arc::clone(&turn_counter_clone);
-                async move {
-                    let turn = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                    let (prompt_tokens, completion_tokens) =
-                        if turn == 1 { (90, 10) } else { (220, 30) };
-                    let sse = format!(
-                        "data: {{\"id\":\"chatcmpl-stream-{turn}\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek/deepseek-v4.1-flash-fast\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"ok\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"id\":\"chatcmpl-stream-{turn}\",\"object\":\"chat.completion.chunk\",\"model\":\"deepseek/deepseek-v4.1-flash-fast\",\"choices\":[],\"usage\":{{\"prompt_tokens\":{prompt_tokens},\"completion_tokens\":{completion_tokens},\"total_tokens\":{}}}}}\n\ndata: [DONE]\n\n",
-                        prompt_tokens + completion_tokens
-                    );
-                    Response::builder()
-                        .status(http::StatusCode::OK)
-                        .header(http::header::CONTENT_TYPE, "text/event-stream")
-                        .body(Body::from(sse))
-                        .expect("stream response should build")
-                }
-            }),
-        );
-        let (upstream_url, upstream_handle) = start_test_http_server(upstream).await;
-        let (gateway_state, usage_repository, candidate_repository) =
-            build_reused_trace_id_test_gateway_state(
-                format!("{upstream_url}/v1"),
-                "sk-workbuddy-stream",
-                true,
-            );
-        let (gateway_url, gateway_handle) =
-            start_test_http_server(crate::build_router_with_state(gateway_state)).await;
-
-        let shared_trace_id = "7d1f3380f29ac01c9005dc3f009716c4";
-        let client = reqwest::Client::new();
-        let mut request_ids = Vec::new();
-        for _ in 0..2 {
-            let response = client
-                .post(format!("{gateway_url}/v1/chat/completions"))
-                .header(http::header::CONTENT_TYPE, "application/json")
-                .header(http::header::AUTHORIZATION, "Bearer sk-workbuddy-stream")
-                .header(crate::constants::TRACE_ID_HEADER, shared_trace_id)
-                .body("{\"model\":\"deepseek-flash\",\"messages\":[],\"stream\":true}")
-                .send()
-                .await
-                .expect("stream request should succeed");
-            assert_eq!(response.status(), http::StatusCode::OK);
-            assert_eq!(
-                response
-                    .headers()
-                    .get(crate::constants::TRACE_ID_HEADER)
-                    .and_then(|value| value.to_str().ok()),
-                Some(shared_trace_id)
-            );
-            let request_id = response
-                .headers()
-                .get(crate::constants::CONTROL_REQUEST_ID_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .expect("stream response must include x-aether-control-request-id")
-                .to_string();
-            let body_text = response.text().await.expect("stream body should read");
-            assert!(body_text.contains("[DONE]"));
-            assert_ne!(request_id, shared_trace_id);
-            assert!(uuid::Uuid::parse_str(&request_id).is_ok());
-            request_ids.push(request_id);
-        }
-
-        assert_ne!(request_ids[0], request_ids[1]);
-
-        let usage_1 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[0], "completed")
-                .await;
-        let usage_2 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[1], "completed")
-                .await;
-        assert_eq!(usage_1.total_tokens, 100);
-        assert_eq!(usage_2.total_tokens, 250);
-        assert_eq!(usage_1.trace_id(), Some(shared_trace_id));
-        assert_eq!(usage_2.trace_id(), Some(shared_trace_id));
-        assert!(usage_repository
-            .find_by_request_id(shared_trace_id)
-            .await
-            .expect("lookup should succeed")
-            .is_none());
-
-        for request_id in &request_ids {
-            let candidates = candidate_repository
-                .list_by_request_id(request_id)
-                .await
-                .expect("candidate lookup should succeed");
-            assert_eq!(candidates.len(), 1);
-            assert_eq!(candidates[0].status, RequestCandidateStatus::Success);
-        }
-
-        gateway_handle.abort();
-        upstream_handle.abort();
-    }
-
-    #[tokio::test]
-    async fn proxy_assigns_unique_request_ids_for_runtime_miss_when_client_reuses_x_trace_id() {
-        use aether_data_contracts::repository::usage::UsageReadRepository;
-
-        let (gateway_state, usage_repository, _candidate_repository) =
-            build_reused_trace_id_test_gateway_state(
-                "http://127.0.0.1:9/v1".to_string(),
-                "sk-workbuddy-miss",
-                false,
-            );
-        let (gateway_url, gateway_handle) =
-            start_test_http_server(crate::build_router_with_state(gateway_state)).await;
-
-        let shared_trace_id = "e472081b81718af6ae254f968f69d540";
-        let client = reqwest::Client::new();
-        let mut request_ids = Vec::new();
-        for _ in 0..2 {
-            let response = client
-                .post(format!("{gateway_url}/v1/chat/completions"))
-                .header(http::header::CONTENT_TYPE, "application/json")
-                .header(http::header::AUTHORIZATION, "Bearer sk-workbuddy-miss")
-                .header(crate::constants::TRACE_ID_HEADER, shared_trace_id)
-                .body("{\"model\":\"deepseek-flash\",\"messages\":[]}")
-                .send()
-                .await
-                .expect("runtime miss request should return response");
-            assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(
-                response
-                    .headers()
-                    .get(crate::constants::TRACE_ID_HEADER)
-                    .and_then(|value| value.to_str().ok()),
-                Some(shared_trace_id)
-            );
-            let request_id = response
-                .headers()
-                .get(crate::constants::CONTROL_REQUEST_ID_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .expect("runtime miss response must include x-aether-control-request-id")
-                .to_string();
-            assert_ne!(request_id, shared_trace_id);
-            assert!(uuid::Uuid::parse_str(&request_id).is_ok());
-            request_ids.push(request_id);
-        }
-
-        assert_ne!(request_ids[0], request_ids[1]);
-
-        let usage_1 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[0], "failed")
-                .await;
-        let usage_2 =
-            wait_for_stored_usage_status(usage_repository.as_ref(), &request_ids[1], "failed")
-                .await;
-        assert_eq!(usage_1.trace_id(), Some(shared_trace_id));
-        assert_eq!(usage_2.trace_id(), Some(shared_trace_id));
-        assert_eq!(usage_1.routing_group_id(), Some("system-default"));
-        assert_eq!(usage_1.routing_group_name(), Some("system-default"));
-        assert_eq!(usage_2.routing_group_id(), Some("system-default"));
-        assert_eq!(usage_2.routing_group_name(), Some("system-default"));
-        assert!(usage_repository
-            .find_by_request_id(shared_trace_id)
-            .await
-            .expect("lookup should succeed")
-            .is_none());
-
-        gateway_handle.abort();
     }
 }

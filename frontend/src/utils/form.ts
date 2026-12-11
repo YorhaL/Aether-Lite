@@ -113,43 +113,7 @@ export function parseNullableNumberInput(
   return result
 }
 
-/**
- * Create a handler function for number input with specific field
- * Useful for creating inline handlers in templates
- *
- * @param obj - Reactive object containing the field
- * @param field - Field name to update
- * @param options - Parse options
- * @returns Handler function
- *
- * @example
- * // In script:
- * const handleRateLimit = createNumberInputHandler(form, 'rate_limit')
- *
- * // In template:
- * <Input @update:model-value="handleRateLimit" />
- */
-export function createNumberInputHandler<T extends Record<string, unknown>>(
-  obj: T,
-  field: keyof T,
-  options: Parameters<typeof parseNumberInput>[1] = {}
-) {
-  return (value: string | number | null | undefined) => {
-    (obj as Record<string, unknown>)[field as string] = parseNumberInput(value, options)
-  }
-}
-
-/**
- * 获取分辨率的排序权重（用于从低到高排序）
- * 支持的格式：
- * - NNNp 格式：480p, 720p, 1080p, 2160p
- * - 4k/8k 格式：4k -> 2160, 8k -> 4320
- * - WxH 格式：720x1080 -> 按像素总数排序
- *
- * @param resolution - 分辨率字符串
- * @returns 排序权重（数字越大分辨率越高）
- */
-export function getResolutionSortWeight(resolution: string): number {
+function getResolutionSortWeight(resolution: string): number {
   const normalized = (resolution || '').trim().toLowerCase()
 
   // 4k/8k 格式

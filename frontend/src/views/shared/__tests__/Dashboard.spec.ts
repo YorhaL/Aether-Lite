@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import Dashboard from '../Dashboard.vue'
 
@@ -44,96 +45,22 @@ vi.mock('@/features/overview/dashboard/DashboardAnnouncements.vue', () => ({
   }),
 }))
 
-vi.mock('@/components/charts/BarChart.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ name: 'BarChartStub', setup: () => () => h('div') }) }
-})
+const emptyComponent = vi.hoisted(() => async () => ({ default: (await import('@/tests/helpers/uiStubs')).EmptyStub }))
 
-vi.mock('@/components/charts/DoughnutChart.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ name: 'DoughnutChartStub', setup: () => () => h('div') }) }
-})
+vi.mock('@/components/charts/BarChart.vue', emptyComponent)
+vi.mock('@/components/charts/DoughnutChart.vue', emptyComponent)
+vi.mock('@/components/charts/LineChart.vue', emptyComponent)
+vi.mock('@/components/common', async () => ({
+  TimeRangePicker: (await import('@/tests/helpers/uiStubs')).EmptyStub,
+}))
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'Users', 'Activity', 'TrendingUp', 'DollarSign', 'Key', 'Hash', 'Zap',
+  'Clock', 'Database', 'Shuffle', 'Gauge', 'Layers3', 'CalendarClock',
+]))
 
-vi.mock('@/components/charts/LineChart.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return { default: defineComponent({ name: 'LineChartStub', setup: () => () => h('div') }) }
-})
-
-vi.mock('@/components/common', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    TimeRangePicker: defineComponent({
-      name: 'TimeRangePickerStub',
-      setup() {
-        return () => h('div')
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const passthrough = (name: string, tag = 'div') => defineComponent({
-    name,
-    setup(_, { slots }) {
-      return () => h(tag, slots.default?.())
-    },
-  })
-  return {
-    Card: passthrough('CardStub', 'section'),
-    Badge: passthrough('BadgeStub', 'span'),
-    Button: passthrough('ButtonStub', 'button'),
-    Skeleton: defineComponent({ name: 'SkeletonStub', setup: () => () => h('div') }),
-    Table: passthrough('TableStub', 'table'),
-    TableHeader: passthrough('TableHeaderStub', 'thead'),
-    TableBody: passthrough('TableBodyStub', 'tbody'),
-    TableRow: passthrough('TableRowStub', 'tr'),
-    TableHead: passthrough('TableHeadStub', 'th'),
-    TableCell: passthrough('TableCellStub', 'td'),
-  }
-})
-
-vi.mock('lucide-vue-next', async () => {
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
-  return {
-    Users: Icon,
-    Activity: Icon,
-    TrendingUp: Icon,
-    DollarSign: Icon,
-    Key: Icon,
-    Hash: Icon,
-    Zap: Icon,
-    Clock: Icon,
-    Database: Icon,
-    Shuffle: Icon,
-    Gauge: Icon,
-    Layers3: Icon,
-    CalendarClock: Icon,
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
-function mountDashboard() {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(Dashboard)
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
-
-async function settle() {
-  for (let index = 0; index < 8; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const mountDashboard = () => mountComponent(Dashboard).root
+const settle = () => flushPromises(8)
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -152,14 +79,6 @@ beforeEach(() => {
     user_id: 'user-1',
     rules: [],
   })
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  document.body.innerHTML = ''
 })
 
 describe('Dashboard ordinary user wallet card', () => {

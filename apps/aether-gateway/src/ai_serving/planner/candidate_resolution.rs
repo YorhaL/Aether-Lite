@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use aether_ai_serving::{
+use aether_ai::serving::{
     run_ai_candidate_resolution, AiCandidateResolutionPort, AiCandidateResolutionRequest,
 };
-use aether_routing_core::ResolvedRoutingPolicy;
+use aether_common::routing::ResolvedRoutingPolicy;
 use async_trait::async_trait;
 use std::convert::Infallible;
 use std::time::Instant;
@@ -195,33 +195,6 @@ impl AiCandidateResolutionPort for GatewayLocalCandidateResolutionPort<'_> {
     }
 }
 
-pub(crate) async fn resolve_and_rank_local_execution_candidates(
-    state: PlannerAppState<'_>,
-    candidates: Vec<SchedulerMinimalCandidateSelectionCandidate>,
-    client_api_format: &str,
-    requested_model: &str,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    client_session_affinity: Option<&ClientSessionAffinity>,
-    required_capabilities: Option<&serde_json::Value>,
-    routing_policy: Option<&ResolvedRoutingPolicy>,
-) -> (
-    Vec<EligibleLocalExecutionCandidate>,
-    Vec<SkippedLocalExecutionCandidate>,
-) {
-    let requested_model = requested_model.trim();
-    resolve_and_rank_local_execution_candidates_with_optional_model(
-        state,
-        candidates,
-        client_api_format,
-        Some(requested_model),
-        auth_snapshot,
-        client_session_affinity,
-        required_capabilities,
-        routing_policy,
-    )
-    .await
-}
-
 pub(crate) async fn resolve_and_rank_local_execution_candidates_with_optional_model(
     state: PlannerAppState<'_>,
     candidates: Vec<SchedulerMinimalCandidateSelectionCandidate>,
@@ -344,15 +317,6 @@ fn routing_policy_candidate_skip_reason(
         return Some("routing_profile_disallowed_key");
     }
     None
-}
-
-pub(crate) async fn read_candidate_transport_snapshot(
-    state: PlannerAppState<'_>,
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-) -> Option<GatewayProviderTransportSnapshot> {
-    read_candidate_transport_snapshot_arc(state, candidate)
-        .await
-        .map(|transport| (*transport).clone())
 }
 
 pub(crate) async fn read_candidate_transport_snapshot_arc(

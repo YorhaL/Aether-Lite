@@ -1,4 +1,4 @@
-use aether_cache::CacheKeyNamespace;
+use aether_common::cache::CacheKeyNamespace;
 
 use crate::redis::{RedisLockKey, RedisStreamName};
 

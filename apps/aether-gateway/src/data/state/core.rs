@@ -1,7 +1,7 @@
-use aether_data::{DataBackends, DataLayerError, DatabaseDriver};
-use aether_data_contracts::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
-use aether_data_contracts::repository::candidates::RequestCandidateReadRepository;
-use aether_data_contracts::repository::provider_catalog::ProviderCatalogReadRepository;
+use aether_db::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
+use aether_db::repository::candidates::RequestCandidateReadRepository;
+use aether_db::repository::provider_catalog::ProviderCatalogReadRepository;
+use aether_db::{DataBackends, DataLayerError, DatabaseDriver};
 use aether_runtime_state::{RuntimeQueueStore, RuntimeState};
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,7 +208,7 @@ impl SystemConfigValueCacheState {
 impl Default for SystemConfigValueCacheState {
     fn default() -> Self {
         Self {
-            entries: aether_cache::ExpiringMap::default(),
+            entries: aether_common::cache::ExpiringMap::default(),
             inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
             mutation: std::sync::Mutex::new(()),
             admission: Arc::new(tokio::sync::Semaphore::new(
@@ -264,138 +264,64 @@ impl GatewayDataState {
         if !config.is_enabled() {
             return Ok(Self {
                 config,
-                backends: None,
-                #[cfg(test)]
-                admission_test_policies: Default::default(),
-                auth_api_key_reader: None,
-                auth_api_key_writer: None,
-                announcement_reader: None,
-                announcement_writer: None,
-                management_token_reader: None,
-                management_token_writer: None,
-                oauth_provider_reader: None,
-                oauth_provider_writer: None,
-                billing_reader: None,
-                background_task_reader: None,
-                background_task_writer: None,
-                global_model_reader: None,
-                global_model_writer: None,
-                minimal_candidate_selection_reader: None,
-                request_candidate_reader: None,
-                request_candidate_writer: None,
-                provider_catalog_reader: None,
-                provider_catalog_writer: None,
-                routing_group_reader: None,
-                routing_group_writer: None,
-                usage_reader: None,
-                usage_writer: None,
-                user_reader: None,
-                user_preferences: None,
-                usage_worker_queue: None,
-                daily_usage_runtime_state: None,
-                wallet_reader: None,
-                wallet_writer: None,
-                settlement_writer: None,
-                system_config_values: None,
-                system_config_value_cache: Default::default(),
-                billing_model_context_cache: Default::default(),
+                ..Self::default()
             });
         }
 
         let backends = DataBackends::from_config(config.to_data_layer_config())?;
-        let auth_api_key_reader = backends.read().auth_api_keys().map(|repository| {
-            Arc::new(super::auth_api_key_cache::CachedAuthApiKeyReadRepository::new(repository))
-                as Arc<dyn aether_data::repository::auth::AuthApiKeyReadRepository>
+        let pg = backends.postgres();
+        let auth_api_key_reader = pg.map(|pg| {
+            Arc::new(
+                super::auth_api_key_cache::CachedAuthApiKeyReadRepository::new(Arc::new(
+                    pg.auth_api_keys(),
+                )),
+            ) as Arc<dyn aether_db::repository::auth::AuthApiKeyReadRepository>
         });
-        let auth_api_key_writer = backends.write().auth_api_keys();
-        let announcement_reader = backends.read().announcements();
-        let announcement_writer = backends.write().announcements();
-        let management_token_reader = backends.read().management_tokens();
-        let management_token_writer = backends.write().management_tokens();
-        let oauth_provider_reader = backends.read().oauth_providers();
-        let oauth_provider_writer = backends.write().oauth_providers();
-        let billing_reader = backends.read().billing();
-        let background_task_reader = backends.read().background_tasks();
-        let background_task_writer = backends.write().background_tasks();
-        let global_model_reader = backends.read().global_models();
-        let global_model_writer = backends.write().global_models();
-        let minimal_candidate_selection_reader =
-            backends
-                .read()
-                .minimal_candidate_selection()
-                .map(|repository| {
-                    Arc::new(
-                        super::candidate_cache::CachedMinimalCandidateSelectionReadRepository::new(
-                            repository,
-                        ),
-                    ) as Arc<dyn MinimalCandidateSelectionReadRepository>
-                });
-        let request_candidate_reader = backends.read().request_candidates().map(|repository| {
+        let minimal_candidate_selection_reader = pg.map(|pg| {
+            Arc::new(
+                super::candidate_cache::CachedMinimalCandidateSelectionReadRepository::new(
+                    Arc::new(pg.minimal_candidate_selection()),
+                ),
+            ) as Arc<dyn MinimalCandidateSelectionReadRepository>
+        });
+        let request_candidate_reader = pg.map(|pg| {
             Arc::new(
                 super::request_candidate_cache::CachedRequestCandidateReadRepository::new(
-                    repository,
+                    Arc::new(pg.request_candidates()),
                 ),
             ) as Arc<dyn RequestCandidateReadRepository>
         });
-        let request_candidate_writer = backends.write().request_candidates();
-        let provider_catalog_reader = backends.read().provider_catalog().map(|repository| {
+        let provider_catalog_reader = pg.map(|pg| {
             Arc::new(
-                super::provider_catalog_cache::CachedProviderCatalogReadRepository::new(repository),
+                super::provider_catalog_cache::CachedProviderCatalogReadRepository::new(Arc::new(
+                    pg.provider_catalog(),
+                )),
             ) as Arc<dyn ProviderCatalogReadRepository>
         });
-        let provider_catalog_writer = backends.write().provider_catalog();
-        let routing_group_reader = backends.read().routing_groups().map(|repository| {
-            Arc::new(super::routing_group_cache::CachedRoutingGroupReadRepository::new(
-                repository,
-            )) as Arc<dyn aether_data_contracts::repository::routing_profiles::RoutingGroupReadRepository>
+        let routing_group_reader = pg.map(|pg| {
+            Arc::new(
+                super::routing_group_cache::CachedRoutingGroupReadRepository::new(Arc::new(
+                    pg.routing_groups(),
+                )),
+            )
+                as Arc<dyn aether_db::repository::routing_profiles::RoutingGroupReadRepository>
         });
-        let routing_group_writer = backends.write().routing_groups();
-        let usage_reader = backends.read().usage();
-        let usage_writer = backends.write().usage();
-        let user_reader = backends.read().users();
-        let usage_worker_queue = None;
-        let wallet_reader = backends.read().wallets();
-        let wallet_writer = backends.write().wallets();
-        let settlement_writer = backends.write().settlement();
 
         Ok(Self {
             config,
             backends: Some(backends),
-            #[cfg(test)]
-            admission_test_policies: Default::default(),
+            backend_identity: Some(Arc::new(())),
             auth_api_key_reader,
-            auth_api_key_writer,
-            announcement_reader,
-            announcement_writer,
-            management_token_reader,
-            management_token_writer,
-            oauth_provider_reader,
-            oauth_provider_writer,
-            billing_reader,
-            background_task_reader,
-            background_task_writer,
-            global_model_reader,
-            global_model_writer,
             minimal_candidate_selection_reader,
             request_candidate_reader,
-            request_candidate_writer,
             provider_catalog_reader,
-            provider_catalog_writer,
             routing_group_reader,
-            routing_group_writer,
-            usage_reader,
-            usage_writer,
-            user_reader,
-            user_preferences: None,
-            usage_worker_queue,
-            daily_usage_runtime_state: None,
-            wallet_reader,
-            wallet_writer,
-            settlement_writer,
-            system_config_values: None,
-            system_config_value_cache: Default::default(),
-            billing_model_context_cache: Default::default(),
+            ..Self::default()
         })
+    }
+
+    pub(super) fn pg(&self) -> Option<&aether_db::PostgresBackend> {
+        self.backends.as_ref().and_then(DataBackends::postgres)
     }
 
     pub(crate) fn has_backends(&self) -> bool {
@@ -438,39 +364,39 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_auth_api_key_writer(&self) -> bool {
-        self.auth_api_key_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_announcement_reader(&self) -> bool {
-        self.announcement_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_announcement_writer(&self) -> bool {
-        self.announcement_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_background_task_reader(&self) -> bool {
-        self.background_task_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_background_task_writer(&self) -> bool {
-        self.background_task_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_management_token_reader(&self) -> bool {
-        self.management_token_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_management_token_writer(&self) -> bool {
-        self.management_token_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_global_model_reader(&self) -> bool {
-        self.global_model_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_global_model_writer(&self) -> bool {
-        self.global_model_writer.is_some()
+        self.pg().is_some()
     }
 
     #[allow(dead_code)]
@@ -501,15 +427,16 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_request_candidate_writer(&self) -> bool {
-        self.request_candidate_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn request_candidate_writer(
         &self,
-    ) -> Option<
-        Arc<dyn aether_data_contracts::repository::candidates::RequestCandidateWriteRepository>,
-    > {
-        self.request_candidate_writer.clone()
+    ) -> Option<Arc<dyn aether_db::repository::candidates::RequestCandidateWriteRepository>> {
+        self.pg().map(|pg| {
+            Arc::new(pg.request_candidates())
+                as Arc<dyn aether_db::repository::candidates::RequestCandidateWriteRepository>
+        })
     }
 
     pub(crate) fn has_routing_group_reader(&self) -> bool {
@@ -517,7 +444,7 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_routing_group_writer(&self) -> bool {
-        self.routing_group_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_provider_catalog_reader(&self) -> bool {
@@ -525,15 +452,7 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_provider_catalog_writer(&self) -> bool {
-        self.provider_catalog_writer.is_some()
-    }
-
-    pub(crate) fn has_system_config_store(&self) -> bool {
-        self.system_config_values.is_some()
-            || self
-                .backends
-                .as_ref()
-                .is_some_and(|backends| backends.has_system_config_backend())
+        self.pg().is_some()
     }
 
     pub(crate) fn database_driver(&self) -> Option<DatabaseDriver> {
@@ -543,15 +462,15 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_usage_reader(&self) -> bool {
-        self.usage_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_user_reader(&self) -> bool {
-        self.user_reader.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_usage_writer(&self) -> bool {
-        self.usage_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_usage_counter_flush_backend(&self) -> bool {
@@ -564,21 +483,15 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_wallet_reader(&self) -> bool {
-        self.wallet_reader.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn without_wallet_reader_for_tests(mut self) -> Self {
-        self.wallet_reader = None;
-        self
+        self.pg().is_some()
     }
 
     pub(crate) fn has_wallet_writer(&self) -> bool {
-        self.wallet_writer.is_some()
+        self.pg().is_some()
     }
 
     pub(crate) fn has_settlement_writer(&self) -> bool {
-        self.settlement_writer.is_some()
+        self.pg().is_some()
     }
 
     #[allow(dead_code)]
@@ -820,13 +733,13 @@ impl GatewayDataState {
 
     pub(crate) async fn purge_admin_system_data(
         &self,
-        target: aether_data::repository::system::AdminSystemPurgeTarget,
-    ) -> Result<aether_data::repository::system::AdminSystemPurgeSummary, DataLayerError> {
+        target: aether_db::repository::system::AdminSystemPurgeTarget,
+    ) -> Result<aether_db::repository::system::AdminSystemPurgeSummary, DataLayerError> {
         let admission_scopes = match target {
-            aether_data::repository::system::AdminSystemPurgeTarget::Config => {
-                vec![aether_data::repository::admission::AdmissionPolicyScope::system()]
+            aether_db::repository::system::AdminSystemPurgeTarget::Config => {
+                vec![aether_db::repository::admission::AdmissionPolicyScope::system()]
             }
-            aether_data::repository::system::AdminSystemPurgeTarget::Users => {
+            aether_db::repository::system::AdminSystemPurgeTarget::Users => {
                 let users = self.list_non_admin_export_users().await?;
                 let user_ids = users.iter().map(|user| user.id.clone()).collect::<Vec<_>>();
                 let api_keys = self
@@ -835,14 +748,14 @@ impl GatewayDataState {
                 users
                     .into_iter()
                     .map(
-                        |user| aether_data::repository::admission::AdmissionPolicyScope {
-                            kind: aether_data::repository::admission::AdmissionScopeKind::User,
+                        |user| aether_db::repository::admission::AdmissionPolicyScope {
+                            kind: aether_db::repository::admission::AdmissionScopeKind::User,
                             subject_id: user.id,
                         },
                     )
                     .chain(api_keys.into_iter().map(|api_key| {
-                        aether_data::repository::admission::AdmissionPolicyScope {
-                            kind: aether_data::repository::admission::AdmissionScopeKind::ApiKey,
+                        aether_db::repository::admission::AdmissionPolicyScope {
+                            kind: aether_db::repository::admission::AdmissionScopeKind::ApiKey,
                             subject_id: api_key.into_stored().api_key_id,
                         }
                     }))
@@ -852,7 +765,7 @@ impl GatewayDataState {
         };
         let purges_config = matches!(
             &target,
-            aether_data::repository::system::AdminSystemPurgeTarget::Config
+            aether_db::repository::system::AdminSystemPurgeTarget::Config
         );
         if purges_config {
             if let Some(values) = &self.system_config_values {
@@ -863,8 +776,7 @@ impl GatewayDataState {
                     deleted
                 };
                 self.system_config_value_cache.clear();
-                let mut summary =
-                    aether_data::repository::system::AdminSystemPurgeSummary::default();
+                let mut summary = aether_db::repository::system::AdminSystemPurgeSummary::default();
                 summary.add("system_configs", deleted);
                 let policy_count = self.delete_admission_policies(&admission_scopes).await?;
                 summary.add("admission_policies", policy_count);
@@ -873,7 +785,7 @@ impl GatewayDataState {
         }
         let mut result = match self.backends.as_ref() {
             Some(backends) => backends.purge_admin_system_data(target).await,
-            None => Ok(aether_data::repository::system::AdminSystemPurgeSummary::default()),
+            None => Ok(aether_db::repository::system::AdminSystemPurgeSummary::default()),
         }?;
         let policy_count = self.delete_admission_policies(&admission_scopes).await?;
         result.add("admission_policies", policy_count);
@@ -885,26 +797,22 @@ impl GatewayDataState {
 
     pub(crate) async fn export_admin_system_usage_aggregates(
         &self,
-    ) -> Result<aether_data::repository::system::AdminSystemUsageAggregateSnapshot, DataLayerError>
+    ) -> Result<aether_db::repository::system::AdminSystemUsageAggregateSnapshot, DataLayerError>
     {
         match self.backends.as_ref() {
             Some(backends) => backends.export_admin_system_usage_aggregates().await,
-            None => {
-                Ok(aether_data::repository::system::AdminSystemUsageAggregateSnapshot::default())
-            }
+            None => Ok(aether_db::repository::system::AdminSystemUsageAggregateSnapshot::default()),
         }
     }
 
     pub(crate) async fn import_admin_system_usage_aggregates(
         &self,
-        snapshot: &aether_data::repository::system::AdminSystemUsageAggregateSnapshot,
+        snapshot: &aether_db::repository::system::AdminSystemUsageAggregateSnapshot,
         user_id_map: &std::collections::BTreeMap<String, String>,
         api_key_id_map: &std::collections::BTreeMap<String, String>,
-        mode: aether_data::repository::system::AdminSystemUsageAggregateImportMode,
-    ) -> Result<
-        aether_data::repository::system::AdminSystemUsageAggregateImportSummary,
-        DataLayerError,
-    > {
+        mode: aether_db::repository::system::AdminSystemUsageAggregateImportMode,
+    ) -> Result<aether_db::repository::system::AdminSystemUsageAggregateImportSummary, DataLayerError>
+    {
         match self.backends.as_ref() {
             Some(backends) => {
                 backends
@@ -917,7 +825,7 @@ impl GatewayDataState {
                     .await
             }
             None => Ok(
-                aether_data::repository::system::AdminSystemUsageAggregateImportSummary::default(),
+                aether_db::repository::system::AdminSystemUsageAggregateImportSummary::default(),
             ),
         }
     }
@@ -925,10 +833,10 @@ impl GatewayDataState {
     pub(crate) async fn purge_admin_request_bodies_batch(
         &self,
         batch_size: usize,
-    ) -> Result<aether_data::repository::system::AdminSystemPurgeSummary, DataLayerError> {
+    ) -> Result<aether_db::repository::system::AdminSystemPurgeSummary, DataLayerError> {
         match self.backends.as_ref() {
             Some(backends) => backends.purge_admin_request_bodies_batch(batch_size).await,
-            None => Ok(aether_data::repository::system::AdminSystemPurgeSummary::default()),
+            None => Ok(aether_db::repository::system::AdminSystemPurgeSummary::default()),
         }
     }
 }
@@ -940,7 +848,7 @@ fn database_driver_supports_usage_counter_flush(driver: Option<DatabaseDriver>) 
 #[cfg(test)]
 mod usage_counter_flush_backend_tests {
     use super::database_driver_supports_usage_counter_flush;
-    use aether_data::DatabaseDriver;
+    use aether_db::DatabaseDriver;
 
     #[test]
     fn every_sql_driver_supports_usage_counter_flush() {

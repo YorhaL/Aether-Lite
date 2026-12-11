@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use aether_runtime::{MetricKind, MetricLabel, MetricSample};
+use aether_common::runtime::{MetricLabel, MetricSample};
 use serde_json::{Map, Value};
 
 const BUCKETS_MS: [u64; 12] = [1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000];
@@ -196,45 +196,24 @@ impl StageMetric {
     }
 
     fn samples(&self) -> Vec<MetricSample> {
-        let stage_label = vec![MetricLabel::new("stage", self.stage)];
-        let mut samples = vec![
-            MetricSample::new(
-                "gateway_stage_latency_count",
-                "Number of gateway stage latency observations.",
-                MetricKind::Counter,
-                self.count.load(Ordering::Relaxed),
-            )
-            .with_labels(stage_label.clone()),
-            MetricSample::new(
-                "gateway_stage_latency_sum_ms",
-                "Total gateway stage latency in milliseconds.",
-                MetricKind::Counter,
-                self.sum_ms.load(Ordering::Relaxed),
-            )
-            .with_labels(stage_label.clone()),
-            MetricSample::new(
-                "gateway_stage_latency_max_ms",
-                "Maximum observed gateway stage latency in milliseconds since process start.",
-                MetricKind::Gauge,
-                self.max_ms.load(Ordering::Relaxed),
-            )
-            .with_labels(stage_label.clone()),
-        ];
+        let stage_label = [MetricLabel::new("stage", self.stage)];
+        let mut samples = aether_common::metric_samples! {
+            labels = &stage_label;
+            Counter "gateway_stage_latency_count" => self.count.load(Ordering::Relaxed), "Number of gateway stage latency observations.";
+            Counter "gateway_stage_latency_sum_ms" => self.sum_ms.load(Ordering::Relaxed), "Total gateway stage latency in milliseconds.";
+            Gauge "gateway_stage_latency_max_ms" => self.max_ms.load(Ordering::Relaxed), "Maximum observed gateway stage latency in milliseconds since process start.";
+        };
         let mut cumulative = 0;
         for (index, upper_bound_ms) in BUCKETS_MS.iter().enumerate() {
             cumulative += self.buckets[index].load(Ordering::Relaxed);
-            samples.push(
-                MetricSample::new(
-                    "gateway_stage_latency_bucket",
-                    "Cumulative gateway stage latency observations less than or equal to the bucket upper bound.",
-                    MetricKind::Counter,
-                    cumulative,
-                )
-                .with_labels(vec![
-                    MetricLabel::new("stage", self.stage),
-                    MetricLabel::new("le_ms", upper_bound_ms.to_string()),
-                ]),
-            );
+            let bucket_labels = [
+                MetricLabel::new("stage", self.stage),
+                MetricLabel::new("le_ms", upper_bound_ms.to_string()),
+            ];
+            aether_common::push_metric_samples! {
+                samples, labels = &bucket_labels;
+                Counter "gateway_stage_latency_bucket" => cumulative, "Cumulative gateway stage latency observations less than or equal to the bucket upper bound.";
+            };
         }
         samples
     }
@@ -266,96 +245,20 @@ fn gateway_stage_metric_samples_for_enabled(enabled: bool) -> Vec<MetricSample> 
     } else {
         Vec::with_capacity(10)
     };
-    samples.push(MetricSample::new(
-        "gateway_stage_metrics_enabled",
-        "Whether detailed gateway stage latency histograms are enabled.",
-        MetricKind::Gauge,
-        u64::from(enabled),
-    ));
-    samples.push(MetricSample::new(
-        "stream_pre_first_byte_spawn_total",
-        "Number of per-request tasks spawned before the first client-visible stream byte.",
-        MetricKind::Counter,
-        STREAM_PRE_FIRST_BYTE_SPAWN_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_stream_target_select_raw_candidates_scanned_total",
-        "Number of raw OpenAI chat stream candidates inspected by lightweight target selection.",
-        MetricKind::Counter,
-        OPENAI_CHAT_STREAM_RAW_TARGET_SELECT_SCANNED_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_stream_payload_build_selected_total",
-        "Number of selected OpenAI chat stream raw candidates that entered full payload build.",
-        MetricKind::Counter,
-        OPENAI_CHAT_STREAM_PAYLOAD_BUILD_SELECTED_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_stream_payload_build_prefetch_avoided_total",
-        "Number of OpenAI chat stream candidate payload builds avoided during target-selection prefetch.",
-        MetricKind::Counter,
-        OPENAI_CHAT_STREAM_PAYLOAD_BUILD_PREFETCH_AVOIDED_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_stream_target_select_selected_rank_sum",
-        "Sum of zero-based selected candidate ranks within OpenAI chat stream target-selection windows.",
-        MetricKind::Counter,
-        OPENAI_CHAT_STREAM_TARGET_SELECT_SELECTED_RANK_SUM.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_model_directive_cache_hit_total",
-        "Number of per-request OpenAI chat model directive cache hits.",
-        MetricKind::Counter,
-        OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_HIT_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "openai_chat_model_directive_cache_miss_total",
-        "Number of per-request OpenAI chat model directive cache misses.",
-        MetricKind::Counter,
-        OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_MISS_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "chat_pii_redaction_request_cache_hit_total",
-        "Number of chat PII redaction request-cache hits.",
-        MetricKind::Counter,
-        CHAT_PII_REDACTION_REQUEST_CACHE_HIT_TOTAL.load(Ordering::Relaxed),
-    ));
-    samples.push(MetricSample::new(
-        "chat_pii_redaction_request_cache_miss_total",
-        "Number of chat PII redaction request-cache misses.",
-        MetricKind::Counter,
-        CHAT_PII_REDACTION_REQUEST_CACHE_MISS_TOTAL.load(Ordering::Relaxed),
-    ));
+    aether_common::push_metric_samples! {
+        samples;
+        Gauge "gateway_stage_metrics_enabled" => u64::from(enabled), "Whether detailed gateway stage latency histograms are enabled.";
+        Counter "stream_pre_first_byte_spawn_total" => STREAM_PRE_FIRST_BYTE_SPAWN_TOTAL.load(Ordering::Relaxed), "Number of per-request tasks spawned before the first client-visible stream byte.";
+        Counter "openai_chat_stream_target_select_raw_candidates_scanned_total" => OPENAI_CHAT_STREAM_RAW_TARGET_SELECT_SCANNED_TOTAL.load(Ordering::Relaxed), "Number of raw OpenAI chat stream candidates inspected by lightweight target selection.";
+        Counter "openai_chat_stream_payload_build_selected_total" => OPENAI_CHAT_STREAM_PAYLOAD_BUILD_SELECTED_TOTAL.load(Ordering::Relaxed), "Number of selected OpenAI chat stream raw candidates that entered full payload build.";
+        Counter "openai_chat_stream_payload_build_prefetch_avoided_total" => OPENAI_CHAT_STREAM_PAYLOAD_BUILD_PREFETCH_AVOIDED_TOTAL.load(Ordering::Relaxed), "Number of OpenAI chat stream candidate payload builds avoided during target-selection prefetch.";
+        Counter "openai_chat_stream_target_select_selected_rank_sum" => OPENAI_CHAT_STREAM_TARGET_SELECT_SELECTED_RANK_SUM.load(Ordering::Relaxed), "Sum of zero-based selected candidate ranks within OpenAI chat stream target-selection windows.";
+        Counter "openai_chat_model_directive_cache_hit_total" => OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_HIT_TOTAL.load(Ordering::Relaxed), "Number of per-request OpenAI chat model directive cache hits.";
+        Counter "openai_chat_model_directive_cache_miss_total" => OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_MISS_TOTAL.load(Ordering::Relaxed), "Number of per-request OpenAI chat model directive cache misses.";
+        Counter "chat_pii_redaction_request_cache_hit_total" => CHAT_PII_REDACTION_REQUEST_CACHE_HIT_TOTAL.load(Ordering::Relaxed), "Number of chat PII redaction request-cache hits.";
+        Counter "chat_pii_redaction_request_cache_miss_total" => CHAT_PII_REDACTION_REQUEST_CACHE_MISS_TOTAL.load(Ordering::Relaxed), "Number of chat PII redaction request-cache misses.";
+    };
     samples
-}
-
-pub(crate) fn record_stream_pre_first_byte_spawn() {
-    STREAM_PRE_FIRST_BYTE_SPAWN_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_stream_raw_candidates_scanned(count: usize) {
-    OPENAI_CHAT_STREAM_RAW_TARGET_SELECT_SCANNED_TOTAL.fetch_add(count as u64, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_stream_payload_build_selected() {
-    OPENAI_CHAT_STREAM_PAYLOAD_BUILD_SELECTED_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_stream_payload_build_prefetch_avoided(count: usize) {
-    OPENAI_CHAT_STREAM_PAYLOAD_BUILD_PREFETCH_AVOIDED_TOTAL
-        .fetch_add(count as u64, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_stream_target_select_selected_rank(rank: usize) {
-    OPENAI_CHAT_STREAM_TARGET_SELECT_SELECTED_RANK_SUM.fetch_add(rank as u64, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_model_directive_cache_hit() {
-    OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_HIT_TOTAL.fetch_add(1, Ordering::Relaxed);
-}
-
-pub(crate) fn record_openai_chat_model_directive_cache_miss() {
-    OPENAI_CHAT_MODEL_DIRECTIVE_CACHE_MISS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
 pub(crate) fn record_chat_pii_redaction_request_cache_hit() {

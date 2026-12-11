@@ -3,11 +3,11 @@ use std::io::Error as IoError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aether_ai_serving::{AiAttemptExecutionOutcome, AiAttemptRetryScope, UPSTREAM_IS_STREAM_KEY};
-use aether_contracts::{
+use aether_ai::serving::{AiAttemptExecutionOutcome, AiAttemptRetryScope, UPSTREAM_IS_STREAM_KEY};
+use aether_common::contracts::{
     ExecutionPlan, ExecutionResponseObservation, ExecutionResult, ExecutionTelemetry,
 };
-use aether_data_contracts::repository::candidates::RequestCandidateStatus;
+use aether_db::repository::candidates::RequestCandidateStatus;
 use aether_scheduler_core::{
     execution_error_details, parse_request_candidate_report_context,
     SchedulerRequestCandidateStatusUpdate,
@@ -29,13 +29,11 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, warn};
 
 use crate::api::response::{
-    attach_control_metadata_headers, build_client_response, build_client_response_from_parts,
+    attach_control_metadata_headers, build_client_response_from_parts,
     build_client_response_from_parts_with_mutator,
 };
 use crate::clock::current_unix_ms as current_request_candidate_unix_ms;
 use crate::control::GatewayControlDecision;
-#[cfg(test)]
-use crate::execution_runtime::remote_test_support::post_sync_plan_to_remote_execution_runtime;
 use crate::execution_runtime::submission::submit_local_core_error_or_sync_finalize;
 use crate::execution_runtime::transport::{
     append_upstream_response_body_chunk, build_execution_response_body, build_request_body,
@@ -50,6 +48,7 @@ use crate::execution_runtime::{
     local_failover_response_text, should_fallback_to_control_sync, should_finalize_sync_response,
     LocalFailoverDecision,
 };
+use crate::frontdoor::short_request_id;
 use crate::orchestration::{
     apply_local_execution_effect, build_local_error_flow_metadata, trace_upstream_response_body,
     with_error_flow_report_context, with_upstream_response_report_context,
@@ -69,7 +68,6 @@ use crate::request_diagnostics::{
 };
 use crate::usage::{spawn_sync_report, submit_sync_report};
 use crate::{usage::GatewaySyncReportRequest, AppState, GatewayError};
-use aether_gateway_frontdoor::short_request_id;
 
 #[path = "execution/policy.rs"]
 mod policy;
@@ -1475,12 +1473,6 @@ pub(crate) fn build_sync_json_whitespace_heartbeat_stream(
     build_json_whitespace_heartbeat_stream(rx, OPENAI_IMAGE_SYNC_JSON_HEARTBEAT_INTERVAL, None)
 }
 
-pub(crate) fn build_openai_image_sync_json_whitespace_heartbeat_stream(
-    rx: mpsc::Receiver<Result<Bytes, IoError>>,
-) -> impl futures_util::Stream<Item = Result<Bytes, IoError>> + Send + 'static {
-    build_sync_json_whitespace_heartbeat_stream(rx)
-}
-
 async fn openai_image_sync_json_heartbeat_final_bytes(
     result: Result<Option<Response<Body>>, GatewayError>,
 ) -> Vec<u8> {
@@ -1540,41 +1532,6 @@ async fn apply_sync_success_effects(
         LocalExecutionEffect::AdaptiveSuccess(LocalAdaptiveSuccessEffect),
     )
     .await;
-}
-
-#[cfg(test)]
-enum RemoteSyncFallbackOutcome {
-    Executed(ExecutionResult),
-    ClientResponse(Response<Body>),
-    Unavailable,
-}
-
-#[allow(clippy::too_many_arguments)] // internal function, grouping would add unnecessary indirection
-pub(crate) async fn execute_execution_runtime_sync(
-    state: &AppState,
-    request_path: &str,
-    mut plan: ExecutionPlan,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan_kind: &str,
-    report_kind: Option<String>,
-    mut report_context: Option<serde_json::Value>,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    execute_execution_runtime_sync_impl(
-        state,
-        request_path,
-        plan,
-        trace_id,
-        decision,
-        plan_kind,
-        report_kind,
-        report_context,
-        true,
-        None,
-        None,
-        None,
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2158,111 +2115,6 @@ async fn execute_execution_runtime_sync_impl(
         terminal_guard.disarm();
     }
     result
-}
-
-#[allow(clippy::too_many_arguments)] // internal helper mirroring execute path context
-#[cfg(test)]
-async fn execute_sync_via_remote_execution_runtime(
-    state: &AppState,
-    remote_execution_runtime_base_url: &str,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    plan: &ExecutionPlan,
-    plan_request_id: &str,
-    plan_candidate_id: Option<&str>,
-    report_context: Option<&serde_json::Value>,
-    candidate_started_unix_secs: u64,
-    candidate_started_at: Instant,
-) -> Result<RemoteSyncFallbackOutcome, GatewayError> {
-    let remote_request_started_at_unix_ms = current_request_candidate_unix_ms();
-    let remote_request_order_id = uuid::Uuid::now_v7().to_string();
-    let response = match post_sync_plan_to_remote_execution_runtime(
-        state,
-        remote_execution_runtime_base_url,
-        Some(trace_id),
-        plan,
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(err) => {
-            warn!(
-                event_name = "sync_execution_runtime_remote_unavailable",
-                log_type = "ops",
-                trace_id = %trace_id,
-                request_id = %short_request_id(plan_request_id),
-                candidate_id = ?plan_candidate_id,
-                error = ?err,
-                "gateway remote execution runtime sync unavailable"
-            );
-            let terminal_unix_secs = current_request_candidate_unix_ms();
-            record_local_request_candidate_status(
-                state,
-                plan,
-                report_context,
-                SchedulerRequestCandidateStatusUpdate {
-                    status: RequestCandidateStatus::Failed,
-                    status_code: None,
-                    error_type: Some("execution_runtime_unavailable".to_string()),
-                    error_message: Some(persisted_sync_abort_message(&err).to_string()),
-                    latency_ms: Some(elapsed_ms_since(candidate_started_at)),
-                    started_at_unix_ms: Some(candidate_started_unix_secs),
-                    finished_at_unix_ms: Some(terminal_unix_secs),
-                },
-            )
-            .await;
-            return Ok(RemoteSyncFallbackOutcome::Unavailable);
-        }
-    };
-
-    if response.status() != http::StatusCode::OK {
-        let terminal_unix_secs = current_request_candidate_unix_ms();
-        record_local_request_candidate_status(
-            state,
-            plan,
-            report_context,
-            SchedulerRequestCandidateStatusUpdate {
-                status: RequestCandidateStatus::Failed,
-                status_code: Some(response.status().as_u16()),
-                error_type: Some("execution_runtime_http_error".to_string()),
-                error_message: Some(format!(
-                    "execution runtime returned HTTP {}",
-                    response.status()
-                )),
-                latency_ms: Some(elapsed_ms_since(candidate_started_at)),
-                started_at_unix_ms: Some(candidate_started_unix_secs),
-                finished_at_unix_ms: Some(terminal_unix_secs),
-            },
-        )
-        .await;
-        return Ok(RemoteSyncFallbackOutcome::ClientResponse(
-            attach_control_metadata_headers(
-                build_client_response(response, trace_id, Some(decision))?,
-                Some(plan_request_id),
-                plan_candidate_id,
-            )?,
-        ));
-    }
-
-    let remote_response_observed_at_unix_ms = current_request_candidate_unix_ms();
-    let response_body = aether_http::read_response_bytes_with_limit(
-        response,
-        crate::execution_runtime::transport::execution_result_envelope_limit_bytes(
-            crate::headers::max_internal_buffered_body_bytes(),
-        ),
-    )
-    .await
-    .map_err(|err| GatewayError::Internal(err.to_string()))?;
-    let mut result = serde_json::from_slice::<ExecutionResult>(&response_body)
-        .map_err(|err| GatewayError::Internal(err.to_string()))?;
-    result
-        .response_observation
-        .get_or_insert(ExecutionResponseObservation {
-            request_started_at_unix_ms: remote_request_started_at_unix_ms,
-            response_headers_observed_at_unix_ms: remote_response_observed_at_unix_ms,
-            request_order_id: remote_request_order_id,
-        });
-    Ok(RemoteSyncFallbackOutcome::Executed(result))
 }
 
 const OPENAI_IMAGE_SYNC_PROGRESS_MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;

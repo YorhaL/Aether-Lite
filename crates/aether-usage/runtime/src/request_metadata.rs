@@ -1,5 +1,5 @@
-use aether_contracts::ExecutionPlan;
-use aether_data_contracts::repository::usage::{
+use aether_common::contracts::ExecutionPlan;
+use aether_db::repository::usage::{
     extract_provider_actual_service_tier_from_response,
     extract_provider_reasoning_effort_from_body, extract_provider_response_model_from_bodies,
     extract_provider_service_tier_from_body, normalize_provider_service_tier,
@@ -126,6 +126,7 @@ pub(crate) fn retain_first_byte_request_metadata(value: Option<Value>) -> Option
     (!metadata.is_empty()).then_some(Value::Object(metadata))
 }
 
+#[cfg(test)]
 pub(crate) fn sanitize_usage_request_metadata_ref(value: Option<&Value>) -> Option<Value> {
     project_usage_request_metadata_ref(value)
 }
@@ -399,8 +400,8 @@ pub(crate) fn attach_provider_actual_service_tier_metadata(
 
 #[cfg(test)]
 mod tests {
-    use aether_contracts::{ExecutionPlan, RequestBody};
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+    use aether_common::contracts::{ExecutionPlan, RequestBody};
+    use aether_db::repository::usage::UsageBodyCaptureState;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
@@ -686,10 +687,7 @@ mod tests {
                 Some(&Value::Null)
             );
             assert!(
-                aether_data_contracts::repository::usage::billing_multiplier_snapshot(Some(
-                    &metadata
-                ))
-                .is_err()
+                aether_db::repository::usage::billing_multiplier_snapshot(Some(&metadata)).is_err()
             );
         }
     }

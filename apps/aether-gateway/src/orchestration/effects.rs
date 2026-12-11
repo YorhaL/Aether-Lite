@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
-use aether_contracts::ExecutionPlan;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_common::cache::ExpiringMap;
+use aether_common::contracts::ExecutionPlan;
+use aether_db::repository::provider_catalog::{
     ProviderCatalogKeyAdaptiveState, ProviderCatalogKeyAdaptiveStateUpdate,
     ProviderCatalogKeyHealthStateUpdate,
 };
@@ -235,16 +235,6 @@ fn report_context_string_field<'a>(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-}
-
-fn report_context_u64_field(report_context: Option<&Value>, field: &str) -> Option<u64> {
-    report_context
-        .and_then(|context| context.get(field))
-        .and_then(|value| {
-            value
-                .as_u64()
-                .or_else(|| value.as_str().and_then(|value| value.parse::<u64>().ok()))
-        })
 }
 
 fn local_scheduler_affinity_cache_key(report_context: Option<&Value>) -> Option<String> {

@@ -22,21 +22,21 @@ use tokio_util::sync::CancellationToken;
 use tower::{Service as _, ServiceExt as _};
 use tracing::{debug, info, warn};
 
-use aether_crypto::warm_fernet_secret;
-use aether_data::lifecycle::export::{
+use aether_common::crypto::warm_fernet_secret;
+use aether_common::runtime::{
+    init_service_runtime, FileLoggingConfig, LogDestination, LogFormat, LogRotation,
+    ServiceRuntimeConfig,
+};
+use aether_db::lifecycle::export::{
     copy_database_records, export_database_jsonl, import_database_jsonl_with_options,
     DataCopyOptions, DataImportOptions, ExportDomain, MAX_JSONL_INPUT_BYTES,
 };
-use aether_data::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
+use aether_db::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
+use aether_gateway::frontdoor::{http_connection_limit, HttpConnectionBudget};
 use aether_gateway::{
     attach_static_frontend, build_router_with_state,
     prewarm_direct_h2c_sender_cache_from_env_for_startup, set_gateway_frontdoor_app_port, AppState,
     FrontdoorCorsConfig, FrontdoorUserRpmConfig, GatewayDataConfig, UsageRuntimeConfig,
-};
-use aether_gateway_frontdoor::{http_connection_limit, HttpConnectionBudget};
-use aether_runtime::{
-    init_service_runtime, FileLoggingConfig, LogDestination, LogFormat, LogRotation,
-    ServiceRuntimeConfig,
 };
 use aether_runtime_state::{
     RedisClientConfig, RuntimeSemaphoreConfig, RuntimeState, RuntimeStateBackendMode,
@@ -1602,7 +1602,7 @@ impl Args {
     }
 
     fn runtime_config(&self) -> Result<ServiceRuntimeConfig, std::io::Error> {
-        let default_log_filter = "aether_gateway=info,aether_data=info";
+        let default_log_filter = "aether_gateway=info,aether_db=info";
         let config = self
             .logging
             .apply_to_runtime_config(ServiceRuntimeConfig::new(
@@ -1976,7 +1976,7 @@ fn validate_deployment_topology(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _log_shutdown = aether_runtime::LogShutdownGuard::new();
+    let _log_shutdown = aether_common::runtime::LogShutdownGuard::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(GATEWAY_TOKIO_WORKER_STACK_SIZE_BYTES)
@@ -2406,7 +2406,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tokio::pin!(server);
         tokio::select! {
             result = &mut server => result,
-            signal = aether_runtime::wait_for_shutdown_signal() => {
+            signal = aether_common::runtime::wait_for_shutdown_signal() => {
                 signal?;
                 info!("shutdown signal received, draining gateway requests");
                 shutdown.cancel();
@@ -3303,7 +3303,7 @@ async fn prepare_database_startup_requirements(
 }
 
 fn format_pending_migrations(
-    pending: &[aether_data::lifecycle::migrate::PendingMigrationInfo],
+    pending: &[aether_db::lifecycle::migrate::PendingMigrationInfo],
 ) -> String {
     pending
         .iter()
@@ -3313,7 +3313,7 @@ fn format_pending_migrations(
 }
 
 fn format_pending_backfills(
-    pending: &[aether_data::lifecycle::backfill::PendingBackfillInfo],
+    pending: &[aether_db::lifecycle::backfill::PendingBackfillInfo],
 ) -> String {
     pending
         .iter()
@@ -3492,7 +3492,7 @@ mod tests {
         MAX_GATEWAY_LISTEN_BACKLOG, MIN_GATEWAY_HTTP2_MAX_CONCURRENT_STREAMS,
         MIN_GATEWAY_LISTEN_BACKLOG,
     };
-    use aether_data::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
+    use aether_db::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
     use aether_gateway::AppState;
     use bytes::Bytes;
     use clap::Parser;
@@ -3761,7 +3761,7 @@ mod tests {
         let config = args.runtime_config().expect("runtime config should build");
         assert_eq!(
             config.default_log_filter,
-            "aether_gateway=info,aether_data=info"
+            "aether_gateway=info,aether_db=info"
         );
     }
 
@@ -3772,7 +3772,7 @@ mod tests {
             .expect("runtime config should build");
         assert_eq!(
             config.default_log_filter,
-            "aether_gateway=info,aether_data=info"
+            "aether_gateway=info,aether_db=info"
         );
     }
 
@@ -3783,7 +3783,7 @@ mod tests {
         let config = args.runtime_config().expect("runtime config should build");
         assert_eq!(
             config.default_log_filter,
-            "aether_gateway=info,aether_data=info"
+            "aether_gateway=info,aether_db=info"
         );
     }
 
@@ -3794,7 +3794,7 @@ mod tests {
         let config = args.runtime_config().expect("runtime config should build");
         assert_eq!(
             config.default_log_filter,
-            "aether_gateway=info,aether_data=info"
+            "aether_gateway=info,aether_db=info"
         );
     }
 

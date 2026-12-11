@@ -83,7 +83,7 @@ pub(crate) async fn connect_upstream_websocket(
 }
 
 pub(crate) async fn connect_upstream_websocket_plan(
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     limits: WebSocketSessionLimits,
     errors: UpstreamWebSocketErrorCodes,
 ) -> Result<UpstreamWebSocketConnection, &'static str> {
@@ -112,7 +112,7 @@ pub(crate) async fn connect_upstream_websocket_plan(
 async fn connect_upstream_websocket_inner(
     upstream_url: &Url,
     headers: HeaderMap,
-    transport_profile: Option<&aether_contracts::ResolvedTransportProfile>,
+    transport_profile: Option<&aether_common::contracts::ResolvedTransportProfile>,
     connect_timeout: Option<Duration>,
     limits: WebSocketSessionLimits,
     errors: UpstreamWebSocketErrorCodes,
@@ -167,7 +167,7 @@ fn guarded_websocket_upstream_url(
 }
 
 fn websocket_response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         headers
             .get_all(http::header::CONNECTION)
             .iter()
@@ -272,7 +272,7 @@ pub(crate) fn websocket_handshake_headers(
 
 pub(crate) fn websocket_timeouts(
     decision: &AiExecutionDecision,
-) -> Option<aether_contracts::ExecutionTimeouts> {
+) -> Option<aether_common::contracts::ExecutionTimeouts> {
     let mut timeouts = decision.timeouts.clone()?;
     timeouts.read_ms = None;
     timeouts.first_byte_ms = None;

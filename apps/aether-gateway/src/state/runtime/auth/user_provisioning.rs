@@ -101,22 +101,12 @@ impl AppState {
         Ok(updated)
     }
 
-    pub(crate) async fn find_active_provider_name(
-        &self,
-        provider_id: &str,
-    ) -> Result<Option<String>, GatewayError> {
-        self.data
-            .find_active_provider_name(provider_id)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn initialize_auth_user_wallet(
         &self,
         user_id: &str,
         initial_balance_usd: f64,
         unlimited: bool,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let balance = if unlimited {
@@ -128,7 +118,7 @@ impl AppState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let wallet = aether_data::repository::wallet::StoredWalletSnapshot::new(
+            let wallet = aether_db::repository::wallet::StoredWalletSnapshot::new(
                 uuid::Uuid::new_v4().to_string(),
                 Some(user_id.to_string()),
                 None,
@@ -168,7 +158,7 @@ impl AppState {
         api_key_id: &str,
         initial_balance_usd: f64,
         unlimited: bool,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let balance = if unlimited {
@@ -180,7 +170,7 @@ impl AppState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let wallet = aether_data::repository::wallet::StoredWalletSnapshot::new(
+            let wallet = aether_db::repository::wallet::StoredWalletSnapshot::new(
                 uuid::Uuid::new_v4().to_string(),
                 None,
                 Some(api_key_id.to_string()),
@@ -219,7 +209,7 @@ impl AppState {
         &self,
         user_id: &str,
         limit_mode: &str,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let mut guard = store.lock().expect("auth wallet store should lock");
@@ -253,7 +243,7 @@ impl AppState {
         &self,
         api_key_id: &str,
         limit_mode: &str,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let mut guard = store.lock().expect("auth wallet store should lock");
@@ -293,7 +283,7 @@ impl AppState {
         status: &str,
         total_consumed: f64,
         updated_at_unix_secs: Option<u64>,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let mut guard = store.lock().expect("auth wallet store should lock");
@@ -346,7 +336,7 @@ impl AppState {
         status: &str,
         total_consumed: f64,
         updated_at_unix_secs: Option<u64>,
-    ) -> Result<Option<aether_data::repository::wallet::StoredWalletSnapshot>, GatewayError> {
+    ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let mut guard = store.lock().expect("auth wallet store should lock");
@@ -394,7 +384,7 @@ impl AppState {
     pub(crate) async fn delete_wallet_if_unreferenced(
         &self,
         wallet_id: &str,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+        owner: aether_db::repository::wallet::WalletLookupKey<'_>,
     ) -> Result<bool, GatewayError> {
         if wallet_id.trim().is_empty() {
             return Ok(false);
@@ -403,24 +393,24 @@ impl AppState {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let owner_matches =
-                |wallet: &aether_data::repository::wallet::StoredWalletSnapshot| match owner {
-                    aether_data::repository::wallet::WalletLookupKey::UserId(user_id) => {
+                |wallet: &aether_db::repository::wallet::StoredWalletSnapshot| match owner {
+                    aether_db::repository::wallet::WalletLookupKey::UserId(user_id) => {
                         !user_id.trim().is_empty()
                             && wallet.id == wallet_id
                             && wallet.user_id.as_deref() == Some(user_id)
                             && wallet.api_key_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
+                    aether_db::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
                         !api_key_id.trim().is_empty()
                             && wallet.id == wallet_id
                             && wallet.api_key_id.as_deref() == Some(api_key_id)
                             && wallet.user_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::WalletId(_) => false,
+                    aether_db::repository::wallet::WalletLookupKey::WalletId(_) => false,
                 };
             if matches!(
                 owner,
-                aether_data::repository::wallet::WalletLookupKey::WalletId(_)
+                aether_db::repository::wallet::WalletLookupKey::WalletId(_)
             ) {
                 return Err(GatewayError::Internal(
                     "wallet compensation requires an explicit user or API-key owner".to_string(),
@@ -467,8 +457,8 @@ impl AppState {
 impl AppState {
     pub(crate) async fn delete_wallet_if_snapshot_matches_and_unreferenced(
         &self,
-        expected: &aether_data::repository::wallet::StoredWalletSnapshot,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+        expected: &aether_db::repository::wallet::StoredWalletSnapshot,
+        owner: aether_db::repository::wallet::WalletLookupKey<'_>,
     ) -> Result<bool, GatewayError> {
         if expected.id.trim().is_empty() {
             return Ok(false);
@@ -477,24 +467,24 @@ impl AppState {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let owner_matches =
-                |wallet: &aether_data::repository::wallet::StoredWalletSnapshot| match owner {
-                    aether_data::repository::wallet::WalletLookupKey::UserId(user_id) => {
+                |wallet: &aether_db::repository::wallet::StoredWalletSnapshot| match owner {
+                    aether_db::repository::wallet::WalletLookupKey::UserId(user_id) => {
                         !user_id.trim().is_empty()
                             && wallet.id == expected.id
                             && wallet.user_id.as_deref() == Some(user_id)
                             && wallet.api_key_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
+                    aether_db::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
                         !api_key_id.trim().is_empty()
                             && wallet.id == expected.id
                             && wallet.api_key_id.as_deref() == Some(api_key_id)
                             && wallet.user_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::WalletId(_) => false,
+                    aether_db::repository::wallet::WalletLookupKey::WalletId(_) => false,
                 };
             if matches!(
                 owner,
-                aether_data::repository::wallet::WalletLookupKey::WalletId(_)
+                aether_db::repository::wallet::WalletLookupKey::WalletId(_)
             ) {
                 return Err(GatewayError::Internal(
                     "wallet compensation requires an explicit user or API-key owner".to_string(),
@@ -533,9 +523,9 @@ impl AppState {
 impl AppState {
     pub(crate) async fn restore_wallet_if_snapshot_matches(
         &self,
-        before: &aether_data::repository::wallet::StoredWalletSnapshot,
-        after: &aether_data::repository::wallet::StoredWalletSnapshot,
-        owner: aether_data::repository::wallet::WalletLookupKey<'_>,
+        before: &aether_db::repository::wallet::StoredWalletSnapshot,
+        after: &aether_db::repository::wallet::StoredWalletSnapshot,
+        owner: aether_db::repository::wallet::WalletLookupKey<'_>,
     ) -> Result<bool, GatewayError> {
         if before.id.trim().is_empty() || after.id.trim().is_empty() {
             return Ok(false);
@@ -549,22 +539,22 @@ impl AppState {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
             let owner_matches =
-                |wallet: &aether_data::repository::wallet::StoredWalletSnapshot| match owner {
-                    aether_data::repository::wallet::WalletLookupKey::UserId(user_id) => {
+                |wallet: &aether_db::repository::wallet::StoredWalletSnapshot| match owner {
+                    aether_db::repository::wallet::WalletLookupKey::UserId(user_id) => {
                         !user_id.trim().is_empty()
                             && wallet.user_id.as_deref() == Some(user_id)
                             && wallet.api_key_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
+                    aether_db::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => {
                         !api_key_id.trim().is_empty()
                             && wallet.api_key_id.as_deref() == Some(api_key_id)
                             && wallet.user_id.is_none()
                     }
-                    aether_data::repository::wallet::WalletLookupKey::WalletId(_) => false,
+                    aether_db::repository::wallet::WalletLookupKey::WalletId(_) => false,
                 };
             if matches!(
                 owner,
-                aether_data::repository::wallet::WalletLookupKey::WalletId(_)
+                aether_db::repository::wallet::WalletLookupKey::WalletId(_)
             ) {
                 return Err(GatewayError::Internal(
                     "wallet restore requires an explicit user or API-key owner".to_string(),
@@ -598,15 +588,7 @@ impl AppState {
     }
 }
 
-impl AppState {
-    pub(crate) async fn rollback_provisional_auth_user(
-        &self,
-        user_id: &str,
-    ) -> Result<(), GatewayError> {
-        self.rollback_provisional_auth_user_with_wallet(user_id, None)
-            .await
-    }
-}
+impl AppState {}
 
 impl AppState {
     pub(crate) async fn rollback_provisional_auth_user_with_wallet(
@@ -635,7 +617,7 @@ impl AppState {
         user_id: &str,
         initial_gift_usd: f64,
         unlimited: bool,
-    ) -> Result<Option<aether_data::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
+    ) -> Result<Option<aether_db::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
     {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
@@ -658,7 +640,7 @@ impl AppState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let wallet = aether_data::repository::wallet::StoredWalletSnapshot::new(
+            let wallet = aether_db::repository::wallet::StoredWalletSnapshot::new(
                 uuid::Uuid::new_v4().to_string(),
                 Some(user_id.to_string()),
                 None,
@@ -679,7 +661,7 @@ impl AppState {
                 existing.user_id.as_deref() == Some(user_id) && existing.api_key_id.is_none()
             }) {
                 return Ok(Some(
-                    aether_data::repository::wallet::InitializeAuthWalletOutcome {
+                    aether_db::repository::wallet::InitializeAuthWalletOutcome {
                         wallet: existing.clone(),
                         created: false,
                     },
@@ -690,7 +672,7 @@ impl AppState {
 
             self.invalidate_auth_context_cache();
             return Ok(Some(
-                aether_data::repository::wallet::InitializeAuthWalletOutcome {
+                aether_db::repository::wallet::InitializeAuthWalletOutcome {
                     wallet,
                     created: true,
                 },
@@ -709,7 +691,7 @@ impl AppState {
         api_key_id: &str,
         initial_gift_usd: f64,
         unlimited: bool,
-    ) -> Result<Option<aether_data::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
+    ) -> Result<Option<aether_db::repository::wallet::InitializeAuthWalletOutcome>, GatewayError>
     {
         #[cfg(test)]
         if let Some(store) = self.auth_wallet_store.as_ref() {
@@ -732,7 +714,7 @@ impl AppState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let wallet = aether_data::repository::wallet::StoredWalletSnapshot::new(
+            let wallet = aether_db::repository::wallet::StoredWalletSnapshot::new(
                 uuid::Uuid::new_v4().to_string(),
                 None,
                 Some(api_key_id.to_string()),
@@ -753,7 +735,7 @@ impl AppState {
                 existing.api_key_id.as_deref() == Some(api_key_id) && existing.user_id.is_none()
             }) {
                 return Ok(Some(
-                    aether_data::repository::wallet::InitializeAuthWalletOutcome {
+                    aether_db::repository::wallet::InitializeAuthWalletOutcome {
                         wallet: existing.clone(),
                         created: false,
                     },
@@ -763,7 +745,7 @@ impl AppState {
             drop(wallets);
             self.invalidate_auth_context_cache();
             return Ok(Some(
-                aether_data::repository::wallet::InitializeAuthWalletOutcome {
+                aether_db::repository::wallet::InitializeAuthWalletOutcome {
                     wallet,
                     created: true,
                 },

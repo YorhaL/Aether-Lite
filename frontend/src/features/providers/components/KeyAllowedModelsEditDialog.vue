@@ -9,62 +9,32 @@
   >
     <template #default>
       <div class="space-y-4">
-        <!-- 搜索栏 -->
-        <div class="flex items-center gap-2">
-          <div class="flex-1 relative">
-            <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              v-model="searchQuery"
-              :placeholder="t('ui.searchModelsOrAddACustomModel')"
-              class="pl-8 h-9"
-            />
-          </div>
-          <!-- 已选数量徽章 -->
-          <span
-            v-if="selectedModels.length === 0 && !isAutoFetchMode"
-            class="h-7 px-2.5 text-xs rounded-md flex items-center bg-muted text-muted-foreground shrink-0"
-          > {{ t('ui.allModels') }} </span>
-          <span
-            v-else-if="selectedModels.length === 0 && isAutoFetchMode"
-            class="h-7 px-2.5 text-xs rounded-md flex items-center bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0"
-          > {{ t('ui.noModelsSelected') }} </span>
-          <span
-            v-else
-            class="h-7 px-2.5 text-xs rounded-md flex items-center bg-primary/10 text-primary shrink-0"
-          > {{ t('ui.selected') }} {{ selectedModels.length }} {{ t('ui.items3a11681') }} </span>
-          <!-- 刷新上游模型按钮 -->
-          <button
-            v-if="upstreamModelsLoaded"
-            type="button"
-            class="p-2 hover:bg-muted rounded-md transition-colors shrink-0"
-            :disabled="fetchingUpstreamModels"
-            :title="t('ui.refreshUpstreamModels')"
-            @click="refreshUpstreamModels"
-          >
-            <RefreshCw
-              class="w-4 h-4"
-              :class="{ 'animate-spin': fetchingUpstreamModels }"
-            />
-          </button>
-          <button
-            v-else-if="!fetchingUpstreamModels"
-            type="button"
-            class="p-2 hover:bg-muted rounded-md transition-colors shrink-0"
-            :title="t('ui.fetchModelsFromProvider')"
-            @click="refreshUpstreamModels"
-          >
-            <Zap class="w-4 h-4" />
-          </button>
-          <Loader2
-            v-else
-            class="w-4 h-4 animate-spin text-muted-foreground shrink-0"
-          />
-        </div>
+        <ModelPickerSearchBar
+          v-model:search-query="searchQuery"
+          :placeholder="t('ui.searchModelsOrAddACustomModel')"
+          show-upstream-fetch
+          :upstream-loaded="upstreamModelsLoaded"
+          :fetching="fetchingUpstreamModels"
+          @fetch-upstream="refreshUpstreamModels"
+        >
+          <template #badge>
+            <span
+              v-if="selectedModels.length === 0 && !isAutoFetchMode"
+              class="h-7 px-2.5 text-xs rounded-md flex items-center bg-muted text-muted-foreground shrink-0"
+            > {{ t('ui.allModels') }} </span>
+            <span
+              v-else-if="selectedModels.length === 0 && isAutoFetchMode"
+              class="h-7 px-2.5 text-xs rounded-md flex items-center bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0"
+            > {{ t('ui.noModelsSelected') }} </span>
+            <span
+              v-else
+              class="h-7 px-2.5 text-xs rounded-md flex items-center bg-primary/10 text-primary shrink-0"
+            > {{ t('ui.selected') }} {{ selectedModels.length }} {{ t('ui.items3a11681') }} </span>
+          </template>
+        </ModelPickerSearchBar>
 
-        <!-- 模型列表 -->
         <div class="border rounded-lg overflow-hidden">
           <div class="max-h-96 overflow-y-auto">
-            <!-- 加载中 -->
             <div
               v-if="loadingProviderModels"
               class="flex items-center justify-center py-12"
@@ -73,7 +43,6 @@
             </div>
 
             <template v-else>
-              <!-- 添加自定义模型（搜索内容不在列表中时显示） -->
               <div
                 v-if="searchQuery && canAddAsCustom"
                 class="px-3 py-2 border-b bg-background sticky top-0 z-30"
@@ -90,221 +59,78 @@
                 </div>
               </div>
 
-              <!-- 自定义模型 -->
-              <div v-if="customModels.length > 0">
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-20 cursor-pointer hover:bg-muted/80 transition-colors"
-                  @click="toggleGroupCollapse('custom')"
+              <ModelPickerGroup
+                v-for="section in pickerSections"
+                :key="section.key"
+                :title="section.title"
+                :count="section.count"
+                :items="section.items"
+                :collapsed="collapsedGroups.has(section.key)"
+                :show-select-all="section.showSelectAll"
+                :all-selected="section.allSelected"
+                :disabled="section.disabled"
+                @toggle-collapse="collapsedGroups = toggleCollapsedGroup(collapsedGroups, section.key)"
+                @toggle-all="section.onToggleAll?.()"
+                @select-item="section.onSelect($event.id)"
+              >
+                <template
+                  v-if="section.extraHint"
+                  #header-extra
                 >
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      class="w-4 h-4 transition-transform shrink-0"
-                      :class="collapsedGroups.has('custom') ? '-rotate-90' : ''"
-                    />
-                    <span class="text-xs font-medium">{{ t('ui.customModel') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ customModels.length }})</span>
-                  </div>
-                </div>
-                <div
-                  v-show="!collapsedGroups.has('custom')"
-                  class="space-y-1 p-2"
-                >
+                  <span class="text-xs text-muted-foreground">{{ section.extraHint }}</span>
+                </template>
+                <template #item="{ item }">
                   <div
-                    v-for="model in sortedCustomModels"
-                    :key="model"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
-                    @click="toggleModel(model)"
+                    v-if="section.key === 'global'"
+                    class="flex-1 min-w-0"
                   >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="selectedModels.includes(model) ? 'bg-primary border-primary' : ''"
+                    <p class="text-sm font-medium truncate">
+                      {{ item.label }}
+                    </p>
+                    <p
+                      v-if="item.subtitle"
+                      class="text-xs text-muted-foreground truncate font-mono"
                     >
-                      <Check
-                        v-if="selectedModels.includes(model)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <span class="text-sm font-mono truncate flex-1">{{ model }}</span>
-                    <button
-                      v-if="selectedModels.includes(model)"
-                      type="button"
-                      class="p-1 rounded hover:bg-muted-foreground/10 transition-colors shrink-0 text-muted-foreground"
-                      :title="isLocked(model) ? t('ui.lockedClickToUnlock') : t('ui.lockToRetainDuringRefresh')"
-                      @click="toggleLock(model, $event)"
-                    >
-                      <Lock
-                        v-if="isLocked(model)"
-                        class="w-3.5 h-3.5"
-                      />
-                      <LockOpen
-                        v-else
-                        class="w-3.5 h-3.5"
-                      />
-                    </button>
+                      {{ item.subtitle }}
+                    </p>
                   </div>
-                </div>
-              </div>
-
-              <!-- 提供商模型 -->
-              <template v-if="filteredProviderModels.length > 0">
-                <!-- 标题 sticky top -->
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-20 cursor-pointer hover:bg-muted/80 transition-colors"
-                  @click="toggleGroupCollapse('global')"
-                >
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      class="w-4 h-4 transition-transform shrink-0"
-                      :class="collapsedGroups.has('global') ? '-rotate-90' : ''"
-                    />
-                    <span class="text-xs font-medium">{{ t('ui.providerModel') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ filteredProviderModels.length }})</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="text-xs text-primary hover:underline"
-                    @click.stop="toggleAllProviderModels"
-                  >
-                    {{ isAllProviderModelsSelected ? t('ui.deselectAll') : t('ui.selectAll') }}
-                  </button>
-                </div>
-                <!-- 内容 -->
-                <div
-                  v-show="!collapsedGroups.has('global')"
-                  class="space-y-1 p-2"
-                >
+                  <span
+                    v-else
+                    class="text-sm font-mono truncate flex-1"
+                  >{{ item.label }}</span>
                   <div
-                    v-for="model in filteredProviderModels"
-                    :key="model.name"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer"
-                    @click="toggleModel(model.name)"
+                    v-if="item.formats?.length"
+                    class="flex items-center gap-1 shrink-0"
                   >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="selectedModels.includes(model.name) ? 'bg-primary border-primary' : ''"
-                    >
-                      <Check
-                        v-if="selectedModels.includes(model.name)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <div class="flex-1 min-w-0">
-                      <p class="text-sm font-medium truncate">
-                        {{ model.name }}
-                      </p>
-                      <p
-                        v-if="model.global_model_display_name || model.global_model_name"
-                        class="text-xs text-muted-foreground truncate font-mono"
-                      >
-                        {{ model.global_model_display_name || model.global_model_name }}
-                      </p>
-                    </div>
-                    <button
-                      v-if="selectedModels.includes(model.name)"
-                      type="button"
-                      class="p-1 rounded hover:bg-muted-foreground/10 transition-colors shrink-0 text-muted-foreground"
-                      :title="isLocked(model.name) ? t('ui.lockedClickToUnlock') : t('ui.lockToRetainDuringRefresh')"
-                      @click="toggleLock(model.name, $event)"
-                    >
-                      <Lock
-                        v-if="isLocked(model.name)"
-                        class="w-3.5 h-3.5"
-                      />
-                      <LockOpen
-                        v-else
-                        class="w-3.5 h-3.5"
-                      />
-                    </button>
-                  </div>
-                </div>
-              </template>
-
-              <!-- 上游模型 -->
-              <template v-if="filteredUpstreamModels.length > 0">
-                <!-- 标题 sticky -->
-                <div
-                  class="flex items-center justify-between px-3 py-2 bg-muted sticky top-0 z-20 cursor-pointer hover:bg-muted/80 transition-colors"
-                  @click="toggleGroupCollapse('upstream')"
-                >
-                  <div class="flex items-center gap-2">
-                    <ChevronDown
-                      class="w-4 h-4 transition-transform shrink-0"
-                      :class="collapsedGroups.has('upstream') ? '-rotate-90' : ''"
-                    />
-                    <span class="text-xs font-medium">{{ t('ui.upstreamModels') }}</span>
-                    <span class="text-xs text-muted-foreground">({{ upstreamModelNames.length }})</span>
                     <span
-                      v-if="isAutoFetchMode"
-                      class="text-xs text-muted-foreground"
-                    > {{ t('ui.automaticSync') }} </span>
+                      v-for="fmt in item.formats"
+                      :key="fmt"
+                      class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
+                    >
+                      {{ formatApiFormatShort(fmt) }}
+                    </span>
                   </div>
                   <button
-                    v-if="!isAutoFetchMode"
+                    v-if="item.selected"
                     type="button"
-                    class="text-xs text-primary hover:underline"
-                    @click.stop="toggleAllUpstreamModels"
+                    class="p-1 rounded hover:bg-muted-foreground/10 transition-colors shrink-0 text-muted-foreground"
+                    :title="isLocked(item.id) ? t('ui.lockedClickToUnlock') : t('ui.lockToRetainDuringRefresh')"
+                    @click="toggleLock(item.id, $event)"
                   >
-                    {{ isAllUpstreamModelsSelected ? t('ui.deselectAll') : t('ui.selectAll') }}
+                    <Lock
+                      v-if="isLocked(item.id)"
+                      class="w-3.5 h-3.5"
+                    />
+                    <LockOpen
+                      v-else
+                      class="w-3.5 h-3.5"
+                    />
                   </button>
-                </div>
-                <!-- 内容 -->
-                <div
-                  v-show="!collapsedGroups.has('upstream')"
-                  class="space-y-1 p-2"
-                >
-                  <div
-                    v-for="model in filteredUpstreamModels"
-                    :key="model.id"
-                    class="flex items-center gap-2 px-2 py-1.5 rounded"
-                    :class="isAutoFetchMode ? 'opacity-80' : 'hover:bg-muted cursor-pointer'"
-                    @click="handleUpstreamModelClick(model)"
-                  >
-                    <div
-                      class="w-4 h-4 border rounded flex items-center justify-center shrink-0"
-                      :class="[
-                        selectedModels.includes(model.id) ? 'bg-primary border-primary' : '',
-                        isAutoFetchMode ? 'opacity-50' : ''
-                      ]"
-                    >
-                      <Check
-                        v-if="selectedModels.includes(model.id)"
-                        class="w-3 h-3 text-primary-foreground"
-                      />
-                    </div>
-                    <span class="text-sm font-mono truncate flex-1">{{ model.id }}</span>
-                    <!-- API 格式标签 -->
-                    <div class="flex items-center gap-1 shrink-0">
-                      <span
-                        v-for="fmt in model.api_formats"
-                        :key="fmt"
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
-                      >
-                        {{ formatApiFormatShort(fmt) }}
-                      </span>
-                    </div>
-                    <button
-                      v-if="selectedModels.includes(model.id)"
-                      type="button"
-                      class="p-1 rounded hover:bg-muted-foreground/10 transition-colors shrink-0 text-muted-foreground"
-                      :title="isLocked(model.id) ? t('ui.lockedClickToUnlock') : t('ui.lockToRetainDuringRefresh')"
-                      @click="toggleLock(model.id, $event)"
-                    >
-                      <Lock
-                        v-if="isLocked(model.id)"
-                        class="w-3.5 h-3.5"
-                      />
-                      <LockOpen
-                        v-else
-                        class="w-3.5 h-3.5"
-                      />
-                    </button>
-                  </div>
-                </div>
-              </template>
+                </template>
+              </ModelPickerGroup>
 
-              <!-- 空状态 -->
               <div
-                v-if="showEmptyState"
+                v-if="pickerSections.length === 0"
                 class="flex flex-col items-center justify-center py-12 text-muted-foreground"
               >
                 <Shield class="w-10 h-10 mb-2 opacity-30" />
@@ -343,33 +169,19 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { Loader2, Lock, LockOpen, Plus, Shield } from 'lucide-vue-next'
 import { useI18n } from '@/i18n'
-
-import { ref, computed, watch, onUnmounted } from 'vue'
-import {
-  Shield,
-  Search,
-  Loader2,
-  Plus,
-  Check,
-  ChevronDown,
-  Lock,
-  LockOpen,
-  RefreshCw,
-  Zap
-} from 'lucide-vue-next'
-import { Dialog, Button, Input } from '@/components/ui'
+import { Button, Dialog } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { useDiscardConfirm } from '@/composables/useDiscardConfirm'
 import { parseApiError } from '@/utils/errorParser'
-import {
-  getProviderModels,
-  updateProviderKey,
-  type EndpointAPIKey,
-  type AllowedModels,
-} from '@/api/endpoints'
-import { useUpstreamModelsCache } from '../composables/useUpstreamModelsCache'
+import { getProviderModels, updateProviderKey, type AllowedModels, type EndpointAPIKey } from '@/api/endpoints'
 import { formatApiFormatShort, type UpstreamModel } from '@/api/endpoints/types'
+import { useUpstreamModelsCache } from '../composables/useUpstreamModelsCache'
+import ModelPickerSearchBar from './ModelPickerSearchBar.vue'
+import ModelPickerGroup, { type ModelPickerGroupItem } from './ModelPickerGroup.vue'
+import { sortStringsByQueryMatch, toggleAllInArray, toggleCollapsedGroup } from './model-picker-helpers'
 
 interface AvailableModel {
   name: string
@@ -390,7 +202,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-
 const { success, error: showError, warning: showWarning } = useToast()
 const { confirmDiscard } = useDiscardConfirm(() => hasChanges.value)
 const { fetchModels: fetchCachedModels } = useUpstreamModelsCache()
@@ -400,260 +211,191 @@ const saving = ref(false)
 const loadingProviderModels = ref(false)
 const fetchingUpstreamModels = ref(false)
 const upstreamModelsLoaded = ref(false)
-
-// 用于取消异步操作的标志
 let loadingCancelled = false
 
-// 搜索
 const searchQuery = ref('')
-
-// 可用模型列表（该 Provider 已关联的模型）
 const allProviderModels = ref<AvailableModel[]>([])
-// 上游模型列表（从 API 查询获取）
 const upstreamModels = ref<UpstreamModel[]>([])
-
-// 已选中的模型
 const selectedModels = ref<string[]>([])
 const initialSelectedModels = ref<string[]>([])
-
-// 已锁定的模型
 const lockedModels = ref<string[]>([])
 const initialLockedModels = ref<string[]>([])
-
-// 所有添加过的自定义模型（包括已取消勾选的，保存前不消失）
 const allCustomModels = ref<string[]>([])
-
-// 是否为自动获取模式
-const isAutoFetchMode = computed(() => props.apiKey?.auto_fetch_models ?? false)
-
-// 空状态判断
-const showEmptyState = computed(() => {
-  return filteredProviderModels.value.length === 0 &&
-         filteredUpstreamModels.value.length === 0 &&
-         customModels.value.length === 0
-})
-
-// 折叠状态
 const collapsedGroups = ref<Set<string>>(new Set())
 
-// 是否有更改
-const hasChanges = computed(() => {
-  // 检查选中模型是否有变化
-  if (selectedModels.value.length !== initialSelectedModels.value.length) return true
-  const sorted1 = [...selectedModels.value].sort()
-  const sorted2 = [...initialSelectedModels.value].sort()
-  if (sorted1.some((v, i) => v !== sorted2[i])) return true
+const isAutoFetchMode = computed(() => props.apiKey?.auto_fetch_models ?? false)
 
-  // 检查锁定模型是否有变化
-  if (lockedModels.value.length !== initialLockedModels.value.length) return true
-  const sortedLocked1 = [...lockedModels.value].sort()
-  const sortedLocked2 = [...initialLockedModels.value].sort()
-  return sortedLocked1.some((v, i) => v !== sortedLocked2[i])
-})
-
-// 所有已知模型的集合（提供商模型 + 上游模型）
-const allKnownModels = computed(() => {
-  const set = new Set<string>()
-  allProviderModels.value.forEach(m => set.add(m.name))
-  upstreamModels.value.forEach(m => set.add(m.id))
-  return set
-})
-
-// 提供商模型名称集合（用于判断模型是否为“提供商模型”分组项）
-const providerModelNamesSet = computed(() => {
-  return new Set(allProviderModels.value.map(m => m.name))
-})
-
-// 判断模型是否为“提供商模型”分组项
-function isProviderModel(modelId: string): boolean {
-  return providerModelNamesSet.value.has(modelId)
+function arraysEqualSorted(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) return false
+  const sortedLeft = [...left].sort()
+  const sortedRight = [...right].sort()
+  return sortedLeft.every((value, index) => value === sortedRight[index])
 }
 
-// 上游模型列表（后端已按 id 聚合，包含 api_formats 数组）
-// 这里只做排序
-const upstreamModelList = computed(() => {
-  return [...upstreamModels.value].sort((a, b) => a.id.localeCompare(b.id))
-})
+const hasChanges = computed(() =>
+  !arraysEqualSorted(selectedModels.value, initialSelectedModels.value)
+  || !arraysEqualSorted(lockedModels.value, initialLockedModels.value),
+)
 
-// 上游模型名称列表（用于计数和全选判断）
+const providerModelNamesSet = computed(() => new Set(allProviderModels.value.map(m => m.name)))
+const upstreamModelList = computed(() => [...upstreamModels.value].sort((a, b) => a.id.localeCompare(b.id)))
 const upstreamModelNames = computed(() => upstreamModelList.value.map(m => m.id))
+const allKnownModels = computed(() => new Set([...providerModelNamesSet.value, ...upstreamModelNames.value]))
+const selectedModelSet = computed(() => new Set(selectedModels.value))
 
-// 过滤后的上游模型
 const filteredUpstreamModels = computed(() => {
-  if (!searchQuery.value.trim()) return upstreamModelList.value
-  const query = searchQuery.value.toLowerCase()
-  return upstreamModelList.value.filter(m => m.id.toLowerCase().includes(query))
+  const query = searchQuery.value.trim().toLowerCase()
+  return query ? upstreamModelList.value.filter(m => m.id.toLowerCase().includes(query)) : upstreamModelList.value
 })
 
-// 上游模型是否全选
-const isAllUpstreamModelsSelected = computed(() => {
-  if (filteredUpstreamModels.value.length === 0) return false
-  return filteredUpstreamModels.value.every(m => selectedModels.value.includes(m.id))
-})
-
-// 全选/取消全选上游模型
-function toggleAllUpstreamModels() {
-  const allIds = filteredUpstreamModels.value.map(m => m.id)
-  if (isAllUpstreamModelsSelected.value) {
-    selectedModels.value = selectedModels.value.filter(id => !allIds.includes(id))
-  } else {
-    allIds.forEach(id => {
-      if (!selectedModels.value.includes(id)) {
-        selectedModels.value.push(id)
-      }
-    })
-  }
-}
-
-// 处理上游模型点击（自动同步模式下禁用）
-function handleUpstreamModelClick(model: UpstreamModel) {
-  if (!isAutoFetchMode.value) {
-    toggleModel(model.id)
-  }
-}
-
-// 自定义模型列表（显示所有添加过的，不因取消勾选而消失）
-const customModels = computed(() => {
-  return allCustomModels.value
-})
-
-// 排序后的自定义模型（搜索命中的排前面）
-const sortedCustomModels = computed(() => {
-  const search = searchQuery.value.toLowerCase().trim()
-  if (!search) return customModels.value
-
-  const matched: string[] = []
-  const unmatched: string[] = []
-  for (const m of customModels.value) {
-    if (m.toLowerCase().includes(search)) {
-      matched.push(m)
-    } else {
-      unmatched.push(m)
-    }
-  }
-  return [...matched, ...unmatched]
-})
-
-// 判断搜索内容是否可以作为自定义模型添加
-const canAddAsCustom = computed(() => {
-  const search = searchQuery.value.trim()
-  if (!search) return false
-  // 已经选中了就不显示
-  if (selectedModels.value.includes(search)) return false
-  // 已经在自定义模型列表中就不显示
-  if (allCustomModels.value.includes(search)) return false
-  // 精确匹配提供商模型就不显示
-  if (allProviderModels.value.some(m => m.name === search)) return false
-  // 精确匹配上游模型就不显示
-  if (upstreamModelNames.value.includes(search)) return false
-  return true
-})
-
-// 搜索过滤后的提供商模型
 const filteredProviderModels = computed(() => {
-  if (!searchQuery.value.trim()) return allProviderModels.value
-  const query = searchQuery.value.toLowerCase()
+  const query = searchQuery.value.trim().toLowerCase()
+  if (!query) return allProviderModels.value
   return allProviderModels.value.filter(m =>
-    m.name.toLowerCase().includes(query) ||
-    m.display_name.toLowerCase().includes(query) ||
-    (m.global_model_name || '').toLowerCase().includes(query) ||
-    (m.global_model_display_name || '').toLowerCase().includes(query)
+    [m.name, m.display_name, m.global_model_name, m.global_model_display_name]
+      .some(field => (field || '').toLowerCase().includes(query)),
   )
 })
 
-// 提供商模型是否全选
-const isAllProviderModelsSelected = computed(() => {
-  if (filteredProviderModels.value.length === 0) return false
-  return filteredProviderModels.value.every(m => selectedModels.value.includes(m.name))
+const sortedCustomModels = computed(() => sortStringsByQueryMatch(allCustomModels.value, searchQuery.value))
+
+const canAddAsCustom = computed(() => {
+  const search = searchQuery.value.trim()
+  return Boolean(search)
+    && !selectedModelSet.value.has(search)
+    && !allCustomModels.value.includes(search)
+    && !allKnownModels.value.has(search)
 })
 
-// 切换模型选中状态
+const isAllProviderModelsSelected = computed(() =>
+  filteredProviderModels.value.length > 0 && filteredProviderModels.value.every(m => selectedModelSet.value.has(m.name)),
+)
+const isAllUpstreamModelsSelected = computed(() =>
+  filteredUpstreamModels.value.length > 0 && filteredUpstreamModels.value.every(m => selectedModelSet.value.has(m.id)),
+)
+
+const pickerSections = computed(() => {
+  const sections: Array<{
+    key: string
+    title: string
+    count: number
+    items: ModelPickerGroupItem[]
+    showSelectAll: boolean
+    allSelected: boolean
+    disabled: boolean
+    extraHint?: string
+    onToggleAll?: () => void
+    onSelect: (id: string) => void
+  }> = []
+
+  if (allCustomModels.value.length > 0) {
+    sections.push({
+      key: 'custom',
+      title: t('ui.customModel'),
+      count: allCustomModels.value.length,
+      items: sortedCustomModels.value.map(id => ({ id, label: id, selected: selectedModelSet.value.has(id) })),
+      showSelectAll: false,
+      allSelected: false,
+      disabled: false,
+      onSelect: toggleModel,
+    })
+  }
+  if (filteredProviderModels.value.length > 0) {
+    sections.push({
+      key: 'global',
+      title: t('ui.providerModel'),
+      count: filteredProviderModels.value.length,
+      items: filteredProviderModels.value.map(m => ({
+        id: m.name,
+        label: m.name,
+        subtitle: m.global_model_display_name || m.global_model_name,
+        selected: selectedModelSet.value.has(m.name),
+      })),
+      showSelectAll: true,
+      allSelected: isAllProviderModelsSelected.value,
+      disabled: false,
+      onToggleAll: toggleAllProviderModels,
+      onSelect: toggleModel,
+    })
+  }
+  if (filteredUpstreamModels.value.length > 0) {
+    sections.push({
+      key: 'upstream',
+      title: t('ui.upstreamModels'),
+      count: upstreamModelNames.value.length,
+      items: filteredUpstreamModels.value.map(m => ({
+        id: m.id,
+        label: m.id,
+        selected: selectedModelSet.value.has(m.id),
+        formats: m.api_formats,
+      })),
+      showSelectAll: !isAutoFetchMode.value,
+      allSelected: isAllUpstreamModelsSelected.value,
+      disabled: isAutoFetchMode.value,
+      extraHint: isAutoFetchMode.value ? t('ui.automaticSync') : undefined,
+      onToggleAll: () => {
+        selectedModels.value = toggleAllInArray(
+          selectedModels.value,
+          filteredUpstreamModels.value.map(m => m.id),
+          isAllUpstreamModelsSelected.value,
+        )
+      },
+      onSelect: (id) => {
+        if (!isAutoFetchMode.value) toggleModel(id)
+      },
+    })
+  }
+  return sections
+})
+
 function toggleModel(modelId: string) {
   const idx = selectedModels.value.indexOf(modelId)
   if (idx === -1) {
     selectedModels.value.push(modelId)
-    // 自动获取模式下，勾选提供商模型时自动锁定
-    // 防止下次刷新时被覆盖（即使全局模型与上游模型同名）
-    if (isAutoFetchMode.value && isProviderModel(modelId)) {
-      if (!lockedModels.value.includes(modelId)) {
-        lockedModels.value.push(modelId)
-      }
+    if (isAutoFetchMode.value && providerModelNamesSet.value.has(modelId) && !lockedModels.value.includes(modelId)) {
+      lockedModels.value.push(modelId)
     }
   } else {
     selectedModels.value.splice(idx, 1)
-    // 取消选中时也取消锁定
     const lockIdx = lockedModels.value.indexOf(modelId)
-    if (lockIdx !== -1) {
-      lockedModels.value.splice(lockIdx, 1)
-    }
+    if (lockIdx !== -1) lockedModels.value.splice(lockIdx, 1)
   }
 }
 
-// 切换模型锁定状态
 function toggleLock(modelId: string, event: Event) {
   event.stopPropagation()
-  // 只有已选中的模型才能锁定
   if (!selectedModels.value.includes(modelId)) return
-
   const idx = lockedModels.value.indexOf(modelId)
-  if (idx === -1) {
-    lockedModels.value.push(modelId)
-  } else {
-    lockedModels.value.splice(idx, 1)
-  }
+  if (idx === -1) lockedModels.value.push(modelId)
+  else lockedModels.value.splice(idx, 1)
 }
 
-// 检查模型是否被锁定
-function isLocked(modelId: string): boolean {
-  return lockedModels.value.includes(modelId)
-}
+const isLocked = (modelId: string) => lockedModels.value.includes(modelId)
 
-// 添加自定义模型
 function addCustomModel() {
   const model = searchQuery.value.trim()
-  if (model && !selectedModels.value.includes(model)) {
-    selectedModels.value.push(model)
-    // 同时添加到自定义模型列表（如果不在已知模型中）
-    if (!allKnownModels.value.has(model) && !allCustomModels.value.includes(model)) {
-      allCustomModels.value.push(model)
-    }
-    searchQuery.value = ''
+  if (!model || selectedModels.value.includes(model)) return
+  selectedModels.value.push(model)
+  if (!allKnownModels.value.has(model) && !allCustomModels.value.includes(model)) {
+    allCustomModels.value.push(model)
   }
+  searchQuery.value = ''
 }
 
-// 全选/取消全选提供商模型
 function toggleAllProviderModels() {
   const allNames = filteredProviderModels.value.map(m => m.name)
-  if (isAllProviderModelsSelected.value) {
-    // 取消全选
-    selectedModels.value = selectedModels.value.filter(id => !allNames.includes(id))
-    // 同时取消锁定
+  const wasAllSelected = isAllProviderModelsSelected.value
+  const newlySelected = wasAllSelected
+    ? []
+    : allNames.filter(name => !selectedModelSet.value.has(name))
+  selectedModels.value = toggleAllInArray(selectedModels.value, allNames, wasAllSelected)
+  if (wasAllSelected) {
     lockedModels.value = lockedModels.value.filter(id => !allNames.includes(id))
-  } else {
-    // 全选
-    allNames.forEach(name => {
-      if (!selectedModels.value.includes(name)) {
-        selectedModels.value.push(name)
-        // 自动获取模式下，勾选提供商模型时自动锁定
-        if (isAutoFetchMode.value && !lockedModels.value.includes(name)) {
-          lockedModels.value.push(name)
-        }
-      }
-    })
+  } else if (isAutoFetchMode.value) {
+    lockedModels.value = toggleAllInArray(lockedModels.value, newlySelected, false)
   }
 }
 
-// 切换折叠状态
-function toggleGroupCollapse(group: string) {
-  if (collapsedGroups.value.has(group)) {
-    collapsedGroups.value.delete(group)
-  } else {
-    collapsedGroups.value.add(group)
-  }
-  collapsedGroups.value = new Set(collapsedGroups.value)
-}
-
-// 加载该 Provider 已关联的模型
 async function loadProviderModels() {
   loadingProviderModels.value = true
   try {
@@ -663,18 +405,15 @@ async function loadProviderModels() {
       name: m.provider_model_name,
       display_name: m.global_model_display_name || m.global_model_name || m.provider_model_name,
       global_model_name: m.global_model_name,
-      global_model_display_name: m.global_model_display_name
+      global_model_display_name: m.global_model_display_name,
     }))
   } catch {
-    if (loadingCancelled) return
-    showError(t('ui.failedToLoadProviderModels'), t('ui.error'))
+    if (!loadingCancelled) showError(t('ui.failedToLoadProviderModels'), t('ui.error'))
   } finally {
     loadingProviderModels.value = false
   }
 }
 
-// 从提供商获取模型（使用缓存）
-// 传 apiKeyId，获取当前 Key 自己能访问的上游模型
 async function fetchUpstreamModels(forceRefresh = false) {
   if (!props.providerId || !props.apiKey) return
   try {
@@ -684,12 +423,9 @@ async function fetchUpstreamModels(forceRefresh = false) {
     if (result.models.length > 0) {
       upstreamModels.value = result.models
       upstreamModelsLoaded.value = true
-      // 获取上游模型后，从自定义模型列表中移除已变成已知的模型
       const upstreamIds = new Set(result.models.map((m: UpstreamModel) => m.id))
       allCustomModels.value = allCustomModels.value.filter(m => !upstreamIds.has(m))
-      if (result.warning) {
-        showWarning(result.warning, t('ui.failedToFetchSomeFormats'))
-      }
+      if (result.warning) showWarning(result.warning, t('ui.failedToFetchSomeFormats'))
     } else if (result.error) {
       showError(result.error, t('ui.failedToFetchUpstreamModels'))
     }
@@ -698,68 +434,42 @@ async function fetchUpstreamModels(forceRefresh = false) {
   }
 }
 
-// 手动刷新上游模型（强制跳过缓存）
 async function refreshUpstreamModels() {
   await fetchUpstreamModels(true)
   if (upstreamModels.value.length > 0) {
     success(t('ui.upstreamModelsRefreshed'))
-    // 获取成功后收缩所有分组
     collapsedGroups.value = new Set(['global', 'upstream', 'custom'])
   }
 }
 
-// 解析 allowed_models
-function parseAllowedModels(allowed: AllowedModels): string[] {
-  if (allowed === null || allowed === undefined) {
-    return []
-  }
-  return [...allowed]
-}
-
 async function initializeDialogState(apiKey: EndpointAPIKey) {
   loadingCancelled = false
-
-  const parsed = parseAllowedModels(apiKey.allowed_models ?? null)
+  const parsed = apiKey.allowed_models ? [...apiKey.allowed_models] : []
   selectedModels.value = [...parsed]
   initialSelectedModels.value = [...parsed]
-
   const locked = apiKey.locked_models ?? []
   lockedModels.value = [...locked]
   initialLockedModels.value = [...locked]
-
   searchQuery.value = ''
   upstreamModels.value = []
   upstreamModelsLoaded.value = false
   allCustomModels.value = []
-
-  if (apiKey.auto_fetch_models) {
-    collapsedGroups.value = new Set(['global', 'custom'])
-  } else {
-    collapsedGroups.value = new Set()
-  }
+  collapsedGroups.value = apiKey.auto_fetch_models ? new Set(['global', 'custom']) : new Set()
 
   await loadProviderModels()
+  if (apiKey.auto_fetch_models) await fetchUpstreamModels()
 
-  if (apiKey.auto_fetch_models) {
-    await fetchUpstreamModels()
-  }
-
-  const upstreamModelIdsSet = new Set(upstreamModels.value.map(m => m.id))
-  allCustomModels.value = selectedModels.value.filter(m =>
-    !providerModelNamesSet.value.has(m) && !upstreamModelIdsSet.has(m)
+  const upstreamIds = new Set(upstreamModels.value.map(m => m.id))
+  allCustomModels.value = selectedModels.value.filter(
+    m => !providerModelNamesSet.value.has(m) && !upstreamIds.has(m),
   )
 }
 
-// 监听对话框打开 / 当前 key 变化
 watch([() => props.open, () => props.apiKey], async ([open, apiKey]) => {
-  if (open && apiKey) {
-    await initializeDialogState(apiKey)
-  } else {
-    loadingCancelled = true
-  }
+  if (open && apiKey) await initializeDialogState(apiKey)
+  else loadingCancelled = true
 }, { immediate: true })
 
-// 组件卸载时取消所有异步操作
 onUnmounted(() => {
   loadingCancelled = true
 })
@@ -776,20 +486,11 @@ async function handleCancel() {
 
 async function handleSave() {
   if (!props.apiKey) return
-
   saving.value = true
   try {
-    const newAllowed: AllowedModels = selectedModels.value.length > 0
-      ? [...selectedModels.value]
-      : null
-
-    // 只保存已选中且被锁定的模型
+    const newAllowed: AllowedModels = selectedModels.value.length > 0 ? [...selectedModels.value] : null
     const newLocked = lockedModels.value.filter(m => selectedModels.value.includes(m))
-
-    await updateProviderKey(props.apiKey.id, {
-      allowed_models: newAllowed,
-      locked_models: newLocked
-    })
+    await updateProviderKey(props.apiKey.id, { allowed_models: newAllowed, locked_models: newLocked })
     success(t('ui.modelPermissionsUpdated'), t('ui.success'))
     emit('saved')
     emit('close')
@@ -799,5 +500,4 @@ async function handleSave() {
     saving.value = false
   }
 }
-
 </script>

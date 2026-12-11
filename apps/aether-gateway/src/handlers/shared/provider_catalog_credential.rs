@@ -1,4 +1,4 @@
-use aether_crypto::looks_like_fernet_ciphertext;
+use aether_common::crypto::looks_like_fernet_ciphertext;
 
 use crate::AppState;
 
@@ -116,7 +116,7 @@ pub(crate) fn open_provider_catalog_credential(
 
 #[cfg(test)]
 mod tests {
-    use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
+    use aether_common::crypto::DEVELOPMENT_ENCRYPTION_KEY;
 
     use super::{
         open_provider_catalog_credential, seal_provider_catalog_credential,

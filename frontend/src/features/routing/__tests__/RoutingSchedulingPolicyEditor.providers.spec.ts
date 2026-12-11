@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import { getProvidersSummary, type ProviderWithEndpointsSummary } from '@/api/endpoints'
 import type { GlobalModelResponse } from '@/api/global-models'
 import RoutingSchedulingPolicyEditor from '../components/RoutingSchedulingPolicyEditor.vue'
@@ -26,8 +27,6 @@ const providerSources = [
   is_active: true,
   api_formats: ['openai:chat'],
 })) as ProviderWithEndpointsSummary[]
-const mounted: Array<{ app: App, root: HTMLElement }> = []
-
 function mountEditor(selectedModels?: string[], initialModels = globalModels) {
   const initial = createEmptyRoutingGroupConfig()
   const config = ref(selectedModels === undefined ? initial : writeSchedulingPolicies(initial, [{
@@ -36,9 +35,7 @@ function mountEditor(selectedModels?: string[], initialModels = globalModels) {
   }]))
   const models = ref(initialModels)
   const inspect = vi.fn()
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp({
+  const { root } = mountComponent({
     setup: () => () => h(RoutingSchedulingPolicyEditor, {
       config: config.value,
       globalModels: models.value,
@@ -48,8 +45,6 @@ function mountEditor(selectedModels?: string[], initialModels = globalModels) {
       'provider-status': ({ provider }: { provider: ProviderWithEndpointsSummary }) => h('span', { 'data-provider-status': provider.id }, '余额已连接'),
     }),
   })
-  app.mount(root)
-  mounted.push({ app, root })
   return { root, config, models, inspect }
 }
 
@@ -81,19 +76,6 @@ beforeEach(() => {
   vi.mocked(getProvidersSummary).mockResolvedValue({
     items: providerSources, total: providerSources.length, page: 1, page_size: 9999,
   })
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  })
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  vi.unstubAllGlobals()
 })
 
 describe('scheduling provider filtering', () => {

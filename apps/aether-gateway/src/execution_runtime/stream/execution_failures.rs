@@ -1,8 +1,8 @@
-use aether_ai_serving::AiAttemptRetryScope;
-use aether_contracts::{
+use aether_ai::serving::AiAttemptRetryScope;
+use aether_common::contracts::{
     ExecutionError, ExecutionErrorKind, ExecutionPhase, ExecutionPlan, ExecutionTelemetry,
 };
-use aether_data_contracts::repository::candidates::RequestCandidateStatus;
+use aether_db::repository::candidates::RequestCandidateStatus;
 use aether_scheduler_core::SchedulerRequestCandidateStatusUpdate;
 use aether_usage_runtime::{
     build_sync_terminal_usage_payload_seed, build_terminal_usage_context_seed,
@@ -21,6 +21,7 @@ use crate::execution_runtime::ai_attempt_retry_scope_from_failure_disposition;
 use crate::execution_runtime::submission::{
     resolve_core_error_background_report_kind, submit_local_core_error_or_sync_finalize,
 };
+use crate::frontdoor::short_request_id;
 use crate::orchestration::{
     apply_local_execution_effect, classify_failure_disposition,
     resolve_local_failover_analysis_for_attempt,
@@ -33,7 +34,6 @@ use crate::request_candidate_runtime::record_report_request_candidate_status;
 use crate::request_diagnostics::attach_current_request_diagnostics_and_candidate_timing_to_report_context;
 use crate::usage::submit_sync_report;
 use crate::{usage::GatewaySyncReportRequest, AppState, GatewayError};
-use aether_gateway_frontdoor::short_request_id;
 
 #[derive(Debug, Clone)]
 pub(super) struct StreamFailureReport {
@@ -104,25 +104,6 @@ fn stable_stream_failure_message(error_type: &str) -> &'static str {
     }
 }
 
-fn public_execution_error_message(error: &ExecutionError) -> String {
-    match &error.kind {
-        ExecutionErrorKind::ConnectTimeout => "Upstream connection timed out".to_string(),
-        ExecutionErrorKind::FirstByteTimeout => {
-            "Upstream response timed out before the first byte".to_string()
-        }
-        ExecutionErrorKind::ReadTimeout => "Upstream response stream timed out".to_string(),
-        ExecutionErrorKind::Upstream4xx | ExecutionErrorKind::Upstream5xx => error
-            .upstream_status
-            .map(|status| format!("Upstream request returned HTTP {status}"))
-            .unwrap_or_else(|| "Upstream request failed".to_string()),
-        ExecutionErrorKind::TlsError => "Upstream TLS connection failed".to_string(),
-        ExecutionErrorKind::ProxyError => "Upstream proxy request failed".to_string(),
-        ExecutionErrorKind::ProtocolError => UPSTREAM_STREAM_FAILURE_MESSAGE.to_string(),
-        ExecutionErrorKind::Cancelled => "Request was cancelled".to_string(),
-        ExecutionErrorKind::Internal => "Execution runtime stream failed".to_string(),
-    }
-}
-
 impl StreamFailureReport {
     fn into_body_jsons(self) -> (Value, Option<Value>) {
         let Self {
@@ -164,26 +145,6 @@ impl StreamFailureReport {
     }
 }
 
-pub(super) fn build_stream_failure_report(
-    error_type: impl Into<String>,
-    _error_message: impl Into<String>,
-    status_code: u16,
-) -> StreamFailureReport {
-    let error_type = error_type.into();
-    let error_message = stable_stream_failure_message(error_type.as_str()).to_string();
-    StreamFailureReport {
-        status_code,
-        error_type,
-        error_message,
-        upstream_status_code: Some(status_code),
-        transport_error: false,
-        honor_http_failover: false,
-        extra_error_fields: Map::new(),
-        provider_body_json: None,
-        analytics_failure: None,
-    }
-}
-
 pub(super) fn build_stream_transport_failure_report(
     error_type: impl Into<String>,
     _error_message: impl Into<String>,
@@ -200,55 +161,6 @@ pub(super) fn build_stream_transport_failure_report(
         extra_error_fields: Map::new(),
         provider_body_json: None,
         analytics_failure: None,
-    }
-}
-
-pub(super) fn build_stream_failure_from_execution_error(
-    error: &ExecutionError,
-) -> StreamFailureReport {
-    let transport_error = execution_error_is_transport(error);
-    let fallback_status_code = if matches!(
-        error.kind,
-        ExecutionErrorKind::ConnectTimeout
-            | ExecutionErrorKind::FirstByteTimeout
-            | ExecutionErrorKind::ReadTimeout
-    ) {
-        504
-    } else {
-        502
-    };
-    let status_code = error.upstream_status.unwrap_or(fallback_status_code);
-    let error_type = serde_json::to_value(&error.kind)
-        .ok()
-        .and_then(|value| value.as_str().map(ToOwned::to_owned))
-        .unwrap_or_else(|| "internal".to_string());
-    let error_message = public_execution_error_message(error);
-    let phase = serde_json::to_value(&error.phase).unwrap_or(Value::Null);
-    let mut error_object = Map::from_iter([
-        ("phase".to_string(), phase),
-        ("retryable".to_string(), Value::Bool(error.retryable)),
-        (
-            "failover_recommended".to_string(),
-            Value::Bool(error.failover_recommended),
-        ),
-    ]);
-    if let Some(upstream_status) = error.upstream_status {
-        error_object.insert("upstream_status".to_string(), Value::from(upstream_status));
-    }
-
-    StreamFailureReport {
-        status_code,
-        error_type,
-        error_message,
-        upstream_status_code: error.upstream_status,
-        transport_error,
-        honor_http_failover: error.upstream_status.is_some(),
-        extra_error_fields: error_object,
-        provider_body_json: None,
-        analytics_failure: crate::usage::reporting::failure::execution_error_analytics_context(
-            None, error,
-        )
-        .and_then(|context| context.get("analytics_failure").cloned()),
     }
 }
 
@@ -298,32 +210,6 @@ pub(super) fn build_stream_http_failure_report(
         provider_body_json: None,
         analytics_failure: None,
     }
-}
-
-fn execution_error_is_transport(error: &ExecutionError) -> bool {
-    if error.upstream_status.is_some() {
-        return false;
-    }
-    let explicit_transport_kind = matches!(
-        error.kind,
-        ExecutionErrorKind::ConnectTimeout
-            | ExecutionErrorKind::FirstByteTimeout
-            | ExecutionErrorKind::ReadTimeout
-            | ExecutionErrorKind::TlsError
-            | ExecutionErrorKind::ProxyError
-            | ExecutionErrorKind::ProtocolError
-    );
-    let retryable_internal_transport_phase = matches!(error.kind, ExecutionErrorKind::Internal)
-        && (error.retryable || error.failover_recommended)
-        && matches!(
-            error.phase,
-            ExecutionPhase::Connect
-                | ExecutionPhase::Handshake
-                | ExecutionPhase::Write
-                | ExecutionPhase::FirstByte
-                | ExecutionPhase::StreamRead
-        );
-    explicit_transport_kind || retryable_internal_transport_phase
 }
 
 fn first_non_empty_error_text(

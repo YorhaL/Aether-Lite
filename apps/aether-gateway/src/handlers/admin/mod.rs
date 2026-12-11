@@ -23,8 +23,7 @@ pub(crate) use self::observability::{
 };
 pub(crate) use self::provider::maybe_build_local_admin_providers_response;
 pub(crate) use self::request::{
-    AdminAppState, AdminGatewayProviderTransportSnapshot, AdminRequestContext, AdminRouteRequest,
-    AdminRouteResponse, AdminRouteResult,
+    AdminAppState, AdminRequestContext, AdminRouteRequest, AdminRouteResponse, AdminRouteResult,
 };
 pub(crate) use self::routes::maybe_build_local_admin_response;
 

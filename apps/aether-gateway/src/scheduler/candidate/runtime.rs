@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::repository::candidates::StoredRequestCandidate;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::candidates::StoredRequestCandidate;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use aether_scheduler_core::{
     auth_api_key_concurrency_limit_reached, build_provider_concurrent_limit_map,
     candidate_is_selectable_with_runtime_state, candidate_runtime_skip_reason_with_state,
@@ -159,25 +159,6 @@ async fn read_active_principal_requests(
     usize::try_from(count)
         .map(Some)
         .map_err(|_| GatewayError::Internal("active request count exceeds usize".to_string()))
-}
-
-pub(super) fn is_candidate_selectable(
-    candidate: &SchedulerMinimalCandidateSelectionCandidate,
-    snapshot: &CandidateRuntimeSelectionSnapshot,
-    now_unix_secs: u64,
-) -> bool {
-    candidate_is_selectable_with_runtime_state(CandidateRuntimeSelectabilityInput {
-        candidate,
-        recent_candidates: &snapshot.recent_candidates,
-        provider_concurrent_limits: &snapshot.provider_concurrent_limits,
-        provider_key_rpm_states: &snapshot.provider_key_rpm_states,
-        now_unix_secs,
-        rpm_reset_at: snapshot
-            .provider_key_rpm_reset_ats
-            .get(candidate.key_id.as_str())
-            .copied()
-            .flatten(),
-    })
 }
 
 pub(super) fn current_candidate_runtime_skip_reason(

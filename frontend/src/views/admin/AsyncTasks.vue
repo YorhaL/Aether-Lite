@@ -1,254 +1,165 @@
 <template>
   <div class="space-y-6 pb-8">
-    <!-- 统计卡片 -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <Card
+        v-for="card in statCards"
+        :key="card.key"
         variant="default"
         class="p-4"
       >
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-            <Zap class="w-5 h-5 text-primary" />
-          </div>
-          <div>
-            <p class="text-2xl font-bold">
-              {{ stats?.total ?? '-' }}
-            </p>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.text3be5a57c') }}
-            </p>
-          </div>
-        </div>
-      </Card>
-      <Card
-        variant="default"
-        class="p-4"
-      >
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center">
-            <Loader2
-              class="w-5 h-5 text-blue-500"
-              :class="{ 'animate-spin': runningCount > 0 }"
+          <div
+            class="w-10 h-10 rounded-lg flex items-center justify-center"
+            :class="card.iconBg"
+          >
+            <component
+              :is="card.icon"
+              class="w-5 h-5"
+              :class="[card.iconClass, card.spin ? 'animate-spin' : '']"
             />
           </div>
           <div>
             <p class="text-2xl font-bold">
-              {{ runningCount || '-' }}
+              {{ card.value }}
             </p>
             <p class="text-xs text-muted-foreground">
-              {{ t('lite.textfcb979ef') }}
-            </p>
-          </div>
-        </div>
-      </Card>
-      <Card
-        variant="default"
-        class="p-4"
-      >
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-green-500/10 flex items-center justify-center">
-            <CheckCircle class="w-5 h-5 text-green-500" />
-          </div>
-          <div>
-            <p class="text-2xl font-bold">
-              {{ stats?.by_status?.succeeded ?? '-' }}
-            </p>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.texte99b48a2') }}
-            </p>
-          </div>
-        </div>
-      </Card>
-      <Card
-        variant="default"
-        class="p-4"
-      >
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-amber-500/10 flex items-center justify-center">
-            <Calendar class="w-5 h-5 text-amber-500" />
-          </div>
-          <div>
-            <p class="text-2xl font-bold">
-              {{ stats?.registered_tasks ?? '-' }}
-            </p>
-            <p class="text-xs text-muted-foreground">
-              {{ t('lite.text95e31fb7') }}
+              {{ card.label }}
             </p>
           </div>
         </div>
       </Card>
     </div>
 
-    <!-- 任务表格 -->
-    <Card
-      variant="default"
-      class="overflow-hidden"
+    <ResponsiveTableLayout
+      :title="t('lite.text6598e011')"
+      :loading="loading && !tasks.length"
+      :empty="!tasks.length"
+      breakpoint="md"
+      desktop-class="overflow-x-auto"
+      mobile-class="divide-y divide-border/60"
     >
-      <!-- 标题和筛选器 -->
-      <div class="px-4 sm:px-6 py-3.5 border-b border-border/60">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h3 class="text-base font-semibold">
-            {{ t('lite.text6598e011') }}
-          </h3>
-          <div class="flex items-center gap-2">
-            <!-- 状态筛选 -->
-            <Select
-              v-model="filterStatus"
+      <template #actions>
+        <Select v-model="filterStatus">
+          <SelectTrigger class="w-28 h-8 text-xs border-border/60">
+            <SelectValue :placeholder="t('lite.text62e951a6')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem
+              v-for="opt in STATUS_FILTER_OPTIONS"
+              :key="opt.value"
+              :value="opt.value"
             >
-              <SelectTrigger class="w-28 h-8 text-xs border-border/60">
-                <SelectValue :placeholder="t('lite.text62e951a6')" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">
-                  {{ t('lite.text1a4c26d9') }}
-                </SelectItem>
-                <SelectItem value="queued">
-                  {{ t('lite.text4dcbbcfa') }}
-                </SelectItem>
-                <SelectItem value="running">
-                  {{ t('lite.text59424970') }}
-                </SelectItem>
-                <SelectItem value="retrying">
-                  {{ t('lite.textb7801301') }}
-                </SelectItem>
-                <SelectItem value="succeeded">
-                  {{ t('lite.text51991a5d') }}
-                </SelectItem>
-                <SelectItem value="failed">
-                  {{ t('lite.text3e3c8068') }}
-                </SelectItem>
-                <SelectItem value="cancelled">
-                  {{ t('lite.texta5ffdc95') }}
-                </SelectItem>
-                <SelectItem value="skipped">
-                  {{ t('lite.text9f38afd4') }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            <!-- 模型筛选 -->
-            <Input
-              v-model="filterModel"
-              type="text"
-              :placeholder="t('lite.text859253af')"
-              class="w-32 h-8 text-xs"
-            />
-            <!-- 刷新按钮 -->
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8"
-              :disabled="loading"
-              @click="fetchTasks"
-            >
-              <RefreshCw
-                class="w-3.5 h-3.5"
-                :class="{ 'animate-spin': loading }"
-              />
-            </Button>
-          </div>
+              {{ t(opt.labelKey) }}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <Input
+          v-model="filterModel"
+          type="text"
+          :placeholder="t('lite.text859253af')"
+          class="w-32 h-8 text-xs"
+        />
+        <Button
+          variant="ghost"
+          size="icon"
+          class="h-8 w-8"
+          :disabled="loading"
+          @click="fetchTasks"
+        >
+          <RefreshCw
+            class="w-3.5 h-3.5"
+            :class="{ 'animate-spin': loading }"
+          />
+        </Button>
+      </template>
+
+      <template #loading>
+        <div class="p-8 text-center">
+          <Loader2 class="w-8 h-8 animate-spin mx-auto text-muted-foreground" />
+          <p class="mt-2 text-sm text-muted-foreground">
+            {{ t('lite.text514c33af') }}
+          </p>
         </div>
-      </div>
+      </template>
 
-      <!-- 加载状态 -->
-      <div
-        v-if="loading && !tasks.length"
-        class="p-8 text-center"
-      >
-        <Loader2 class="w-8 h-8 animate-spin mx-auto text-muted-foreground" />
-        <p class="mt-2 text-sm text-muted-foreground">
-          {{ t('lite.text514c33af') }}
-        </p>
-      </div>
+      <template #empty>
+        <div class="p-8 text-center">
+          <Zap class="w-12 h-12 mx-auto text-muted-foreground/50" />
+          <p class="mt-2 text-sm text-muted-foreground">
+            {{ t('lite.text7e129903') }}
+          </p>
+        </div>
+      </template>
 
-      <!-- 空状态 -->
-      <div
-        v-else-if="!tasks.length"
-        class="p-8 text-center"
-      >
-        <Zap class="w-12 h-12 mx-auto text-muted-foreground/50" />
-        <p class="mt-2 text-sm text-muted-foreground">
-          {{ t('lite.text7e129903') }}
-        </p>
-      </div>
-
-      <!-- 桌面端表格 -->
-      <Table
-        v-else
-        class="hidden md:table min-w-[760px]"
-      >
-        <TableHeader>
-          <TableRow>
-            <TableHead class="w-[25%]">
-              {{ t('lite.text3172b317') }}
-            </TableHead>
-            <TableHead class="w-[15%]">
-              {{ isAdmin ? '用户/Provider' : 'Provider' }}
-            </TableHead>
-            <TableHead class="w-[12%]">
-              {{ t('lite.text62e951a6') }}
-            </TableHead>
-            <TableHead class="w-[10%]">
-              {{ t('lite.text749d7652') }}
-            </TableHead>
-            <TableHead class="w-[15%]">
-              {{ t('lite.text89b4aa63') }}
-            </TableHead>
-            <TableHead class="w-[8%] text-center">
-              {{ t('lite.textf3ea6d34') }}
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow
-            v-for="task in tasks"
-            :key="task.id"
-            class="cursor-pointer hover:bg-muted/50"
-            @click="openTaskDetail(task)"
-          >
-            <!-- 任务信息 -->
-            <TableCell>
-              <div class="space-y-1">
-                <div class="flex items-center gap-2">
-                  <span class="font-medium text-sm truncate">{{ displayTaskName(task) }}</span>
+      <template #desktop>
+        <Table class="min-w-[760px]">
+          <TableHeader>
+            <TableRow>
+              <TableHead class="w-[25%]">
+                {{ t('lite.text3172b317') }}
+              </TableHead>
+              <TableHead class="w-[15%]">
+                {{ isAdmin ? '用户/Provider' : 'Provider' }}
+              </TableHead>
+              <TableHead class="w-[12%]">
+                {{ t('lite.text62e951a6') }}
+              </TableHead>
+              <TableHead class="w-[10%]">
+                {{ t('lite.text749d7652') }}
+              </TableHead>
+              <TableHead class="w-[15%]">
+                {{ t('lite.text89b4aa63') }}
+              </TableHead>
+              <TableHead class="w-[8%] text-center">
+                {{ t('lite.textf3ea6d34') }}
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow
+              v-for="task in tasks"
+              :key="task.id"
+              class="cursor-pointer hover:bg-muted/50"
+              @click="openTaskDetail(task)"
+            >
+              <TableCell>
+                <div class="space-y-1">
+                  <span class="font-medium text-sm truncate block">{{ displayTaskName(task) }}</span>
+                  <p
+                    class="text-xs text-muted-foreground truncate max-w-[280px]"
+                    :title="displayTaskDescription(task)"
+                  >
+                    {{ displayTaskDescription(task) }}
+                  </p>
                 </div>
-                <p
-                  class="text-xs text-muted-foreground truncate max-w-[280px]"
-                  :title="displayTaskDescription(task)"
-                >
-                  {{ displayTaskDescription(task) }}
-                </p>
-              </div>
-            </TableCell>
-            <!-- 用户/Provider -->
-            <TableCell>
-              <div class="space-y-0.5 text-sm">
-                <div
-                  v-if="isAdmin"
-                  class="flex items-center gap-1.5"
-                >
-                  <User class="w-3 h-3 text-muted-foreground" />
-                  <span class="truncate max-w-[100px]">{{ task.username }}</span>
+              </TableCell>
+              <TableCell>
+                <div class="space-y-0.5 text-sm">
+                  <div
+                    v-if="isAdmin"
+                    class="flex items-center gap-1.5"
+                  >
+                    <User class="w-3 h-3 text-muted-foreground" />
+                    <span class="truncate max-w-[100px]">{{ task.username }}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 text-muted-foreground">
+                    <Server class="w-3 h-3" />
+                    <span class="truncate max-w-[100px]">{{ displayTaskSource(task) }}</span>
+                  </div>
                 </div>
-                <div class="flex items-center gap-1.5 text-muted-foreground">
-                  <Server class="w-3 h-3" />
-                  <span class="truncate max-w-[100px]">{{ displayTaskSource(task) }}</span>
-                </div>
-              </div>
-            </TableCell>
-            <!-- 状态 -->
-            <TableCell>
-              <div class="flex flex-col items-start gap-1">
-                <Badge
-                  :variant="getStatusVariant(task.status)"
-                  class="text-xs"
-                >
-                  {{ getStatusLabel(task.status) }}
-                </Badge>
-                <div
-                  v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
-                  class="w-full"
-                >
-                  <div class="flex items-center gap-2">
+              </TableCell>
+              <TableCell>
+                <div class="flex flex-col items-start gap-1">
+                  <Badge
+                    :variant="getStatusVariant(task.status)"
+                    class="text-xs"
+                  >
+                    {{ getStatusLabel(task.status) }}
+                  </Badge>
+                  <div
+                    v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
+                    class="w-full flex items-center gap-2"
+                  >
                     <div class="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
                       <div
                         class="h-full bg-primary transition-all"
@@ -258,39 +169,32 @@
                     <span class="text-xs text-muted-foreground">{{ task.progress_percent }}%</span>
                   </div>
                 </div>
-              </div>
-            </TableCell>
-            <!-- 参数 -->
-            <TableCell>
-              <div class="text-xs space-y-0.5 text-muted-foreground">
+              </TableCell>
+              <TableCell>
                 <div
                   v-if="task.duration_seconds || task.attempt"
-                  class="flex items-center gap-1"
+                  class="flex items-center gap-1 text-xs text-muted-foreground"
                 >
                   <Timer class="w-3 h-3" />
-                  <span>{{ task.duration_seconds ? `${task.duration_seconds}s` : `${task.attempt}/${task.max_attempts ?? 1}` }}</span>
+                  <span>{{ formatTaskAttempt(task) }}</span>
                 </div>
-              </div>
-            </TableCell>
-            <!-- 时间 -->
-            <TableCell>
-              <div class="text-xs space-y-0.5">
-                <div class="flex items-center gap-1.5 text-muted-foreground">
-                  <Clock class="w-3 h-3" />
-                  <span>{{ formatDate(task.created_at) }}</span>
+              </TableCell>
+              <TableCell>
+                <div class="text-xs space-y-0.5">
+                  <div class="flex items-center gap-1.5 text-muted-foreground">
+                    <Clock class="w-3 h-3" />
+                    <span>{{ formatDate(task.created_at) }}</span>
+                  </div>
+                  <div
+                    v-if="finishTime(task)"
+                    class="flex items-center gap-1.5 text-green-600 dark:text-green-400"
+                  >
+                    <CheckCircle class="w-3 h-3" />
+                    <span>{{ formatDate(finishTime(task)) }}</span>
+                  </div>
                 </div>
-                <div
-                  v-if="finishTime(task)"
-                  class="flex items-center gap-1.5 text-green-600 dark:text-green-400"
-                >
-                  <CheckCircle class="w-3 h-3" />
-                  <span>{{ formatDate(finishTime(task)) }}</span>
-                </div>
-              </div>
-            </TableCell>
-            <!-- 操作 -->
-            <TableCell class="text-center">
-              <div class="flex items-center justify-center gap-1">
+              </TableCell>
+              <TableCell class="text-center">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -300,28 +204,21 @@
                 >
                   <Eye class="w-4 h-4" />
                 </Button>
-              </div>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </template>
 
-      <!-- 移动端卡片列表 -->
-      <div
-        v-if="tasks.length"
-        class="md:hidden divide-y divide-border/60"
-      >
+      <template #mobile>
         <div
           v-for="task in tasks"
           :key="`m-${task.id}`"
           class="p-4 space-y-3 hover:bg-muted/30 cursor-pointer active:bg-muted/50 transition-colors"
           @click="openTaskDetail(task)"
         >
-          <!-- 顶部：模型和状态 -->
           <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0 flex-1">
-              <span class="font-medium text-sm truncate">{{ displayTaskName(task) }}</span>
-            </div>
+            <span class="font-medium text-sm truncate flex-1">{{ displayTaskName(task) }}</span>
             <Badge
               :variant="getStatusVariant(task.status)"
               class="text-xs shrink-0"
@@ -330,7 +227,6 @@
             </Badge>
           </div>
 
-          <!-- 进度条（如果有） -->
           <div
             v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
             class="space-y-1"
@@ -346,41 +242,40 @@
             </p>
           </div>
 
-          <!-- Prompt -->
           <p class="text-sm text-muted-foreground line-clamp-2">
             {{ displayTaskDescription(task) }}
           </p>
 
-          <!-- 信息网格 -->
-          <div class="grid grid-cols-2 gap-2 text-xs">
+          <div class="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
             <div
               v-if="isAdmin"
-              class="flex items-center gap-1.5 text-muted-foreground"
+              class="flex items-center gap-1.5"
             >
               <User class="w-3 h-3" />
               <span class="truncate">{{ task.username }}</span>
             </div>
-            <div class="flex items-center gap-1.5 text-muted-foreground">
+            <div class="flex items-center gap-1.5">
               <Server class="w-3 h-3" />
               <span class="truncate">{{ displayTaskSource(task) }}</span>
             </div>
-            <div class="flex items-center gap-1.5 text-muted-foreground">
+            <div class="flex items-center gap-1.5">
               <Clock class="w-3 h-3" />
               <span>{{ formatDate(task.created_at) }}</span>
             </div>
             <div
               v-if="task.duration_seconds || task.attempt"
-              class="flex items-center gap-1.5 text-muted-foreground"
+              class="flex items-center gap-1.5"
             >
               <Timer class="w-3 h-3" />
-              <span>{{ task.duration_seconds ? `${task.duration_seconds}s` : `${task.attempt}/${task.max_attempts ?? 1}` }}</span>
+              <span>{{ formatTaskAttempt(task) }}</span>
             </div>
           </div>
 
-          <!-- 操作按钮 -->
-          <div class="flex justify-end gap-2">
+          <div
+            v-if="authStore.canOperateAdmin && isRunningStatus(task.status)"
+            class="flex justify-end gap-2"
+          >
             <Button
-              v-if="authStore.canOperateAdmin && canCancel(task.status)"
               variant="outline"
               size="sm"
               class="h-7 text-xs text-red-500 border-red-200 hover:bg-red-50"
@@ -390,21 +285,21 @@
             </Button>
           </div>
         </div>
-      </div>
+      </template>
 
-      <!-- 分页 -->
-      <Pagination
-        v-if="total > 0"
-        :current="currentPage"
-        :total="total"
-        :page-size="pageSize"
-        cache-key="async-tasks-page-size"
-        @update:current="goToPage"
-        @update:page-size="handlePageSizeChange"
-      />
-    </Card>
+      <template #pagination>
+        <Pagination
+          v-if="total > 0"
+          :current="currentPage"
+          :total="total"
+          :page-size="pageSize"
+          cache-key="async-tasks-page-size"
+          @update:current="goToPage"
+          @update:page-size="handlePageSizeChange"
+        />
+      </template>
+    </ResponsiveTableLayout>
 
-    <!-- 任务详情抽屉 -->
     <Teleport to="body">
       <Transition name="drawer">
         <div
@@ -412,24 +307,20 @@
           class="fixed inset-0 z-50 flex justify-end"
           @click.self="closeDetail"
         >
-          <!-- 背景遮罩 -->
           <div
             class="absolute inset-0 bg-black/30 backdrop-blur-sm"
             @click="closeDetail"
           />
-          <!-- 抽屉内容 -->
           <Card class="relative h-full w-full sm:w-[800px] sm:max-w-[90vw] rounded-none shadow-2xl flex flex-col">
-            <!-- 固定头部 -->
             <div class="sticky top-0 z-10 bg-background border-b px-3 sm:px-6 py-3 sm:py-4 flex-shrink-0">
-              <!-- 第一行：标题、模型、状态、操作按钮 -->
               <div class="flex items-center justify-between gap-4 mb-3">
                 <div class="flex items-center gap-3 flex-wrap">
                   <h3 class="text-lg font-semibold">
                     {{ t('lite.textb19fb2fe') }}
                   </h3>
-                  <div class="flex items-center gap-1 text-sm font-mono text-muted-foreground bg-muted px-2 py-0.5 rounded">
-                    <span>{{ displayTaskName(selectedTask) }}</span>
-                  </div>
+                  <span class="text-sm font-mono text-muted-foreground bg-muted px-2 py-0.5 rounded">
+                    {{ displayTaskName(selectedTask) }}
+                  </span>
                   <Badge :variant="getStatusVariant(selectedTask.status)">
                     {{ getStatusLabel(selectedTask.status) }}
                   </Badge>
@@ -459,7 +350,6 @@
                   </Button>
                 </div>
               </div>
-              <!-- 第二行：关键元信息 -->
               <div class="flex items-center flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
                 <span class="flex items-center gap-1">
                   <span class="font-medium text-foreground">ID:</span>
@@ -469,12 +359,11 @@
                 <span>{{ formatDateFull(selectedTask.created_at) }}</span>
                 <template v-if="isAdmin">
                   <span class="opacity-40">|</span>
-                  <span> {{ t('lite.text527ad151') }} {{ selectedTask.username }}</span>
+                  <span>{{ t('lite.text527ad151') }} {{ selectedTask.username }}</span>
                 </template>
                 <span class="opacity-40">|</span>
                 <span>{{ displayTaskSource(selectedTask) }}</span>
               </div>
-              <!-- 进度条 -->
               <div
                 v-if="selectedTask.progress_percent > 0 && isRunningStatus(selectedTask.status)"
                 class="mt-3"
@@ -497,30 +386,25 @@
               </div>
             </div>
 
-            <!-- 可滚动内容区域 -->
             <div class="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-3 sm:py-4 space-y-5">
-              <!-- 错误信息 -->
               <div
                 v-if="selectedTask.error_message"
-                class="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800"
+                class="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200 dark:border-red-800 flex items-start gap-2"
               >
-                <div class="flex items-start gap-2">
-                  <AlertCircle class="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-                  <div>
-                    <p
-                      v-if="selectedTask.error_code"
-                      class="text-xs font-medium text-red-600 dark:text-red-400 mb-1"
-                    >
-                      {{ t('lite.text33c0874e') }} {{ selectedTask.error_code }}
-                    </p>
-                    <p class="text-sm text-red-600 dark:text-red-400">
-                      {{ selectedTask.error_message }}
-                    </p>
-                  </div>
+                <AlertCircle class="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <div>
+                  <p
+                    v-if="selectedTask.error_code"
+                    class="text-xs font-medium text-red-600 dark:text-red-400 mb-1"
+                  >
+                    {{ t('lite.text33c0874e') }} {{ selectedTask.error_code }}
+                  </p>
+                  <p class="text-sm text-red-600 dark:text-red-400">
+                    {{ selectedTask.error_message }}
+                  </p>
                 </div>
               </div>
 
-              <!-- Prompt -->
               <div class="space-y-2">
                 <div class="flex items-center justify-between">
                   <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
@@ -540,51 +424,26 @@
                 </div>
               </div>
 
-              <!-- 执行状态（网格布局） -->
               <div class="space-y-2">
                 <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                   {{ t('lite.text141ab8da') }}
                 </h4>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div class="p-3 bg-muted/30 rounded-lg">
-                    <p class="text-xs text-muted-foreground mb-0.5">
-                      {{ t('lite.text65a48f78') }}
-                    </p>
-                    <p class="text-sm font-medium">
-                      {{ selectedTask.poll_count ?? selectedTask.attempt ?? 0 }} / {{ selectedTask.max_poll_count ?? selectedTask.max_attempts ?? 1 }}
-                    </p>
-                  </div>
-                  <div class="p-3 bg-muted/30 rounded-lg">
-                    <p class="text-xs text-muted-foreground mb-0.5">
-                      {{ t('lite.texte2d53a6d') }}
-                    </p>
-                    <p class="text-sm font-medium">
-                      {{ selectedTask.retry_count ?? 0 }} / {{ selectedTask.max_retries ?? selectedTask.max_attempts ?? 1 }}
-                    </p>
-                  </div>
-                  <div class="p-3 bg-muted/30 rounded-lg">
-                    <p class="text-xs text-muted-foreground mb-0.5">
-                      {{ t('lite.text461056f7') }}
-                    </p>
-                    <p class="text-sm font-medium">
-                      {{ selectedTask.poll_interval_seconds ? `${selectedTask.poll_interval_seconds}s` : selectedTask.trigger ?? '-' }}
-                    </p>
-                  </div>
                   <div
-                    v-if="selectedTask.next_poll_at"
+                    v-for="metric in detailExecutionMetrics"
+                    :key="metric.label"
                     class="p-3 bg-muted/30 rounded-lg"
                   >
                     <p class="text-xs text-muted-foreground mb-0.5">
-                      {{ t('lite.text04a11b62') }}
+                      {{ metric.label }}
                     </p>
                     <p class="text-sm font-medium">
-                      {{ formatDate(selectedTask.next_poll_at) }}
+                      {{ metric.value }}
                     </p>
                   </div>
                 </div>
               </div>
 
-              <!-- 时间范围 -->
               <div class="space-y-2">
                 <h4 class="text-xs font-medium text-muted-foreground uppercase tracking-wide">
                   {{ t('lite.text2be90408') }}
@@ -598,17 +457,14 @@
                     >+{{ calcDuration(selectedTask.created_at, finishTime(selectedTask) || selectedTask.created_at) }}</span>
                     <span class="time-arrow">→</span>
                   </span>
-                  <template v-if="finishTime(selectedTask)">
-                    <span>{{ formatTimeWithMs(finishTime(selectedTask)) }}</span>
-                  </template>
+                  <span v-if="finishTime(selectedTask)">{{ formatTimeWithMs(finishTime(selectedTask)) }}</span>
                   <span
                     v-else
                     class="text-muted-foreground"
-                  > {{ t('lite.textdde1db57') }} </span>
+                  >{{ t('lite.textdde1db57') }}</span>
                 </div>
               </div>
 
-              <!-- 响应数据 -->
               <div
                 v-if="selectedTask.request_metadata?.poll_raw_response"
                 class="space-y-2"
@@ -631,9 +487,8 @@
                 </div>
               </div>
 
-              <!-- 操作按钮 -->
               <div
-                v-if="authStore.canOperateAdmin && canCancel(selectedTask.status)"
+                v-if="authStore.canOperateAdmin && isRunningStatus(selectedTask.status)"
                 class="pt-4 border-t border-border/60"
               >
                 <Button
@@ -658,22 +513,25 @@ import { asyncTasksApi, type AsyncTaskItem, type AsyncTaskDetail, type AsyncTask
 import { useToast } from '@/composables/useToast'
 import { useClipboard } from '@/composables/useClipboard'
 import { useI18n } from '@/i18n'
-import Card from '@/components/ui/card.vue'
-import Button from '@/components/ui/button.vue'
-import Input from '@/components/ui/input.vue'
-import Badge from '@/components/ui/badge.vue'
-import Select from '@/components/ui/select.vue'
-import SelectTrigger from '@/components/ui/select-trigger.vue'
-import SelectValue from '@/components/ui/select-value.vue'
-import SelectContent from '@/components/ui/select-content.vue'
-import SelectItem from '@/components/ui/select-item.vue'
-import Table from '@/components/ui/table.vue'
-import TableHeader from '@/components/ui/table-header.vue'
-import TableBody from '@/components/ui/table-body.vue'
-import TableRow from '@/components/ui/table-row.vue'
-import TableHead from '@/components/ui/table-head.vue'
-import TableCell from '@/components/ui/table-cell.vue'
-import Pagination from '@/components/ui/pagination.vue'
+import {
+  Card,
+  Button,
+  Input,
+  Badge,
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  Pagination,
+} from '@/components/ui'
+import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
 import {
   Zap,
   Loader2,
@@ -694,13 +552,38 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { log } from '@/utils/logger'
 
+const STATUS_FILTER_OPTIONS = [
+  { value: 'all', labelKey: 'lite.text1a4c26d9' },
+  { value: 'queued', labelKey: 'lite.text4dcbbcfa' },
+  { value: 'running', labelKey: 'lite.text59424970' },
+  { value: 'retrying', labelKey: 'lite.textb7801301' },
+  { value: 'succeeded', labelKey: 'lite.text51991a5d' },
+  { value: 'failed', labelKey: 'lite.text3e3c8068' },
+  { value: 'cancelled', labelKey: 'lite.texta5ffdc95' },
+  { value: 'skipped', labelKey: 'lite.text9f38afd4' },
+] as const
+
+const ACTIVE_STATUSES = new Set(['running', 'retrying', 'processing', 'submitted', 'pending', 'queued'])
+const STATUS_LABELS: Record<string, string> = {
+  pending: '待处理',
+  submitted: '已提交',
+  queued: '排队中',
+  running: '运行中',
+  retrying: '重试中',
+  processing: '处理中',
+  succeeded: '成功',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  skipped: '已跳过',
+}
+
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.canAccessAdmin)
 const { toast } = useToast()
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 
-// 状态
 const loading = ref(false)
 const tasks = ref<AsyncTaskItem[]>([])
 const stats = ref<AsyncTaskStatsResponse | null>(null)
@@ -716,41 +599,49 @@ let detailRefreshInterval: ReturnType<typeof setInterval> | null = null
 const isPageVisible = ref(typeof document === 'undefined' ? true : !document.hidden)
 let overviewRefreshInFlight = false
 
-const runningCount = computed(() => {
-  return stats.value?.running_count
-    ?? stats.value?.processing_count
-    ?? stats.value?.by_status?.running
-    ?? stats.value?.by_status?.processing
-    ?? 0
+const runningCount = computed(() =>
+  stats.value?.running_count
+  ?? stats.value?.processing_count
+  ?? stats.value?.by_status?.running
+  ?? stats.value?.by_status?.processing
+  ?? 0
+)
+
+const statCards = computed(() => [
+  { key: 'total', icon: Zap, iconBg: 'bg-primary/10', iconClass: 'text-primary', spin: false, value: stats.value?.total ?? '-', label: t('lite.text3be5a57c') },
+  { key: 'running', icon: Loader2, iconBg: 'bg-blue-500/10', iconClass: 'text-blue-500', spin: runningCount.value > 0, value: runningCount.value || '-', label: t('lite.textfcb979ef') },
+  { key: 'succeeded', icon: CheckCircle, iconBg: 'bg-green-500/10', iconClass: 'text-green-500', spin: false, value: stats.value?.by_status?.succeeded ?? '-', label: t('lite.texte99b48a2') },
+  { key: 'registered', icon: Calendar, iconBg: 'bg-amber-500/10', iconClass: 'text-amber-500', spin: false, value: stats.value?.registered_tasks ?? '-', label: t('lite.text95e31fb7') },
+])
+
+const detailExecutionMetrics = computed(() => {
+  const task = selectedTask.value
+  if (!task) return []
+  const items = [
+    { label: t('lite.text65a48f78'), value: `${task.poll_count ?? task.attempt ?? 0} / ${task.max_poll_count ?? task.max_attempts ?? 1}` },
+    { label: t('lite.texte2d53a6d'), value: `${task.retry_count ?? 0} / ${task.max_retries ?? task.max_attempts ?? 1}` },
+    { label: t('lite.text461056f7'), value: task.poll_interval_seconds ? `${task.poll_interval_seconds}s` : (task.trigger ?? '-') },
+  ]
+  if (task.next_poll_at) {
+    items.push({ label: t('lite.text04a11b62'), value: formatDate(task.next_poll_at) })
+  }
+  return items
 })
 
-function displayTaskName(task: AsyncTaskItem | AsyncTaskDetail): string {
-  return task.model || task.task_key || task.id
+const displayTaskName = (task: AsyncTaskItem | AsyncTaskDetail) => task.model || task.task_key || task.id
+const displayTaskDescription = (task: AsyncTaskItem | AsyncTaskDetail) =>
+  task.prompt || task.progress_message || task.error_message || (task.payload ? formatJson(task.payload) : task.trigger || task.kind || '-')
+const displayTaskSource = (task: AsyncTaskItem | AsyncTaskDetail) =>
+  task.provider_name ? `Provider: ${task.provider_name}` : (task.kind || task.trigger) ? `${task.kind ?? 'task'} / ${task.trigger ?? '-'}` : (task.owner_instance || '-')
+const formatTaskAttempt = (task: AsyncTaskItem) =>
+  task.duration_seconds ? `${task.duration_seconds}s` : `${task.attempt}/${task.max_attempts ?? 1}`
+const finishTime = (task: AsyncTaskItem | AsyncTaskDetail) => task.finished_at || task.completed_at || null
+const isRunningStatus = (status: string) => ACTIVE_STATUSES.has(status)
+
+function showTaskError(title: string, error: unknown) {
+  toast({ title, description: error instanceof Error ? error.message : String(error), variant: 'destructive' })
 }
 
-function displayTaskDescription(task: AsyncTaskItem | AsyncTaskDetail): string {
-  if (task.prompt) return task.prompt
-  if (task.progress_message) return task.progress_message
-  if (task.error_message) return task.error_message
-  if (task.payload) return formatJson(task.payload)
-  return task.trigger || task.kind || '-'
-}
-
-function displayTaskSource(task: AsyncTaskItem | AsyncTaskDetail): string {
-  if (task.provider_name) return `Provider: ${task.provider_name}`
-  if (task.kind || task.trigger) return `${task.kind ?? 'task'} / ${task.trigger ?? '-'}`
-  return task.owner_instance || '-'
-}
-
-function finishTime(task: AsyncTaskItem | AsyncTaskDetail): string | null {
-  return task.finished_at || task.completed_at || null
-}
-
-function isRunningStatus(status: string): boolean {
-  return ['running', 'retrying', 'processing', 'submitted', 'pending', 'queued'].includes(status)
-}
-
-// 获取任务列表
 async function fetchTasks() {
   loading.value = true
   try {
@@ -763,17 +654,12 @@ async function fetchTasks() {
     tasks.value = response.items
     total.value = response.total
   } catch (error: unknown) {
-    toast({
-      title: '获取任务列表失败',
-      description: error instanceof Error ? error.message : String(error),
-      variant: 'destructive',
-    })
+    showTaskError('获取任务列表失败', error)
   } finally {
     loading.value = false
   }
 }
 
-// 获取统计数据
 async function fetchStats() {
   try {
     stats.value = await asyncTasksApi.getStats()
@@ -792,54 +678,35 @@ async function refreshOverview() {
   }
 }
 
-// 打开任务详情
 async function openTaskDetail(task: AsyncTaskItem) {
   try {
     selectedTask.value = await asyncTasksApi.getDetail(task.id)
     showDetail.value = true
   } catch (error: unknown) {
-    toast({
-      title: '获取任务详情失败',
-      description: error instanceof Error ? error.message : String(error),
-      variant: 'destructive',
-    })
+    showTaskError('获取任务详情失败', error)
   }
 }
 
-// 刷新任务详情
 async function refreshTaskDetail() {
   if (!selectedTask.value) return
   try {
     selectedTask.value = await asyncTasksApi.getDetail(selectedTask.value.id)
   } catch (error: unknown) {
-    toast({
-      title: '刷新失败',
-      description: error instanceof Error ? error.message : String(error),
-      variant: 'destructive',
-    })
+    showTaskError('刷新失败', error)
   }
 }
 
-// 切换详情自动刷新
 function toggleDetailAutoRefresh() {
   detailAutoRefresh.value = !detailAutoRefresh.value
-  if (detailAutoRefresh.value) {
-    startDetailAutoRefresh()
-  } else {
-    stopDetailAutoRefresh()
-  }
+  if (detailAutoRefresh.value) startDetailAutoRefresh()
+  else stopDetailAutoRefresh()
 }
 
-// 开始详情自动刷新
 function startDetailAutoRefresh() {
-  if (!isPageVisible.value) return
-  if (detailRefreshInterval) return
-  // 立即刷新一次
-  refreshTaskDetail()
+  if (!isPageVisible.value || detailRefreshInterval) return
+  void refreshTaskDetail()
   detailRefreshInterval = setInterval(() => {
-    if (isPageVisible.value && selectedTask.value && showDetail.value) {
-      refreshTaskDetail()
-    }
+    if (isPageVisible.value && selectedTask.value && showDetail.value) void refreshTaskDetail()
   }, 5000)
 }
 
@@ -850,128 +717,62 @@ function pauseDetailAutoRefresh() {
   }
 }
 
-// 停止详情自动刷新
 function stopDetailAutoRefresh() {
   pauseDetailAutoRefresh()
   detailAutoRefresh.value = false
 }
 
-// 关闭详情抽屉
 function closeDetail() {
   stopDetailAutoRefresh()
   showDetail.value = false
   selectedTask.value = null
 }
 
-// 取消任务
 async function cancelTask(task: AsyncTaskItem | AsyncTaskDetail) {
   if (!confirm(t('lite.text054940c9'))) return
   try {
     await asyncTasksApi.cancel(task.id)
-    toast({
-      title: '任务已取消',
-    })
+    toast({ title: '任务已取消' })
     await refreshOverview()
-    if (showDetail.value) {
-      closeDetail()
-    }
+    if (showDetail.value) closeDetail()
   } catch (error: unknown) {
-    toast({
-      title: '取消任务失败',
-      description: error instanceof Error ? error.message : String(error),
-      variant: 'destructive',
-    })
+    showTaskError('取消任务失败', error)
   }
 }
 
-// 状态相关
 function getStatusVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
-  switch (status) {
-    case 'succeeded':
-    case 'completed':
-      return 'default'
-    case 'failed':
-      return 'destructive'
-    case 'cancelled':
-      return 'outline'
-    default:
-      return 'secondary'
-  }
+  if (status === 'succeeded' || status === 'completed') return 'default'
+  if (status === 'failed') return 'destructive'
+  return status === 'cancelled' ? 'outline' : 'secondary'
 }
 
-function getStatusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    pending: '待处理',
-    submitted: '已提交',
-    queued: '排队中',
-    running: '运行中',
-    retrying: '重试中',
-    processing: '处理中',
-    succeeded: '成功',
-    completed: '已完成',
-    failed: '失败',
-    cancelled: '已取消',
-    skipped: '已跳过',
-  }
-  return labels[status] || status
-}
+const getStatusLabel = (status: string) => STATUS_LABELS[status] || status
 
-function canCancel(status: string): boolean {
-  return ['pending', 'submitted', 'queued', 'processing', 'running', 'retrying'].includes(status)
-}
-
-// 格式化日期（简短格式，用于表格列表）
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '-'
-  const date = new Date(dateStr)
-  return date.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  return new Date(dateStr).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-// 格式化日期（完整格式，用于详情）
 function formatDateFull(dateStr: string | null): string {
   if (!dateStr) return '-'
-  const date = new Date(dateStr)
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
+  return new Date(dateStr).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-// 格式化时间（带毫秒，用于时间范围）
 function formatTimeWithMs(dateStr: string | null): string {
   if (!dateStr) return '-'
   const date = new Date(dateStr)
-  const hours = date.getHours().toString().padStart(2, '0')
-  const minutes = date.getMinutes().toString().padStart(2, '0')
-  const seconds = date.getSeconds().toString().padStart(2, '0')
-  const ms = date.getMilliseconds().toString().padStart(3, '0')
-  return `${hours}:${minutes}:${seconds}.${ms}`
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
 }
 
-// 计算时间差
 function calcDuration(startStr: string, endStr: string): string {
-  const start = new Date(startStr).getTime()
-  const end = new Date(endStr).getTime()
-  const diffMs = end - start
+  const diffMs = new Date(endStr).getTime() - new Date(startStr).getTime()
   if (diffMs < 1000) return `${diffMs}ms`
   const diffS = diffMs / 1000
   if (diffS < 60) return `${diffS.toFixed(1)}s`
-  const mins = Math.floor(diffS / 60)
-  const secs = Math.floor(diffS % 60)
-  return `${mins}m${secs}s`
+  return `${Math.floor(diffS / 60)}m${Math.floor(diffS % 60)}s`
 }
 
-
-// 格式化 JSON
 function formatJson(obj: unknown): string {
   try {
     return JSON.stringify(obj, null, 2)
@@ -980,50 +781,39 @@ function formatJson(obj: unknown): string {
   }
 }
 
-// 分页
 function goToPage(page: number) {
   currentPage.value = page
-  fetchTasks()
+  void fetchTasks()
 }
 
 function handlePageSizeChange(size: number) {
   pageSize.value = size
   currentPage.value = 1
-  fetchTasks()
+  void fetchTasks()
 }
 
-// 监听筛选条件变化
 let filterTimeout: number
 watch(filterStatus, () => {
   currentPage.value = 1
-  fetchTasks()
+  void fetchTasks()
 })
 watch(filterModel, () => {
   clearTimeout(filterTimeout)
   filterTimeout = window.setTimeout(() => {
     currentPage.value = 1
-    fetchTasks()
+    void fetchTasks()
   }, 400)
 })
 
-// 检查是否有进行中的任务
-const hasProcessingTasks = computed(() => {
-  return tasks.value.some(t =>
-    ['pending', 'submitted', 'queued', 'processing', 'running', 'retrying'].includes(t.status)
-  )
-})
+const hasProcessingTasks = computed(() => tasks.value.some(item => isRunningStatus(item.status)))
 
-// 自动刷新逻辑
 let autoRefreshInterval: ReturnType<typeof setInterval> | null = null
-const AUTO_REFRESH_INTERVAL = 5000 // 5秒
+const AUTO_REFRESH_INTERVAL = 5000
 
 function startAutoRefresh() {
-  if (!isPageVisible.value) return
-  if (autoRefreshInterval) return
+  if (!isPageVisible.value || autoRefreshInterval) return
   autoRefreshInterval = setInterval(() => {
-    if (isPageVisible.value && hasProcessingTasks.value && !loading.value) {
-      refreshOverview()
-    }
+    if (isPageVisible.value && hasProcessingTasks.value && !loading.value) void refreshOverview()
   }, AUTO_REFRESH_INTERVAL)
 }
 
@@ -1034,13 +824,9 @@ function stopAutoRefresh() {
   }
 }
 
-// 监听是否有进行中的任务，动态启停自动刷新
 watch(hasProcessingTasks, (has) => {
-  if (has && isPageVisible.value) {
-    startAutoRefresh()
-  } else {
-    stopAutoRefresh()
-  }
+  if (has && isPageVisible.value) startAutoRefresh()
+  else stopAutoRefresh()
 }, { immediate: true })
 
 function handleVisibilityChange() {
@@ -1050,17 +836,13 @@ function handleVisibilityChange() {
     pauseDetailAutoRefresh()
     return
   }
-  if (hasProcessingTasks.value) {
-    startAutoRefresh()
-  }
-  if (detailAutoRefresh.value && selectedTask.value && showDetail.value) {
-    startDetailAutoRefresh()
-  }
+  if (hasProcessingTasks.value) startAutoRefresh()
+  if (detailAutoRefresh.value && selectedTask.value && showDetail.value) startDetailAutoRefresh()
 }
 
 onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  refreshOverview()
+  void refreshOverview()
 })
 
 onUnmounted(() => {
@@ -1093,7 +875,6 @@ onUnmounted(() => {
   transform: translateX(100%);
 }
 
-/* 时间范围箭头容器 */
 .time-arrow-container {
   position: relative;
   display: inline-flex;
@@ -1101,11 +882,9 @@ onUnmounted(() => {
   justify-content: center;
   padding: 0 0.25rem;
 }
-
 .time-arrow {
   color: hsl(var(--muted-foreground));
 }
-
 .time-duration {
   position: absolute;
   top: -1rem;

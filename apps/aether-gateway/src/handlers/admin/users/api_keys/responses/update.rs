@@ -124,7 +124,7 @@ pub(crate) async fn build_admin_update_user_api_key_response(
 
     let Some(updated) = state
         .update_user_api_key_basic(
-            aether_data::repository::auth::UpdateUserApiKeyBasicRecord {
+            aether_db::repository::auth::UpdateUserApiKeyBasicRecord {
                 key_encrypted: None,
                 key_encrypted_present: false,
                 name_present,

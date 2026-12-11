@@ -1,10 +1,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use aether_data_contracts::repository::candidate_selection::{
+use aether_db::repository::candidate_selection::{
     StoredMinimalCandidateSelectionRow, StoredProviderModelMapping,
 };
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use regex::RegexBuilder;
 
 pub fn resolve_requested_global_model_name(
@@ -546,7 +546,7 @@ pub fn extract_global_priority_for_format(
 }
 
 pub fn normalize_api_format(value: &str) -> String {
-    aether_api_metadata::normalize_api_format_alias(value)
+    aether_common::api_metadata::normalize_api_format_alias(value)
 }
 
 fn row_has_candidate_model_name(
@@ -573,7 +573,7 @@ fn api_format_matches(left: &str, right: &str) -> bool {
 }
 
 fn api_format_scope_covers(allowed: &str, requested: &str) -> bool {
-    aether_api_metadata::api_format_permission_covers(allowed, requested)
+    aether_common::api_metadata::api_format_permission_covers(allowed, requested)
 }
 
 fn requested_model_name_candidates(
@@ -585,7 +585,7 @@ fn requested_model_name_candidates(
     push_model_name_candidate(&mut candidates, Cow::Borrowed(requested_model_name));
     if enable_model_directives {
         if let Some(base_model) =
-            aether_api_metadata::model_directive_base_model(requested_model_name)
+            aether_common::api_metadata::model_directive_base_model(requested_model_name)
         {
             push_model_name_candidate(&mut candidates, Cow::Owned(base_model));
         }
@@ -617,7 +617,7 @@ mod tests {
         row_supports_requested_model, row_supports_requested_model_with_model_directives,
         row_supports_requested_model_with_reserved_global_model,
     };
-    use aether_data_contracts::repository::candidate_selection::{
+    use aether_db::repository::candidate_selection::{
         StoredMinimalCandidateSelectionRow, StoredProviderModelMapping,
     };
 

@@ -1,28 +1,13 @@
 use crate::handlers::shared::query_param_value;
 use crate::provider_key_auth::provider_key_configured_api_formats;
 use crate::AppState;
-use aether_data_contracts::repository::candidates::{
-    RequestCandidateStatus, StoredRequestCandidate,
-};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
+use aether_db::repository::global_models::{
     PublicCatalogModelListQuery, PublicCatalogModelSearchQuery, StoredPublicCatalogModel,
 };
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(crate) fn request_candidate_status_label(status: RequestCandidateStatus) -> &'static str {
-    match status {
-        RequestCandidateStatus::Available => "available",
-        RequestCandidateStatus::Unused => "unused",
-        RequestCandidateStatus::Pending => "pending",
-        RequestCandidateStatus::Streaming => "streaming",
-        RequestCandidateStatus::Success => "success",
-        RequestCandidateStatus::Failed => "failed",
-        RequestCandidateStatus::Cancelled => "cancelled",
-        RequestCandidateStatus::Skipped => "skipped",
-    }
-}
 
 pub(crate) fn request_candidate_event_unix_ms(candidate: &StoredRequestCandidate) -> u64 {
     candidate
@@ -334,10 +319,6 @@ fn nonnegative_finite_number(value: &serde_json::Value) -> Option<serde_json::Va
         .map(serde_json::Value::Number)
 }
 
-pub(crate) fn provider_key_api_formats(key: &StoredProviderCatalogKey) -> Vec<String> {
-    provider_key_configured_api_formats(key)
-}
-
 pub(crate) async fn build_public_providers_payload(
     state: &AppState,
     query: Option<&str>,
@@ -572,9 +553,7 @@ mod tests {
         sanitize_public_model_config_for_user, sanitize_public_tiered_pricing,
     };
     use crate::handlers::shared::unix_ms_to_rfc3339;
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateStatus, StoredRequestCandidate,
-    };
+    use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
 
     #[test]
     fn request_candidate_event_timestamp_uses_millisecond_precision() {

@@ -1,5 +1,5 @@
 use super::perform_automatic_usage_cleanup_once;
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -174,72 +174,6 @@ pub(crate) async fn start_manual_usage_cleanup_task(
     Ok(record)
 }
 
-pub(crate) async fn run_manual_usage_cleanup_once(
-    data: &GatewayDataState,
-    options: ManualUsageCleanupOptions,
-    actor_user_id: Option<String>,
-) -> Result<aether_data_contracts::repository::usage::UsageCleanupSummary, ManualUsageCleanupError>
-{
-    use super::USAGE_CLEANUP_KIND;
-
-    let started_at = Instant::now();
-    let started_at_unix_secs = now_unix_secs();
-    let summary = match perform_manual_usage_cleanup_once(data, options).await {
-        Ok(summary) => summary,
-        Err(err) => {
-            record_failed_cleanup_run(
-                data,
-                USAGE_CLEANUP_KIND,
-                "manual",
-                started_at_unix_secs,
-                started_at,
-                &err,
-            )
-            .await;
-            return Err(ManualUsageCleanupError::DataLayer(err));
-        }
-    };
-    let total = usage_cleanup_total(summary);
-    let message = manual_usage_cleanup_completed_message(options, total);
-    record_completed_cleanup_run(
-        data,
-        USAGE_CLEANUP_KIND,
-        "manual",
-        started_at_unix_secs,
-        started_at,
-        json!({
-            "body_externalized": summary.body_externalized,
-            "legacy_body_refs_migrated": summary.legacy_body_refs_migrated,
-            "body_cleaned": summary.body_cleaned,
-            "header_cleaned": summary.header_cleaned,
-            "keys_cleaned": summary.keys_cleaned,
-            "records_deleted": summary.records_deleted,
-            "cost_reservations_deleted": summary.cost_reservations_deleted,
-            "request_admissions_deleted": summary.request_admissions_deleted,
-            "mode": options.mode.as_str(),
-            "requested_older_than_days": options.requested_older_than_days,
-            "targets": options.targets,
-            "actor_user_id": actor_user_id,
-        }),
-        message,
-    )
-    .await;
-    info!(
-        event_name = "usage_cleanup_manual_completed",
-        log_type = "ops",
-        worker = "usage_cleanup",
-        trigger = "manual",
-        mode = options.mode.as_str(),
-        requested_older_than_days = options.requested_older_than_days,
-        actor_user_id = actor_user_id.as_deref(),
-        total_affected = total,
-        cost_reservations_deleted = summary.cost_reservations_deleted,
-        request_admissions_deleted = summary.request_admissions_deleted,
-        "gateway finished manual usage cleanup"
-    );
-    Ok(summary)
-}
-
 async fn run_manual_usage_cleanup_task(
     data: Arc<GatewayDataState>,
     initial_record: AdminCleanupRunRecord,
@@ -320,9 +254,7 @@ async fn run_manual_usage_cleanup_task(
     }
 }
 
-fn usage_cleanup_total(
-    summary: aether_data_contracts::repository::usage::UsageCleanupSummary,
-) -> usize {
+fn usage_cleanup_total(summary: aether_db::repository::usage::UsageCleanupSummary) -> usize {
     summary
         .body_externalized
         .saturating_add(summary.legacy_body_refs_migrated)
@@ -370,7 +302,7 @@ fn manual_usage_cleanup_completed_message(
 fn manual_usage_cleanup_progress_summary(
     options: ManualUsageCleanupOptions,
     progress_percent: u8,
-    summary: Option<aether_data_contracts::repository::usage::UsageCleanupSummary>,
+    summary: Option<aether_db::repository::usage::UsageCleanupSummary>,
     actor_user_id: Option<&str>,
 ) -> serde_json::Value {
     let summary = summary.unwrap_or_default();

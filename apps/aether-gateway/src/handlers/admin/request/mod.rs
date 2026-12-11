@@ -1,20 +1,14 @@
-mod auth;
-mod billing;
 mod capabilities;
 mod context;
 mod endpoint;
-mod features;
 mod models;
 mod observability;
 mod provider;
 mod route_request;
-mod routing_profiles;
 mod state;
 mod system;
 mod users;
 pub(crate) use self::context::AdminRequestContext;
-pub(crate) type AdminGatewayProviderTransportSnapshot =
-    crate::provider_transport::GatewayProviderTransportSnapshot;
 pub(crate) use self::route_request::AdminRouteRequest;
 pub(crate) use self::state::{AdminAppState, AdminRouteResponse, AdminRouteResult};
 pub(crate) use self::system::{SystemExportMode, ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED};

@@ -1,1 +1,1 @@
-pub(crate) use aether_data::repository::system::AdminSecurityBlacklistEntry;
+pub(crate) use aether_db::repository::system::AdminSecurityBlacklistEntry;

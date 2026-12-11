@@ -1,4 +1,4 @@
-use aether_contracts::ExecutionPlan;
+use aether_common::contracts::ExecutionPlan;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
@@ -64,24 +64,6 @@ pub(crate) async fn resolve_local_failover_analysis_for_attempt(
     let analysis =
         analyze_local_failover(&policy, LocalFailoverInput::new(status_code, response_text));
     apply_provider_failure_disposition(&plan.provider_api_format, status_code, analysis)
-}
-
-pub(crate) async fn resolve_local_failover_decision_for_attempt(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    report_context: Option<&serde_json::Value>,
-    status_code: u16,
-    response_text: Option<&str>,
-) -> LocalFailoverDecision {
-    resolve_local_failover_analysis_for_attempt(
-        state,
-        plan,
-        report_context,
-        status_code,
-        response_text,
-    )
-    .await
-    .decision
 }
 
 pub(crate) async fn resolve_local_transport_failover_analysis_for_attempt(

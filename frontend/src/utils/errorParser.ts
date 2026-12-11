@@ -224,17 +224,6 @@ export function parseApiError(err: unknown, defaultMessage: string = translate('
 }
 
 /**
- * 解析并提取第一个错误信息（用于简短提示）
- */
-export function parseApiErrorShort(err: unknown, defaultMessage: string = translate('feedback.error.failed')): string {
-  const fullError = parseApiError(err, defaultMessage)
-
-  // 如果有多行错误，只取第一行
-  const lines = fullError.split('\n')
-  return lines[0] || defaultMessage
-}
-
-/**
  * 解析模型测试响应的错误信息
  * @param result 测试响应结果
  * @returns 格式化的错误信息

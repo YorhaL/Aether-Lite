@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App, type PropType, type Ref } from 'vue'
+import { nextTick, ref, type PropType, type Ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import type { UsageRecord } from '@/api/usageRecords'
 import Usage from '../Usage.vue'
@@ -30,10 +31,7 @@ vi.mock('@/api/me', () => ({
 vi.mock('@/api/users', () => ({ usersApi: { getAllUsers: vi.fn().mockResolvedValue([]) } }))
 vi.mock('@/features/usage/composables/useUsageData', () => ({ useUsageData: mocks.useUsageData }))
 vi.mock('@/features/usage/composables/useDateRange', () => ({ getDateRangeFromPeriod: () => ({ preset: 'today' }) }))
-const emptyComponent = vi.hoisted(() => async () => {
-  const { defineComponent } = await import('vue')
-  return { default: defineComponent({ setup: () => () => null }) }
-})
+const emptyComponent = vi.hoisted(() => async () => ({ default: (await import('@/tests/helpers/uiStubs')).EmptyStub }))
 vi.mock('@/features/usage/components/UsageModelTable.vue', emptyComponent)
 vi.mock('@/features/usage/components/UsageProviderTable.vue', emptyComponent)
 vi.mock('@/features/usage/components/UsageApiFormatTable.vue', emptyComponent)
@@ -62,7 +60,6 @@ vi.mock('@/features/usage/components/RequestDetailDrawer.vue', async () => {
 })
 
 let records: Ref<UsageRecord[]>
-let app: App | undefined
 let root: HTMLElement
 let header: HTMLElement
 
@@ -96,23 +93,18 @@ beforeEach(() => {
     loadStats: vi.fn().mockResolvedValue(false),
     loadRecords: mocks.loadRecords,
   })
-  root = document.createElement('div')
   header = document.createElement('div')
   header.id = 'header-actions-right'
-  document.body.append(header, root)
+  document.body.append(header)
 })
 
 afterEach(() => {
-  app?.unmount()
-  app = undefined
-  root.remove()
   header.remove()
   vi.useRealTimers()
 })
 
 async function mountUsage() {
-  app = createApp(Usage)
-  app.mount(root)
+  ({ root } = mountComponent(Usage))
   await nextTick()
 }
 

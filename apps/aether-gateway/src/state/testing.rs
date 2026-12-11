@@ -3,10 +3,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use aether_contracts::{ExecutionPlan, ExecutionResult};
-use aether_data_contracts::repository::candidates::RequestCandidateReadRepository;
-use aether_data_contracts::repository::provider_catalog::ProviderCatalogReadRepository;
-use aether_data_contracts::repository::usage::{UsageReadRepository, UsageRepository};
+use aether_common::contracts::{ExecutionPlan, ExecutionResult};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -37,20 +34,6 @@ fn auth_email_storage_key_digest_for_tests(domain: &str, parts: &[&str]) -> Stri
 #[cfg(test)]
 impl AppState {
     pub(crate) fn with_data_state_for_tests(mut self, data_state: GatewayDataState) -> Self {
-        // Request-execution fixtures provide candidate and provider data but
-        // bypass the production startup bootstrap that creates the enabled
-        // system-default routing group. Keep those isolated states aligned
-        // with the real gateway contract while leaving intentionally disabled
-        // or routing-only fixtures untouched.
-        let data_state = if data_state.has_minimal_candidate_selection_reader()
-            && data_state.has_provider_catalog_reader()
-            && !data_state.has_routing_group_reader()
-            && !data_state.has_routing_group_writer()
-        {
-            data_state.with_system_default_routing_group_for_tests()
-        } else {
-            data_state
-        };
         self.replace_data_state(Arc::new(data_state));
         self.request_candidate_queue = None;
         self
@@ -66,88 +49,6 @@ impl AppState {
         config: FrontdoorRuntimeGuardConfig,
     ) -> Self {
         self.frontdoor_runtime_guards = Arc::new(config);
-        self
-    }
-
-    pub(crate) fn with_request_candidate_data_reader_for_tests(
-        mut self,
-        repository: Arc<dyn RequestCandidateReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(
-            GatewayDataState::with_request_candidate_reader_for_tests(repository),
-        ));
-        self
-    }
-
-    pub(crate) fn with_decision_trace_data_readers_for_tests(
-        mut self,
-        request_candidate_repository: Arc<dyn RequestCandidateReadRepository>,
-        provider_catalog_repository: Arc<dyn ProviderCatalogReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(
-            GatewayDataState::with_decision_trace_readers_for_tests(
-                request_candidate_repository,
-                provider_catalog_repository,
-            ),
-        ));
-        self
-    }
-
-    pub(crate) fn with_request_audit_data_readers_for_tests(
-        mut self,
-        auth_api_key_repository: Arc<dyn aether_data::repository::auth::AuthApiKeyReadRepository>,
-        request_candidate_repository: Arc<dyn RequestCandidateReadRepository>,
-        provider_catalog_repository: Arc<dyn ProviderCatalogReadRepository>,
-        usage_repository: Arc<dyn UsageReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(
-            GatewayDataState::with_request_audit_readers_for_tests(
-                auth_api_key_repository,
-                request_candidate_repository,
-                provider_catalog_repository,
-                usage_repository,
-            ),
-        ));
-        self
-    }
-
-    pub(crate) fn with_auth_api_key_data_reader_for_tests(
-        mut self,
-        repository: Arc<dyn aether_data::repository::auth::AuthApiKeyReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(
-            GatewayDataState::with_auth_api_key_reader_for_tests(repository),
-        ));
-        self
-    }
-
-    pub(crate) fn with_usage_data_reader_for_tests(
-        mut self,
-        repository: Arc<dyn UsageReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(GatewayDataState::with_usage_reader_for_tests(
-            repository,
-        )));
-        self
-    }
-
-    pub(crate) fn with_user_data_reader_for_tests(
-        mut self,
-        repository: Arc<dyn aether_data::repository::users::UserReadRepository>,
-    ) -> Self {
-        self.replace_data_state(Arc::new(GatewayDataState::with_user_reader_for_tests(
-            repository,
-        )));
-        self
-    }
-
-    pub(crate) fn with_usage_data_repository_for_tests<T>(mut self, repository: Arc<T>) -> Self
-    where
-        T: UsageRepository + 'static,
-    {
-        self.replace_data_state(Arc::new(GatewayDataState::with_usage_repository_for_tests(
-            repository,
-        )));
         self
     }
 
@@ -200,7 +101,7 @@ impl AppState {
 
     pub(crate) fn with_auth_users_for_tests<I>(mut self, users: I) -> Self
     where
-        I: IntoIterator<Item = aether_data::repository::users::StoredUserAuthRecord>,
+        I: IntoIterator<Item = aether_db::repository::users::StoredUserAuthRecord>,
     {
         let store = self
             .auth_user_store
@@ -230,7 +131,7 @@ impl AppState {
 
     pub(crate) fn with_auth_wallets_for_tests<I>(mut self, wallets: I) -> Self
     where
-        I: IntoIterator<Item = aether_data::repository::wallet::StoredWalletSnapshot>,
+        I: IntoIterator<Item = aether_db::repository::wallet::StoredWalletSnapshot>,
     {
         let store = self
             .auth_wallet_store

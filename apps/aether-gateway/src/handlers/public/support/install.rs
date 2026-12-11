@@ -120,7 +120,7 @@ fn unix_secs_now() -> u64 {
 }
 
 fn api_key_record_is_current_for_install(
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
     now_unix_secs: u64,
 ) -> bool {
     record.is_active
@@ -130,8 +130,8 @@ fn api_key_record_is_current_for_install(
 }
 
 fn api_key_record_matches_current_snapshot(
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
-    snapshot: &aether_data::repository::auth::ResolvedAuthApiKeySnapshot,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
+    snapshot: &aether_db::repository::auth::ResolvedAuthApiKeySnapshot,
     now_unix_secs: u64,
 ) -> bool {
     snapshot.api_key_id == record.api_key_id
@@ -151,7 +151,7 @@ fn api_key_record_matches_current_snapshot(
 
 async fn api_key_record_has_current_snapshot(
     state: &AppState,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
     now_unix_secs: u64,
 ) -> Result<bool, crate::GatewayError> {
     let snapshot = state
@@ -166,7 +166,7 @@ async fn api_key_record_has_current_snapshot(
 
 fn install_session_matches_api_key_record(
     session: &StoredInstallSession,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
     now_unix_secs: u64,
 ) -> bool {
     record.api_key_id == session.api_key_id
@@ -278,7 +278,7 @@ fn forwarded_header_last(headers: &http::HeaderMap, name: &str) -> Option<String
 fn normalize_public_base_url(value: &str) -> Option<String> {
     let value = value.trim().trim_end_matches('/');
     let parsed = url::Url::parse(value).ok()?;
-    if !aether_http::is_https_or_loopback_http_url(&parsed)
+    if !aether_common::http::is_https_or_loopback_http_url(&parsed)
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -676,7 +676,7 @@ pub(crate) async fn build_api_key_install_session_response(
     request_context: &GatewayPublicRequestContext,
     headers: &http::HeaderMap,
     remote_addr: &std::net::SocketAddr,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
     payload: CreateApiKeyInstallSessionRequest,
 ) -> Response<Body> {
     let now_unix_secs = unix_secs_now();
@@ -911,11 +911,8 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
-    use aether_data::repository::auth::{
-        AuthApiKeyWriteRepository, InMemoryAuthApiKeySnapshotRepository,
-        StoredAuthApiKeyExportRecord, StoredAuthApiKeySnapshot,
-    };
+    use aether_common::crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
+    use aether_db::repository::auth::{StoredAuthApiKeyExportRecord, StoredAuthApiKeySnapshot};
 
     fn test_session(target_cli: InstallTargetCli) -> StoredInstallSession {
         StoredInstallSession {
@@ -1013,66 +1010,6 @@ mod tests {
             assert!(runtime_key.contains("sha256:"));
             assert!(!runtime_key.contains(code));
         }
-    }
-
-    #[tokio::test]
-    async fn install_session_strong_revalidation_rejects_new_lock_with_stale_cache() {
-        let api_key = "sk-test-lock-revalidation";
-        let repository = Arc::new(
-            InMemoryAuthApiKeySnapshotRepository::seed([(
-                Some(sha256_hex(api_key)),
-                test_user_api_key_snapshot(),
-            )])
-            .with_export_records([test_user_api_key_export(api_key)]),
-        );
-        let state = AppState::new()
-            .expect("state should build")
-            .with_data_state_for_tests(
-                crate::data::GatewayDataState::with_cached_auth_api_key_repository_for_tests(
-                    Arc::clone(&repository),
-                )
-                .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY),
-            );
-        let mut session = test_session(InstallTargetCli::CodexCli);
-        session.api_key_hash = sha256_hex(api_key);
-
-        let now_unix_secs = unix_secs_now();
-        let cached = state
-            .data
-            .read_auth_api_key_snapshot("user-1", "key-1", now_unix_secs)
-            .await
-            .expect("initial snapshot should load")
-            .expect("initial snapshot should exist");
-        assert!(!cached.api_key_is_locked);
-        assert_eq!(
-            resolve_current_install_session_api_key(&state, &session, now_unix_secs)
-                .await
-                .expect("initial strong validation should complete")
-                .as_deref(),
-            Some(api_key),
-        );
-
-        repository
-            .set_user_api_key_locked("user-1", "key-1", true)
-            .await
-            .expect("lock update should succeed");
-        let stale = state
-            .data
-            .read_auth_api_key_snapshot("user-1", "key-1", now_unix_secs)
-            .await
-            .expect("cached snapshot should load")
-            .expect("cached snapshot should exist");
-        assert!(
-            !stale.api_key_is_locked,
-            "test must retain a stale cache entry"
-        );
-
-        assert_eq!(
-            resolve_current_install_session_api_key(&state, &session, now_unix_secs,)
-                .await
-                .expect("strong validation should complete"),
-            None,
-        );
     }
 
     #[test]

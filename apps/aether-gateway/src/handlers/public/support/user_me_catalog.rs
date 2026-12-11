@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     PublicCatalogModelListQuery, PublicGlobalModelQuery, StoredPublicGlobalModel,
     StoredPublicGlobalModelPage,
 };

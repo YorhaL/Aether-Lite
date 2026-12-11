@@ -97,16 +97,6 @@ export async function importWithRetry<T = unknown>(
 }
 
 /**
- * 创建带重试的组件导入函数
- * @param importPath 组件路径
- * @returns 组件导入函数
- */
-export function createRetryableImport(importPath: string) {
-  const cacheKey = importPath
-  return () => importWithRetry(() => import(/* @vite-ignore */ importPath), MAX_RETRIES, cacheKey)
-}
-
-/**
  * 预加载关键模块
  */
 export function preloadCriticalModules() {

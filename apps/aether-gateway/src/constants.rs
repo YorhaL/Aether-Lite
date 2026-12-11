@@ -1,8 +1,5 @@
 pub(crate) const TRACE_ID_HEADER: &str = "x-trace-id";
 pub(crate) const READYZ_PATH: &str = "/readyz";
-pub(crate) const FORWARDED_HOST_HEADER: &str = "x-forwarded-host";
-pub(crate) const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
-pub(crate) const FORWARDED_PROTO_HEADER: &str = "x-forwarded-proto";
 pub(crate) const GATEWAY_HEADER: &str = "x-aether-gateway";
 pub(crate) const GATEWAY_MARKER_VALUE: &str = "aether";
 pub(crate) const EXECUTION_PATH_HEADER: &str = "x-aether-execution-path";
@@ -52,6 +49,5 @@ pub(crate) const TRUSTED_ADMIN_USER_ROLE_HEADER: &str = "x-aether-admin-user-rol
 pub(crate) const TRUSTED_ADMIN_SESSION_ID_HEADER: &str = "x-aether-admin-session-id";
 pub(crate) const TRUSTED_ADMIN_MANAGEMENT_TOKEN_ID_HEADER: &str =
     "x-aether-admin-management-token-id";
-pub(crate) const TRUSTED_RATE_LIMIT_PREFLIGHT_HEADER: &str = "x-aether-rate-limit-preflight";
 pub(crate) const DEFAULT_USER_GROUP_CONFIG_KEY: &str = "default_user_group_id";
 pub(crate) const BUILTIN_DEFAULT_USER_GROUP_ID: &str = "00000000-0000-0000-0000-000000000001";

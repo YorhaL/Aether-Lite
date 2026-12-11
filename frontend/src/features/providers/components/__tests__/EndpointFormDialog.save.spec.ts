@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, ref, type App, type ComponentPublicInstance } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, reactive, ref, type ComponentPublicInstance } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 import EndpointFormDialog from '../EndpointFormDialog.vue'
 import type { ProviderEndpoint, ProviderWithEndpointsSummary } from '@/api/endpoints'
 
@@ -17,18 +18,7 @@ vi.mock('../ProxyNodeSelect.vue', () => ({ default: { render: () => null } }))
 vi.mock('../EndpointConditionEditor.vue', () => ({ default: { render: () => null } }))
 vi.mock('../EndpointRulesRevealDialog.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/common/AlertDialog.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  const passthrough = defineComponent({
-    inheritAttrs: false,
-    setup: (_props, { slots }) => () => h('div', [slots.default?.(), slots.footer?.()]),
-  })
-  return Object.fromEntries([
-    'Dialog', 'Button', 'Input', 'Textarea', 'Label', 'Badge', 'Select', 'SelectTrigger',
-    'SelectValue', 'SelectContent', 'SelectItem', 'Switch', 'Collapsible', 'CollapsibleTrigger',
-    'CollapsibleContent', 'Popover', 'PopoverTrigger', 'PopoverContent',
-  ].map(name => [name, passthrough]))
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 interface DialogState {
   localEndpoints: ProviderEndpoint[]
@@ -50,14 +40,7 @@ const endpoint: ProviderEndpoint = {
   body_rules: [], config: {}, max_retries: 0, total_keys: 0, active_keys: 0,
   created_at: '2026-09-07T00:00:00Z', updated_at: '2026-09-07T00:00:00Z',
 }
-const mounted: Array<{ app: App, root: HTMLElement }> = []
-
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(5)
 
 async function mountDialog() {
   const props = reactive({
@@ -66,11 +49,7 @@ async function mountDialog() {
     endpoints: [structuredClone(endpoint)],
   })
   const component = ref<ComponentPublicInstance>()
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
-  app.mount(root)
-  mounted.push({ app, root })
+  mountComponent(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
   await settle()
   const { setupState: state } = component.value!.$ as unknown as { setupState: DialogState }
   return { props, state }
@@ -78,13 +57,6 @@ async function mountDialog() {
 
 beforeEach(() => {
   api.updateEndpoint.mockReset().mockResolvedValue(structuredClone(endpoint))
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('endpoint rule saving', () => {
@@ -167,11 +139,7 @@ describe('endpoint rule saving', () => {
       endpoints: [regexEndpoint],
     })
     const component = ref<ComponentPublicInstance>()
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
-    app.mount(root)
-    mounted.push({ app, root })
+    mountComponent(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
     await settle()
     const { setupState: state } = component.value!.$ as unknown as {
       setupState: DialogState & {

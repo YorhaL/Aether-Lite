@@ -44,13 +44,6 @@ impl ClientSessionAffinity {
         }
     }
 
-    pub fn from_session_key(session_key: impl Into<String>) -> Self {
-        Self {
-            client_family: None,
-            session_key: Some(session_key.into()),
-        }
-    }
-
     pub fn has_session_key(&self) -> bool {
         self.session_key
             .as_deref()

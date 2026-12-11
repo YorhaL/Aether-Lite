@@ -7,7 +7,7 @@ use crate::ai_serving::planner::route::{
 };
 use crate::ai_serving::GatewayControlDecision;
 use crate::{AiExecutionDecision, AiExecutionPlanPayload, AppState, GatewayError};
-use aether_ai_serving::{
+use aether_ai::serving::{
     build_ai_stream_execution_plan_payload, build_ai_sync_execution_plan_payload,
 };
 

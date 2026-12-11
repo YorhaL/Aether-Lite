@@ -1,6 +1,6 @@
 use crate::control::GatewayPublicRequestContext;
-use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
-use aether_data_contracts::repository::{
+use aether_common::crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
+use aether_db::repository::{
     candidates::{RequestCandidateStatus, StoredRequestCandidate},
     provider_catalog::{
         StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
@@ -10,8 +10,8 @@ use aether_data_contracts::repository::{
 use axum::http::{self, Uri};
 use serde_json::json;
 
-use aether_data::repository::auth::StoredAuthApiKeyExportRecord;
-use aether_data::repository::users::{StoredUserAuthRecord, StoredUserExportRow};
+use aether_db::repository::auth::StoredAuthApiKeyExportRecord;
+use aether_db::repository::users::{StoredUserAuthRecord, StoredUserExportRow};
 
 pub(super) fn request_context(method: http::Method, uri: &str) -> GatewayPublicRequestContext {
     GatewayPublicRequestContext::from_request_parts(

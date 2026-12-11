@@ -1,4 +1,4 @@
-use aether_ai_serving::AiRequestGzipPolicy;
+use aether_ai::serving::AiRequestGzipPolicy;
 use serde_json::Value;
 
 use super::state::GatewayProviderTransportSnapshot;

@@ -49,14 +49,14 @@ const REALTIME_UPSTREAM_ERRORS: UpstreamWebSocketErrorCodes = UpstreamWebSocketE
 };
 
 struct RealtimeConnectionAdmission {
-    _upstream_execution: Option<aether_runtime::ConcurrencyPermit>,
+    _upstream_execution: Option<aether_common::runtime::ConcurrencyPermit>,
     _upstream_target: Option<crate::upstream_admission::UpstreamTargetAdmissionPermit>,
 }
 
 impl RealtimeConnectionAdmission {
     async fn acquire(
         state: &AppState,
-        plan: &aether_contracts::ExecutionPlan,
+        plan: &aether_common::contracts::ExecutionPlan,
         trace_id: &str,
     ) -> Result<Self, GatewayError> {
         let upstream_execution = acquire_upstream_execution_gate(state, trace_id).await?;
@@ -637,7 +637,7 @@ fn upstream_frame_metadata(message: &UpstreamWsMessage) -> (usize, bool) {
     }
 }
 
-async fn wait_for_connection_permit_loss(permit: Option<&aether_runtime::AdmissionPermit>) {
+async fn wait_for_connection_permit_loss(permit: Option<&aether_common::runtime::AdmissionPermit>) {
     let Some(permit) = permit else {
         std::future::pending::<()>().await;
         return;

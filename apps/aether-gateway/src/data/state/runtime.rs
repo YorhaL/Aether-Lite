@@ -6,22 +6,22 @@ use super::{
     DatabaseMaintenanceSummary, DecisionTrace, GatewayDataState, GatewayProviderTransportSnapshot,
     RequestAuditBundle, RequestCandidateTrace, StoredAdminWalletListPage, StoredAnnouncement,
     StoredAnnouncementPage, StoredBackgroundTaskEvent, StoredBackgroundTaskRun,
-    StoredBackgroundTaskRunPage, StoredBillingModelContext, StoredProviderUsageSummary,
-    StoredRequestUsageAudit, StoredUsageSettlement, StoredUserAuthRecord, StoredUserExportRow,
-    StoredUserSummary, StoredWalletSnapshot, UpdateAnnouncementRecord, UpsertBackgroundTaskEvent,
+    StoredBackgroundTaskRunPage, StoredBillingModelContext, StoredRequestUsageAudit,
+    StoredUsageSettlement, StoredUserAuthRecord, StoredUserExportRow, StoredUserSummary,
+    StoredWalletSnapshot, UpdateAnnouncementRecord, UpsertBackgroundTaskEvent,
     UpsertBackgroundTaskRun, UpsertUsageRecord, UsageSettlementInput, WalletLookupKey,
 };
-use aether_data::repository::wallet::AdjustWalletBalanceInBatchInput;
-use aether_data::repository::wallet::AdminUserWalletBalanceBatchUserOutcome;
-use aether_data::repository::wallet::PrepareAdminUserWalletBalanceBatchInput;
-use aether_data::repository::wallet::PrepareAdminUserWalletBalanceBatchOutcome;
-use aether_data_contracts::repository::usage::{
-    PendingUsageCleanupSummary, ProviderApiKeyWindowUsageRequest,
-    StoredProviderApiKeyWindowUsageSummary, StoredUsageDailyActualCostRollup,
-    StoredUsageDailySummary, UsageAuditListQuery, UsageCleanupExecutionMode, UsageCleanupSummary,
-    UsageCleanupTargets, UsageCleanupWindow, UsageCounterFlushSummary, UsageCounterHealthSnapshot,
+use aether_db::repository::candidates::RequestCandidateWriteRepository as _;
+use aether_db::repository::usage::{
+    PendingUsageCleanupSummary, StoredUsageDailyActualCostRollup, StoredUsageDailySummary,
+    UsageAuditListQuery, UsageCleanupExecutionMode, UsageCleanupSummary, UsageCleanupTargets,
+    UsageCleanupWindow, UsageCounterFlushSummary, UsageCounterHealthSnapshot,
     UsageCounterPendingHealthSnapshot, UsageDailyActualCostRollupQuery, UsageDailyHeatmapQuery,
 };
+use aether_db::repository::wallet::AdjustWalletBalanceInBatchInput;
+use aether_db::repository::wallet::AdminUserWalletBalanceBatchUserOutcome;
+use aether_db::repository::wallet::PrepareAdminUserWalletBalanceBatchInput;
+use aether_db::repository::wallet::PrepareAdminUserWalletBalanceBatchOutcome;
 use aether_runtime_state::RuntimeQueueStore;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
@@ -116,7 +116,7 @@ impl BillingModelContextInflightState {
 impl Default for BillingModelContextCacheState {
     fn default() -> Self {
         Self {
-            entries: aether_cache::ExpiringMap::default(),
+            entries: aether_common::cache::ExpiringMap::default(),
             inflight: std::sync::Mutex::new(std::collections::HashMap::new()),
             epoch: std::sync::atomic::AtomicU64::new(0),
             mutation: std::sync::Mutex::new(()),
@@ -139,108 +139,14 @@ impl GatewayDataState {
     #[cfg(test)]
     const BILLING_MODEL_CONTEXT_CACHE_INFLIGHT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
 
-    pub(crate) async fn run_database_maintenance(
-        &self,
-        table_names: &[&str],
-    ) -> Result<DatabaseMaintenanceSummary, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.run_database_maintenance(table_names).await,
-            None => Ok(DatabaseMaintenanceSummary::default()),
-        }
-    }
-
-    pub(crate) async fn run_database_migrations(
-        &self,
-    ) -> Result<bool, sqlx::migrate::MigrateError> {
-        match &self.backends {
-            Some(backends) => backends.run_database_migrations().await,
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn run_database_backfills(&self) -> Result<bool, sqlx::migrate::MigrateError> {
-        match &self.backends {
-            Some(backends) => backends.run_database_backfills().await,
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn pending_database_migrations(
-        &self,
-    ) -> Result<
-        Option<Vec<aether_data::lifecycle::migrate::PendingMigrationInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
-        match &self.backends {
-            Some(backends) => backends.pending_database_migrations().await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn prepare_database_for_startup(
-        &self,
-    ) -> Result<
-        Option<Vec<aether_data::lifecycle::migrate::PendingMigrationInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
-        match &self.backends {
-            Some(backends) => backends.prepare_database_for_startup().await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn warm_database_pool(&self) -> Result<(), DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.warm_database_pool().await,
-            None => Ok(()),
-        }
-    }
-
-    pub(crate) async fn pending_database_backfills(
-        &self,
-    ) -> Result<
-        Option<Vec<aether_data::lifecycle::backfill::PendingBackfillInfo>>,
-        sqlx::migrate::MigrateError,
-    > {
-        match &self.backends {
-            Some(backends) => backends.pending_database_backfills().await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) fn database_pool_summary(&self) -> Option<aether_data::DatabasePoolSummary> {
+    pub(crate) fn database_pool_summary(&self) -> Option<aether_db::DatabasePoolSummary> {
         self.backends
             .as_ref()
             .and_then(|backends| backends.database_pool_summary())
     }
 
-    pub(crate) async fn postgres_observability_snapshot(
-        &self,
-    ) -> Result<Option<aether_data::DatabasePostgresObservabilitySnapshot>, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.postgres_observability_snapshot().await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn postgres_activity_groups(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<aether_data::DatabasePostgresActivityGroup>, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.postgres_activity_groups(limit).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) fn database_pool_under_maintenance_pressure(&self) -> bool {
-        self.database_pool_summary()
-            .as_ref()
-            .is_some_and(Self::database_pool_summary_under_maintenance_pressure)
-    }
-
     pub(crate) fn database_pool_summary_under_maintenance_pressure(
-        summary: &aether_data::DatabasePoolSummary,
+        summary: &aether_db::DatabasePoolSummary,
     ) -> bool {
         summary.checked_out > 0
             && Self::database_pool_available_capacity(summary)
@@ -248,21 +154,19 @@ impl GatewayDataState {
     }
 
     pub(crate) fn database_pool_summary_under_usage_worker_pressure(
-        summary: &aether_data::DatabasePoolSummary,
+        summary: &aether_db::DatabasePoolSummary,
     ) -> bool {
         summary.checked_out > 0
             && Self::database_pool_available_capacity(summary)
                 <= Self::usage_worker_pool_idle_reserve(summary)
     }
 
-    fn database_pool_available_capacity(summary: &aether_data::DatabasePoolSummary) -> usize {
+    fn database_pool_available_capacity(summary: &aether_db::DatabasePoolSummary) -> usize {
         let unopened = (summary.max_connections as usize).saturating_sub(summary.pool_size);
         summary.idle.saturating_add(unopened)
     }
 
-    pub(crate) fn maintenance_pool_idle_reserve(
-        summary: &aether_data::DatabasePoolSummary,
-    ) -> usize {
+    pub(crate) fn maintenance_pool_idle_reserve(summary: &aether_db::DatabasePoolSummary) -> usize {
         if let Some(override_value) = std::env::var(Self::MAINTENANCE_POOL_IDLE_RESERVE_ENV)
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
@@ -279,21 +183,11 @@ impl GatewayDataState {
         ten_percent_ceil.clamp(2, 10).min(max_connections)
     }
 
-    fn usage_worker_pool_idle_reserve(summary: &aether_data::DatabasePoolSummary) -> usize {
+    fn usage_worker_pool_idle_reserve(summary: &aether_db::DatabasePoolSummary) -> usize {
         if summary.max_connections <= 1 {
             return 0;
         }
         1
-    }
-
-    pub(crate) fn should_defer_maintenance_for_database_pool_pressure(
-        &self,
-        deferred_since: &mut Option<Instant>,
-    ) -> bool {
-        Self::should_defer_maintenance_for_pool_pressure_state(
-            self.database_pool_under_maintenance_pressure(),
-            deferred_since,
-        )
     }
 
     pub(crate) fn should_defer_maintenance_for_pool_pressure_state(
@@ -315,216 +209,7 @@ impl GatewayDataState {
         true
     }
 
-    pub(crate) async fn aggregate_stats_hourly(
-        &self,
-        input: &aether_data::StatsHourlyAggregationInput,
-    ) -> Result<Option<aether_data::StatsHourlyAggregationSummary>, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.aggregate_stats_hourly(input).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn rebuild_overview_buckets(
-        &self,
-        input: &aether_data::StatsHourlyAggregationInput,
-    ) -> Result<usize, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.rebuild_overview_buckets(input).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn drain_overview_dirty_events(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.drain_overview_dirty_events(now).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn aggregate_stats_daily(
-        &self,
-        input: &aether_data::StatsDailyAggregationInput,
-    ) -> Result<Option<aether_data::StatsDailyAggregationSummary>, DataLayerError> {
-        match &self.backends {
-            Some(backends) => backends.aggregate_stats_daily(input).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_announcements(
-        &self,
-        query: &AnnouncementListQuery,
-    ) -> Result<StoredAnnouncementPage, DataLayerError> {
-        match &self.announcement_reader {
-            Some(repository) => repository.list_announcements(query).await,
-            None => Ok(StoredAnnouncementPage::default()),
-        }
-    }
-
-    pub(crate) async fn list_user_announcements(
-        &self,
-        user_id: &str,
-        query: &aether_data::repository::announcements::UserAnnouncementListQuery,
-    ) -> Result<aether_data::repository::announcements::StoredUserAnnouncementPage, DataLayerError>
-    {
-        match &self.announcement_reader {
-            Some(repository) => repository.list_user_announcements(user_id, query).await,
-            None => Ok(Default::default()),
-        }
-    }
-
-    pub(crate) async fn find_announcement_by_id(
-        &self,
-        announcement_id: &str,
-    ) -> Result<Option<StoredAnnouncement>, DataLayerError> {
-        match &self.announcement_reader {
-            Some(repository) => repository.find_by_id(announcement_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn count_unread_active_announcements(
-        &self,
-        user_id: &str,
-        now_unix_secs: u64,
-    ) -> Result<u64, DataLayerError> {
-        match &self.announcement_reader {
-            Some(repository) => {
-                repository
-                    .count_unread_active_announcements(user_id, now_unix_secs)
-                    .await
-            }
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn list_required_unread_active_announcements(
-        &self,
-        user_id: &str,
-        now_unix_secs: u64,
-        limit: usize,
-    ) -> Result<Vec<StoredAnnouncement>, DataLayerError> {
-        match &self.announcement_reader {
-            Some(repository) => {
-                repository
-                    .list_required_unread_active_announcements(user_id, now_unix_secs, limit)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn create_announcement(
-        &self,
-        record: CreateAnnouncementRecord,
-    ) -> Result<Option<StoredAnnouncement>, DataLayerError> {
-        match &self.announcement_writer {
-            Some(repository) => repository.create_announcement(record).await.map(Some),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn update_announcement(
-        &self,
-        record: UpdateAnnouncementRecord,
-    ) -> Result<Option<StoredAnnouncement>, DataLayerError> {
-        match &self.announcement_writer {
-            Some(repository) => repository.update_announcement(record).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn delete_announcement(
-        &self,
-        announcement_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.announcement_writer {
-            Some(repository) => repository.delete_announcement(announcement_id).await,
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn mark_announcement_as_read(
-        &self,
-        user_id: &str,
-        announcement_id: &str,
-        read_at_unix_secs: u64,
-    ) -> Result<bool, DataLayerError> {
-        match &self.announcement_writer {
-            Some(repository) => {
-                repository
-                    .mark_announcement_as_read(user_id, announcement_id, read_at_unix_secs)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn find_wallet(
-        &self,
-        key: WalletLookupKey<'_>,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        match &self.wallet_reader {
-            Some(repository) => repository.find(key).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_wallets_by_api_key_ids(
-        &self,
-        api_key_ids: &[String],
-    ) -> Result<Vec<StoredWalletSnapshot>, DataLayerError> {
-        match &self.wallet_reader {
-            Some(repository) => repository.list_wallets_by_api_key_ids(api_key_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_wallets_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<StoredWalletSnapshot>, DataLayerError> {
-        match &self.wallet_reader {
-            Some(repository) => repository.list_wallets_by_user_ids(user_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_admin_wallets(
-        &self,
-        query: &AdminWalletListQuery,
-    ) -> Result<StoredAdminWalletListPage, DataLayerError> {
-        match &self.wallet_reader {
-            Some(repository) => repository.list_admin_wallets(query).await,
-            None => Ok(StoredAdminWalletListPage::default()),
-        }
-    }
-
-    pub(crate) async fn adjust_wallet_balance(
-        &self,
-        input: AdjustWalletBalanceInput,
-    ) -> Result<Option<StoredWalletSnapshot>, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => repository.adjust_wallet_balance(input).await,
-            None => Ok(None),
-        }
-    }
-    pub(crate) async fn settle_usage(
-        &self,
-        input: UsageSettlementInput,
-    ) -> Result<Option<StoredUsageSettlement>, DataLayerError> {
-        match &self.settlement_writer {
-            Some(repository) => repository.settle_usage(input).await,
-            None => Ok(None),
-        }
-    }
-
     #[allow(dead_code)]
-
     pub(crate) async fn upsert_usage(
         &self,
         usage: UpsertUsageRecord,
@@ -533,7 +218,7 @@ impl GatewayDataState {
             "usage_upsert",
             self.database_pool_summary(),
             async {
-                match &self.usage_writer {
+                match self.pg().map(aether_db::PostgresBackend::usage) {
                     Some(repository) => repository.upsert(usage).await.map(Some),
                     None => Ok(None),
                 }
@@ -550,7 +235,7 @@ impl GatewayDataState {
             "usage_first_byte_upsert",
             self.database_pool_summary(),
             async {
-                match &self.usage_writer {
+                match self.pg().map(aether_db::PostgresBackend::usage) {
                     Some(repository) => repository.upsert_first_byte(usage).await,
                     None => Ok(()),
                 }
@@ -570,7 +255,7 @@ impl GatewayDataState {
             "usage_first_byte_upsert_batch",
             self.database_pool_summary(),
             async {
-                match &self.usage_writer {
+                match self.pg().map(aether_db::PostgresBackend::usage) {
                     Some(repository) => repository.upsert_first_byte_many(usages).await,
                     None => Ok(()),
                 }
@@ -590,7 +275,7 @@ impl GatewayDataState {
             "usage_pending_upsert_batch",
             self.database_pool_summary(),
             async {
-                match &self.usage_writer {
+                match self.pg().map(aether_db::PostgresBackend::usage) {
                     Some(repository) => repository.upsert_pending_many(usages).await,
                     None => Ok(()),
                 }
@@ -599,682 +284,10 @@ impl GatewayDataState {
         .await
     }
 
-    #[allow(dead_code)]
-    pub(crate) async fn rebuild_api_key_usage_stats(&self) -> Result<u64, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => repository.rebuild_api_key_usage_stats().await,
-            None => Ok(0),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) async fn rebuild_provider_api_key_usage_stats(&self) -> Result<u64, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => repository.rebuild_provider_api_key_usage_stats().await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn flush_usage_counter_deltas(
-        &self,
-        batch_size: usize,
-    ) -> Result<UsageCounterFlushSummary, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => repository.flush_usage_counter_deltas(batch_size).await,
-            None => Ok(UsageCounterFlushSummary::default()),
-        }
-    }
-
-    pub(crate) async fn cleanup_processed_usage_counter_deltas(
-        &self,
-        cutoff_unix_secs: u64,
-        batch_size: usize,
-    ) -> Result<usize, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => {
-                repository
-                    .cleanup_processed_usage_counter_deltas(cutoff_unix_secs, batch_size)
-                    .await
-            }
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn cleanup_stale_pending_requests(
-        &self,
-        cutoff_unix_secs: u64,
-        now_unix_secs: u64,
-        timeout_minutes: u64,
-        batch_size: usize,
-    ) -> Result<PendingUsageCleanupSummary, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => {
-                repository
-                    .cleanup_stale_pending_requests(
-                        cutoff_unix_secs,
-                        now_unix_secs,
-                        timeout_minutes,
-                        batch_size,
-                    )
-                    .await
-            }
-            None => Ok(PendingUsageCleanupSummary::default()),
-        }
-    }
-
-    pub(crate) async fn cleanup_usage(
-        &self,
-        window: &UsageCleanupWindow,
-        batch_size: usize,
-        auto_delete_expired_keys: bool,
-        targets: UsageCleanupTargets,
-        mode: UsageCleanupExecutionMode,
-    ) -> Result<UsageCleanupSummary, DataLayerError> {
-        match &self.usage_writer {
-            Some(repository) => {
-                repository
-                    .cleanup_usage(window, batch_size, auto_delete_expired_keys, targets, mode)
-                    .await
-            }
-            None => Ok(UsageCleanupSummary::default()),
-        }
-    }
-
-    pub(crate) async fn preview_usage_cleanup(
-        &self,
-        window: &UsageCleanupWindow,
-        targets: UsageCleanupTargets,
-        mode: UsageCleanupExecutionMode,
-    ) -> Result<aether_data_contracts::repository::usage::UsageCleanupPreviewCounts, DataLayerError>
-    {
-        match &self.usage_writer {
-            Some(repository) => {
-                repository
-                    .preview_usage_cleanup(window, targets, mode)
-                    .await
-            }
-            None => {
-                Ok(aether_data_contracts::repository::usage::UsageCleanupPreviewCounts::default())
-            }
-        }
-    }
-
-    pub(crate) async fn find_request_usage_by_request_id(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.find_by_request_id(request_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn find_request_usage_by_request_id_shallow(
-        &self,
-        request_id: &str,
-    ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.find_by_request_id_shallow(request_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn find_request_usage_by_id(
-        &self,
-        usage_id: &str,
-    ) -> Result<Option<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.find_by_id(usage_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_request_usage_by_ids(
-        &self,
-        usage_ids: &[String],
-    ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.list_by_ids(usage_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn resolve_request_usage_body_ref(
-        &self,
-        body_ref: &str,
-    ) -> Result<Option<serde_json::Value>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.resolve_body_ref(body_ref).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn read_request_usage_body_payload(
-        &self,
-        body_ref: &str,
-    ) -> Result<
-        Option<aether_data_contracts::repository::usage::StoredUsageBodyPayload>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.read_body_payload(body_ref).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_usage_audits(
-        &self,
-        query: &UsageAuditListQuery,
-    ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.list_usage_audits(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn count_usage_audits(
-        &self,
-        query: &UsageAuditListQuery,
-    ) -> Result<u64, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.count_usage_audits(query).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn list_usage_audits_by_keyword_search(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageAuditKeywordSearchQuery,
-    ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.list_usage_audits_by_keyword_search(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn count_usage_audits_by_keyword_search(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageAuditKeywordSearchQuery,
-    ) -> Result<u64, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.count_usage_audits_by_keyword_search(query).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn aggregate_usage_audits(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageAuditAggregationQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageAuditAggregation>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.aggregate_usage_audits(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn query_dashboard_summary(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
-    ) -> Result<aether_data_contracts::repository::usage::StoredDashboardSummary, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.query_dashboard_summary(query).await,
-            None => Err(DataLayerError::InvalidInput(
-                "dashboard summary repository is unavailable".into(),
-            )),
-        }
-    }
-
-    pub(crate) async fn query_dashboard_analytics(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageDashboardAnalytics,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.query_dashboard_analytics(query).await,
-            None => Err(DataLayerError::InvalidInput(
-                "usage analytics repository is unavailable".into(),
-            )),
-        }
-    }
-
-    pub(crate) async fn query_usage_analytics(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageAnalyticsQuery,
-    ) -> Result<aether_data_contracts::repository::usage::StoredUsageAnalytics, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.query_usage_analytics(query).await,
-            None => Err(DataLayerError::InvalidInput(
-                "usage analytics repository is unavailable".into(),
-            )),
-        }
-    }
-
-    pub(crate) async fn summarize_health_observations(
-        &self,
-        query: &aether_data_contracts::repository::usage::HealthObservationQuery,
-    ) -> Result<aether_data_contracts::repository::usage::HealthObservationSummary, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_health_observations(query).await,
-            None => Err(DataLayerError::InvalidInput(
-                "health observations repository is unavailable".into(),
-            )),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_audits(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageAuditSummaryQuery,
-    ) -> Result<aether_data_contracts::repository::usage::StoredUsageAuditSummary, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_audits(query).await,
-            None => {
-                Ok(aether_data_contracts::repository::usage::StoredUsageAuditSummary::default())
-            }
-        }
-    }
-
-    pub(crate) async fn read_usage_counter_health(
-        &self,
-    ) -> Result<UsageCounterHealthSnapshot, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.read_usage_counter_health().await,
-            None => Ok(UsageCounterHealthSnapshot::default()),
-        }
-    }
-
-    pub(crate) async fn read_usage_counter_pending_health(
-        &self,
-    ) -> Result<UsageCounterPendingHealthSnapshot, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.read_usage_counter_pending_health().await,
-            None => Ok(UsageCounterPendingHealthSnapshot::default()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_totals_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<aether_data_contracts::repository::usage::StoredUsageUserTotals>, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_usage_totals_by_user_ids(user_ids)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_usage_summary_totals_by_user_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<aether_data_contracts::repository::usage::StoredUsageUserTotals>, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .list_usage_summary_totals_by_user_ids(user_ids)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_cache_hit_summary(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageCacheHitSummaryQuery,
-    ) -> Result<aether_data_contracts::repository::usage::StoredUsageCacheHitSummary, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_cache_hit_summary(query).await,
-            None => {
-                Ok(aether_data_contracts::repository::usage::StoredUsageCacheHitSummary::default())
-            }
-        }
-    }
-
-    pub(crate) async fn summarize_usage_settled_cost(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageSettledCostSummaryQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageSettledCostSummary,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_settled_cost(query).await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageSettledCostSummary::default(),
-            ),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_daily_actual_cost_rollups(
-        &self,
-        query: &UsageDailyActualCostRollupQuery,
-    ) -> Result<Vec<StoredUsageDailyActualCostRollup>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_usage_daily_actual_cost_rollups(query)
-                    .await
-            }
-            None => Err(DataLayerError::InvalidConfiguration(
-                "daily usage recovery requires a usage reader".to_string(),
-            )),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_cache_affinity_hit_summary(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageCacheAffinityHitSummaryQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageCacheAffinityHitSummary,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository
-                .summarize_usage_cache_affinity_hit_summary(query)
-                .await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageCacheAffinityHitSummary::default(),
-            ),
-        }
-    }
-
-    pub(crate) async fn list_usage_cache_affinity_intervals(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageCacheAffinityIntervalQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageCacheAffinityIntervalRow>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.list_usage_cache_affinity_intervals(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_dashboard_usage(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardSummaryQuery,
-    ) -> Result<aether_data_contracts::repository::usage::StoredUsageDashboardSummary, DataLayerError>
-    {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_dashboard_usage(query).await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageDashboardSummary::default(),
-            ),
-        }
-    }
-
-    pub(crate) async fn summarize_dashboard_stats(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardSummaryQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageDashboardStatsSummary,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_dashboard_stats(query).await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageDashboardStatsSummary::default(
-                ),
-            ),
-        }
-    }
-
-    pub(crate) async fn list_dashboard_daily_breakdown(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardDailyBreakdownQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageDashboardDailyBreakdownRow>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.list_dashboard_daily_breakdown(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_dashboard_provider_counts(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageDashboardProviderCountsQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageDashboardProviderCount>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_dashboard_provider_counts(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_breakdown(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageBreakdownSummaryQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageBreakdownSummaryRow>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_breakdown(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn count_monitoring_usage_errors(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageMonitoringErrorCountQuery,
-    ) -> Result<u64, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.count_monitoring_usage_errors(query).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn list_monitoring_usage_errors(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageMonitoringErrorListQuery,
-    ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.list_monitoring_usage_errors(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_error_distribution(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageErrorDistributionQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageErrorDistributionRow>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_error_distribution(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_performance_percentiles(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsagePerformancePercentilesQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsagePerformancePercentilesRow>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_usage_performance_percentiles(query)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_provider_performance(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageProviderPerformanceQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageProviderPerformance,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_provider_performance(query).await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageProviderPerformance::default(),
-            ),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_cost_savings(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageCostSavingsSummaryQuery,
-    ) -> Result<
-        aether_data_contracts::repository::usage::StoredUsageCostSavingsSummary,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_cost_savings(query).await,
-            None => Ok(
-                aether_data_contracts::repository::usage::StoredUsageCostSavingsSummary::default(),
-            ),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_time_series(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageTimeSeriesQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageTimeSeriesBucket>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_time_series(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_leaderboard(
-        &self,
-        query: &aether_data_contracts::repository::usage::UsageLeaderboardQuery,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::usage::StoredUsageLeaderboardSummary>,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_leaderboard(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_daily_heatmap(
-        &self,
-        query: &UsageDailyHeatmapQuery,
-    ) -> Result<Vec<StoredUsageDailySummary>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.summarize_usage_daily_heatmap(query).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_recent_usage_audits(
-        &self,
-        user_id: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<StoredRequestUsageAudit>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => repository.list_recent_usage_audits(user_id, limit).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_total_tokens_by_api_key_ids(
-        &self,
-        api_key_ids: &[String],
-    ) -> Result<std::collections::BTreeMap<String, u64>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_total_tokens_by_api_key_ids(api_key_ids)
-                    .await
-            }
-            None => Ok(std::collections::BTreeMap::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_by_provider_api_key_ids(
-        &self,
-        provider_api_key_ids: &[String],
-    ) -> Result<
-        std::collections::BTreeMap<
-            String,
-            aether_data_contracts::repository::usage::StoredProviderApiKeyUsageSummary,
-        >,
-        DataLayerError,
-    > {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_usage_by_provider_api_key_ids(provider_api_key_ids)
-                    .await
-            }
-            None => Ok(std::collections::BTreeMap::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_usage_by_provider_api_key_windows(
-        &self,
-        requests: &[ProviderApiKeyWindowUsageRequest],
-    ) -> Result<Vec<StoredProviderApiKeyWindowUsageSummary>, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_usage_by_provider_api_key_windows(requests)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_users_by_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<StoredUserSummary>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.list_users_by_ids(user_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn list_users_by_username_search(
-        &self,
-        username_search: &str,
-    ) -> Result<Vec<StoredUserSummary>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => {
-                repository
-                    .list_users_by_username_search(username_search)
-                    .await
-            }
-            None => Ok(Vec::new()),
-        }
-    }
-
     pub(crate) async fn list_export_users(
         &self,
     ) -> Result<Vec<StoredUserExportRow>, DataLayerError> {
-        let rows = match &self.user_reader {
+        let rows = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.list_export_users().await,
             None => Ok(Vec::new()),
         }?;
@@ -1283,39 +296,20 @@ impl GatewayDataState {
 
     pub(crate) async fn list_export_users_page(
         &self,
-        query: &aether_data::repository::users::UserExportListQuery,
+        query: &aether_db::repository::users::UserExportListQuery,
     ) -> Result<Vec<StoredUserExportRow>, DataLayerError> {
-        let rows = match &self.user_reader {
+        let rows = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.list_export_users_page(query).await,
             None => Ok(Vec::new()),
         }?;
         self.enrich_user_export_rows(rows).await
     }
 
-    pub(crate) async fn count_export_users(
-        &self,
-        query: &aether_data::repository::users::UserExportListQuery,
-    ) -> Result<u64, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.count_export_users(query).await,
-            None => Ok(0),
-        }
-    }
-
-    pub(crate) async fn summarize_export_users(
-        &self,
-    ) -> Result<aether_data::repository::users::UserExportSummary, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.summarize_export_users().await,
-            None => Ok(aether_data::repository::users::UserExportSummary::default()),
-        }
-    }
-
     pub(crate) async fn find_export_user_by_id(
         &self,
         user_id: &str,
     ) -> Result<Option<StoredUserExportRow>, DataLayerError> {
-        let row = match &self.user_reader {
+        let row = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.find_export_user_by_id(user_id).await,
             None => Ok(None),
         }?;
@@ -1343,36 +337,11 @@ impl GatewayDataState {
     pub(crate) async fn list_non_admin_export_users(
         &self,
     ) -> Result<Vec<StoredUserExportRow>, DataLayerError> {
-        let rows = match &self.user_reader {
+        let rows = match self.pg().map(aether_db::PostgresBackend::users) {
             Some(repository) => repository.list_non_admin_export_users().await,
             None => Ok(Vec::new()),
         }?;
         self.enrich_user_export_rows(rows).await
-    }
-
-    pub(crate) async fn list_user_auth_by_ids(
-        &self,
-        user_ids: &[String],
-    ) -> Result<Vec<StoredUserAuthRecord>, DataLayerError> {
-        match &self.user_reader {
-            Some(repository) => repository.list_user_auth_by_ids(user_ids).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_provider_usage_since(
-        &self,
-        provider_id: &str,
-        since_unix_secs: u64,
-    ) -> Result<StoredProviderUsageSummary, DataLayerError> {
-        match &self.usage_reader {
-            Some(repository) => {
-                repository
-                    .summarize_provider_usage_since(provider_id, since_unix_secs)
-                    .await
-            }
-            None => Ok(StoredProviderUsageSummary::default()),
-        }
     }
 
     pub(crate) fn usage_worker_queue(&self) -> Option<std::sync::Arc<dyn RuntimeQueueStore>> {
@@ -1526,7 +495,7 @@ impl GatewayDataState {
             "billing_model_context",
             self.database_pool_summary(),
             async {
-                match &self.billing_reader {
+                match self.pg().map(aether_db::PostgresBackend::billing) {
                     Some(repository) => {
                         let value = repository
                             .find_model_context(provider_id, provider_api_key_id, global_model_name)
@@ -1562,7 +531,7 @@ impl GatewayDataState {
             "billing_model_context",
             self.database_pool_summary(),
             async {
-                match &self.billing_reader {
+                match self.pg().map(aether_db::PostgresBackend::billing) {
                     Some(repository) => {
                         let value = repository
                             .find_model_context_by_model_id(
@@ -1804,7 +773,7 @@ impl GatewayDataState {
         attempted_only: bool,
         now_unix_secs: u64,
     ) -> Result<Option<RequestAuditBundle>, DataLayerError> {
-        aether_data::repository::audit::read_request_audit_bundle(
+        aether_db::repository::audit::read_request_audit_bundle(
             self,
             request_id,
             attempted_only,
@@ -1822,155 +791,138 @@ impl GatewayDataState {
     ) -> Result<Option<GatewayProviderTransportSnapshot>, DataLayerError> {
         read_provider_transport_snapshot(self, provider_id, endpoint_id, key_id).await
     }
-
-    pub(crate) async fn find_background_task_run(
-        &self,
-        run_id: &str,
-    ) -> Result<Option<StoredBackgroundTaskRun>, DataLayerError> {
-        match &self.background_task_reader {
-            Some(repository) => repository.find_run(run_id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn list_background_task_runs(
-        &self,
-        query: &BackgroundTaskListQuery,
-    ) -> Result<StoredBackgroundTaskRunPage, DataLayerError> {
-        match &self.background_task_reader {
-            Some(repository) => repository.list_runs(query).await,
-            None => Ok(StoredBackgroundTaskRunPage::default()),
-        }
-    }
-
-    pub(crate) async fn list_background_task_events(
-        &self,
-        run_id: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Vec<StoredBackgroundTaskEvent>, DataLayerError> {
-        match &self.background_task_reader {
-            Some(repository) => repository.list_events(run_id, offset, limit).await,
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub(crate) async fn summarize_background_task_runs(
-        &self,
-    ) -> Result<BackgroundTaskSummary, DataLayerError> {
-        match &self.background_task_reader {
-            Some(repository) => repository.summarize_runs().await,
-            None => Ok(BackgroundTaskSummary::default()),
-        }
-    }
-
-    pub(crate) async fn upsert_background_task_run(
-        &self,
-        run: UpsertBackgroundTaskRun,
-    ) -> Result<Option<StoredBackgroundTaskRun>, DataLayerError> {
-        match &self.background_task_writer {
-            Some(repository) => repository.upsert_run(run).await.map(Some),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn request_cancel_background_task_run(
-        &self,
-        run_id: &str,
-        updated_at_unix_secs: u64,
-    ) -> Result<bool, DataLayerError> {
-        match &self.background_task_writer {
-            Some(repository) => {
-                repository
-                    .request_cancel(run_id, updated_at_unix_secs)
-                    .await
-            }
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) async fn upsert_background_task_event(
-        &self,
-        event: UpsertBackgroundTaskEvent,
-    ) -> Result<Option<StoredBackgroundTaskEvent>, DataLayerError> {
-        match &self.background_task_writer {
-            Some(repository) => repository.upsert_event(event).await.map(Some),
-            None => Ok(None),
-        }
-    }
 }
 
-impl GatewayDataState {
-    pub(crate) async fn adjust_admin_user_wallet_balance_batch_user(
-        &self,
-        input: AdjustWalletBalanceInBatchInput,
-    ) -> Result<Option<AdminUserWalletBalanceBatchUserOutcome>, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => repository
-                .adjust_admin_user_wallet_balance_batch_user(input)
-                .await
-                .map(Some),
-            None => Ok(None),
+macro_rules! backends_delegate {
+    ($(
+        $fn_name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> Result<$ret:ty, $err:ty>
+            else $fallback:expr ;
+    )*) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<$ret, $err> {
+                    match &self.backends {
+                        Some(backends) => backends.$fn_name($($arg),*).await,
+                        None => Ok($fallback),
+                    }
+                }
+            )*
         }
-    }
+    };
 }
 
-impl GatewayDataState {
-    pub(crate) async fn get_admin_user_wallet_balance_batch(
-        &self,
-        admin_user_id: &str,
-        idempotency_key: &str,
-        request_fingerprint: &str,
-    ) -> Result<Option<PrepareAdminUserWalletBalanceBatchOutcome>, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => {
-                repository
-                    .get_admin_user_wallet_balance_batch(
-                        admin_user_id,
-                        idempotency_key,
-                        request_fingerprint,
-                    )
-                    .await
-            }
-            None => Ok(None),
+macro_rules! pg_delegate_some {
+    ($(
+        $fn_name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> Option<$ret:ty>
+            => $repo:ident . $target:ident ( $($pass:expr),* $(,)? ) ;
+    )*) => {
+        impl GatewayDataState {
+            $(
+                pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<Option<$ret>, DataLayerError> {
+                    match self.pg().map(aether_db::PostgresBackend::$repo) {
+                        Some(repo) => repo.$target($($pass),*).await.map(Some),
+                        None => Ok(None),
+                    }
+                }
+            )*
         }
-    }
+    };
 }
 
-impl GatewayDataState {
-    pub(crate) async fn prepare_admin_user_wallet_balance_batch(
-        &self,
-        input: PrepareAdminUserWalletBalanceBatchInput,
-    ) -> Result<Option<PrepareAdminUserWalletBalanceBatchOutcome>, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => repository
-                .prepare_admin_user_wallet_balance_batch(input)
-                .await
-                .map(Some),
-            None => Ok(None),
-        }
-    }
+backends_delegate! {
+    run_database_maintenance(table_names: &[&str]) -> Result<DatabaseMaintenanceSummary, DataLayerError> else DatabaseMaintenanceSummary::default();
+    run_database_migrations() -> Result<bool, sqlx::migrate::MigrateError> else false;
+    run_database_backfills() -> Result<bool, sqlx::migrate::MigrateError> else false;
+    pending_database_migrations() -> Result<Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>, sqlx::migrate::MigrateError> else None;
+    prepare_database_for_startup() -> Result<Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>, sqlx::migrate::MigrateError> else None;
+    warm_database_pool() -> Result<(), DataLayerError> else ();
+    pending_database_backfills() -> Result<Option<Vec<aether_db::lifecycle::backfill::PendingBackfillInfo>>, sqlx::migrate::MigrateError> else None;
+    postgres_observability_snapshot() -> Result<Option<aether_db::DatabasePostgresObservabilitySnapshot>, DataLayerError> else None;
+    postgres_activity_groups(limit: i64) -> Result<Vec<aether_db::DatabasePostgresActivityGroup>, DataLayerError> else Vec::new();
+    aggregate_stats_hourly(input: &aether_db::StatsHourlyAggregationInput) -> Result<Option<aether_db::StatsHourlyAggregationSummary>, DataLayerError> else None;
+    rebuild_overview_buckets(input: &aether_db::StatsHourlyAggregationInput) -> Result<usize, DataLayerError> else 0;
+    drain_overview_dirty_events(now: chrono::DateTime<chrono::Utc>) -> Result<u64, DataLayerError> else 0;
+    aggregate_stats_daily(input: &aether_db::StatsDailyAggregationInput) -> Result<Option<aether_db::StatsDailyAggregationSummary>, DataLayerError> else None;
 }
 
-impl GatewayDataState {
-    pub(crate) async fn record_admin_user_wallet_balance_batch_failure(
-        &self,
-        admin_user_id: &str,
-        idempotency_key: &str,
-        user_id: &str,
-        reason: &str,
-    ) -> Result<Option<AdminUserWalletBalanceBatchUserOutcome>, DataLayerError> {
-        match &self.wallet_writer {
-            Some(repository) => repository
-                .record_admin_user_wallet_balance_batch_failure(
-                    admin_user_id,
-                    idempotency_key,
-                    user_id,
-                    reason,
-                )
-                .await
-                .map(Some),
-            None => Ok(None),
-        }
-    }
+pg_delegate_some! {
+    create_announcement(record: CreateAnnouncementRecord) -> Option<StoredAnnouncement> => announcements.create_announcement(record);
+    upsert_background_task_run(run: UpsertBackgroundTaskRun) -> Option<StoredBackgroundTaskRun> => background_tasks.upsert_run(run);
+    upsert_background_task_event(event: UpsertBackgroundTaskEvent) -> Option<StoredBackgroundTaskEvent> => background_tasks.upsert_event(event);
+    adjust_admin_user_wallet_balance_batch_user(input: AdjustWalletBalanceInBatchInput) -> Option<AdminUserWalletBalanceBatchUserOutcome> => wallets.adjust_admin_user_wallet_balance_batch_user(input);
+    prepare_admin_user_wallet_balance_batch(input: PrepareAdminUserWalletBalanceBatchInput) -> Option<PrepareAdminUserWalletBalanceBatchOutcome> => wallets.prepare_admin_user_wallet_balance_batch(input);
+    record_admin_user_wallet_balance_batch_failure(admin_user_id: &str, idempotency_key: &str, user_id: &str, reason: &str) -> Option<AdminUserWalletBalanceBatchUserOutcome> => wallets.record_admin_user_wallet_balance_batch_failure(admin_user_id, idempotency_key, user_id, reason);
+}
+
+pg_delegate! {
+    find_wallet(key: WalletLookupKey<'_>) -> Option<StoredWalletSnapshot> => wallets.find(key) else Ok(None);
+    list_usage_cache_affinity_intervals(query: &aether_db::repository::usage::UsageCacheAffinityIntervalQuery) -> Vec<aether_db::repository::usage::StoredUsageCacheAffinityIntervalRow> => usage.list_usage_cache_affinity_intervals(query) else Ok(Vec::new());
+    list_dashboard_daily_breakdown(query: &aether_db::repository::usage::UsageDashboardDailyBreakdownQuery) -> Vec<aether_db::repository::usage::StoredUsageDashboardDailyBreakdownRow> => usage.list_dashboard_daily_breakdown(query) else Ok(Vec::new());
+    summarize_usage_performance_percentiles(query: &aether_db::repository::usage::UsagePerformancePercentilesQuery) -> Vec<aether_db::repository::usage::StoredUsagePerformancePercentilesRow> => usage.summarize_usage_performance_percentiles(query) else Ok(Vec::new());
+    list_announcements(query: &AnnouncementListQuery) -> StoredAnnouncementPage => announcements.list_announcements(query) else Ok(StoredAnnouncementPage::default());
+    list_user_announcements(user_id: &str, query: &aether_db::repository::announcements::UserAnnouncementListQuery) -> aether_db::repository::announcements::StoredUserAnnouncementPage => announcements.list_user_announcements(user_id, query) else Ok(Default::default());
+    find_announcement_by_id(announcement_id: &str) -> Option<StoredAnnouncement> => announcements.find_by_id(announcement_id) else Ok(None);
+    count_unread_active_announcements(user_id: &str, now_unix_secs: u64) -> u64 => announcements.count_unread_active_announcements(user_id, now_unix_secs) else Ok(0);
+    list_required_unread_active_announcements(user_id: &str, now_unix_secs: u64, limit: usize) -> Vec<StoredAnnouncement> => announcements.list_required_unread_active_announcements(user_id, now_unix_secs, limit) else Ok(Vec::new());
+    update_announcement(record: UpdateAnnouncementRecord) -> Option<StoredAnnouncement> => announcements.update_announcement(record) else Ok(None);
+    delete_announcement(announcement_id: &str) -> bool => announcements.delete_announcement(announcement_id) else Ok(false);
+    mark_announcement_as_read(user_id: &str, announcement_id: &str, read_at_unix_secs: u64) -> bool => announcements.mark_announcement_as_read(user_id, announcement_id, read_at_unix_secs) else Ok(false);
+    list_wallets_by_api_key_ids(api_key_ids: &[String]) -> Vec<StoredWalletSnapshot> => wallets.list_wallets_by_api_key_ids(api_key_ids) else Ok(Vec::new());
+    list_wallets_by_user_ids(user_ids: &[String]) -> Vec<StoredWalletSnapshot> => wallets.list_wallets_by_user_ids(user_ids) else Ok(Vec::new());
+    list_admin_wallets(query: &AdminWalletListQuery) -> StoredAdminWalletListPage => wallets.list_admin_wallets(query) else Ok(StoredAdminWalletListPage::default());
+    adjust_wallet_balance(input: AdjustWalletBalanceInput) -> Option<StoredWalletSnapshot> => wallets.adjust_wallet_balance(input) else Ok(None);
+    settle_usage(input: UsageSettlementInput) -> Option<StoredUsageSettlement> => settlement.settle_usage(input) else Ok(None);
+    flush_usage_counter_deltas(batch_size: usize) -> UsageCounterFlushSummary => usage.flush_usage_counter_deltas(batch_size) else Ok(UsageCounterFlushSummary::default());
+    cleanup_processed_usage_counter_deltas(cutoff_unix_secs: u64, batch_size: usize) -> usize => usage.cleanup_processed_usage_counter_deltas(cutoff_unix_secs, batch_size) else Ok(0);
+    cleanup_stale_pending_requests(cutoff_unix_secs: u64, now_unix_secs: u64, timeout_minutes: u64, batch_size: usize) -> PendingUsageCleanupSummary => usage.cleanup_stale_pending_requests(cutoff_unix_secs, now_unix_secs, timeout_minutes, batch_size) else Ok(PendingUsageCleanupSummary::default());
+    cleanup_usage(window: &UsageCleanupWindow, batch_size: usize, auto_delete_expired_keys: bool, targets: UsageCleanupTargets, mode: UsageCleanupExecutionMode) -> UsageCleanupSummary => usage.cleanup_usage(window, batch_size, auto_delete_expired_keys, targets, mode) else Ok(UsageCleanupSummary::default());
+    preview_usage_cleanup(window: &UsageCleanupWindow, targets: UsageCleanupTargets, mode: UsageCleanupExecutionMode) -> aether_db::repository::usage::UsageCleanupPreviewCounts => usage.preview_usage_cleanup(window, targets, mode) else Ok(aether_db::repository::usage::UsageCleanupPreviewCounts::default());
+    find_request_usage_by_request_id(request_id: &str) -> Option<StoredRequestUsageAudit> => usage.find_by_request_id(request_id) else Ok(None);
+    find_request_usage_by_request_id_shallow(request_id: &str) -> Option<StoredRequestUsageAudit> => usage.find_by_request_id_shallow(request_id) else Ok(None);
+    find_request_usage_by_id(usage_id: &str) -> Option<StoredRequestUsageAudit> => usage.find_by_id(usage_id) else Ok(None);
+    list_request_usage_by_ids(usage_ids: &[String]) -> Vec<StoredRequestUsageAudit> => usage.list_by_ids(usage_ids) else Ok(Vec::new());
+    resolve_request_usage_body_ref(body_ref: &str) -> Option<serde_json::Value> => usage.resolve_body_ref(body_ref) else Ok(None);
+    read_request_usage_body_payload(body_ref: &str) -> Option<aether_db::repository::usage::StoredUsageBodyPayload> => usage.read_body_payload(body_ref) else Ok(None);
+    list_usage_audits(query: &UsageAuditListQuery) -> Vec<StoredRequestUsageAudit> => usage.list_usage_audits(query) else Ok(Vec::new());
+    count_usage_audits(query: &UsageAuditListQuery) -> u64 => usage.count_usage_audits(query) else Ok(0);
+    list_usage_audits_by_keyword_search(query: &aether_db::repository::usage::UsageAuditKeywordSearchQuery) -> Vec<StoredRequestUsageAudit> => usage.list_usage_audits_by_keyword_search(query) else Ok(Vec::new());
+    count_usage_audits_by_keyword_search(query: &aether_db::repository::usage::UsageAuditKeywordSearchQuery) -> u64 => usage.count_usage_audits_by_keyword_search(query) else Ok(0);
+    aggregate_usage_audits(query: &aether_db::repository::usage::UsageAuditAggregationQuery) -> Vec<aether_db::repository::usage::StoredUsageAuditAggregation> => usage.aggregate_usage_audits(query) else Ok(Vec::new());
+    query_dashboard_summary(query: &aether_db::repository::usage::UsageDashboardAnalyticsQuery) -> aether_db::repository::usage::StoredDashboardSummary => usage.query_dashboard_summary(query) else Err(DataLayerError::InvalidInput( "dashboard summary repository is unavailable".into(), ));
+    query_dashboard_analytics(query: &aether_db::repository::usage::UsageDashboardAnalyticsQuery) -> aether_db::repository::usage::StoredUsageDashboardAnalytics => usage.query_dashboard_analytics(query) else Err(DataLayerError::InvalidInput( "usage analytics repository is unavailable".into(), ));
+    query_usage_analytics(query: &aether_db::repository::usage::UsageAnalyticsQuery) -> aether_db::repository::usage::StoredUsageAnalytics => usage.query_usage_analytics(query) else Err(DataLayerError::InvalidInput( "usage analytics repository is unavailable".into(), ));
+    summarize_health_observations(query: &aether_db::repository::usage::HealthObservationQuery) -> aether_db::repository::usage::HealthObservationSummary => usage.summarize_health_observations(query) else Err(DataLayerError::InvalidInput( "health observations repository is unavailable".into(), ));
+    summarize_usage_audits(query: &aether_db::repository::usage::UsageAuditSummaryQuery) -> aether_db::repository::usage::StoredUsageAuditSummary => usage.summarize_usage_audits(query) else Ok(aether_db::repository::usage::StoredUsageAuditSummary::default());
+    read_usage_counter_health() -> UsageCounterHealthSnapshot => usage.read_usage_counter_health() else Ok(UsageCounterHealthSnapshot::default());
+    read_usage_counter_pending_health() -> UsageCounterPendingHealthSnapshot => usage.read_usage_counter_pending_health() else Ok(UsageCounterPendingHealthSnapshot::default());
+    summarize_usage_totals_by_user_ids(user_ids: &[String]) -> Vec<aether_db::repository::usage::StoredUsageUserTotals> => usage.summarize_usage_totals_by_user_ids(user_ids) else Ok(Vec::new());
+    list_usage_summary_totals_by_user_ids(user_ids: &[String]) -> Vec<aether_db::repository::usage::StoredUsageUserTotals> => usage.list_usage_summary_totals_by_user_ids(user_ids) else Ok(Vec::new());
+    summarize_usage_cache_hit_summary(query: &aether_db::repository::usage::UsageCacheHitSummaryQuery) -> aether_db::repository::usage::StoredUsageCacheHitSummary => usage.summarize_usage_cache_hit_summary(query) else Ok(aether_db::repository::usage::StoredUsageCacheHitSummary::default());
+    summarize_usage_settled_cost(query: &aether_db::repository::usage::UsageSettledCostSummaryQuery) -> aether_db::repository::usage::StoredUsageSettledCostSummary => usage.summarize_usage_settled_cost(query) else Ok(aether_db::repository::usage::StoredUsageSettledCostSummary::default());
+    summarize_usage_daily_actual_cost_rollups(query: &UsageDailyActualCostRollupQuery) -> Vec<StoredUsageDailyActualCostRollup> => usage.summarize_usage_daily_actual_cost_rollups(query) else Err(DataLayerError::InvalidConfiguration( "daily usage recovery requires a usage reader".to_string(), ));
+    summarize_usage_cache_affinity_hit_summary(query: &aether_db::repository::usage::UsageCacheAffinityHitSummaryQuery) -> aether_db::repository::usage::StoredUsageCacheAffinityHitSummary => usage.summarize_usage_cache_affinity_hit_summary(query) else Ok(aether_db::repository::usage::StoredUsageCacheAffinityHitSummary::default());
+    summarize_dashboard_usage(query: &aether_db::repository::usage::UsageDashboardSummaryQuery) -> aether_db::repository::usage::StoredUsageDashboardSummary => usage.summarize_dashboard_usage(query) else Ok(aether_db::repository::usage::StoredUsageDashboardSummary::default());
+    summarize_dashboard_stats(query: &aether_db::repository::usage::UsageDashboardSummaryQuery) -> aether_db::repository::usage::StoredUsageDashboardStatsSummary => usage.summarize_dashboard_stats(query) else Ok(aether_db::repository::usage::StoredUsageDashboardStatsSummary::default());
+    summarize_dashboard_provider_counts(query: &aether_db::repository::usage::UsageDashboardProviderCountsQuery) -> Vec<aether_db::repository::usage::StoredUsageDashboardProviderCount> => usage.summarize_dashboard_provider_counts(query) else Ok(Vec::new());
+    summarize_usage_breakdown(query: &aether_db::repository::usage::UsageBreakdownSummaryQuery) -> Vec<aether_db::repository::usage::StoredUsageBreakdownSummaryRow> => usage.summarize_usage_breakdown(query) else Ok(Vec::new());
+    count_monitoring_usage_errors(query: &aether_db::repository::usage::UsageMonitoringErrorCountQuery) -> u64 => usage.count_monitoring_usage_errors(query) else Ok(0);
+    list_monitoring_usage_errors(query: &aether_db::repository::usage::UsageMonitoringErrorListQuery) -> Vec<StoredRequestUsageAudit> => usage.list_monitoring_usage_errors(query) else Ok(Vec::new());
+    summarize_usage_error_distribution(query: &aether_db::repository::usage::UsageErrorDistributionQuery) -> Vec<aether_db::repository::usage::StoredUsageErrorDistributionRow> => usage.summarize_usage_error_distribution(query) else Ok(Vec::new());
+    summarize_usage_provider_performance(query: &aether_db::repository::usage::UsageProviderPerformanceQuery) -> aether_db::repository::usage::StoredUsageProviderPerformance => usage.summarize_usage_provider_performance(query) else Ok(aether_db::repository::usage::StoredUsageProviderPerformance::default());
+    summarize_usage_cost_savings(query: &aether_db::repository::usage::UsageCostSavingsSummaryQuery) -> aether_db::repository::usage::StoredUsageCostSavingsSummary => usage.summarize_usage_cost_savings(query) else Ok(aether_db::repository::usage::StoredUsageCostSavingsSummary::default());
+    summarize_usage_time_series(query: &aether_db::repository::usage::UsageTimeSeriesQuery) -> Vec<aether_db::repository::usage::StoredUsageTimeSeriesBucket> => usage.summarize_usage_time_series(query) else Ok(Vec::new());
+    summarize_usage_leaderboard(query: &aether_db::repository::usage::UsageLeaderboardQuery) -> Vec<aether_db::repository::usage::StoredUsageLeaderboardSummary> => usage.summarize_usage_leaderboard(query) else Ok(Vec::new());
+    summarize_usage_daily_heatmap(query: &UsageDailyHeatmapQuery) -> Vec<StoredUsageDailySummary> => usage.summarize_usage_daily_heatmap(query) else Ok(Vec::new());
+    list_recent_usage_audits(user_id: Option<&str>, limit: usize) -> Vec<StoredRequestUsageAudit> => usage.list_recent_usage_audits(user_id, limit) else Ok(Vec::new());
+    list_users_by_ids(user_ids: &[String]) -> Vec<StoredUserSummary> => users.list_users_by_ids(user_ids) else Ok(Vec::new());
+    list_users_by_username_search(username_search: &str) -> Vec<StoredUserSummary> => users.list_users_by_username_search(username_search) else Ok(Vec::new());
+    count_export_users(query: &aether_db::repository::users::UserExportListQuery) -> u64 => users.count_export_users(query) else Ok(0);
+    summarize_export_users() -> aether_db::repository::users::UserExportSummary => users.summarize_export_users() else Ok(aether_db::repository::users::UserExportSummary::default());
+    list_user_auth_by_ids(user_ids: &[String]) -> Vec<StoredUserAuthRecord> => users.list_user_auth_by_ids(user_ids) else Ok(Vec::new());
+    find_background_task_run(run_id: &str) -> Option<StoredBackgroundTaskRun> => background_tasks.find_run(run_id) else Ok(None);
+    list_background_task_runs(query: &BackgroundTaskListQuery) -> StoredBackgroundTaskRunPage => background_tasks.list_runs(query) else Ok(StoredBackgroundTaskRunPage::default());
+    list_background_task_events(run_id: &str, offset: usize, limit: usize) -> Vec<StoredBackgroundTaskEvent> => background_tasks.list_events(run_id, offset, limit) else Ok(Vec::new());
+    summarize_background_task_runs() -> BackgroundTaskSummary => background_tasks.summarize_runs() else Ok(BackgroundTaskSummary::default());
+    request_cancel_background_task_run(run_id: &str, updated_at_unix_secs: u64) -> bool => background_tasks.request_cancel(run_id, updated_at_unix_secs) else Ok(false);
+    get_admin_user_wallet_balance_batch(admin_user_id: &str, idempotency_key: &str, request_fingerprint: &str) -> Option<PrepareAdminUserWalletBalanceBatchOutcome> => wallets.get_admin_user_wallet_balance_batch(admin_user_id, idempotency_key, request_fingerprint) else Ok(None);
 }

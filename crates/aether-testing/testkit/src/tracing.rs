@@ -1,4 +1,4 @@
-use aether_runtime::{init_service_runtime, ServiceRuntimeConfig};
+use aether_common::runtime::{init_service_runtime, ServiceRuntimeConfig};
 
 pub fn init_test_runtime() {
     init_test_runtime_for("aether-testkit");

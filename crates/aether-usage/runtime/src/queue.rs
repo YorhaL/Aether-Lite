@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use aether_runtime_state::{
     RuntimeQueueEntry, RuntimeQueueReclaimConfig, RuntimeQueueReclaimPage, RuntimeQueueStats,
     RuntimeQueueStore, RuntimeQueueTransferOutcome,
@@ -350,7 +350,7 @@ mod tests {
     use crate::dead_letter_encoding::DeadLetterEncodingBudget;
     use crate::queue_read_budget::QueueReadBudget;
     use crate::UsageRuntimeConfig;
-    use aether_data_contracts::DataLayerError;
+    use aether_db::DataLayerError;
     use aether_runtime_state::{
         MemoryRuntimeStateConfig, RuntimeQueueEntry, RuntimeQueueReclaimConfig, RuntimeQueueStats,
         RuntimeQueueStore, RuntimeQueueTransferOutcome, RuntimeState,
@@ -362,6 +362,7 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
+    #[derive(Default)]
     struct HeldDeadLetterStore {
         started: tokio::sync::Notify,
     }
@@ -445,21 +446,31 @@ mod tests {
         }
     }
 
+    fn test_entry() -> RuntimeQueueEntry {
+        RuntimeQueueEntry {
+            id: "1-0".to_string(),
+            fields: BTreeMap::from([("payload".to_string(), "original fields".to_string())]),
+        }
+    }
+
+    async fn poll_once_pending<F: Future>(mut fut: std::pin::Pin<&mut F>) {
+        std::future::poll_fn(|cx| {
+            assert!(fut.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn dead_letter_encoding_storage_wait_keeps_budget_until_public_or_owned_call_is_cancelled(
     ) {
         for owned_transfer in [false, true] {
-            let store = Arc::new(HeldDeadLetterStore {
-                started: tokio::sync::Notify::new(),
-            });
+            let store = Arc::new(HeldDeadLetterStore::default());
             let budget = Arc::new(DeadLetterEncodingBudget::new(4096, 1));
             let queue = UsageQueue::new(store.clone(), UsageRuntimeConfig::default())
                 .unwrap()
                 .with_dead_letter_encoding_budget(Arc::clone(&budget));
-            let entry = RuntimeQueueEntry {
-                id: "1-0".to_string(),
-                fields: BTreeMap::from([("payload".to_string(), "original fields".to_string())]),
-            };
+            let entry = test_entry();
             let task = tokio::spawn(async move {
                 if owned_transfer {
                     queue
@@ -489,10 +500,7 @@ mod tests {
         let queue = UsageQueue::new(runner, UsageRuntimeConfig::default())
             .unwrap()
             .with_dead_letter_encoding_budget(Arc::new(DeadLetterEncodingBudget::new(1, 1)));
-        let entry = RuntimeQueueEntry {
-            id: "1-0".to_string(),
-            fields: BTreeMap::from([("payload".to_string(), "original fields".to_string())]),
-        };
+        let entry = test_entry();
         assert!(matches!(
             queue
                 .transfer_dead_letter_owned(entry.clone(), "failure".to_string())
@@ -523,17 +531,12 @@ mod tests {
 
     #[tokio::test]
     async fn dead_letter_encoding_owned_defers_capacity_without_starting_store_work() {
-        let store = Arc::new(HeldDeadLetterStore {
-            started: tokio::sync::Notify::new(),
-        });
+        let store = Arc::new(HeldDeadLetterStore::default());
         let budget = Arc::new(DeadLetterEncodingBudget::new(4096, 1));
         let queue = UsageQueue::new(store, UsageRuntimeConfig::default())
             .unwrap()
             .with_dead_letter_encoding_budget(Arc::clone(&budget));
-        let entry = RuntimeQueueEntry {
-            id: "1-0".to_string(),
-            fields: BTreeMap::from([("payload".to_string(), "original fields".to_string())]),
-        };
+        let entry = test_entry();
         let held = budget.try_reserve(&entry, "failure").unwrap();
         let result = tokio::time::timeout(
             Duration::from_secs(2),
@@ -631,11 +634,7 @@ mod tests {
         assert_eq!(budget.snapshot().reserved_bytes, 16);
 
         let mut reclaim = Box::pin(other.claim_stale_page_reserved("reclaimer", "0-0"));
-        std::future::poll_fn(|cx| {
-            assert!(reclaim.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        poll_once_pending(reclaim.as_mut()).await;
         assert_eq!(budget.snapshot().waiters, 1);
         tokio::time::sleep(Duration::from_millis(5)).await;
         drop(first);
@@ -655,11 +654,7 @@ mod tests {
         assert_eq!(budget.snapshot().waiters, 0);
 
         let mut next_read = Box::pin(queue.read_group_reserved("reader"));
-        std::future::poll_fn(|cx| {
-            assert!(next_read.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
+        poll_once_pending(next_read.as_mut()).await;
         drop(claimed);
         let next = next_read.await.unwrap();
         assert_eq!(next.entries.len(), 2);

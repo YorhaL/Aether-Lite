@@ -1,4 +1,4 @@
-use aether_ai_serving::{
+use aether_ai::serving::{
     append_ai_ranking_metadata_to_object, build_ai_candidate_metadata_from_candidate,
 };
 use aether_scheduler_core::{SchedulerMinimalCandidateSelectionCandidate, SchedulerRankingOutcome};
@@ -13,13 +13,6 @@ pub(crate) struct LocalExecutionCandidateMetadataParts<'a> {
     pub(crate) provider_api_format: &'a str,
     pub(crate) client_api_format: &'a str,
     pub(crate) extra_fields: Map<String, Value>,
-}
-
-pub(crate) fn append_ranking_metadata_to_object(
-    object: &mut Map<String, Value>,
-    ranking: &SchedulerRankingOutcome,
-) {
-    append_ai_ranking_metadata_to_object(object, ranking);
 }
 
 pub(crate) fn build_local_execution_candidate_metadata(

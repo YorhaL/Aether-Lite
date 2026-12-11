@@ -8,7 +8,7 @@ use super::{
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::attach_admin_audit_response;
 use crate::GatewayError;
-use aether_data::repository::wallet::{
+use aether_db::repository::wallet::{
     AdminUserWalletBalanceBatchUserOutcome, PrepareAdminUserWalletBalanceBatchOutcome,
 };
 use axum::{
@@ -518,7 +518,7 @@ async fn build_admin_user_wallet_balance_batch_response(
                 .unwrap_or_default();
             let prepared = state
                 .prepare_admin_user_wallet_balance_batch(
-                    aether_data::repository::wallet::PrepareAdminUserWalletBalanceBatchInput {
+                    aether_db::repository::wallet::PrepareAdminUserWalletBalanceBatchInput {
                         admin_user_id: admin_user_id.clone(),
                         idempotency_key: idempotency_key.to_string(),
                         request_fingerprint: request_fingerprint.clone(),
@@ -644,7 +644,7 @@ async fn build_admin_user_wallet_balance_batch_response(
             }
             Ok(Some(_)) => {
                 let wallet = match state
-                    .find_wallet(aether_data::repository::wallet::WalletLookupKey::UserId(
+                    .find_wallet(aether_db::repository::wallet::WalletLookupKey::UserId(
                         &item.user_id,
                     ))
                     .await
@@ -709,11 +709,11 @@ async fn build_admin_user_wallet_balance_batch_response(
                 };
                 let result = state
                     .adjust_admin_user_wallet_balance_batch_user(
-                        aether_data::repository::wallet::AdjustWalletBalanceInBatchInput {
+                        aether_db::repository::wallet::AdjustWalletBalanceInBatchInput {
                             admin_user_id: admin_user_id.clone(),
                             idempotency_key: idempotency_key.to_string(),
                             user_id: item.user_id.clone(),
-                            adjustment: aether_data::repository::wallet::AdjustWalletBalanceInput {
+                            adjustment: aether_db::repository::wallet::AdjustWalletBalanceInput {
                                 wallet_id: wallet.id,
                                 amount_usd: signed_amount,
 
@@ -993,7 +993,7 @@ async fn resolve_admin_user_selection(
                 || filters.group_id.is_some()
         }) {
             state
-                .list_export_users_page(&aether_data::repository::users::UserExportListQuery {
+                .list_export_users_page(&aether_db::repository::users::UserExportListQuery {
                     skip: 0,
                     limit: 100_000,
                     role: filters.as_ref().and_then(|filters| filters.role.clone()),
@@ -1106,7 +1106,7 @@ fn normalize_selection_filters(
 }
 
 fn admin_user_matches_filters(
-    user: &aether_data::repository::users::StoredUserExportRow,
+    user: &aether_db::repository::users::StoredUserExportRow,
     filters: Option<&NormalizedAdminUserSelectionFilters>,
 ) -> bool {
     let Some(filters) = filters else {
@@ -1300,7 +1300,7 @@ async fn apply_batch_user_wallet_limit_mode(
 ) -> Result<bool, AdminBatchWalletLimitModeError> {
     let desired_limit_mode = if unlimited { "unlimited" } else { "finite" };
     let wallet = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::UserId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::UserId(
             user_id,
         ))
         .await
@@ -1332,7 +1332,7 @@ async fn apply_batch_user_wallet_balance_adjustment(
 ) -> Result<bool, AdminBatchWalletBalanceAdjustmentError> {
     // Resolve only the wallet ID; the repository clamps the deduction under its row lock.
     let Some(wallet) = state
-        .find_wallet(aether_data::repository::wallet::WalletLookupKey::UserId(
+        .find_wallet(aether_db::repository::wallet::WalletLookupKey::UserId(
             user_id,
         ))
         .await
@@ -1348,7 +1348,7 @@ async fn apply_batch_user_wallet_balance_adjustment(
     state
         .app()
         .data
-        .adjust_wallet_balance(aether_data::repository::wallet::AdjustWalletBalanceInput {
+        .adjust_wallet_balance(aether_db::repository::wallet::AdjustWalletBalanceInput {
             wallet_id: wallet.id,
             amount_usd: amount,
             clamp_deduction_to_available_balance: true,

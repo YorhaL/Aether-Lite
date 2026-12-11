@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use aether_contracts::ExecutionPlan;
-use aether_data_contracts::repository::candidates::{
+use aether_common::contracts::ExecutionPlan;
+use aether_db::repository::candidates::{
     sanitize_request_candidate_error_type, sanitize_request_candidate_skip_reason,
     RequestCandidateStatus, StoredRequestCandidate,
 };
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     ROUTING_CANDIDATE_SKIP_REASON_METADATA_KEY, ROUTING_GROUP_ID_METADATA_KEY,
     ROUTING_GROUP_NAME_METADATA_KEY,
 };
@@ -317,20 +317,6 @@ pub(crate) async fn build_local_execution_runtime_miss_context(
             state, request_id, decision,
         )
         .await,
-    }
-}
-
-pub(crate) fn build_fast_local_execution_runtime_miss_context(
-    decision: Option<&GatewayControlDecision>,
-) -> LocalExecutionRuntimeMissContext {
-    let auth_context = decision.and_then(|value| value.auth_context.as_ref());
-
-    LocalExecutionRuntimeMissContext {
-        auth_user_id: auth_context.map(|value| value.user_id.clone()),
-        auth_api_key_id: auth_context.map(|value| value.api_key_id.clone()),
-        auth_username: auth_context.and_then(|value| value.username.clone()),
-        auth_api_key_name: auth_context.and_then(|value| value.api_key_name.clone()),
-        candidate_contexts: Vec::new(),
     }
 }
 
@@ -1313,9 +1299,7 @@ mod tests {
         EXECUTION_PATH_LOCAL_EXECUTION_RUNTIME_MISS,
     };
     use crate::state::LocalExecutionRuntimeMissDiagnostic;
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateStatus, StoredRequestCandidate,
-    };
+    use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
     use aether_usage_runtime::UsageEventData;
     use serde_json::{json, Map, Value};
     use std::collections::BTreeMap;

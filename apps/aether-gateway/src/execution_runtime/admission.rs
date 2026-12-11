@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use aether_runtime::{ConcurrencyGate, ConcurrencyPermit};
+use aether_common::runtime::{ConcurrencyGate, ConcurrencyPermit};
 use tokio::time::timeout;
 
 use crate::stage_metrics::observe_gateway_stage_ms;

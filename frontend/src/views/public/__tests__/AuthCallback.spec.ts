@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import AuthCallback from '../AuthCallback.vue'
 
@@ -23,29 +23,10 @@ vi.mock('vue-router', async (importOriginal) => {
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authStoreMock }))
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
 vi.mock('@/i18n', () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-
-  }),
+  useI18n: () => ({ t: (key: string) => key }),
   setI18nLocale: vi.fn(),
 }))
-vi.mock('@/components/ui/card.vue', () => ({
-  default: defineComponent({
-    name: 'CardStub',
-    setup(_props, { attrs, slots }) {
-      return () => h('div', attrs, slots.default?.())
-    },
-  }),
-}))
-
-let app: App | null = null
-
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+vi.mock('@/components/ui/card.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).passthroughStub('div', 'CardStub') }))
 
 describe('AuthCallback', () => {
   beforeEach(() => {
@@ -59,17 +40,12 @@ describe('AuthCallback', () => {
   })
 
   afterEach(() => {
-    app?.unmount()
-    app = null
     document.body.innerHTML = ''
   })
 
   it('discards a legacy fragment and restores only through the HttpOnly cookie', async () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    app = createApp(AuthCallback)
-    app.mount(root)
-    await settle()
+    mountComponent(AuthCallback)
+    await flushPromises(5)
 
     expect(window.location.hash).toBe('')
     expect(authStoreMock.restoreSession).toHaveBeenCalledWith(false, true)

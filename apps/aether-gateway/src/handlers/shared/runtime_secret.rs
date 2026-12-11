@@ -1,8 +1,7 @@
 use crate::AppState;
 
 use super::catalog::{
-    decrypt_catalog_secret_with_fallbacks, encrypt_catalog_secret_with_configured_key_fallbacks,
-    encrypt_catalog_secret_with_fallbacks,
+    decrypt_catalog_secret_with_fallbacks, encrypt_catalog_secret_with_fallbacks,
 };
 
 const RUNTIME_SECRET_ENVELOPE_PREFIX: &str = "aether-runtime-secret-v1:";
@@ -17,19 +16,6 @@ pub(crate) fn seal_runtime_secret_payload(
     }
     let protected = format!("{purpose}\0{plaintext}");
     encrypt_catalog_secret_with_fallbacks(state, &protected)
-        .map(|ciphertext| format!("{RUNTIME_SECRET_ENVELOPE_PREFIX}{ciphertext}"))
-}
-
-pub(crate) fn seal_runtime_secret_payload_with_encryption_key(
-    encryption_key: Option<&str>,
-    purpose: &str,
-    plaintext: &str,
-) -> Option<String> {
-    if purpose.is_empty() || plaintext.contains('\0') {
-        return None;
-    }
-    let protected = format!("{purpose}\0{plaintext}");
-    encrypt_catalog_secret_with_configured_key_fallbacks(encryption_key, &protected)
         .map(|ciphertext| format!("{RUNTIME_SECRET_ENVELOPE_PREFIX}{ciphertext}"))
 }
 
@@ -55,13 +41,9 @@ pub(crate) fn open_runtime_secret_payload_with_encryption_key(
     (!plaintext.contains('\0')).then(|| plaintext.to_owned())
 }
 
-pub(crate) fn runtime_secret_payload_is_sealed(value: &str) -> bool {
-    value.starts_with(RUNTIME_SECRET_ENVELOPE_PREFIX)
-}
-
 #[cfg(test)]
 mod tests {
-    use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
+    use aether_common::crypto::DEVELOPMENT_ENCRYPTION_KEY;
 
     use super::{open_runtime_secret_payload, seal_runtime_secret_payload};
     use crate::{data::GatewayDataState, AppState};

@@ -194,11 +194,6 @@ export interface ProviderEndpoint {
  */
 export type AllowedModels = string[] | null
 
-// AllowedModels 类型守卫函数
-export function isAllowedModelsList(value: AllowedModels): value is string[] {
-  return Array.isArray(value)
-}
-
 export interface EndpointAPIKey {
   id: string
   provider_id: string
@@ -397,19 +392,6 @@ export interface HealthStatus {
   key_last_failure_at?: string
   key_is_active?: boolean
   key_statistics?: Record<string, unknown>
-}
-
-export interface HealthSummary {
-  endpoints: {
-    total: number
-    active: number
-    unhealthy: number
-  }
-  keys: {
-    total: number
-    active: number
-    unhealthy: number
-  }
 }
 
 export interface KeyRpmStatus {

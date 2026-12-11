@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 import HealthMonitorView from '../HealthMonitorView.vue'
 import type {
   AdminHealthObject, HealthMeta, HealthSummaryV2, PublicHealthObject,
@@ -108,8 +109,7 @@ function adminPage(items: AdminHealthObject[] = [adminObject()], sum: HealthSumm
   return { meta, data: { items, total: items.length, limit: 25, offset: 0, summary: sum } }
 }
 
-const mounted: Array<{ app: App; root: HTMLElement }> = []
-async function flush() { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
+const flush = () => flushPromises(8)
 async function mountView(
   admin = false,
   publicPage = !admin,
@@ -121,15 +121,14 @@ async function mountView(
   })
   await router.push(admin ? '/admin/health-monitor' : publicPage ? '/status' : '/dashboard/endpoint-status')
   await router.isReady()
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(HealthMonitorView, {
-    isAdmin: admin,
-    publicPage,
-    ...(canManagePublication === undefined ? {} : { canManagePublication }),
+  const { root } = mountComponent(HealthMonitorView, {
+    props: {
+      isAdmin: admin,
+      publicPage,
+      ...(canManagePublication === undefined ? {} : { canManagePublication }),
+    },
+    plugins: [router],
   })
-  app.use(router).mount(root)
-  mounted.push({ app, root })
   await flush()
   return { root, router }
 }
@@ -150,7 +149,6 @@ beforeEach(() => {
   api.getUserHealthObject.mockResolvedValue({ meta, data: object() })
   api.getHealthPublication.mockResolvedValue({ enabled: false, objects: [] })
 })
-afterEach(() => { for (const { app, root } of mounted.splice(0)) { app.unmount(); root.remove() } })
 
 describe('independent health monitor', () => {
   it('localizes status labels inside timeline tooltips and fallback errors', async () => {

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
+use aether_common::cache::ExpiringMap;
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::Notify;
 

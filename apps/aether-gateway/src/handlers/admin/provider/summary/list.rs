@@ -1,7 +1,7 @@
+use crate::admin_core::provider::redaction::admin_secret_safe_url;
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::unix_secs_to_rfc3339;
-use aether_admin::provider::redaction::admin_secret_safe_url;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogEndpoint;
+use aether_db::repository::provider_catalog::StoredProviderCatalogEndpoint;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 

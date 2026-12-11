@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App, type Component } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Component } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 import KeyFormDialog from '@/features/providers/components/KeyFormDialog.vue'
 import type { EndpointAPIKey } from '@/api/endpoints'
 
@@ -17,168 +18,7 @@ vi.mock('@/api/endpoints', () => ({
   sortApiFormats: endpointMocks.sortApiFormats,
 }))
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h, inject, provide } = await import('vue')
-  const SelectContextKey = Symbol('SelectContext')
-
-  const passthrough = (name: string, tag = 'div') => defineComponent({
-    name,
-    setup(_, { slots }) {
-      return () => h(tag, slots.default?.())
-    },
-  })
-
-  const Dialog = defineComponent({
-    name: 'DialogStub',
-    props: {
-      modelValue: Boolean,
-    },
-    setup(props, { slots }) {
-      return () => props.modelValue
-        ? h('section', [slots.default?.(), slots.footer?.()])
-        : null
-    },
-  })
-
-  const Input = defineComponent({
-    name: 'InputStub',
-    inheritAttrs: false,
-    props: {
-      modelValue: {
-        type: [String, Number],
-        default: '',
-      },
-      masked: Boolean,
-    },
-    emits: ['update:modelValue'],
-    setup(props, { attrs, emit }) {
-      return () => h('input', {
-        ...attrs,
-        value: props.modelValue ?? '',
-        onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
-      })
-    },
-  })
-
-  const Label = defineComponent({
-    name: 'LabelStub',
-    inheritAttrs: false,
-    props: {
-      for: String,
-    },
-    setup(props, { attrs, slots }) {
-      return () => h('label', { ...attrs, for: props.for }, slots.default?.())
-    },
-  })
-
-  const Button = defineComponent({
-    name: 'ButtonStub',
-    inheritAttrs: false,
-    props: {
-      disabled: Boolean,
-      variant: String,
-    },
-    setup(props, { attrs, slots }) {
-      return () => h('button', {
-        ...attrs,
-        disabled: props.disabled,
-        type: attrs.type ?? 'button',
-      }, slots.default?.())
-    },
-  })
-
-  const Switch = defineComponent({
-    name: 'SwitchStub',
-    inheritAttrs: false,
-    props: {
-      modelValue: Boolean,
-    },
-    emits: ['update:modelValue'],
-    setup(props, { attrs, emit }) {
-      return () => h('input', {
-        ...attrs,
-        type: 'checkbox',
-        checked: props.modelValue,
-        onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).checked),
-      })
-    },
-  })
-
-  const Select = defineComponent({
-    name: 'SelectStub',
-    props: {
-      modelValue: String,
-    },
-    emits: ['update:modelValue'],
-    setup(props, { emit, slots }) {
-      provide(SelectContextKey, {
-        select: (value: string) => emit('update:modelValue', value),
-        modelValue: props.modelValue,
-      })
-
-      return () => h('div', {
-        'data-select': 'true',
-        'data-value': props.modelValue,
-      }, slots.default?.())
-    },
-  })
-
-  const SelectItem = defineComponent({
-    name: 'SelectItemStub',
-    inheritAttrs: false,
-    props: {
-      value: {
-        type: String,
-        required: true,
-      },
-    },
-    setup(props, { attrs, slots }) {
-      const context = inject<{ select: (value: string) => void } | null>(SelectContextKey, null)
-      return () => h('button', {
-        ...attrs,
-        type: 'button',
-        'data-select-item': props.value,
-        onClick: () => context?.select(props.value),
-      }, slots.default?.())
-    },
-  })
-
-  return {
-    Dialog,
-    Button,
-    Input,
-    Label,
-    Switch,
-    Select,
-    SelectTrigger: passthrough('SelectTriggerStub'),
-    SelectValue: passthrough('SelectValueStub', 'span'),
-    SelectContent: passthrough('SelectContentStub'),
-    SelectItem,
-  }
-})
-
-vi.mock('@/components/common/JsonImportInput.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-
-  return {
-    default: defineComponent({
-      name: 'JsonImportInputStub',
-      props: {
-        modelValue: {
-          type: String,
-          default: '',
-        },
-      },
-      emits: ['update:modelValue'],
-      setup(props, { emit }) {
-        return () => h('textarea', {
-          value: props.modelValue,
-          onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLTextAreaElement).value),
-        })
-      },
-    }),
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({
@@ -193,23 +33,9 @@ vi.mock('@/composables/useConfirm', () => ({
   }),
 }))
 
-vi.mock('lucide-vue-next', async () => {
-  const { defineComponent, h } = await import('vue')
-  const Icon = defineComponent({
-    name: 'IconStub',
-    setup() {
-      return () => h('span')
-    },
-  })
-
-  return {
-    CircleHelp: Icon,
-    Key: Icon,
-    SquarePen: Icon,
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
+  'CircleHelp', 'Key', 'SquarePen',
+]))
 
 function createProviderKey(overrides: Partial<EndpointAPIKey> = {}): EndpointAPIKey {
   return {
@@ -245,20 +71,8 @@ function createProviderKey(overrides: Partial<EndpointAPIKey> = {}): EndpointAPI
   }
 }
 
-function mountDialog(component: Component, props: Record<string, unknown>) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(component, props)
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
-
-async function settle() {
-  await nextTick()
-  await Promise.resolve()
-  await nextTick()
-}
+const mountDialog = (component: Component, props: Record<string, unknown>) => mountComponent(component, { props }).root
+const settle = () => flushPromises()
 
 function findInput(root: HTMLElement, id: string) {
   const input = root.querySelector<HTMLInputElement>(`#${id}`)
@@ -293,13 +107,6 @@ beforeEach(() => {
   endpointMocks.addProviderKey.mockResolvedValue(createProviderKey())
   endpointMocks.updateProviderKey.mockResolvedValue(createProviderKey())
   endpointMocks.getAllCapabilities.mockResolvedValue([])
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('provider key concurrent_limit form behavior', () => {

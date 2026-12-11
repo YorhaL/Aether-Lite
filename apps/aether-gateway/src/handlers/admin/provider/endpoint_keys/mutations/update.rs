@@ -160,11 +160,3 @@ fn not_found_response(detail: impl Into<String>) -> Response<Body> {
     )
         .into_response()
 }
-
-fn conflict_response(detail: impl Into<String>) -> Response<Body> {
-    (
-        http::StatusCode::CONFLICT,
-        Json(json!({ "detail": detail.into() })),
-    )
-        .into_response()
-}

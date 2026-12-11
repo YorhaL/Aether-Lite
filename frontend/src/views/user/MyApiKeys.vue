@@ -1,74 +1,56 @@
 <template>
   <div class="space-y-6 pb-8">
-    <!-- API Keys 表格 -->
-    <Card
-      variant="default"
-      class="overflow-hidden"
+    <ResponsiveTableLayout
+      :title="t('ui.myApiKeys')"
+      :loading="loading"
+      :empty="apiKeys.length === 0"
+      breakpoint="md"
+      desktop-class="overflow-x-auto scrollbar-thin"
+      mobile-class="space-y-3 p-4"
     >
-      <!-- 标题和操作栏 -->
-      <div class="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-border/60">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
-          <h3 class="text-sm sm:text-base font-semibold shrink-0">
-            {{ t('ui.myApiKeys') }}
-          </h3>
-
-          <!-- 操作按钮 -->
-          <div class="flex items-center gap-2">
-            <!-- 新增 API Key 按钮 -->
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8"
-              :title="t('ui.createNewApiKey')"
-              @click="openCreateApiKeyDialog"
-            >
-              <Plus class="w-3.5 h-3.5" />
-            </Button>
-
-            <!-- 刷新按钮 -->
-            <RefreshButton
-              :loading="loading"
-              @click="loadApiKeys"
-            />
-          </div>
-        </div>
-      </div>
-
-      <!-- 加载状态 -->
-      <div
-        v-if="loading"
-        class="flex items-center justify-center py-12"
-      >
-        <LoadingState :message="t('common.loading')" />
-      </div>
-
-      <!-- 空状态 -->
-      <div
-        v-else-if="apiKeys.length === 0"
-        class="flex items-center justify-center py-12"
-      >
-        <EmptyState
-          :title="t('ui.noApiKeys')"
-          :description="t('ui.createYourFirstApiKeyToGetStarted')"
-          :icon="Key"
+      <template #actions>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="h-8 w-8"
+          :title="t('ui.createNewApiKey')"
+          @click="openCreateApiKeyDialog"
         >
-          <template #actions>
-            <Button
-              size="lg"
-              class="shadow-lg shadow-primary/20"
-              @click="openCreateApiKeyDialog"
-            >
-              <Plus class="mr-2 h-4 w-4" /> {{ t('ui.createNewApiKey') }}
-            </Button>
-          </template>
-        </EmptyState>
-      </div>
+          <Plus class="w-3.5 h-3.5" />
+        </Button>
+        <RefreshButton
+          :loading="loading"
+          @click="loadApiKeys"
+        />
+      </template>
 
-      <!-- 桌面端表格 -->
-      <div
-        v-else
-        class="hidden md:block overflow-x-auto scrollbar-thin"
-      >
+      <template #loading>
+        <div class="flex items-center justify-center py-12">
+          <LoadingState :message="t('common.loading')" />
+        </div>
+      </template>
+
+      <template #empty>
+        <div class="flex items-center justify-center py-12">
+          <EmptyState
+            :title="t('ui.noApiKeys')"
+            :description="t('ui.createYourFirstApiKeyToGetStarted')"
+            :icon="Key"
+          >
+            <template #actions>
+              <Button
+                size="lg"
+                class="shadow-lg shadow-primary/20"
+                @click="openCreateApiKeyDialog"
+              >
+                <Plus class="mr-2 h-4 w-4" /> {{ t('ui.createNewApiKey') }}
+              </Button>
+            </template>
+          </EmptyState>
+        </div>
+      </template>
+
+      <template #desktop>
         <Table class="min-w-[820px]">
           <TableHeader>
             <TableRow class="border-b border-border/60 hover:bg-transparent">
@@ -101,7 +83,6 @@
               :key="apiKey.id"
               class="border-b border-border/40 hover:bg-muted/30 transition-colors"
             >
-              <!-- 密钥名称 -->
               <TableCell class="py-4">
                 <div class="flex-1 min-w-0">
                   <div
@@ -122,7 +103,6 @@
                 </div>
               </TableCell>
 
-              <!-- 密钥显示 -->
               <TableCell class="py-4">
                 <div class="flex items-center gap-1.5">
                   <code class="text-xs font-mono text-muted-foreground bg-muted/30 px-2 py-1 rounded">
@@ -140,14 +120,12 @@
                 </div>
               </TableCell>
 
-              <!-- 费用 -->
               <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                 <span class="text-sm font-semibold text-amber-600 dark:text-amber-500">
                   ${{ (apiKey.total_cost_usd || 0).toFixed(4) }}
                 </span>
               </TableCell>
 
-              <!-- 请求次数 -->
               <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
                 <div class="flex items-center gap-1.5">
                   <Activity class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -157,113 +135,44 @@
                 </div>
               </TableCell>
 
-              <!-- 状态 -->
               <TableCell class="py-4 text-center">
                 <div class="flex flex-col items-center gap-1">
                   <Badge
-                    :variant="apiKey.is_active ? 'success' : 'secondary'"
+                    v-for="badge in getKeyBadges(apiKey, true)"
+                    :key="badge.key"
+                    :variant="badge.variant"
                     class="h-5 px-2 py-0 text-[10px] font-medium"
                   >
-                    {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
-                  </Badge>
-                  <Badge
-                    v-if="apiKey.is_locked"
-                    variant="warning"
-                    class="h-5 px-2 py-0 text-[10px] font-medium"
-                  >
-                    {{ t('ui.locked') }}
-                  </Badge>
-                  <Badge
-                    variant="secondary"
-                    class="h-5 px-2 py-0 text-[10px] font-medium"
-                  >
-                    {{ formatRateLimitSimple(apiKey.rate_limit) }}
-                  </Badge>
-                  <Badge
-                    variant="secondary"
-                    class="h-5 px-2 py-0 text-[10px] font-medium"
-                  >
-                    {{ formatConcurrentLimitSimple(apiKey.concurrent_limit) }}
-                  </Badge>
-                  <Badge
-                    v-if="apiKey.daily_usage_limit_usd != null && apiKey.daily_usage_limit_usd > 0"
-                    variant="secondary"
-                    class="h-5 px-2 py-0 text-[10px] font-medium"
-                  >
-                    {{ formatDailyUsageLimitSimple(apiKey.daily_usage_limit_usd) }}
+                    {{ badge.label }}
                   </Badge>
                 </div>
               </TableCell>
 
-              <!-- 最后使用时间 -->
               <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs text-muted-foreground">
                 {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
               </TableCell>
 
-              <!-- 操作按钮 -->
               <TableCell class="py-4">
-                <div class="flex justify-center gap-1">
-                  <Button
-                    :data-testid="`ccswitch-open-${apiKey.id}`"
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    :title="t('ui.importIntoCcSwitch')"
-                    @click="openCcSwitchImportDialog(apiKey)"
-                  >
-                    <Download class="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    :title="t('ui.oneClickInstallAndConfigureCli')"
-                    @click="openInstallDialog(apiKey)"
-                  >
-                    <Terminal class="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    :title="apiKey.is_locked ? t('ui.locked') : t('ui.edit0518365')"
-                    :disabled="apiKey.is_locked"
-                    @click="openEditApiKeyDialog(apiKey)"
-                  >
-                    <SquarePen class="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    :title="apiKey.is_locked ? t('ui.locked') : (apiKey.is_active ? t('ui.disable') : t('ui.enablef4f0ead'))"
-                    :disabled="apiKey.is_locked"
-                    @click="toggleApiKey(apiKey)"
-                  >
-                    <Power class="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    :title="apiKey.is_locked ? t('ui.locked') : t('ui.delete')"
-                    :disabled="apiKey.is_locked"
-                    @click="confirmDelete(apiKey)"
-                  >
-                    <Trash2 class="h-4 w-4" />
-                  </Button>
-                </div>
+                <KeyActionButtons
+                  :is-active="apiKey.is_active"
+                  :disabled="apiKey.is_locked"
+                  :disabled-title="t('ui.locked')"
+                  show-cc-switch
+                  :cc-switch-test-id="`ccswitch-open-${apiKey.id}`"
+                  show-install
+                  @cc-switch="openCcSwitchImportDialog(apiKey)"
+                  @install="openInstallDialog(apiKey)"
+                  @edit="openEditApiKeyDialog(apiKey)"
+                  @toggle="toggleApiKey(apiKey)"
+                  @delete="confirmDelete(apiKey)"
+                />
               </TableCell>
             </TableRow>
           </TableBody>
         </Table>
-      </div>
+      </template>
 
-      <!-- 移动端卡片列表 -->
-      <div
-        v-if="!loading && apiKeys.length > 0"
-        class="md:hidden space-y-3 p-4"
-      >
+      <template #mobile>
         <Card
           v-for="apiKey in paginatedApiKeys"
           :key="apiKey.id"
@@ -271,101 +180,38 @@
           class="group hover:shadow-md hover:border-primary/30 transition-all duration-200"
         >
           <div class="p-4">
-            <!-- 第一行：名称、状态、操作 -->
             <div class="flex items-center justify-between mb-2">
               <div class="flex items-center gap-2 min-w-0 flex-1">
                 <h3 class="text-sm font-semibold text-foreground truncate">
                   {{ apiKey.name }}
                 </h3>
                 <Badge
-                  :variant="apiKey.is_active ? 'success' : 'secondary'"
-                  class="text-xs px-1.5 py-0"
+                  v-for="badge in getKeyBadges(apiKey, false)"
+                  :key="badge.key"
+                  :variant="badge.variant"
+                  :class="badge.key === 'status' ? 'text-xs px-1.5 py-0' : 'text-[10px] px-1.5 py-0'"
                 >
-                  {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
-                </Badge>
-                <Badge
-                  v-if="apiKey.is_locked"
-                  variant="warning"
-                  class="text-[10px] px-1.5 py-0"
-                >
-                  {{ t('ui.locked') }}
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  class="text-[10px] px-1.5 py-0"
-                >
-                  {{ formatRateLimitSimple(apiKey.rate_limit) }}
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  class="text-[10px] px-1.5 py-0"
-                >
-                  {{ formatConcurrentLimitSimple(apiKey.concurrent_limit) }}
+                  {{ badge.label }}
                 </Badge>
               </div>
-              <div class="flex items-center gap-0.5 flex-shrink-0">
-                <Button
-                  :data-testid="`ccswitch-open-mobile-${apiKey.id}`"
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="t('ui.importIntoCcSwitch')"
-                  @click="openCcSwitchImportDialog(apiKey)"
-                >
-                  <Download class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="t('ui.oneClickInstallAndConfigureCli')"
-                  @click="openInstallDialog(apiKey)"
-                >
-                  <Terminal class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="apiKey.is_locked ? t('ui.locked') : t('ui.edit0518365')"
-                  :disabled="apiKey.is_locked"
-                  @click="openEditApiKeyDialog(apiKey)"
-                >
-                  <SquarePen class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="t('common.copy')"
-                  @click="copyApiKey(apiKey)"
-                >
-                  <Copy class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="apiKey.is_locked ? t('ui.locked') : (apiKey.is_active ? t('ui.disable') : t('ui.enablef4f0ead'))"
-                  :disabled="apiKey.is_locked"
-                  @click="toggleApiKey(apiKey)"
-                >
-                  <Power class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="apiKey.is_locked ? t('ui.locked') : t('ui.delete')"
-                  :disabled="apiKey.is_locked"
-                  @click="confirmDelete(apiKey)"
-                >
-                  <Trash2 class="h-3.5 w-3.5" />
-                </Button>
-              </div>
+              <KeyActionButtons
+                compact
+                :is-active="apiKey.is_active"
+                :disabled="apiKey.is_locked"
+                :disabled-title="t('ui.locked')"
+                show-cc-switch
+                :cc-switch-test-id="`ccswitch-open-mobile-${apiKey.id}`"
+                show-install
+                show-copy
+                @cc-switch="openCcSwitchImportDialog(apiKey)"
+                @install="openInstallDialog(apiKey)"
+                @edit="openEditApiKeyDialog(apiKey)"
+                @copy="copyApiKey(apiKey)"
+                @toggle="toggleApiKey(apiKey)"
+                @delete="confirmDelete(apiKey)"
+              />
             </div>
 
-            <!-- 第二行：密钥、时间、统计 -->
             <div class="space-y-1.5">
               <div class="text-xs text-muted-foreground truncate">
                 {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
@@ -383,7 +229,8 @@
                 </span>
                 <span class="text-muted-foreground">•</span>
                 <span class="text-foreground font-medium">
-                  {{ formatNumber(apiKey.total_requests || 0) }} {{ t('ui.times') }} </span>
+                  {{ formatNumber(apiKey.total_requests || 0) }} {{ t('ui.times') }}
+                </span>
                 <span class="text-muted-foreground">•</span>
                 <span class="text-muted-foreground">
                   {{ formatRateLimitSimple(apiKey.rate_limit) }}
@@ -395,21 +242,22 @@
             </div>
           </div>
         </Card>
-      </div>
+      </template>
 
-      <!-- 分页 -->
-      <Pagination
-        v-if="apiKeys.length > 0"
-        :current="currentPage"
-        :total="apiKeys.length"
-        :page-size="pageSize"
-        cache-key="my-api-keys-page-size"
-        @update:current="currentPage = $event"
-        @update:page-size="pageSize = $event"
-      />
-    </Card>
+      <template #pagination>
+        <Pagination
+          v-if="apiKeys.length > 0"
+          :current="currentPage"
+          :total="apiKeys.length"
+          :page-size="pageSize"
+          cache-key="my-api-keys-page-size"
+          @update:current="currentPage = $event"
+          @update:page-size="pageSize = $event"
+        />
+      </template>
+    </ResponsiveTableLayout>
 
-    <!-- 创建 API 密钥对话框 -->
+    <!-- 创建/编辑 API 密钥对话框 -->
     <Dialog v-model="showCreateDialog">
       <template #header>
         <div class="border-b border-border px-6 py-4">
@@ -437,7 +285,7 @@
           >{{ t('ui.keyName') }}</Label>
           <Input
             id="key-name"
-            v-model="newKeyName"
+            v-model="keyForm.name"
             :placeholder="t('ui.eGProductionKey')"
             class="h-11 border-border/60"
             autocomplete="off"
@@ -454,7 +302,7 @@
             class="text-sm font-semibold"
           >{{ t('ui.policyGroups') }}</Label>
           <Select
-            v-model="newKeyRoutingGroup"
+            v-model="keyForm.routingGroup"
             :disabled="routingGroupsLoading || Boolean(routingGroupsError) || creating"
           >
             <SelectTrigger
@@ -480,7 +328,7 @@
                 :key="group.id"
                 :value="group.id"
               >
-                {{ group.name }}{{ group.is_default ? " " + t('ui.defaulte99c9aa') : '' }}
+                {{ group.name }}{{ group.is_default ? ` ${t('ui.defaulte99c9aa')}` : '' }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -519,13 +367,13 @@
           >{{ t('ui.rateLimitRequestsMin') }}</Label>
           <Input
             id="key-rate-limit"
-            :model-value="newKeyRateLimit ?? ''"
+            :model-value="keyForm.rateLimit ?? ''"
             type="number"
             min="0"
             max="10000"
             :placeholder="t('ui.leaveEmptyForUnlimited')"
             class="h-11 border-border/60"
-            @update:model-value="(v) => newKeyRateLimit = parseNumberInput(v, { min: 0, max: 10000 })"
+            @update:model-value="(v) => keyForm.rateLimit = parseNumberInput(v, { min: 0, max: 10000 })"
           />
           <p class="text-xs text-muted-foreground">
             {{ t('ui.leaveEmptyForUnlimited') }}
@@ -539,13 +387,13 @@
           >{{ t('ui.concurrencyLimit') }}</Label>
           <Input
             id="key-concurrent-limit"
-            :model-value="newKeyConcurrentLimit ?? ''"
+            :model-value="keyForm.concurrentLimit ?? ''"
             type="number"
             min="0"
             max="10000"
             :placeholder="t('ui.0UnlimitedConcurrency')"
             class="h-11 border-border/60"
-            @update:model-value="(v) => newKeyConcurrentLimit = parseNumberInput(v, { min: 0, max: 10000 })"
+            @update:model-value="(v) => keyForm.concurrentLimit = parseNumberInput(v, { min: 0, max: 10000 })"
           />
           <p class="text-xs text-muted-foreground">
             {{ editingApiKey ? t('ui.leaveEmptyToKeepTheCurrentValueEnter0For') : t('ui.leaveEmptyForUnlimitedConcurrency0IsAlsoUnlimited') }}
@@ -556,16 +404,16 @@
           <Label
             for="key-daily-usage-limit"
             class="text-sm font-semibold"
-          > {{ t('lite.text70beb2e4') }} </Label>
+          >{{ t('lite.text70beb2e4') }}</Label>
           <Input
             id="key-daily-usage-limit"
-            :model-value="newKeyDailyUsageLimitUsd ?? ''"
+            :model-value="keyForm.dailyUsageLimitUsd ?? ''"
             type="number"
             min="0"
             step="0.01"
             :placeholder="t('lite.text8e8fefac')"
             class="h-11 border-border/60"
-            @update:model-value="(v) => newKeyDailyUsageLimitUsd = parseNumberInput(v, { allowFloat: true, min: 0 })"
+            @update:model-value="(v) => keyForm.dailyUsageLimitUsd = parseNumberInput(v, { allowFloat: true, min: 0 })"
           />
           <p class="text-xs text-muted-foreground">
             {{ t('lite.textcefae281') }}
@@ -579,7 +427,7 @@
           >{{ t('ui.ipRestrictions477036d') }}</Label>
           <Input
             id="key-ip-rules"
-            v-model="newKeyIpRulesText"
+            v-model="keyForm.ipRulesText"
             :placeholder="t('ui.eG20301131010000')"
             class="h-11 border-border/60"
             autocomplete="off"
@@ -594,28 +442,28 @@
             <div>
               <Label class="text-sm font-semibold">{{ t('ui.sensitiveInformationProtection') }}</Label>
               <p class="mt-1 text-xs text-muted-foreground">
-                {{ keyRedactionMode === 'inherit' ? t('ui.usesAccountSettingsByDefault') : t('ui.takesEffectAfterAnAdministratorEnablesThisFeature') }}
+                {{ keyForm.redactionMode === 'inherit' ? t('ui.usesAccountSettingsByDefault') : t('ui.takesEffectAfterAnAdministratorEnablesThisFeature') }}
               </p>
             </div>
             <div class="flex items-center gap-2">
               <Button
                 size="sm"
-                :variant="keyRedactionMode === 'inherit' ? 'default' : 'outline'"
-                @click="keyRedactionMode = 'inherit'"
+                :variant="keyForm.redactionMode === 'inherit' ? 'default' : 'outline'"
+                @click="keyForm.redactionMode = 'inherit'"
               >
                 {{ t('ui.useAccountSettings') }}
               </Button>
               <Button
                 size="sm"
-                :variant="keyRedactionMode === 'custom' ? 'default' : 'outline'"
-                @click="keyRedactionMode = 'custom'"
+                :variant="keyForm.redactionMode === 'custom' ? 'default' : 'outline'"
+                @click="keyForm.redactionMode = 'custom'"
               >
                 {{ t('ui.separateConfiguration') }}
               </Button>
             </div>
           </div>
           <div
-            v-if="keyRedactionMode === 'custom'"
+            v-if="keyForm.redactionMode === 'custom'"
             class="mt-4 flex items-center justify-between gap-4 border-t border-border/50 pt-4"
           >
             <div>
@@ -624,10 +472,10 @@
                 {{ t('ui.appliesOnlyToThisApiKey') }}
               </p>
             </div>
-            <Switch v-model="newKeyRedactionEnabled" />
+            <Switch v-model="keyForm.redactionEnabled" />
           </div>
           <div
-            v-if="keyRedactionMode === 'custom' && newKeyRedactionEnabled"
+            v-if="keyForm.redactionMode === 'custom' && keyForm.redactionEnabled"
             class="mt-4 flex items-center justify-between gap-4 border-t border-border/50 pt-4"
           >
             <div>
@@ -636,7 +484,7 @@
                 {{ t('ui.explainPlaceholderMeaningToTheModel') }}
               </p>
             </div>
-            <Switch v-model="newKeyRedactionInjectNotice" />
+            <Switch v-model="keyForm.redactionInjectNotice" />
           </div>
         </div>
       </div>
@@ -664,50 +512,16 @@
     </Dialog>
 
     <!-- 新密钥创建成功对话框 -->
-    <Dialog
+    <CreatedSecretDialog
       v-model="showKeyDialog"
-      size="lg"
+      :title="t('ui.createdSuccessfully')"
+      :description="t('ui.storeItSecurelyAndDoNotShareIt')"
+      :label="t('nav.apiKeys')"
+      :secret-value="newKeyValue"
+      :confirm-text="t('ui.confirmfac2a67')"
+      @confirm="closeCreatedKeyDialog"
     >
-      <template #header>
-        <div class="border-b border-border px-6 py-4">
-          <div class="flex items-center gap-3">
-            <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-900/30 flex-shrink-0">
-              <CheckCircle class="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <div class="flex-1 min-w-0">
-              <h3 class="text-lg font-semibold text-foreground leading-tight">
-                {{ t('ui.createdSuccessfully') }}
-              </h3>
-              <p class="text-xs text-muted-foreground">
-                {{ t('ui.storeItSecurelyAndDoNotShareIt') }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </template>
-
-      <div class="space-y-4">
-        <div class="space-y-2">
-          <Label class="text-sm font-medium">{{ t('nav.apiKeys') }}</Label>
-          <div class="flex items-center gap-2">
-            <Input
-              type="text"
-              :value="newKeyValue"
-              readonly
-              class="flex-1 font-mono text-sm bg-muted/50 h-11"
-              @click="($event.target as HTMLInputElement)?.select()"
-            />
-            <Button
-              class="h-11"
-              @click="copyToClipboard(newKeyValue)"
-            >
-              {{ t('common.copy') }}
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      <template #footer>
+      <template #footer-extra>
         <Button
           data-testid="ccswitch-open-created-key"
           variant="outline"
@@ -717,14 +531,8 @@
         >
           <Download class="h-4 w-4" /> {{ t('ui.importIntoCcSwitch0e05066') }}
         </Button>
-        <Button
-          class="h-10 px-5"
-          @click="closeCreatedKeyDialog"
-        >
-          {{ t('ui.confirmfac2a67') }}
-        </Button>
       </template>
-    </Dialog>
+    </CreatedSecretDialog>
 
     <!-- 导入 CC Switch 对话框 -->
     <Dialog
@@ -896,37 +704,34 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-const { t } = useI18n()
-
 import { ref, onMounted, computed, watch, reactive } from 'vue'
+import { useI18n } from '@/i18n'
 import { meApi, type ApiKey, type UserRoutingGroup } from '@/api/me'
-import Card from '@/components/ui/card.vue'
-import Button from '@/components/ui/button.vue'
-import Input from '@/components/ui/input.vue'
-import Label from '@/components/ui/label.vue'
-import Badge from '@/components/ui/badge.vue'
-import Switch from '@/components/ui/switch.vue'
 import {
+  Card,
+  Button,
+  Input,
+  Label,
+  Badge,
+  Switch,
   Dialog,
   Pagination,
+  RefreshButton,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from '@/components/ui'
-import { LoadingState, AlertDialog, EmptyState } from '@/components/common'
-import {
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
-  TableRow
+  TableRow,
 } from '@/components/ui'
-import RefreshButton from '@/components/ui/refresh-button.vue'
-import { Plus, Key, Copy, Trash2, Loader2, Activity, CheckCircle, Power, SquarePen, Terminal, Download } from 'lucide-vue-next'
+import { LoadingState, AlertDialog, EmptyState } from '@/components/common'
+import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import { Plus, Key, Copy, Loader2, Activity, Download } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
 import { parseApiError } from '@/utils/errorParser'
@@ -948,16 +753,35 @@ import {
 import { useClipboard } from '@/composables/useClipboard'
 import { useClientPagination } from '@/composables/useClientPagination'
 import ApiKeyInstallDialog from '@/features/api-keys/components/ApiKeyInstallDialog.vue'
+import CreatedSecretDialog from '@/features/api-keys/components/CreatedSecretDialog.vue'
+import KeyActionButtons from '@/features/api-keys/components/KeyActionButtons.vue'
 
+const { t } = useI18n()
 const { success, error: showError } = useToast()
 const { copyToClipboard } = useClipboard()
 
 const ccSwitchTargetOptions = CC_SWITCH_TARGET_OPTIONS
+const DEFAULT_ROUTING_GROUP = '__follow_default__'
 type CcSwitchModelFieldKey = keyof Required<CcSwitchModelIds>
 
-interface CcSwitchModelField {
-  key: CcSwitchModelFieldKey
+interface KeyBadge {
+  key: string
+  variant: 'success' | 'secondary' | 'warning'
   label: string
+}
+
+function createEmptyKeyForm() {
+  return {
+    name: '',
+    rateLimit: undefined as number | undefined,
+    dailyUsageLimitUsd: undefined as number | undefined,
+    concurrentLimit: undefined as number | undefined,
+    ipRulesText: '',
+    routingGroup: DEFAULT_ROUTING_GROUP,
+    redactionMode: 'inherit' as 'inherit' | 'custom',
+    redactionEnabled: false,
+    redactionInjectNotice: true,
+  }
 }
 
 const apiKeys = ref<ApiKey[]>([])
@@ -965,7 +789,6 @@ const loading = ref(false)
 const creating = ref(false)
 const deleting = ref(false)
 
-// 分页相关
 const { currentPage, pageSize, pageItems: paginatedApiKeys } = useClientPagination(apiKeys, { pageSize: 10 })
 
 const showCreateDialog = ref(false)
@@ -974,37 +797,19 @@ const showDeleteDialog = ref(false)
 const showInstallDialog = ref(false)
 const showCcSwitchDialog = ref(false)
 
-const newKeyName = ref('')
-const newKeyRateLimit = ref<number | undefined>(undefined)
-const newKeyDailyUsageLimitUsd = ref<number | undefined>(undefined)
-const newKeyConcurrentLimit = ref<number | undefined>(undefined)
-const newKeyIpRulesText = ref('')
-const DEFAULT_ROUTING_GROUP = '__follow_default__'
-const newKeyRoutingGroup = ref(DEFAULT_ROUTING_GROUP)
+const keyForm = reactive(createEmptyKeyForm())
 const routingGroups = ref<UserRoutingGroup[]>([])
 const routingGroupsLoading = ref(false)
 const routingGroupsError = ref('')
 let routingGroupsRequest = 0
-const keyRedactionMode = ref<'inherit' | 'custom'>('inherit')
-const newKeyRedactionEnabled = ref(false)
-const newKeyRedactionInjectNotice = ref(true)
+
 const newKeyValue = ref('')
 const createdApiKey = ref<ApiKey | null>(null)
 const keyToDelete = ref<ApiKey | null>(null)
 const editingApiKey = ref<ApiKey | null>(null)
-const unavailableRoutingGroup = computed(() => {
-  const key = editingApiKey.value
-  return key?.routing_group_id && !routingGroups.value.some(group => group.id === key.routing_group_id)
-    ? { id: key.routing_group_id, name: apiKeyRoutingGroupName(key) }
-    : null
-})
-const selectedRoutingGroupLabel = computed(() => {
-  if (newKeyRoutingGroup.value === DEFAULT_ROUTING_GROUP) return t('ui.useDefaulta44f9f9')
-  const group = routingGroups.value.find(group => group.id === newKeyRoutingGroup.value)
-  return group ? group.name : unavailableRoutingGroup.value?.name ?? t('ui.selectedRoutingGroup')
-})
 const selectedInstallApiKey = ref<ApiKey | null>(null)
 const pendingFirstInstallApiKey = ref<ApiKey | null>(null)
+
 const selectedCcSwitchApiKey = ref<ApiKey | null>(null)
 const ccSwitchPlainApiKey = ref('')
 const ccSwitchTargetApp = ref<CcSwitchTargetApp>('claude')
@@ -1022,51 +827,68 @@ const ccSwitchAvailableModels = ref<string[]>([])
 const ccSwitchPreparing = ref(false)
 const ccSwitchLoading = ref(false)
 
+const unavailableRoutingGroup = computed(() => {
+  const key = editingApiKey.value
+  return key?.routing_group_id && !routingGroups.value.some(group => group.id === key.routing_group_id)
+    ? { id: key.routing_group_id, name: apiKeyRoutingGroupName(key) }
+    : null
+})
+const selectedRoutingGroupLabel = computed(() => {
+  if (keyForm.routingGroup === DEFAULT_ROUTING_GROUP) return t('ui.useDefaulta44f9f9')
+  const group = routingGroups.value.find(item => item.id === keyForm.routingGroup)
+  return group ? group.name : unavailableRoutingGroup.value?.name ?? t('ui.selectedRoutingGroup')
+})
+
 const ccSwitchModelOptions = computed(() => ccSwitchAvailableModels.value)
 const ccSwitchHasModelOptions = computed(() => ccSwitchModelOptions.value.length > 0)
 const ccSwitchConfirmDisabled = computed(() =>
-  ccSwitchLoading.value || ccSwitchPreparing.value || !ccSwitchHasModelOptions.value,
+  ccSwitchLoading.value || ccSwitchPreparing.value || !ccSwitchHasModelOptions.value
 )
-const ccSwitchModelFields = computed<CcSwitchModelField[]>(() => {
-  if (ccSwitchTargetApp.value === 'claude') {
-    return [
-      {
-        key: 'haiku',
-        get label() { return t('ui.haikuModelId') },
-      },
-      {
-        key: 'sonnet',
-        get label() { return t('ui.sonnetModelId') },
-      },
-      {
-        key: 'opus',
-        get label() { return t('ui.opusModelId') },
-      },
-    ]
-  }
-
-  return [
-    {
-      key: 'default',
-      get label() { return t('ui.defaultModelId') },
-    },
-  ]
-})
-const ccSwitchModelHelpText = computed(() =>
+const ccSwitchModelFields = computed<Array<{ key: CcSwitchModelFieldKey; label: string }>>(() =>
   ccSwitchTargetApp.value === 'claude'
-    ? t('ui.ccSwitchClaudeModelsHelp')
-    : t('ui.ccSwitchGeneralModelsHelp'),
+    ? [
+        { key: 'haiku', label: t('ui.haikuModelId') },
+        { key: 'sonnet', label: t('ui.sonnetModelId') },
+        { key: 'opus', label: t('ui.opusModelId') },
+      ]
+    : [{ key: 'default', label: t('ui.defaultModelId') }]
+)
+const ccSwitchModelHelpText = computed(() =>
+  ccSwitchTargetApp.value === 'claude' ? t('ui.ccSwitchClaudeModelsHelp') : t('ui.ccSwitchGeneralModelsHelp')
 )
 
-onMounted(() => {
-  loadApiKeys()
-})
+onMounted(loadApiKeys)
 
 watch(showKeyDialog, (isOpen) => {
   if (!isOpen && pendingFirstInstallApiKey.value) {
     closeCreatedKeyDialog()
   }
 })
+
+function resetKeyForm() {
+  Object.assign(keyForm, createEmptyKeyForm())
+}
+
+function getKeyBadges(apiKey: ApiKey, includeDaily: boolean): KeyBadge[] {
+  const badges: KeyBadge[] = [
+    {
+      key: 'status',
+      variant: apiKey.is_active ? 'success' : 'secondary',
+      label: apiKey.is_active ? t('ui.activee85e590') : t('ui.disable'),
+    },
+  ]
+  if (apiKey.is_locked) {
+    badges.push({ key: 'locked', variant: 'warning', label: t('ui.locked') })
+  }
+  badges.push(
+    { key: 'rate', variant: 'secondary', label: formatRateLimitSimple(apiKey.rate_limit) },
+    { key: 'concurrent', variant: 'secondary', label: formatConcurrentLimitSimple(apiKey.concurrent_limit) }
+  )
+  if (includeDaily && apiKey.daily_usage_limit_usd != null && apiKey.daily_usage_limit_usd > 0) {
+    badges.push({ key: 'daily', variant: 'secondary', label: formatDailyUsageLimitSimple(apiKey.daily_usage_limit_usd) })
+  }
+  return badges
+}
 
 async function loadApiKeys() {
   loading.value = true
@@ -1106,112 +928,59 @@ async function loadRoutingGroups() {
   }
 }
 
-function openEditApiKeyDialog(apiKey: ApiKey) {
-  const hasRedactionFeature = hasChatPiiRedactionFeatureSettings(apiKey.feature_settings)
-  const redactionFeature = readChatPiiRedactionFeatureSettings(apiKey.feature_settings)
+function openKeyDialog(apiKey: ApiKey | null) {
   editingApiKey.value = apiKey
-  newKeyName.value = apiKey.name || ''
-  newKeyRateLimit.value = apiKey.rate_limit ?? undefined
-  newKeyDailyUsageLimitUsd.value = apiKey.daily_usage_limit_usd ?? undefined
-  newKeyConcurrentLimit.value = apiKey.concurrent_limit ?? undefined
-  newKeyIpRulesText.value = apiKey.ip_rules?.join(', ') ?? ''
-  newKeyRoutingGroup.value = apiKey.routing_group_id ?? DEFAULT_ROUTING_GROUP
+  if (!apiKey) {
+    createdApiKey.value = null
+    resetKeyForm()
+  } else {
+    const redactionFeature = readChatPiiRedactionFeatureSettings(apiKey.feature_settings)
+    Object.assign(keyForm, {
+      name: apiKey.name || '',
+      rateLimit: apiKey.rate_limit ?? undefined,
+      dailyUsageLimitUsd: apiKey.daily_usage_limit_usd ?? undefined,
+      concurrentLimit: apiKey.concurrent_limit ?? undefined,
+      ipRulesText: apiKey.ip_rules?.join(', ') ?? '',
+      routingGroup: apiKey.routing_group_id ?? DEFAULT_ROUTING_GROUP,
+      redactionMode: hasChatPiiRedactionFeatureSettings(apiKey.feature_settings) ? 'custom' : 'inherit',
+      redactionEnabled: redactionFeature.enabled,
+      redactionInjectNotice: redactionFeature.inject_model_instruction,
+    })
+  }
   routingGroups.value = []
   void loadRoutingGroups()
-  keyRedactionMode.value = hasRedactionFeature ? 'custom' : 'inherit'
-  newKeyRedactionEnabled.value = redactionFeature.enabled
-  newKeyRedactionInjectNotice.value = redactionFeature.inject_model_instruction
   showCreateDialog.value = true
 }
 
-function openCreateApiKeyDialog() {
-  editingApiKey.value = null
-  createdApiKey.value = null
-  newKeyName.value = ''
-  newKeyRateLimit.value = undefined
-  newKeyDailyUsageLimitUsd.value = undefined
-  newKeyConcurrentLimit.value = undefined
-  newKeyIpRulesText.value = ''
-  newKeyRoutingGroup.value = DEFAULT_ROUTING_GROUP
-  routingGroups.value = []
-  void loadRoutingGroups()
-  keyRedactionMode.value = 'inherit'
-  newKeyRedactionEnabled.value = false
-  newKeyRedactionInjectNotice.value = true
-  showCreateDialog.value = true
-}
+const openCreateApiKeyDialog = () => openKeyDialog(null)
+const openEditApiKeyDialog = (apiKey: ApiKey) => openKeyDialog(apiKey)
 
 function openInstallDialog(apiKey: ApiKey) {
   selectedInstallApiKey.value = apiKey
   showInstallDialog.value = true
 }
 
-function uniqueModelNames(models: Array<{ name?: string | null; display_name?: string | null }>): string[] {
-  const names = new Set<string>()
-  for (const model of models) {
-    const name = String(model.name || '').trim()
-    if (name) names.add(name)
-  }
-  return Array.from(names)
-}
-
-function findRecommendedModel(
-  models: string[],
-  predicate: (model: string) => boolean,
-): string | undefined {
+function findModelBy(models: string[], predicate: (model: string) => boolean): string | undefined {
   return models.find(model => predicate(model.toLowerCase()))
 }
 
-function recommendedDefaultCcSwitchModel(targetApp: CcSwitchTargetApp, models: string[]): string {
-  const findModel = (predicate: (model: string) => boolean) =>
-    findRecommendedModel(models, predicate)
-
-  if (targetApp === 'claude') {
-    return findModel(model => model.includes('claude') && model.includes('sonnet'))
-      || findModel(model => model.includes('claude'))
-      || findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
-      || models[0]
-      || ''
-  }
-
-  if (targetApp === 'gemini') {
-    return findModel(model => model.includes('gemini')) || models[0] || ''
-  }
-
-  return findModel(model => model.startsWith('gpt') || model.includes('gpt-'))
-    || models[0]
-    || ''
-}
-
 function recommendedCcSwitchModelIds(targetApp: CcSwitchTargetApp, models: string[]): Record<CcSwitchModelFieldKey, string> {
-  const defaultModel = recommendedDefaultCcSwitchModel(targetApp, models)
-
+  const isGpt = (m: string) => m.startsWith('gpt') || m.includes('gpt-')
   if (targetApp !== 'claude') {
-    return {
-      default: defaultModel,
-      haiku: '',
-      sonnet: '',
-      opus: '',
-    }
+    const picked = targetApp === 'gemini'
+      ? findModelBy(models, m => m.includes('gemini'))
+      : findModelBy(models, isGpt)
+    return { default: picked || models[0] || '', haiku: '', sonnet: '', opus: '' }
   }
-
-  const gptFallback = findRecommendedModel(
-    models,
-    model => model.startsWith('gpt') || model.includes('gpt-'),
-  ) || defaultModel
-  const sonnet = findRecommendedModel(
-    models,
-    model => model.includes('sonnet'),
-  ) || findRecommendedModel(
-    models,
-    model => model.includes('claude'),
-  ) || gptFallback
-
+  const fallback = findModelBy(models, isGpt) || models[0] || ''
+  const sonnet = findModelBy(models, m => m.includes('sonnet'))
+    || findModelBy(models, m => m.includes('claude'))
+    || fallback
   return {
     default: sonnet,
-    haiku: findRecommendedModel(models, model => model.includes('haiku')) || gptFallback,
+    haiku: findModelBy(models, m => m.includes('haiku')) || fallback,
     sonnet,
-    opus: findRecommendedModel(models, model => model.includes('opus')) || sonnet,
+    opus: findModelBy(models, m => m.includes('opus')) || sonnet,
   }
 }
 
@@ -1236,10 +1005,7 @@ function selectedCcSwitchModelIds(): CcSwitchModelIds {
       opus: ccSwitchModelIds.opus.trim(),
     }
   }
-
-  return {
-    default: ccSwitchModelIds.default.trim(),
-  }
+  return { default: ccSwitchModelIds.default.trim() }
 }
 
 async function prepareCcSwitchDialog() {
@@ -1254,7 +1020,12 @@ async function prepareCcSwitchDialog() {
     if (!ccSwitchProviderNameDirty.value) {
       ccSwitchProviderName.value = defaultCcSwitchProviderName(ccSwitchSiteName.value)
     }
-    ccSwitchAvailableModels.value = uniqueModelNames(modelsResponse.models || [])
+    const names = new Set<string>()
+    for (const model of modelsResponse.models || []) {
+      const name = String(model.name || '').trim()
+      if (name) names.add(name)
+    }
+    ccSwitchAvailableModels.value = Array.from(names)
     applyRecommendedCcSwitchModelIds(ccSwitchTargetApp.value)
   } catch (error) {
     log.error('加载 CC Switch 导入配置失败:', error)
@@ -1272,9 +1043,7 @@ async function openCcSwitchImportDialog(apiKey: ApiKey, plainApiKey = '') {
   ccSwitchProviderName.value = defaultCcSwitchProviderName(ccSwitchSiteName.value)
   ccSwitchBaseUrl.value = ''
   ccSwitchAvailableModels.value = []
-  for (const key of Object.keys(ccSwitchModelIds) as CcSwitchModelFieldKey[]) {
-    ccSwitchModelIds[key] = ''
-  }
+  Object.assign(ccSwitchModelIds, { default: '', haiku: '', sonnet: '', opus: '' })
   showCcSwitchDialog.value = true
   await prepareCcSwitchDialog()
 }
@@ -1291,18 +1060,12 @@ function selectCcSwitchTarget(value: CcSwitchTargetApp) {
   applyRecommendedCcSwitchModelIds(value)
 }
 
-function isMissingFullApiKeyError(message: string): boolean {
-  return message.includes('没有存储完整密钥信息') || message.includes('缺少完整密钥')
-}
-
 async function confirmCcSwitchImport() {
   if (!selectedCcSwitchApiKey.value) return
-
   if (!ccSwitchHasModelOptions.value) {
     showError(t('ui.noModelsAvailableAskAnAdministratorToConfigureModelsBeforeb336abe'))
     return
   }
-
   const missingModelField = ccSwitchModelFields.value.find(field => !ccSwitchModelIds[field.key].trim())
   if (missingModelField) {
     showError(t('ui.pleaseFillInField', { label: missingModelField.label }))
@@ -1311,8 +1074,7 @@ async function confirmCcSwitchImport() {
 
   ccSwitchLoading.value = true
   try {
-    const apiKey = ccSwitchPlainApiKey.value
-      || (await meApi.getFullApiKey(selectedCcSwitchApiKey.value.id)).key
+    const apiKey = ccSwitchPlainApiKey.value || (await meApi.getFullApiKey(selectedCcSwitchApiKey.value.id)).key
     const baseUrl = ccSwitchBaseUrl.value || (await meApi.getClientConfig()).base_url
     const importUrl = buildCcSwitchProviderImportUrl({
       targetApp: ccSwitchTargetApp.value,
@@ -1323,23 +1085,18 @@ async function confirmCcSwitchImport() {
       modelIds: selectedCcSwitchModelIds(),
       providerName: ccSwitchProviderName.value,
     })
-
     if (importUrl.length > 8000) {
       showError(t('ui.theCcSwitchImportUrlIsTooLongSelectFewer'))
       return
     }
-
     window.location.href = importUrl
     success(t('ui.allowYourBrowserToOpenCcSwitchWhenPrompted'))
     showCcSwitchDialog.value = false
   } catch (error) {
     log.error('生成 CC Switch 导入链接失败:', error)
     const message = parseApiError(error, t('ui.failedToGenerateCcSwitchImportUrl'))
-    showError(
-      isMissingFullApiKeyError(message)
-        ? t('ui.theFullKeyIsUnavailableCreateANewApiKey')
-        : message,
-    )
+    const missingFullKey = message.includes('没有存储完整密钥信息') || message.includes('缺少完整密钥')
+    showError(missingFullKey ? t('ui.theFullKeyIsUnavailableCreateANewApiKey') : message)
   } finally {
     ccSwitchLoading.value = false
   }
@@ -1350,9 +1107,7 @@ function closeCreatedKeyDialog() {
   const pending = pendingFirstInstallApiKey.value
   pendingFirstInstallApiKey.value = null
   createdApiKey.value = null
-  if (pending) {
-    void openInstallDialog(pending)
-  }
+  if (pending) void openInstallDialog(pending)
 }
 
 function closeApiKeyDialog() {
@@ -1360,26 +1115,16 @@ function closeApiKeyDialog() {
   routingGroupsLoading.value = false
   showCreateDialog.value = false
   editingApiKey.value = null
-  if (!showKeyDialog.value) {
-    createdApiKey.value = null
-  }
-  newKeyName.value = ''
-  newKeyRateLimit.value = undefined
-  newKeyDailyUsageLimitUsd.value = undefined
-  newKeyConcurrentLimit.value = undefined
-  newKeyIpRulesText.value = ''
-  newKeyRoutingGroup.value = DEFAULT_ROUTING_GROUP
-  keyRedactionMode.value = 'inherit'
-  newKeyRedactionEnabled.value = false
-  newKeyRedactionInjectNotice.value = true
+  if (!showKeyDialog.value) createdApiKey.value = null
+  resetKeyForm()
 }
 
 async function saveApiKey() {
-  if (!newKeyName.value.trim()) {
+  if (!keyForm.name.trim()) {
     showError(t('ui.enterAKeyName'))
     return
   }
-  const routingGroupId = newKeyRoutingGroup.value === DEFAULT_ROUTING_GROUP ? null : newKeyRoutingGroup.value
+  const routingGroupId = keyForm.routingGroup === DEFAULT_ROUTING_GROUP ? null : keyForm.routingGroup
   const routingGroupChanged = routingGroupId !== (editingApiKey.value?.routing_group_id ?? null)
   if (routingGroupChanged && routingGroupId && (
     routingGroupsLoading.value || routingGroupsError.value || !routingGroups.value.some(group => group.id === routingGroupId)
@@ -1390,46 +1135,38 @@ async function saveApiKey() {
 
   creating.value = true
   try {
-    const ipRules = parseIpRulesInput(newKeyIpRulesText.value)
-    const isCreatingFirstApiKey = !editingApiKey.value && apiKeys.value.length === 0
+    const basePayload = {
+      name: keyForm.name,
+      rate_limit: keyForm.rateLimit ?? 0,
+      daily_usage_limit_usd: keyForm.dailyUsageLimitUsd ?? 0,
+      concurrent_limit: keyForm.concurrentLimit,
+      ip_rules: parseIpRulesInput(keyForm.ipRulesText),
+    }
+    const redactionPayload = {
+      enabled: keyForm.redactionEnabled,
+      inject_model_instruction: keyForm.redactionInjectNotice,
+    }
     if (editingApiKey.value) {
       await meApi.updateApiKey(editingApiKey.value.id, {
-        name: newKeyName.value,
-        rate_limit: newKeyRateLimit.value ?? 0,
-        daily_usage_limit_usd: newKeyDailyUsageLimitUsd.value ?? 0,
-        concurrent_limit: newKeyConcurrentLimit.value,
-        ip_rules: ipRules,
+        ...basePayload,
         ...(routingGroupChanged ? { routing_group_id: routingGroupId } : {}),
-        feature_settings: keyRedactionMode.value === 'custom'
-          ? mergeChatPiiRedactionFeatureSettings(editingApiKey.value.feature_settings, {
-                enabled: newKeyRedactionEnabled.value,
-                inject_model_instruction: newKeyRedactionInjectNotice.value,
-            })
+        feature_settings: keyForm.redactionMode === 'custom'
+          ? mergeChatPiiRedactionFeatureSettings(editingApiKey.value.feature_settings, redactionPayload)
           : null,
       })
       success(t('ui.apiKeyUpdated'))
     } else {
+      const isCreatingFirstApiKey = apiKeys.value.length === 0
       const newKey = await meApi.createApiKey({
-        name: newKeyName.value,
-        rate_limit: newKeyRateLimit.value ?? 0,
-        daily_usage_limit_usd: newKeyDailyUsageLimitUsd.value ?? 0,
-        concurrent_limit: newKeyConcurrentLimit.value,
-        ip_rules: ipRules,
+        ...basePayload,
         routing_group_id: routingGroupId,
-        ...(keyRedactionMode.value === 'custom'
-          ? {
-              feature_settings: mergeChatPiiRedactionFeatureSettings(null, {
-                enabled: newKeyRedactionEnabled.value,
-                inject_model_instruction: newKeyRedactionInjectNotice.value,
-              }),
-            }
+        ...(keyForm.redactionMode === 'custom'
+          ? { feature_settings: mergeChatPiiRedactionFeatureSettings(null, redactionPayload) }
           : {}),
       })
       newKeyValue.value = newKey.key || ''
       createdApiKey.value = newKey
-      if (isCreatingFirstApiKey) {
-        pendingFirstInstallApiKey.value = newKey
-      }
+      if (isCreatingFirstApiKey) pendingFirstInstallApiKey.value = newKey
       showKeyDialog.value = true
       success(t('ui.apiKeyCreated'))
     }
@@ -1450,7 +1187,6 @@ function confirmDelete(apiKey: ApiKey) {
 
 async function deleteApiKey() {
   if (!keyToDelete.value) return
-
   deleting.value = true
   try {
     await meApi.deleteApiKey(keyToDelete.value.id)
@@ -1470,9 +1206,7 @@ async function toggleApiKey(apiKey: ApiKey) {
   try {
     const updated = await meApi.toggleApiKey(apiKey.id, !apiKey.is_active)
     const index = apiKeys.value.findIndex(k => k.id === apiKey.id)
-    if (index !== -1) {
-      apiKeys.value[index].is_active = updated.is_active
-    }
+    if (index !== -1) apiKeys.value[index].is_active = updated.is_active
     success(updated.is_active ? t('ui.keyEnabled') : t('ui.keyDisabled'))
   } catch (error) {
     log.error('切换密钥状态失败:', error)
@@ -1482,10 +1216,8 @@ async function toggleApiKey(apiKey: ApiKey) {
 
 async function copyApiKey(apiKey: ApiKey) {
   try {
-    // 调用后端 API 获取完整密钥
     const response = await meApi.getFullApiKey(apiKey.id)
-    const copied = await copyToClipboard(response.key, false) // 不显示内部提示
-    if (copied) {
+    if (await copyToClipboard(response.key, false)) {
       success(t('ui.fullKeyCopiedToClipboard'))
     }
   } catch (error) {
@@ -1495,10 +1227,9 @@ async function copyApiKey(apiKey: ApiKey) {
 }
 
 function formatConcurrentLimitSimple(concurrentLimit?: number | null): string {
-  if (concurrentLimit == null || concurrentLimit === 0) {
-    return t('ui.unlimitedConcurrency')
-  }
-  return t('ui.concurrentLimitValue', { count: concurrentLimit })
+  return concurrentLimit == null || concurrentLimit === 0
+    ? t('ui.unlimitedConcurrency')
+    : t('ui.concurrentLimitValue', { count: concurrentLimit })
 }
 
 function formatDailyUsageLimitSimple(limit?: number | null): string {
@@ -1512,11 +1243,7 @@ function formatIpRules(ipRules?: string[] | null): string {
 }
 
 function parseIpRulesInput(value: string): string[] | null {
-  const items = value
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
+  const items = value.split(',').map(item => item.trim()).filter(Boolean)
   return items.length > 0 ? items : null
 }
-
 </script>

@@ -1,43 +1,22 @@
-import { createApp, h, nextTick, type App, type Component } from 'vue'
+import { nextTick, type Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createI18n, setI18nLocale } from '@/i18n'
+import { setI18nLocale } from '@/i18n'
+import { mountComponent } from '@/tests/helpers/mount'
 import AlertDialog from '../AlertDialog.vue'
 import EmptyState from '../EmptyState.vue'
-import JsonImportInput from '../JsonImportInput.vue'
 import MultiSelect from '../MultiSelect.vue'
 import RefreshButton from '@/components/ui/refresh-button.vue'
 
-vi.mock('@/components/ui', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/components/ui')>()
-  const { defineComponent, h } = await import('vue')
-  return {
-    ...actual,
-    Dialog: defineComponent({
-      inheritAttrs: false,
-      setup: (_, { slots }) => () => h('div', [slots.header?.(), slots.default?.(), slots.footer?.()]),
-    }),
-  }
-})
+vi.mock('@/components/ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui')>(),
+  Dialog: (await import('@/tests/helpers/uiStubs')).DialogStub,
+}))
 
-const mounted: Array<{ app: App; root: HTMLElement }> = []
-function mount(component: Component, props: Record<string, unknown>) {
-  const root = document.createElement('div')
-  document.body.append(root)
-  const app = createApp({ render: () => h(component, props) })
-  app.use(createI18n())
-  app.mount(root)
-  mounted.push({ app, root })
-  return root
-}
+const mount = (component: Component, props: Record<string, unknown>) =>
+  mountComponent(component, { props, withI18n: true }).root
 
 beforeEach(() => setI18nLocale('en-US'))
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  setI18nLocale('zh-CN')
-})
+afterEach(() => setI18nLocale('zh-CN'))
 
 describe('localized component defaults', () => {
   it('switches refresh button defaults without changing explicit titles', async () => {
@@ -80,19 +59,6 @@ describe('localized component defaults', () => {
     await nextTick()
     expect(defaults.querySelector('button')?.textContent).toContain('请选择')
     expect(custom.querySelector('button')?.textContent).toContain('保存')
-  })
-
-  it('switches import defaults while preserving caller text', async () => {
-    const defaults = mount(JsonImportInput, { modelValue: '' })
-    const custom = mount(JsonImportInput, { modelValue: '', dropTitle: '保存', dropHint: '删除', pasteToggleText: '12 分钟' })
-    expect(defaults.textContent).toContain('Drop import files or click to choose')
-    expect(custom.textContent).toContain('保存')
-    expect(custom.textContent).toContain('删除')
-    expect(custom.textContent).toContain('12 分钟')
-    setI18nLocale('zh-CN')
-    await nextTick()
-    expect(defaults.textContent).toContain('拖入导入文件或点击选择')
-    expect(custom.textContent).toContain('保存')
   })
 
   it('switches alert button defaults without rewriting supplied descriptions', async () => {

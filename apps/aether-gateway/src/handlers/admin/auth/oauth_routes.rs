@@ -121,9 +121,13 @@ async fn resolve_public_admin_oauth_endpoint_with_policy(
     let addrs = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        aether_http::lookup_host_with_limits(host, port, aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT)
-            .await
-            .map_err(|_| ())?
+        aether_common::http::lookup_host_with_limits(
+            host,
+            port,
+            aether_common::http::DEFAULT_DNS_LOOKUP_TIMEOUT,
+        )
+        .await
+        .map_err(|_| ())?
     };
     if validate_public_admin_oauth_resolved_addrs(url, &addrs, allow_benchmarking_ip).is_err() {
         return Err(());
@@ -138,10 +142,10 @@ fn validate_public_admin_oauth_resolved_addrs(
 ) -> Result<(), ()> {
     if addrs.is_empty()
         || addrs.iter().any(|addr| {
-            aether_http::is_private_or_reserved_ip(addr.ip())
+            aether_common::http::is_private_or_reserved_ip(addr.ip())
                 && !(allow_benchmarking_ip
                     && is_fixed_linuxdo_oauth_origin(url)
-                    && aether_http::is_ipv4_benchmarking_fake_ip(addr.ip()))
+                    && aether_common::http::is_ipv4_benchmarking_fake_ip(addr.ip()))
         })
     {
         return Err(());
@@ -165,7 +169,7 @@ fn is_fixed_linuxdo_oauth_origin(url: &reqwest::Url) -> bool {
 fn admin_oauth_test_allowed_domains(
     provider_type: &str,
     payload: &serde_json::Value,
-    persisted_config: Option<&aether_data::repository::oauth_providers::StoredOAuthProviderConfig>,
+    persisted_config: Option<&aether_db::repository::oauth_providers::StoredOAuthProviderConfig>,
 ) -> Vec<String> {
     if let Some(domains) = admin_oauth_builtin_allowed_domains(provider_type) {
         return domains.iter().map(|domain| (*domain).to_string()).collect();
@@ -183,7 +187,7 @@ fn admin_oauth_test_allowed_domains(
 
 fn management_token_may_configure_frontend_callback(
     request_context: &AdminRequestContext<'_>,
-    existing: Option<&aether_data::repository::oauth_providers::StoredOAuthProviderConfig>,
+    existing: Option<&aether_db::repository::oauth_providers::StoredOAuthProviderConfig>,
     requested_callback: &str,
 ) -> bool {
     let Some(principal) = request_context
@@ -475,7 +479,7 @@ pub(crate) async fn maybe_build_local_admin_oauth_response(
                 .is_some_and(|value| !value.trim().is_empty())
                 && matches!(
                     record.client_secret_encrypted,
-                    aether_data::repository::oauth_providers::EncryptedSecretUpdate::Preserve
+                    aether_db::repository::oauth_providers::EncryptedSecretUpdate::Preserve
                 )
             {
                 match crate::handlers::shared::identity_oauth_provider_secret_binding_matches(
@@ -508,10 +512,10 @@ pub(crate) async fn maybe_build_local_admin_oauth_response(
             return Ok(None);
         };
         let provider = match outcome {
-            aether_data::repository::oauth_providers::UpsertOAuthProviderConfigOutcome::Upserted(
+            aether_db::repository::oauth_providers::UpsertOAuthProviderConfigOutcome::Upserted(
                 provider,
             ) => provider,
-            aether_data::repository::oauth_providers::UpsertOAuthProviderConfigOutcome::DisableRequiresConfirmation {
+            aether_db::repository::oauth_providers::UpsertOAuthProviderConfigOutcome::DisableRequiresConfirmation {
                 affected_count,
             } => {
                 return Ok(Some(build_proxy_error_response(

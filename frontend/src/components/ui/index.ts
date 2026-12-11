@@ -60,7 +60,6 @@ export { default as TableFilterMenu } from './table-filter-menu.vue'
 // Avatar 头像系列
 export { default as Avatar } from './avatar.vue'
 export { default as AvatarFallback } from './avatar-fallback.vue'
-export { default as AvatarImage } from './avatar-image.vue'
 
 // 分页组件
 export { default as Pagination } from './pagination.vue'

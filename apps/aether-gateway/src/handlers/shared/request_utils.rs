@@ -11,14 +11,6 @@ use url::form_urlencoded;
 
 use super::OFFICIAL_EXTERNAL_MODEL_PROVIDERS;
 
-pub(crate) fn rust_auth_terminates_provider_credentials(
-    decision: Option<&GatewayControlDecision>,
-) -> bool {
-    decision.is_some_and(|decision| {
-        decision.route_class.as_deref() == Some("ai_public") && decision.auth_context.is_some()
-    })
-}
-
 pub(crate) fn mark_external_models_official_providers(
     value: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -48,57 +40,6 @@ pub(crate) fn mark_external_models_official_providers(
     ))
 }
 
-pub(crate) fn should_strip_forwarded_provider_credential_header(
-    decision: Option<&GatewayControlDecision>,
-    header_name: &HeaderName,
-) -> bool {
-    if !rust_auth_terminates_provider_credentials(decision) {
-        return false;
-    }
-
-    matches!(
-        header_name.as_str(),
-        "authorization" | "x-api-key" | "api-key" | "x-goog-api-key"
-    )
-}
-
-pub(crate) fn should_strip_forwarded_trusted_admin_header(
-    decision: Option<&GatewayControlDecision>,
-    header_name: &HeaderName,
-) -> bool {
-    let Some(decision) = decision else {
-        return false;
-    };
-    if decision.route_class.as_deref() != Some("admin_proxy") {
-        return false;
-    }
-
-    matches!(
-        header_name.as_str(),
-        TRUSTED_ADMIN_USER_ID_HEADER
-            | TRUSTED_ADMIN_USER_ROLE_HEADER
-            | TRUSTED_ADMIN_SESSION_ID_HEADER
-            | TRUSTED_ADMIN_MANAGEMENT_TOKEN_ID_HEADER
-    )
-}
-
-pub(crate) fn sanitize_upstream_path_and_query(
-    decision: Option<&GatewayControlDecision>,
-    default_path_and_query: &str,
-) -> String {
-    let base = decision
-        .map(GatewayControlDecision::proxy_path_and_query)
-        .unwrap_or_else(|| default_path_and_query.to_string());
-    let Some(decision) = decision else {
-        return base;
-    };
-    if !rust_auth_terminates_provider_credentials(Some(decision)) {
-        return base;
-    }
-
-    strip_query_param(&base, "key")
-}
-
 pub(crate) fn security_log_url_origin(value: &str) -> String {
     let Ok(parsed) = url::Url::parse(value.trim()) else {
         return "-".to_string();
@@ -113,28 +54,6 @@ pub(crate) fn security_log_url_origin(value: &str) -> String {
         Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
         None => format!("{}://{host}", parsed.scheme()),
     }
-}
-
-pub(crate) fn strip_query_param(path_and_query: &str, key_to_strip: &str) -> String {
-    let Some((path, query)) = path_and_query.split_once('?') else {
-        return path_and_query.to_string();
-    };
-
-    let mut serializer = form_urlencoded::Serializer::new(String::new());
-    let mut kept_any = false;
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        if key == key_to_strip {
-            continue;
-        }
-        serializer.append_pair(key.as_ref(), value.as_ref());
-        kept_any = true;
-    }
-
-    if !kept_any {
-        return path.to_string();
-    }
-
-    format!("{path}?{}", serializer.finish())
 }
 
 pub(crate) fn query_param_bool(query: Option<&str>, key: &str, default: bool) -> bool {
@@ -392,67 +311,7 @@ pub(crate) fn local_proxy_route_requires_buffered_body(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_upstream_path_and_query;
-    use crate::control::{GatewayControlAuthContext, GatewayControlDecision};
-
-    fn authenticated_ai_decision(
-        route_family: &str,
-        path_and_query: &str,
-    ) -> GatewayControlDecision {
-        let (path, query) = path_and_query
-            .split_once('?')
-            .map_or((path_and_query, None), |(path, query)| (path, Some(query)));
-        let mut decision = GatewayControlDecision::synthetic(
-            path,
-            Some("ai_public".to_string()),
-            Some(route_family.to_string()),
-            Some("chat".to_string()),
-            Some(format!("{route_family}:chat")),
-        );
-        decision.public_query_string = query.map(str::to_string);
-        decision.auth_context = Some(GatewayControlAuthContext {
-            user_id: "user-1".to_string(),
-            api_key_id: "key-1".to_string(),
-            username: None,
-            api_key_name: None,
-            balance_remaining: None,
-            access_allowed: true,
-            admission_policy: Default::default(),
-            ip_bypass_limits: false,
-            api_key_is_standalone: false,
-            admin_bypass_limits: false,
-            local_rejection: None,
-            allowed_models: None,
-            ip_rules: None,
-            verified_api_key_hash: None,
-        });
-        decision
-    }
-
-    #[test]
-    fn authenticated_ai_routes_strip_query_api_keys_across_formats() {
-        for route_family in ["openai", "claude", "gemini"] {
-            let decision = authenticated_ai_decision(
-                route_family,
-                "/v1/chat/completions?key=client-secret&stream=true",
-            );
-            assert_eq!(
-                sanitize_upstream_path_and_query(
-                    Some(&decision),
-                    "/v1/chat/completions?key=client-secret&stream=true",
-                ),
-                "/v1/chat/completions?stream=true"
-            );
-        }
-    }
-
-    #[test]
-    fn unauthenticated_routes_preserve_query_parameters() {
-        assert_eq!(
-            sanitize_upstream_path_and_query(None, "/v1/chat/completions?key=passthrough"),
-            "/v1/chat/completions?key=passthrough"
-        );
-    }
+    use crate::control::GatewayControlDecision;
 
     #[test]
     fn manual_cleanup_route_requires_buffered_body() {

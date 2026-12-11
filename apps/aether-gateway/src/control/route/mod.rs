@@ -76,11 +76,6 @@ impl GatewayControlDecision {
     pub(crate) fn is_execution_runtime_candidate(&self) -> bool {
         self.execution_runtime_candidate
     }
-
-    pub(crate) fn with_execution_runtime_candidate(mut self, value: bool) -> Self {
-        self.execution_runtime_candidate = value;
-        self
-    }
 }
 
 #[derive(Debug, Clone)]

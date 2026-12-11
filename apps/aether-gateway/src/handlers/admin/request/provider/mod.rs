@@ -1,4 +1,4 @@
-use super::{AdminAppState, AdminGatewayProviderTransportSnapshot};
+use super::AdminAppState;
 use crate::GatewayError;
 use axum::body::Body;
 use axum::http::Response;

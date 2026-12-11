@@ -733,7 +733,7 @@ pub(super) async fn handle_auth_register(
                         .await;
                     return build_auth_internal_error_response(
                         "auth_registration_privacy_policy_record_failed",
-                        &err,
+                        &GatewayError::from(err),
                         AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
                     );
                 }

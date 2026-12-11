@@ -1,7 +1,7 @@
 use super::catalog::decrypt_catalog_secret_with_fallbacks;
 use super::runtime_secret::{open_runtime_secret_payload, seal_runtime_secret_payload};
 use crate::{AppState, GatewayError};
-use aether_crypto::looks_like_fernet_ciphertext;
+use aether_common::crypto::looks_like_fernet_ciphertext;
 use std::future::Future;
 
 const SYSTEM_CONFIG_SECRET_MIGRATION_RETRIES: usize = 8;
@@ -15,8 +15,9 @@ const SMTP_PASSWORD_BOUND_PURPOSE_V3: &str = "smtp-password-bound-v3";
 const RUNTIME_SECRET_ENVELOPE_FAMILY_PREFIX: &str = "aether-runtime-secret-";
 
 fn system_config_secret_purpose(key: &str) -> String {
-    let key =
-        aether_admin::system::normalize_admin_system_config_key(&key.trim().to_ascii_lowercase());
+    let key = crate::admin_core::system::normalize_admin_system_config_key(
+        &key.trim().to_ascii_lowercase(),
+    );
     format!(
         "{SYSTEM_CONFIG_SECRET_BOUND_PURPOSE_VERSION}\0key-bytes={}\0{key}",
         key.len()
@@ -319,7 +320,7 @@ mod tests {
     };
     use crate::data::GatewayDataState;
     use crate::AppState;
-    use aether_crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
+    use aether_common::crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
     use futures_util::future::join_all;
     use serde_json::json;
     use std::sync::{

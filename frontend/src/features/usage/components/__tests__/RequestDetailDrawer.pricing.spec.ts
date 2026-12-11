@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App, type Ref } from 'vue'
+import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import type { RequestDetail } from '@/api/dashboard'
 import RequestDetailDrawer from '../RequestDetailDrawer.vue'
@@ -19,13 +20,25 @@ vi.mock('@/api/dashboard', async (importOriginal) => {
   }
 })
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
+async function openDrawer(
+  requestId: string,
+  summaryRecord?: Record<string, unknown> | Ref<Record<string, unknown>>,
+) {
+  const isOpen = ref(false)
+  const summaryRef = summaryRecord && 'value' in summaryRecord ? summaryRecord : ref(summaryRecord)
+  mountComponent(defineComponent({
+    setup: () => () => h(RequestDetailDrawer, {
+      isOpen: isOpen.value,
+      requestId,
+      ...(summaryRecord ? { summaryRecord: summaryRef.value as never } : {}),
+    }),
+  }))
+  isOpen.value = true
+  await nextTick()
+  return { isOpen, summaryRecord: summaryRef }
+}
 
 afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
   apiMocks.getRequestDetail.mockReset()
 })
 
@@ -128,25 +141,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
       end_to_end_first_byte_time_ms: 10_120,
     } satisfies RequestDetail)
 
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-embedding-1',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-embedding-1')
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('10.12s / 10.63s')
@@ -157,26 +152,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
 
   it('renders an input-only embedding tier without treating the missing output price as zero', async () => {
     apiMocks.getRequestDetail.mockResolvedValue(buildEmbeddingDetail())
-
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-embedding-1',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-embedding-1')
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('输入 $0.1/M')
@@ -187,26 +163,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
 
   it('shows Fast pricing as the base token cost multiplied by the Fast tier', async () => {
     apiMocks.getRequestDetail.mockResolvedValue(buildFastTierDetail())
-
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-fast-tier-1',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-fast-tier-1')
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('$0.199204 × 2.5 (Fast 层级)')
@@ -226,26 +183,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
       request_id: 'req-compact-1',
       request_type: 'compact',
     })
-
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-compact-1',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-compact-1')
 
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-request-detail-model-badge="compact"]')?.textContent?.trim())
@@ -290,26 +228,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
         },
       },
     })
-
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-cyber-risk-demo',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-cyber-risk-demo')
 
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-request-detail-model-display]')?.textContent)
@@ -353,9 +272,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
       resolveDetail = resolve
     }))
 
-    let isOpen!: Ref<boolean>
-    const requestId = ref('usage-cyber-summary')
-    const summaryRecord = ref<Record<string, unknown>>({
+    await openDrawer('usage-cyber-summary', {
       id: 'usage-cyber-summary',
       model: 'gpt-5',
       target_model: 'gpt-5.1',
@@ -364,25 +281,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
       service_tier: 'priority',
       error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
     })
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: requestId.value,
-          summaryRecord: summaryRecord.value as never,
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
 
     expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
     expect(document.body.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
@@ -433,39 +331,20 @@ describe('RequestDetailDrawer settlement pricing', () => {
       updated_at: '2026-07-17T00:00:02Z',
     })
 
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-cyber-recovered',
-          summaryRecord: {
-            id: 'usage-cyber-recovered',
-            model: 'gpt-5',
-            input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            cost: 0,
-            is_stream: false,
-            status: 'failed',
-            status_code: 400,
-            error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
-            created_at: '2026-07-17T00:00:00Z',
-            updated_at: '2026-07-17T00:00:01Z',
-          },
-        })
-      },
+    await openDrawer('usage-cyber-recovered', {
+      id: 'usage-cyber-recovered',
+      model: 'gpt-5',
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost: 0,
+      is_stream: false,
+      status: 'failed',
+      status_code: 400,
+      error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
+      created_at: '2026-07-17T00:00:00Z',
+      updated_at: '2026-07-17T00:00:01Z',
     })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
 
     await vi.waitFor(() => {
       expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
@@ -487,8 +366,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
       service_tier: 'priority',
     })
 
-    let isOpen!: Ref<boolean>
-    const summaryRecord = ref<Record<string, unknown>>({
+    await openDrawer('usage-standard-summary', {
       id: 'usage-standard-summary',
       model: 'gpt-5',
       target_model: null,
@@ -497,25 +375,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
       reasoning_effort: null,
       service_tier: 'default',
     })
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-standard-summary',
-          summaryRecord: summaryRecord.value as never,
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
 
     await vi.waitFor(() => {
       expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
@@ -541,37 +400,18 @@ describe('RequestDetailDrawer settlement pricing', () => {
       model_version: 'gpt-5.1-2026-07-17',
     })
 
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-version-summary',
-          summaryRecord: {
-            id: 'usage-version-summary',
-            model: 'gpt-5',
-            target_model: null,
-            model_version: null,
-            input_tokens: 0,
-            output_tokens: 0,
-            total_tokens: 0,
-            cost: 0,
-            is_stream: false,
-            created_at: '2026-07-17T00:00:00Z',
-          },
-        })
-      },
+    await openDrawer('usage-version-summary', {
+      id: 'usage-version-summary',
+      model: 'gpt-5',
+      target_model: null,
+      model_version: null,
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cost: 0,
+      is_stream: false,
+      created_at: '2026-07-17T00:00:00Z',
     })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
 
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-usage-model-response]')).toBeNull()
@@ -597,26 +437,7 @@ describe('RequestDetailDrawer settlement pricing', () => {
         generationConfig: { thinkingConfig: { thinkingBudget: 8192 } },
       },
     })
-
-    let isOpen!: Ref<boolean>
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-gemini-thinking',
-        })
-      },
-    })
-
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
-    await nextTick()
+    await openDrawer('usage-gemini-thinking')
 
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-request-detail-model-display]')?.textContent)
@@ -640,7 +461,6 @@ describe('RequestDetailDrawer settlement pricing', () => {
       updated_at: '2026-07-17T00:00:01Z',
     })
 
-    let isOpen!: Ref<boolean>
     const summaryRecord = ref<Record<string, unknown>>({
       id: 'usage-final-candidate',
       model: 'gpt-5',
@@ -651,24 +471,8 @@ describe('RequestDetailDrawer settlement pricing', () => {
       status: 'streaming',
       updated_at: '2026-07-17T00:00:01Z',
     })
-    const Host = defineComponent({
-      setup() {
-        isOpen = ref(false)
-        return () => h(RequestDetailDrawer, {
-          isOpen: isOpen.value,
-          requestId: 'usage-final-candidate',
-          summaryRecord: summaryRecord.value as never,
-        })
-      },
-    })
+    await openDrawer('usage-final-candidate', summaryRecord)
 
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    const app = createApp(Host)
-    app.mount(root)
-    mountedApps.push({ app, root })
-
-    isOpen.value = true
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).not.toBeNull()
     })

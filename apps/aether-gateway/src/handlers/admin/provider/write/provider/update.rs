@@ -1,3 +1,6 @@
+use crate::admin_core::provider::redaction::{
+    admin_restore_secret_safe_json, admin_restore_secret_safe_proxy,
+};
 use crate::handlers::admin::provider::shared::payloads::AdminProviderUpdatePatch;
 use crate::handlers::admin::provider::write::normalize::{
     normalize_chat_pii_redaction_config, retain_supported_provider_config,
@@ -5,10 +8,7 @@ use crate::handlers::admin::provider::write::normalize::{
 };
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::normalize_json_object;
-use aether_admin::provider::redaction::{
-    admin_restore_secret_safe_json, admin_restore_secret_safe_proxy,
-};
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider;
+use aether_db::repository::provider_catalog::StoredProviderCatalogProvider;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) async fn build_admin_update_provider_record(

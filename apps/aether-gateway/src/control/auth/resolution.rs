@@ -1,6 +1,6 @@
 use std::{sync::OnceLock, time::Duration};
 
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogProvider,
 };
 use axum::http::Uri;
@@ -49,8 +49,7 @@ pub(crate) struct GatewayControlAuthContext {
     pub(crate) balance_remaining: Option<f64>,
     pub(crate) access_allowed: bool,
     #[serde(skip)]
-    pub(crate) admission_policy:
-        aether_data_contracts::repository::admission::ResolvedAdmissionPolicy,
+    pub(crate) admission_policy: aether_db::repository::admission::ResolvedAdmissionPolicy,
     #[serde(skip)]
     pub(crate) api_key_is_standalone: bool,
     #[serde(skip)]
@@ -100,24 +99,6 @@ pub(crate) struct GatewayAdminPrincipalContext {
 
 pub(in super::super) enum ControlDecisionAuthResolution {
     Resolved(GatewayControlDecision),
-}
-
-pub(in super::super) async fn resolve_control_decision_auth(
-    state: &AppState,
-    headers: &http::HeaderMap,
-    uri: &Uri,
-    trace_id: &str,
-    decision: GatewayControlDecision,
-) -> Result<ControlDecisionAuthResolution, GatewayError> {
-    resolve_control_decision_auth_with_trusted_auth(
-        state,
-        headers,
-        uri,
-        trace_id,
-        decision,
-        cfg!(test),
-    )
-    .await
 }
 
 pub(in super::super) async fn resolve_control_decision_auth_with_trusted_auth(
@@ -779,15 +760,6 @@ pub(crate) async fn refresh_execution_runtime_auth_context(
     .await)
 }
 
-fn deny_refreshed_auth_context(
-    mut auth_context: GatewayControlAuthContext,
-) -> GatewayControlAuthContext {
-    auth_context.access_allowed = false;
-    auth_context.local_rejection = Some(GatewayLocalAuthRejection::InvalidApiKey);
-    auth_context.balance_remaining = None;
-    auth_context
-}
-
 fn put_cached_auth_context(
     state: &AppState,
     cache_key: String,
@@ -893,22 +865,6 @@ fn apply_resolved_auth_context_to_decision(
     if !auth_context.user_id.is_empty() && !auth_context.api_key_id.is_empty() {
         decision.auth_context = Some(auth_context);
     }
-}
-
-pub(super) async fn resolve_data_backed_auth_context(
-    state: &AppState,
-    headers: &http::HeaderMap,
-    uri: &Uri,
-    auth_endpoint_signature: Option<&str>,
-) -> Result<Option<GatewayControlAuthContext>, GatewayError> {
-    resolve_data_backed_auth_context_with_trusted_auth(
-        state,
-        headers,
-        uri,
-        auth_endpoint_signature,
-        cfg!(test),
-    )
-    .await
 }
 
 async fn resolve_data_backed_auth_context_with_trusted_auth(
@@ -1048,7 +1004,7 @@ async fn build_data_backed_auth_context(
     auth_endpoint_signature: &str,
     header_access_allowed: Option<bool>,
     balance_remaining: Option<f64>,
-    wallet_access: Option<aether_wallet::WalletAccessDecision>,
+    wallet_access: Option<aether_common::wallet::WalletAccessDecision>,
 ) -> GatewayControlAuthContext {
     let allowed_models = snapshot
         .effective_allowed_models()

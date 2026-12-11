@@ -1,4 +1,4 @@
-use aether_data::{DataLayerError, StatsHourlyAggregationInput, StatsHourlyAggregationSummary};
+use aether_db::{DataLayerError, StatsHourlyAggregationInput, StatsHourlyAggregationSummary};
 use chrono::Utc;
 
 use crate::data::GatewayDataState;

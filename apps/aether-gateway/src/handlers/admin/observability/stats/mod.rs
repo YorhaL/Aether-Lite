@@ -11,9 +11,8 @@ pub(crate) use self::range::{
     parse_bounded_u32, precise_admin_stats_time_range, resolve_admin_usage_time_range,
     resolve_precise_time_bounds, resolve_usage_time_bounds,
 };
-pub(crate) use aether_admin::observability::stats::{
-    admin_stats_bad_request_response, aggregate_usage_stats, round_to, AdminStatsTimeRange,
-    AdminStatsUsageFilter,
+pub(crate) use crate::admin_core::observability::stats::{
+    admin_stats_bad_request_response, round_to, AdminStatsTimeRange, AdminStatsUsageFilter,
 };
 
 pub(crate) async fn maybe_build_local_admin_stats_response(

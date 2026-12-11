@@ -5,8 +5,10 @@ use super::{
     mark_sensitive_response_no_store, resolve_authenticated_local_user, AppState, Body, Bytes,
     GatewayPublicRequestContext, IntoResponse, Json, Response,
 };
-use aether_oauth::core::{generate_oauth_nonce, generate_pkce_verifier, pkce_s256, OAuthError};
-use aether_oauth::identity::{
+use crate::oauth_core::core::{
+    generate_oauth_nonce, generate_pkce_verifier, pkce_s256, OAuthError,
+};
+use crate::oauth_core::identity::{
     IdentityClaims, IdentityOAuthExchangeContext, IdentityOAuthService, IdentityOAuthStartContext,
 };
 use axum::http::header::{LOCATION, SET_COOKIE};
@@ -694,7 +696,7 @@ async fn complete_oauth_bind(
         return redirect_oauth_error(Some(frontend_callback_url), "invalid_state");
     }
     let session_expectation =
-        match aether_data::repository::users::BindUserOAuthLinkSessionExpectation::new(
+        match aether_db::repository::users::BindUserOAuthLinkSessionExpectation::new(
             session.id,
             stored.client_device_id,
             user.security_version,

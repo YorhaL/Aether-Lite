@@ -4,7 +4,7 @@ use crate::handlers::admin::model::shared::{
 };
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::{normalize_json_object, normalize_string_list};
-use aether_data_contracts::repository::global_models::{
+use aether_db::repository::global_models::{
     CreateAdminGlobalModelRecord, StoredAdminGlobalModel, UpdateAdminGlobalModelRecord,
 };
 use serde_json::json;

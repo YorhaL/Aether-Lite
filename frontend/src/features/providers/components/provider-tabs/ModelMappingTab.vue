@@ -314,7 +314,6 @@ import ModelMappingDialog, { type AliasGroup } from '../ModelMappingDialog.vue'
 import {
   type Model,
   type ProviderEndpoint,
-  type ProviderModelAlias,
   type ProviderMappingPreviewResponse,
 } from '@/api/endpoints'
 import { type EndpointAPIKey } from '@/api/endpoints/keys'
@@ -328,6 +327,12 @@ import {
   modelMappingOperationsKey,
   normalizeModelMappingOperations,
 } from '../../utils/modelMappingScope'
+import {
+  createRequestScopeLabels,
+  filterOutAliasGroup,
+  getScopeKey,
+  normalizeStringList,
+} from '../model-picker-helpers'
 
 interface MappingItem {
   name: string
@@ -377,43 +382,7 @@ const hasAutoFetchKey = computed(() => {
 // 展开状态
 const expandedItems = ref<Set<string>>(new Set())
 
-// 生成作用域唯一键
-function getApiFormatsKey(formats: string[] | undefined): string {
-  return getScopeKey(formats)
-}
-
-function normalizeStringList(values: string[] | undefined): string[] {
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const value of values ?? []) {
-    const normalized = value.trim()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    result.push(normalized)
-  }
-  return result
-}
-
-function getScopeKey(values: string[] | undefined): string {
-  return normalizeStringList(values).sort().join(',')
-}
-
-function getEndpointIdsKey(endpointIds: string[] | undefined): string {
-  return getScopeKey(endpointIds)
-}
-
-function getOperationsKey(operations: string[] | undefined): string {
-  return modelMappingOperationsKey(operations)
-}
-
-const requestScopeLabels = computed(() => ({
-  allRequests: t('providers.modelMapping.scope.allRequests'),
-  sessionCompactionOnly: t('providers.modelMapping.scope.sessionCompactionOnly'),
-  customOperations: (operations: string[]) => t(
-    'providers.modelMapping.scope.customOperations',
-    { operations: operations.join(', ') },
-  ),
-}))
+const requestScopeLabels = computed(() => createRequestScopeLabels(t))
 
 function getGroupEndpointScopeLabel(group: AliasGroup): string {
   if (!group.endpointIds || group.endpointIds.length === 0) {
@@ -454,9 +423,9 @@ const exactMappingGroups = computed<AliasGroup[]>(() => {
     if (!model.provider_model_mappings || !Array.isArray(model.provider_model_mappings)) continue
 
     for (const alias of model.provider_model_mappings) {
-      const apiFormatsKey = getApiFormatsKey(alias.api_formats)
-      const endpointIdsKey = getEndpointIdsKey(alias.endpoint_ids)
-      const operationsKey = getOperationsKey(alias.operations)
+      const apiFormatsKey = getScopeKey(alias.api_formats)
+      const endpointIdsKey = getScopeKey(alias.endpoint_ids)
+      const operationsKey = modelMappingOperationsKey(alias.operations)
       const groupKey = `${model.id}|${apiFormatsKey}|${endpointIdsKey}|${operationsKey}`
 
       if (!groupMap.has(groupKey)) {
@@ -644,20 +613,10 @@ function deleteGroup(group: AliasGroup) {
 async function confirmDelete() {
   if (!deletingGroup.value) return
 
-  const { model, aliases, apiFormatsKey, endpointIdsKey, operationsKey } = deletingGroup.value
+  const { model } = deletingGroup.value
 
   try {
-    const currentAliases = model.provider_model_mappings || []
-    const aliasNamesToRemove = new Set(aliases.map(a => a.name))
-    const newAliases = currentAliases.filter((a: ProviderModelAlias) => {
-      const currentKey = getApiFormatsKey(a.api_formats)
-      const currentEndpointIdsKey = getEndpointIdsKey(a.endpoint_ids)
-      const currentOperationsKey = getOperationsKey(a.operations)
-      return !(currentKey === apiFormatsKey
-        && currentEndpointIdsKey === endpointIdsKey
-        && currentOperationsKey === operationsKey
-        && aliasNamesToRemove.has(a.name))
-    })
+    const newAliases = filterOutAliasGroup(model.provider_model_mappings || [], deletingGroup.value, true)
 
     await updateModel(props.provider.id, model.id, {
       provider_model_mappings: newAliases.length > 0 ? newAliases : null

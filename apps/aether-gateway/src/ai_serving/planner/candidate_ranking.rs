@@ -1,9 +1,9 @@
-use aether_ai_serving::{
+use aether_ai::serving::{
     ai_ranking_context, build_ai_rankable_candidate, run_ai_candidate_ranking,
     AiCandidateRankingPort, AiRankableCandidateParts, AiRankingContextConfig,
     AiRankingSchedulingMode,
 };
-use aether_routing_core::ResolvedRoutingPolicy;
+use aether_common::routing::ResolvedRoutingPolicy;
 use async_trait::async_trait;
 use tracing::warn;
 

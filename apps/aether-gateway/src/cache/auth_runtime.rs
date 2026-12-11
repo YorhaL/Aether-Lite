@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
+use aether_common::cache::ExpiringMap;
 use serde_json::Value;
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::Notify;
@@ -902,26 +902,6 @@ pub(crate) struct CacheLoadObserver {
 impl CacheLoadObserver {
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    pub(crate) fn on_hit(mut self, callback: fn()) -> Self {
-        self.on_hit = Some(callback);
-        self
-    }
-
-    pub(crate) fn on_miss(mut self, callback: fn()) -> Self {
-        self.on_miss = Some(callback);
-        self
-    }
-
-    pub(crate) fn on_load(mut self, callback: fn()) -> Self {
-        self.on_load = Some(callback);
-        self
-    }
-
-    pub(crate) fn on_follower_wait(mut self, callback: fn()) -> Self {
-        self.on_follower_wait = Some(callback);
-        self
     }
 
     fn hit(self) {

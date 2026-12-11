@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App, type VNode } from 'vue'
+import { describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref, type VNode } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 import type { GlobalModelResponse } from '@/api/global-models'
 import { getI18nLocale, setI18nLocale } from '@/i18n'
 import RoutingSchedulingPolicyEditor from '../components/RoutingSchedulingPolicyEditor.vue'
@@ -25,8 +26,6 @@ vi.mock('../components/RoutingPriorityPolicyEditor.vue', () => ({
   },
 }))
 
-const mounted: Array<{ app: App, root: HTMLElement }> = []
-
 function mountEditor(
   initial = createEmptyRoutingGroupConfig(),
   layout: 'embedded' | 'config-only' = 'embedded',
@@ -45,9 +44,7 @@ function mountEditor(
   const models = ref(['a', 'b', 'c'].map(name => ({
     id: `id-${name}`, name: `model-${name}`, display_name: `模型 ${name.toUpperCase()}`,
   })) as GlobalModelResponse[])
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp({
+  const { root } = mountComponent({
     setup: () => () => h(RoutingSchedulingPolicyEditor, {
       ref: editor,
       layout,
@@ -64,8 +61,6 @@ function mountEditor(
       onSelectionChange: selection,
     }, toolbarSlots),
   })
-  app.mount(root)
-  mounted.push({ app, root })
   return { root, config, valid, disabled, loading, error, models, reload, selection, editor }
 }
 
@@ -113,22 +108,6 @@ async function openModels(root: HTMLElement) {
   await flush()
   return root
 }
-
-beforeEach(() => {
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  })
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  vi.unstubAllGlobals()
-})
 
 describe('RoutingSchedulingPolicyEditor', () => {
   it('localizes expand and collapse actions when the language changes', async () => {

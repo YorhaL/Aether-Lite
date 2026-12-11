@@ -2,7 +2,7 @@ use super::enabled_key_capability_short_names;
 use crate::handlers::shared::unix_secs_to_rfc3339;
 use crate::provider_key_auth::provider_key_effective_api_formats;
 use crate::AppState;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};

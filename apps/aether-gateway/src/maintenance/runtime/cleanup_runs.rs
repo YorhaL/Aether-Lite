@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use aether_data::repository::system::{AdminSystemPurgeSummary, AdminSystemPurgeTarget};
-use aether_data_contracts::DataLayerError;
+use aether_db::repository::system::{AdminSystemPurgeSummary, AdminSystemPurgeTarget};
+use aether_db::DataLayerError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{info, warn};
@@ -170,12 +170,6 @@ pub(crate) async fn list_admin_cleanup_run_records(
         return Ok(Vec::new());
     };
     Ok(parse_cleanup_run_records(value))
-}
-
-pub(crate) async fn start_admin_request_body_cleanup_task(
-    app: AppState,
-) -> Result<AdminCleanupRunRecord, GatewayError> {
-    start_admin_system_purge_task(app, AdminCleanupTaskKind::RequestBodies).await
 }
 
 pub(crate) async fn start_admin_system_purge_task(
@@ -600,7 +594,7 @@ mod tests {
     use super::{
         cleanup_data_layer_error_category, parse_cleanup_run_records, AdminCleanupRunRecord,
     };
-    use aether_data_contracts::DataLayerError;
+    use aether_db::DataLayerError;
     use serde_json::json;
 
     #[test]

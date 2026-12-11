@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::json;
 
-use aether_data::repository::announcements::{
+use aether_db::repository::announcements::{
     AnnouncementListQuery, StoredAnnouncement, StoredAnnouncementPage,
 };
 
@@ -149,8 +149,8 @@ pub(super) fn announcements_internal_error_response(detail: impl Into<String>) -
         .into_response()
 }
 
-pub(super) fn announcements_internal_detail(err: GatewayError) -> String {
-    err.into_message()
+pub(super) fn announcements_internal_detail(err: impl Into<GatewayError>) -> String {
+    err.into().into_message()
 }
 
 pub(super) fn parse_optional_rfc3339_unix_secs(

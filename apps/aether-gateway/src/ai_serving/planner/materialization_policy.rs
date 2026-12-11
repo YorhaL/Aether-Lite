@@ -1,5 +1,5 @@
-use aether_ai_serving::ai_candidate_persistence_policy_spec;
-pub(crate) use aether_ai_serving::AiCandidatePersistencePolicyKind as LocalCandidatePersistencePolicyKind;
+use aether_ai::serving::ai_candidate_persistence_policy_spec;
+pub(crate) use aether_ai::serving::AiCandidatePersistencePolicyKind as LocalCandidatePersistencePolicyKind;
 use serde_json::Value;
 
 use crate::ai_serving::planner::candidate_materialization::{

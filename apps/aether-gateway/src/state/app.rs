@@ -6,9 +6,9 @@ use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
 use crate::data::GatewayUserGroup;
-use aether_data_contracts::repository::usage::UsageCounterHealthSnapshot;
-use aether_gateway_frontdoor::HttpConnectionBudget;
-use aether_runtime::ConcurrencyGate;
+use crate::frontdoor::HttpConnectionBudget;
+use aether_common::runtime::ConcurrencyGate;
+use aether_db::repository::usage::UsageCounterHealthSnapshot;
 use aether_runtime_state::{RuntimeSemaphore, RuntimeState};
 use dashmap::DashMap;
 use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock, Semaphore};
@@ -74,8 +74,8 @@ const AUTH_CAPACITY_CACHE_TTL_MS_ENV: &str = "AETHER_GATEWAY_AUTH_CAPACITY_CACHE
 
 #[cfg(test)]
 type TestExecutionRuntimeSyncOverrideFn = dyn Fn(
-        &aether_contracts::ExecutionPlan,
-    ) -> Result<aether_contracts::ExecutionResult, crate::GatewayError>
+        &aether_common::contracts::ExecutionPlan,
+    ) -> Result<aether_common::contracts::ExecutionResult, crate::GatewayError>
     + Send
     + Sync;
 
@@ -384,8 +384,6 @@ pub struct AppState {
     pub(crate) request_activity: Arc<crate::request_activity::RequestActivity>,
     pub(crate) execution_activity: Arc<crate::execution_activity::ExecutionActivity>,
     #[cfg(test)]
-    pub(crate) execution_runtime_override_base_url: Option<String>,
-    #[cfg(test)]
     pub(crate) execution_runtime_sync_override: Option<TestExecutionRuntimeSyncOverride>,
     pub(crate) data: Arc<GatewayDataState>,
     pub(crate) background_data: Arc<GatewayDataState>,
@@ -415,7 +413,7 @@ pub struct AppState {
         Arc<JsonValueCache<AuthApiKeyIdentityCacheKey>>,
     pub(crate) auth_api_key_feature_settings_cache: Arc<JsonValueCache<AuthApiKeyFeatureCacheKey>>,
     pub(crate) auth_wallet_snapshot_cache:
-        Arc<ValueCache<String, aether_data::repository::wallet::StoredWalletSnapshot>>,
+        Arc<ValueCache<String, aether_db::repository::wallet::StoredWalletSnapshot>>,
     pub(crate) auth_request_cost_upper_bound_cache: Arc<ValueCache<String, f64>>,
     pub(crate) user_groups_for_user_cache: Arc<ValueCache<String, Vec<GatewayUserGroup>>>,
     pub(crate) routing_group_selection_cache:
@@ -427,16 +425,13 @@ pub struct AppState {
     pub(crate) overview_total_cache: Arc<OverviewTotalCache>,
     pub(crate) system_config_cache: Arc<SystemConfigCache>,
     pub(crate) endpoint_response_header_rules_cache: Arc<JsonValueCache<String>>,
-    pub(crate) candidate_row_page_cache: Arc<super::super::cache::CandidateRowPageCache>,
-    pub(crate) candidate_page_cache: Arc<super::super::cache::CandidatePageCache>,
-    pub(crate) candidate_resolved_page_cache: Arc<super::super::cache::CandidateResolvedPageCache>,
     pub(crate) chat_pii_redaction_runtime_config_cache:
         crate::privacy::ChatPiiRedactionRuntimeConfigCacheHandle,
     pub(crate) fallback_metrics: Arc<fallback_metrics::GatewayFallbackMetrics>,
     pub(crate) usage_counter_flush_metrics: Arc<UsageCounterFlushRuntimeMetrics>,
     pub(crate) task_supervisor_metrics: TaskSupervisorMetrics,
     pub(crate) metric_snapshot:
-        Arc<TokioRwLock<Option<(Instant, Vec<aether_runtime::MetricSample>)>>>,
+        Arc<TokioRwLock<Option<(Instant, Vec<aether_common::runtime::MetricSample>)>>>,
     pub(crate) metric_snapshot_refresh: Arc<TokioMutex<()>>,
     pub(crate) usage_counter_exact_health_metric_snapshot:
         Arc<TokioRwLock<Option<(Instant, UsageCounterHealthSnapshot)>>>,
@@ -465,16 +460,14 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) auth_email_delivery_store: Option<Arc<StdMutex<Vec<serde_json::Value>>>>,
     #[cfg(test)]
-    pub(crate) auth_user_store: Option<
-        Arc<StdMutex<HashMap<String, aether_data::repository::users::StoredUserAuthRecord>>>,
-    >,
+    pub(crate) auth_user_store:
+        Option<Arc<StdMutex<HashMap<String, aether_db::repository::users::StoredUserAuthRecord>>>>,
     #[cfg(test)]
     pub(crate) auth_user_model_capability_store:
         Option<Arc<StdMutex<HashMap<String, serde_json::Value>>>>,
     #[cfg(test)]
-    pub(crate) auth_wallet_store: Option<
-        Arc<StdMutex<HashMap<String, aether_data::repository::wallet::StoredWalletSnapshot>>>,
-    >,
+    pub(crate) auth_wallet_store:
+        Option<Arc<StdMutex<HashMap<String, aether_db::repository::wallet::StoredWalletSnapshot>>>>,
     #[cfg(test)]
     pub(crate) admin_security_blacklist_store: Option<Arc<StdMutex<HashMap<String, String>>>>,
     #[cfg(test)]
@@ -485,6 +478,14 @@ pub struct AppState {
         Option<Arc<StdMutex<HashMap<String, String>>>>,
     #[cfg(test)]
     pub(crate) admin_monitoring_redis_key_store: Option<Arc<StdMutex<HashMap<String, String>>>>,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = GatewayDataState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
 }
 
 #[cfg(test)]

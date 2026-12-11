@@ -1,13 +1,13 @@
 use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aether_data_contracts::repository::background_tasks::{
+use crate::task_engine::{RetryPolicy, TaskDefinition, TaskKind};
+pub(crate) use crate::task_engine::{TaskSupervisor, TaskSupervisorMetrics};
+use aether_common::runtime::task::spawn_named;
+use aether_db::repository::background_tasks::{
     BackgroundTaskKind, BackgroundTaskStatus, StoredBackgroundTaskRun, UpsertBackgroundTaskEvent,
     UpsertBackgroundTaskRun,
 };
-use aether_runtime::task::spawn_named;
-use aether_task_runtime::{RetryPolicy, TaskDefinition, TaskKind};
-pub(crate) use aether_task_runtime::{TaskSupervisor, TaskSupervisorMetrics};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -98,18 +98,18 @@ pub(crate) fn spawn_singleton_worker_with_context<F, Fut>(
     worker: F,
 ) -> JoinHandle<()>
 where
-    F: Fn(AppState, aether_gateway_workers::SingletonWorkerContext) -> Fut + Send + 'static,
+    F: Fn(AppState, crate::workers::SingletonWorkerContext) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     let runtime_state = app.runtime_state.clone();
     let metrics = app.task_supervisor_metrics.clone();
     let owner = app.gateway_instance_id().to_string();
-    aether_gateway_workers::spawn_singleton_worker_with_context(
+    crate::workers::spawn_singleton_worker_with_context(
         runtime_state,
         metrics,
         owner,
         task_key,
-        aether_gateway_workers::SingletonWorkerConfig::default(),
+        crate::workers::SingletonWorkerConfig::default(),
         move |context| worker(app.clone(), context),
     )
 }
@@ -242,10 +242,6 @@ pub(crate) fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or_default()
-}
-
-pub(crate) fn build_task_run_id() -> String {
-    Uuid::new_v4().to_string()
 }
 
 pub(crate) fn spawn_fire_and_forget<F>(task_name: &'static str, future: F) -> JoinHandle<()>
@@ -384,17 +380,6 @@ pub(crate) fn spawn_record_worker_boot(
 pub(crate) async fn set_cancel_signal(app: &AppState, run_id: &str) -> Result<(), GatewayError> {
     app.runtime_kv_setex(&task_cancel_kv_key(run_id), "1", 60 * 60)
         .await
-}
-
-pub(crate) async fn is_cancel_requested(app: &AppState, run_id: &str) -> bool {
-    if let Ok(Some(run)) = app.find_background_task_run(run_id).await {
-        if run.cancel_requested {
-            return true;
-        }
-    }
-    app.runtime_kv_exists(&task_cancel_kv_key(run_id))
-        .await
-        .unwrap_or(false)
 }
 
 pub(crate) async fn submit_provider_delete_task(
@@ -631,10 +616,8 @@ mod worker_boot_run_id_tests {
         BACKGROUND_TASK_RUN_ID_MAX_BYTES,
     };
     use crate::{data::GatewayDataState, AppState};
-    use aether_data::repository::background_tasks::InMemoryBackgroundTaskRepository;
-    use aether_data_contracts::repository::background_tasks::{
-        BackgroundTaskKind, BackgroundTaskListQuery, BackgroundTaskReadRepository,
-        BackgroundTaskStatus,
+    use aether_db::repository::background_tasks::{
+        BackgroundTaskKind, BackgroundTaskListQuery, BackgroundTaskStatus,
     };
 
     #[test]
@@ -700,60 +683,5 @@ mod worker_boot_run_id_tests {
         assert_eq!(run.created_at_unix_secs, 123);
         assert_eq!(run.started_at_unix_secs, Some(123));
         assert_eq!(run.updated_at_unix_secs, 123);
-    }
-
-    #[tokio::test]
-    async fn worker_boot_registration_is_shared_without_instance_identifiers() {
-        let repository = Arc::new(InMemoryBackgroundTaskRepository::default());
-        let state_for = |gateway_instance_id: &str| {
-            AppState::new()
-                .expect("gateway state should build")
-                .with_data_state_for_tests(
-                    GatewayDataState::disabled()
-                        .with_background_task_repository_for_tests(repository.clone()),
-                )
-                .with_gateway_instance_id(gateway_instance_id)
-        };
-
-        spawn_record_worker_boot(
-            state_for("gateway-a"),
-            "usage.queue.worker",
-            BackgroundTaskKind::Daemon,
-            "daemon",
-        )
-        .await
-        .expect("gateway-a worker boot recorder should finish");
-        spawn_record_worker_boot(
-            state_for("gateway-b"),
-            "usage.queue.worker",
-            BackgroundTaskKind::Daemon,
-            "daemon",
-        )
-        .await
-        .expect("gateway-b worker boot recorder should finish");
-
-        let page = repository
-            .list_runs(&BackgroundTaskListQuery {
-                task_key_substring: Some("usage.queue.worker".to_string()),
-                kind: None,
-                status: None,
-                trigger: None,
-                offset: 0,
-                limit: 10,
-            })
-            .await
-            .expect("worker boot runs should load");
-        assert_eq!(page.total, 1);
-        assert_eq!(page.items.len(), 1);
-        assert_eq!(page.items[0].id, "boot:usage.queue.worker");
-        assert_eq!(page.items[0].owner_instance, None);
-
-        let events = repository
-            .list_events("boot:usage.queue.worker", 0, 10)
-            .await
-            .expect("worker boot events should load");
-        assert_eq!(events.len(), 2);
-        assert!(events.iter().all(|event| event.event_type == "worker_boot"));
-        assert!(events.iter().all(|event| event.payload_json.is_none()));
     }
 }

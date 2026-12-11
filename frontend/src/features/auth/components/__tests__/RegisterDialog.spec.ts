@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { flushPromises as settle, mountComponent } from '@/tests/helpers/mount'
 
 import RegisterDialog from '../RegisterDialog.vue'
 
@@ -25,105 +25,14 @@ vi.mock('@/utils/errorParser', () => ({
   parseApiError: (_error: unknown, fallback: string) => fallback,
 }))
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    Dialog: defineComponent({
-      name: 'DialogStub',
-      props: { open: { type: Boolean, default: false } },
-      emits: ['update:open'],
-      setup(props, { slots }) {
-        return () => props.open
-          ? h('div', [slots.default?.(), slots.footer?.()])
-          : null
-      },
-    }),
-  }
-})
+vi.mock('@/components/ui', async () => ({ Dialog: (await import('@/tests/helpers/uiStubs')).DialogStub }))
+vi.mock('@/components/ui/button.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).ButtonStub }))
+vi.mock('@/components/ui/input.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).InputStub }))
+vi.mock('@/components/ui/label.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).LabelStub }))
 
-vi.mock('@/components/ui/button.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ButtonStub',
-      props: {
-        disabled: { type: Boolean, default: false },
-        type: { type: String, default: 'button' },
-      },
-      emits: ['click'],
-      setup(props, { attrs, emit, slots }) {
-        return () => h('button', {
-          ...attrs,
-          type: props.type,
-          disabled: props.disabled,
-          onClick: (event: MouseEvent) => emit('click', event),
-        }, slots.default?.())
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/input.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'InputStub',
-      props: {
-        modelValue: { type: [String, Number], default: '' },
-        disabled: { type: Boolean, default: false },
-        type: { type: String, default: 'text' },
-        id: { type: String, default: undefined },
-      },
-      emits: ['update:modelValue'],
-      setup(props, { attrs, emit }) {
-        return () => h('input', {
-          ...attrs,
-          id: props.id,
-          type: props.type,
-          disabled: props.disabled,
-          value: props.modelValue,
-          onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).value),
-        })
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/label.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'LabelStub',
-      setup(_props, { attrs, slots }) {
-        return () => h('label', attrs, slots.default?.())
-      },
-    }),
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
-function mountRegisterDialog(props: Record<string, unknown> = {}) {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(RegisterDialog, {
-    open: true,
-    requireEmailVerification: true,
-    emailConfigured: true,
-    'onUpdate:open': vi.fn(),
-    ...props,
-  })
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
-
-async function settle() {
-  for (let index = 0; index < 4; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const mountRegisterDialog = (props: Record<string, unknown> = {}) => mountComponent(RegisterDialog, {
+  props: { open: true, requireEmailVerification: true, emailConfigured: true, 'onUpdate:open': vi.fn(), ...props },
+}).root
 
 beforeEach(() => {
   localStorage.clear()
@@ -147,10 +56,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
   document.body.innerHTML = ''
 })
 

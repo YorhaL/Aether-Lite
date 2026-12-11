@@ -22,7 +22,7 @@ use crate::handlers::admin::system::{
 };
 use crate::maintenance::{ManualUsageCleanupMode, ManualUsageCleanupOptions};
 use crate::GatewayError;
-use aether_data_contracts::repository::usage::UsageCleanupTargets;
+use aether_db::repository::usage::UsageCleanupTargets;
 use aether_runtime_state::RuntimeLockLease;
 use axum::{
     body::{Body, Bytes},
@@ -954,14 +954,6 @@ fn sensitive_system_export_response(mut response: Response<Body>) -> Response<Bo
     response
 }
 
-async fn acquire_admin_system_import_lock(
-    state: &AdminAppState<'_>,
-) -> Result<RuntimeLockLease, Response<Body>> {
-    try_acquire_admin_system_import_lease(state.app())
-        .await
-        .map_err(admin_system_import_lock_error_response)
-}
-
 async fn execute_admin_system_import_with_lock<F, T>(
     state: &AdminAppState<'_>,
     operation: F,
@@ -998,10 +990,6 @@ fn admin_system_import_lock_error_response(error: AdminSystemImportLockError) ->
     }
 }
 
-async fn release_admin_system_import_lock(state: &AdminAppState<'_>, lock: &RuntimeLockLease) {
-    release_admin_system_import_lease(state.app(), lock).await;
-}
-
 fn query_param(query_string: Option<&str>, name: &str) -> Option<String> {
     let query = query_string.filter(|value| !value.is_empty())?;
     form_urlencoded::parse(query.as_bytes())
@@ -1035,21 +1023,21 @@ mod tests {
     #[tokio::test]
     async fn admin_system_import_lock_serializes_and_releases_imports() {
         let app = crate::AppState::new().expect("app state should build");
-        let state = AdminAppState::new(&app);
 
-        let first = acquire_admin_system_import_lock(&state)
+        let first = try_acquire_admin_system_import_lease(&app)
             .await
             .expect("first import should acquire the lock");
-        let conflict = acquire_admin_system_import_lock(&state)
+        let conflict = try_acquire_admin_system_import_lease(&app)
             .await
+            .map_err(admin_system_import_lock_error_response)
             .expect_err("concurrent import must be rejected");
         assert_eq!(conflict.status(), http::StatusCode::CONFLICT);
 
-        release_admin_system_import_lock(&state, &first).await;
-        let second = acquire_admin_system_import_lock(&state)
+        release_admin_system_import_lease(&app, &first).await;
+        let second = try_acquire_admin_system_import_lease(&app)
             .await
             .expect("lock should be reusable after release");
-        release_admin_system_import_lock(&state, &second).await;
+        release_admin_system_import_lease(&app, &second).await;
     }
 
     #[test]

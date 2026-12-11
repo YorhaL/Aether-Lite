@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
 use tracing::warn;
@@ -8,7 +8,7 @@ use tracing::warn;
 use crate::data::GatewayDataState;
 
 use super::{
-    system_config_string, DB_MAINTENANCE_HOUR, DB_MAINTENANCE_MINUTE, DB_MAINTENANCE_WEEKDAY,
+    DB_MAINTENANCE_HOUR, DB_MAINTENANCE_MINUTE, DB_MAINTENANCE_WEEKDAY,
     DB_MAINTENANCE_WEEKLY_INTERVAL, MAINTENANCE_DEFAULT_TIMEZONE, STATS_DAILY_AGGREGATION_HOUR,
     STATS_DAILY_AGGREGATION_MINUTE, STATS_HOURLY_AGGREGATION_MINUTE,
 };
@@ -185,11 +185,4 @@ pub(super) fn resolve_local_scheduled_time(
         chrono::LocalResult::Ambiguous(first, second) => Some(first.min(second)),
         chrono::LocalResult::None => None,
     }
-}
-
-pub(super) fn parse_hhmm_time(value: &str) -> Option<(u32, u32)> {
-    let (hour, minute) = value.trim().split_once(':')?;
-    let hour = hour.parse::<u32>().ok()?;
-    let minute = minute.parse::<u32>().ok()?;
-    (hour <= 23 && minute <= 59).then_some((hour, minute))
 }

@@ -1,14 +1,8 @@
-import { createApp, h, nextTick } from 'vue'
-import { afterEach, describe, expect, it } from 'vitest'
+import { h, nextTick } from 'vue'
+import { describe, expect, it } from 'vitest'
+import { mountComponent } from '@/tests/helpers/mount'
 import type { LeaderboardItem } from '@/api/admin'
 import LeaderboardTable from '../LeaderboardTable.vue'
-
-let app: ReturnType<typeof createApp> | null = null
-
-afterEach(() => {
-  app?.unmount()
-  app = null
-})
 
 describe('LeaderboardTable selection', () => {
   it('emits the selected item for mouse and keyboard activation', async () => {
@@ -22,10 +16,7 @@ describe('LeaderboardTable selection', () => {
       cost: 1,
     }
     const selectedIds: string[] = []
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-
-    app = createApp({
+    const { root } = mountComponent({
       render: () => h(LeaderboardTable, {
         title: 'Users',
         items: [item],
@@ -36,7 +27,6 @@ describe('LeaderboardTable selection', () => {
         onSelectItem: (selected: LeaderboardItem) => selectedIds.push(selected.id),
       }),
     })
-    app.mount(root)
     await nextTick()
 
     const row = root.querySelector<HTMLTableRowElement>('tbody tr')
@@ -49,6 +39,5 @@ describe('LeaderboardTable selection', () => {
     await nextTick()
 
     expect(selectedIds).toEqual(['user-1', 'user-1', 'user-1'])
-    root.remove()
   })
 })

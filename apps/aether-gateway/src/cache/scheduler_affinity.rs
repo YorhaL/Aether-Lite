@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use aether_cache::{ExpiringMap, ExpiringMapFreshEntry};
+use aether_common::cache::{ExpiringMap, ExpiringMapFreshEntry};
 pub(crate) use aether_scheduler_core::SchedulerAffinityTarget;
 
 #[derive(Debug, Default)]

@@ -1,18 +1,11 @@
-use aether_data::repository::wallet::StoredWalletSnapshot;
-use aether_wallet::{
+use aether_common::wallet::{
     WalletAccessDecision, WalletAccessFailure, WalletLimitMode, WalletSnapshot, WalletStatus,
 };
+use aether_db::repository::wallet::StoredWalletSnapshot;
 
 use crate::control::GatewayLocalAuthRejection;
 use crate::data::auth::GatewayAuthApiKeySnapshot;
 use crate::{AppState, GatewayError};
-
-pub(crate) async fn resolve_wallet_auth_gate(
-    state: &AppState,
-    auth_snapshot: &GatewayAuthApiKeySnapshot,
-) -> Result<Option<WalletAccessDecision>, GatewayError> {
-    resolve_wallet_auth_gate_with_cache(state, auth_snapshot, true).await
-}
 
 pub(crate) async fn resolve_wallet_auth_gate_uncached(
     state: &AppState,

@@ -322,11 +322,13 @@ pub(super) async fn maybe_build_local_test_connection_route_response(
     };
 
     let status = response.status();
-    let response_json =
-        aether_http::read_response_bytes_with_limit(response, MAX_TEST_CONNECTION_RESPONSE_BYTES)
-            .await
-            .ok()
-            .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok());
+    let response_json = aether_common::http::read_response_bytes_with_limit(
+        response,
+        MAX_TEST_CONNECTION_RESPONSE_BYTES,
+    )
+    .await
+    .ok()
+    .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok());
     if !status.is_success() {
         tracing::warn!(
             event_name = "provider_test_connection_upstream_rejected",

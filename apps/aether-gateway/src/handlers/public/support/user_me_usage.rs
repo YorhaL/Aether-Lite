@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use aether_ai_serving::UPSTREAM_IS_STREAM_KEY;
+use aether_ai::serving::UPSTREAM_IS_STREAM_KEY;
 use aether_billing::{
     normalize_input_tokens_for_billing, normalize_total_input_context_for_cache_hit_rate,
 };
-use aether_data_contracts::repository::{
+use aether_db::repository::{
     candidates::{RequestCandidateStatus, StoredRequestCandidate},
     usage::{
         StoredRequestUsageAudit, StoredUsageBreakdownSummaryRow, StoredUsageDailySummary,
@@ -210,23 +210,6 @@ fn users_me_usage_cache_creation_tokens(item: &StoredRequestUsageAudit) -> u64 {
     }
 }
 
-fn users_me_usage_total_input_context(item: &StoredRequestUsageAudit) -> u64 {
-    let api_format = item
-        .endpoint_api_format
-        .as_deref()
-        .or(item.api_format.as_deref());
-    let input_tokens = i64::try_from(item.input_tokens).unwrap_or(i64::MAX);
-    let cache_creation_tokens =
-        i64::try_from(users_me_usage_cache_creation_tokens(item)).unwrap_or(i64::MAX);
-    let cache_read_tokens = i64::try_from(item.cache_read_input_tokens).unwrap_or(i64::MAX);
-    normalize_total_input_context_for_cache_hit_rate(
-        api_format,
-        input_tokens,
-        cache_creation_tokens,
-        cache_read_tokens,
-    ) as u64
-}
-
 fn users_me_usage_effective_input_tokens(item: &StoredRequestUsageAudit) -> u64 {
     let api_format = item
         .endpoint_api_format
@@ -242,11 +225,6 @@ fn users_me_usage_effective_input_tokens(item: &StoredRequestUsageAudit) -> u64 
         cache_creation_tokens,
         cache_read_tokens,
     ) as u64
-}
-
-fn users_me_usage_effective_unix_secs(item: &StoredRequestUsageAudit) -> u64 {
-    item.finalized_at_unix_secs
-        .unwrap_or(item.created_at_unix_ms)
 }
 
 fn users_me_usage_cache_hit_rate(total_input_context: u64, cache_read_tokens: u64) -> f64 {
@@ -525,7 +503,7 @@ fn users_me_usage_chat_pii_redacted(item: &StoredRequestUsageAudit) -> bool {
         .as_ref()
         .and_then(serde_json::Value::as_object)
         .and_then(|metadata| {
-            metadata.get(aether_data_contracts::repository::usage::CHAT_PII_REDACTION_METADATA_KEY)
+            metadata.get(aether_db::repository::usage::CHAT_PII_REDACTION_METADATA_KEY)
         })
         .and_then(serde_json::Value::as_bool)
         == Some(true)
@@ -1096,8 +1074,7 @@ pub(super) async fn handle_users_me_usage_get(
 
     let include_actual_cost = auth.user.role.eq_ignore_ascii_case("admin");
     let auth_api_key_reader_available = state.has_auth_api_key_data_reader();
-    let mut usage_summary =
-        aether_data_contracts::repository::usage::StoredUsageDashboardSummary::default();
+    let mut usage_summary = aether_db::repository::usage::StoredUsageDashboardSummary::default();
     let mut summary_by_model = Vec::<StoredUsageBreakdownSummaryRow>::new();
     let mut summary_by_provider = Vec::<StoredUsageBreakdownSummaryRow>::new();
     let mut summary_by_api_format = Vec::<StoredUsageBreakdownSummaryRow>::new();
@@ -1693,7 +1670,7 @@ async fn build_usage_heatmap_summaries(
     _today: chrono::NaiveDate,
     user_id: Option<&str>,
 ) -> Result<Vec<StoredUsageDailySummary>, GatewayError> {
-    let query = aether_data_contracts::repository::usage::UsageDailyHeatmapQuery {
+    let query = aether_db::repository::usage::UsageDailyHeatmapQuery {
         created_from_unix_secs,
         user_id: user_id.map(ToOwned::to_owned),
         admin_mode: user_id.is_none(),

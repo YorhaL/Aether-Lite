@@ -1,77 +1,62 @@
 <template>
   <div class="space-y-6 pb-8">
-    <!-- 公告列表卡片 -->
-    <Card
-      variant="default"
-      class="overflow-hidden"
+    <ResponsiveTableLayout
+      :title="t('nav.announcements')"
+      :description="isAdmin ? t('ui.manageSystemAnnouncementsAndNotifications') : t('ui.viewSystemAnnouncementsAndNotifications')"
+      :loading="loading"
+      :empty="announcements.length === 0"
+      breakpoint="xl"
+      desktop-class="overflow-x-auto"
+      mobile-class="divide-y divide-border/40"
     >
-      <!-- 标题和操作栏 -->
-      <div class="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-border/60">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
-          <div class="shrink-0">
-            <h3 class="text-sm sm:text-base font-semibold">
-              {{ t('nav.announcements') }}
-            </h3>
-            <p class="text-xs text-muted-foreground mt-0.5">
-              {{ isAdmin ? t('ui.manageSystemAnnouncementsAndNotifications') : t('ui.viewSystemAnnouncementsAndNotifications') }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <Badge
-              v-if="unreadCount > 0"
-              variant="default"
-              class="px-3 py-1"
-            >
-              {{ unreadCount }} {{ t('ui.unread') }}
-            </Badge>
-            <div
-              v-if="unreadCount > 0"
-              class="hidden sm:block h-4 w-px bg-border"
-            />
-            <Button
-              v-if="isAdmin"
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8"
-              :title="t('ui.newAnnouncement')"
-              @click="openCreateDialog"
-            >
-              <Plus class="w-3.5 h-3.5" />
-            </Button>
-            <RefreshButton
-              :loading="loading"
-              @click="loadAnnouncements(currentPage)"
-            />
-          </div>
+      <template #actions>
+        <Badge
+          v-if="unreadCount > 0"
+          variant="default"
+          class="px-3 py-1"
+        >
+          {{ unreadCount }} {{ t('ui.unread') }}
+        </Badge>
+        <div
+          v-if="unreadCount > 0"
+          class="hidden sm:block h-4 w-px bg-border"
+        />
+        <Button
+          v-if="isAdmin"
+          variant="ghost"
+          size="icon"
+          class="h-8 w-8"
+          :title="t('ui.newAnnouncement')"
+          @click="openCreateDialog"
+        >
+          <Plus class="w-3.5 h-3.5" />
+        </Button>
+        <RefreshButton
+          :loading="loading"
+          @click="loadAnnouncements(currentPage)"
+        />
+      </template>
+
+      <template #loading>
+        <div class="flex items-center justify-center py-12">
+          <Loader2 class="w-8 h-8 animate-spin text-primary" />
         </div>
-      </div>
+      </template>
 
-      <!-- 内容区域 -->
-      <div
-        v-if="loading"
-        class="flex items-center justify-center py-12"
-      >
-        <Loader2 class="w-8 h-8 animate-spin text-primary" />
-      </div>
+      <template #empty>
+        <div class="flex flex-col items-center justify-center py-12 text-center">
+          <Bell class="h-12 w-12 text-muted-foreground mb-3" />
+          <h3 class="text-sm font-medium text-foreground">
+            {{ t('ui.noAnnouncements') }}
+          </h3>
+          <p class="text-xs text-muted-foreground mt-1">
+            {{ t('ui.noAnnouncementsHaveBeenPublishedYet') }}
+          </p>
+        </div>
+      </template>
 
-      <div
-        v-else-if="announcements.length === 0"
-        class="flex flex-col items-center justify-center py-12 text-center"
-      >
-        <Bell class="h-12 w-12 text-muted-foreground mb-3" />
-        <h3 class="text-sm font-medium text-foreground">
-          {{ t('ui.noAnnouncements') }}
-        </h3>
-        <p class="text-xs text-muted-foreground mt-1">
-          {{ t('ui.noAnnouncementsHaveBeenPublishedYet') }}
-        </p>
-      </div>
-
-      <div
-        v-else
-        class="overflow-x-auto"
-      >
-        <Table class="hidden xl:table">
+      <template #desktop>
+        <Table>
           <TableHeader>
             <TableRow class="border-b border-border/60 hover:bg-transparent">
               <TableHead class="w-[80px] h-12 font-semibold text-center">
@@ -113,21 +98,22 @@
             <TableRow
               v-for="announcement in announcements"
               :key="announcement.id"
-              :class="'border-b border-border/40 transition-colors cursor-pointer ' + (announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10')"
+              class="border-b border-border/40 transition-colors cursor-pointer"
+              :class="announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'"
               @click="viewAnnouncementDetail(announcement)"
             >
               <TableCell class="py-4 text-center">
                 <div class="flex flex-col items-center gap-1">
                   <component
-                    :is="getAnnouncementIcon(announcement.type)"
+                    :is="getTypeMeta(announcement.type).icon"
                     class="w-5 h-5"
-                    :class="getIconColor(announcement.type)"
+                    :class="getTypeMeta(announcement.type).iconColor"
                   />
                   <span
                     class="text-xs font-medium"
-                    :class="[getTypeTextColor(announcement.type)]"
+                    :class="getTypeMeta(announcement.type).textColor"
                   >
-                    {{ getTypeLabel(announcement.type) }}
+                    {{ t(getTypeMeta(announcement.type).labelKey) }}
                   </span>
                 </div>
               </TableCell>
@@ -166,18 +152,10 @@
               </TableCell>
               <TableCell class="py-4 text-center">
                 <Badge
-                  v-if="announcement.is_read"
-                  variant="secondary"
+                  :variant="announcement.is_read ? 'secondary' : 'default'"
                   class="text-xs px-2.5 py-0.5"
                 >
-                  {{ t('ui.read') }}
-                </Badge>
-                <Badge
-                  v-else
-                  variant="default"
-                  class="text-xs px-2.5 py-0.5"
-                >
-                  {{ t('ui.unread4d0680f') }}
+                  {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
                 </Badge>
               </TableCell>
               <TableCell
@@ -189,7 +167,7 @@
                   <Switch
                     :model-value="announcement.is_pinned"
                     class="data-[state=checked]:bg-emerald-500"
-                    @update:model-value="toggleAnnouncementPin(announcement, $event)"
+                    @update:model-value="toggleAnnouncementField(announcement, 'is_pinned', $event)"
                   />
                 </div>
               </TableCell>
@@ -202,7 +180,7 @@
                   <Switch
                     :model-value="announcement.is_active"
                     class="data-[state=checked]:bg-primary"
-                    @update:model-value="toggleAnnouncementActive(announcement, $event)"
+                    @update:model-value="toggleAnnouncementField(announcement, 'is_active', $event)"
                   />
                 </div>
               </TableCell>
@@ -233,119 +211,113 @@
             </TableRow>
           </TableBody>
         </Table>
+      </template>
 
-        <!-- 移动端卡片列表 -->
+      <template #mobile>
         <div
-          v-if="announcements.length > 0"
-          class="xl:hidden divide-y divide-border/40"
+          v-for="announcement in announcements"
+          :key="announcement.id"
+          class="p-4 space-y-2 cursor-pointer transition-colors"
+          :class="announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'"
+          @click="viewAnnouncementDetail(announcement)"
         >
-          <div
-            v-for="announcement in announcements"
-            :key="announcement.id"
-            class="p-4 space-y-2 cursor-pointer transition-colors"
-            :class="[
-              announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'
-            ]"
-            @click="viewAnnouncementDetail(announcement)"
-          >
-            <div class="flex items-start justify-between gap-3">
-              <div class="flex items-center gap-2">
-                <component
-                  :is="getAnnouncementIcon(announcement.type)"
-                  class="w-4 h-4 shrink-0"
-                  :class="getIconColor(announcement.type)"
-                />
-                <span
-                  translate="no"
-                  class="font-medium text-sm"
-                >{{ announcement.title }}</span>
-                <Badge
-                  v-if="announcement.requires_ack"
-                  variant="outline"
-                  class="text-[10px] shrink-0"
-                >
-                  {{ popupReminderLabel }}
-                </Badge>
-                <Pin
-                  v-if="announcement.is_pinned"
-                  class="w-3.5 h-3.5 text-muted-foreground shrink-0"
-                />
-              </div>
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <component
+                :is="getTypeMeta(announcement.type).icon"
+                class="w-4 h-4 shrink-0"
+                :class="getTypeMeta(announcement.type).iconColor"
+              />
+              <span
+                translate="no"
+                class="font-medium text-sm"
+              >{{ announcement.title }}</span>
               <Badge
-                :variant="announcement.is_read ? 'secondary' : 'default'"
-                class="text-xs shrink-0"
+                v-if="announcement.requires_ack"
+                variant="outline"
+                class="text-[10px] shrink-0"
               >
-                {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
+                {{ popupReminderLabel }}
               </Badge>
+              <Pin
+                v-if="announcement.is_pinned"
+                class="w-3.5 h-3.5 text-muted-foreground shrink-0"
+              />
             </div>
-            <p
-              translate="no"
-              class="text-xs text-muted-foreground line-clamp-2"
+            <Badge
+              :variant="announcement.is_read ? 'secondary' : 'default'"
+              class="text-xs shrink-0"
             >
-              {{ getPlainText(announcement.content) }}
-            </p>
-            <div class="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>{{ announcement.author.username }}</span>
-              <span>·</span>
-              <span>{{ formatTimeAgo(announcement.created_at) }}</span>
+              {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
+            </Badge>
+          </div>
+          <p
+            translate="no"
+            class="text-xs text-muted-foreground line-clamp-2"
+          >
+            {{ getPlainText(announcement.content) }}
+          </p>
+          <div class="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>{{ announcement.author.username }}</span>
+            <span>·</span>
+            <span>{{ formatTimeAgo(announcement.created_at) }}</span>
+          </div>
+          <div
+            v-if="isAdmin"
+            class="flex items-center gap-4 pt-2"
+            @click.stop
+          >
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-muted-foreground">{{ t('ui.pin') }}</span>
+              <Switch
+                :model-value="announcement.is_pinned"
+                class="data-[state=checked]:bg-emerald-500 scale-75"
+                @update:model-value="toggleAnnouncementField(announcement, 'is_pinned', $event)"
+              />
             </div>
-            <div
-              v-if="isAdmin"
-              class="flex items-center gap-4 pt-2"
-              @click.stop
-            >
-              <div class="flex items-center gap-2">
-                <span class="text-xs text-muted-foreground">{{ t('ui.pin') }}</span>
-                <Switch
-                  :model-value="announcement.is_pinned"
-                  class="data-[state=checked]:bg-emerald-500 scale-75"
-                  @update:model-value="toggleAnnouncementPin(announcement, $event)"
-                />
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="text-xs text-muted-foreground">{{ t('ui.enablef4f0ead') }}</span>
-                <Switch
-                  :model-value="announcement.is_active"
-                  class="data-[state=checked]:bg-primary scale-75"
-                  @update:model-value="toggleAnnouncementActive(announcement, $event)"
-                />
-              </div>
-              <div class="flex items-center gap-1 ml-auto">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  @click="openEditDialog(announcement)"
-                >
-                  <SquarePen class="w-3.5 h-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7 hover:text-destructive"
-                  @click="confirmDelete(announcement)"
-                >
-                  <Trash2 class="w-3.5 h-3.5" />
-                </Button>
-              </div>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-muted-foreground">{{ t('ui.enablef4f0ead') }}</span>
+              <Switch
+                :model-value="announcement.is_active"
+                class="data-[state=checked]:bg-primary scale-75"
+                @update:model-value="toggleAnnouncementField(announcement, 'is_active', $event)"
+              />
+            </div>
+            <div class="flex items-center gap-1 ml-auto">
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-7 w-7"
+                @click="openEditDialog(announcement)"
+              >
+                <SquarePen class="w-3.5 h-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="h-7 w-7 hover:text-destructive"
+                @click="confirmDelete(announcement)"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </Button>
             </div>
           </div>
         </div>
-      </div>
+      </template>
 
-      <!-- 分页 -->
-      <Pagination
-        v-if="!loading && total > 0"
-        :current="currentPage"
-        :total="total"
-        :page-size="pageSize"
-        cache-key="announcements-page-size"
-        @update:current="loadAnnouncements($event)"
-        @update:page-size="pageSize = $event; loadAnnouncements(1)"
-      />
-    </Card>
+      <template #pagination>
+        <Pagination
+          v-if="!loading && total > 0"
+          :current="currentPage"
+          :total="total"
+          :page-size="pageSize"
+          cache-key="announcements-page-size"
+          @update:current="loadAnnouncements($event)"
+          @update:page-size="pageSize = $event; loadAnnouncements(1)"
+        />
+      </template>
+    </ResponsiveTableLayout>
 
-    <!-- 创建/编辑公告对话框 -->
     <Dialog
       v-model="dialogOpen"
       size="xl"
@@ -406,9 +378,7 @@
               for="type"
               class="text-sm font-medium"
             >{{ t('ui.typeba40014') }}</Label>
-            <Select
-              v-model="formData.type"
-            >
+            <Select v-model="formData.type">
               <SelectTrigger
                 id="type"
                 class="h-11"
@@ -416,17 +386,12 @@
                 <SelectValue :placeholder="t('ui.selectType')" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="info">
-                  {{ t('ui.information') }}
-                </SelectItem>
-                <SelectItem value="warning">
-                  {{ t('ui.warning') }}
-                </SelectItem>
-                <SelectItem value="maintenance">
-                  {{ t('ui.maintenance') }}
-                </SelectItem>
-                <SelectItem value="important">
-                  {{ t('ui.important') }}
+                <SelectItem
+                  v-for="item in ANNOUNCEMENT_TYPES"
+                  :key="item.value"
+                  :value="item.value"
+                >
+                  {{ t(item.labelKey) }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -515,7 +480,6 @@
       </template>
     </Dialog>
 
-    <!-- 删除确认对话框 -->
     <AlertDialog
       v-model="deleteDialogOpen"
       type="danger"
@@ -527,7 +491,6 @@
       @cancel="deleteDialogOpen = false"
     />
 
-    <!-- 公告详情对话框 -->
     <AnnouncementDialog
       v-model="detailDialogOpen"
       :announcement="viewingAnnouncement"
@@ -536,18 +499,14 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-const { t } = useI18n()
-
-import { getI18nLocale } from '@/i18n'
-import { formatTimeAgo } from '@/utils/format'
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n, getI18nLocale } from '@/i18n'
+import { formatTimeAgo } from '@/utils/format'
 import { announcementApi, type Announcement } from '@/api/announcements'
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
 import {
-  Card,
   Button,
   Badge,
   Input,
@@ -562,7 +521,7 @@ import {
   TableRow,
   TableHead,
   TableCell,
-  Switch
+  Switch,
 } from '@/components/ui'
 import Select from '@/components/ui/select.vue'
 import SelectTrigger from '@/components/ui/select-trigger.vue'
@@ -571,17 +530,40 @@ import SelectContent from '@/components/ui/select-content.vue'
 import SelectItem from '@/components/ui/select-item.vue'
 import { AlertDialog } from '@/components/common'
 import AnnouncementDialog from '@/components/common/AnnouncementDialog.vue'
+import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
 import { Bell, AlertCircle, AlertTriangle, Info, Pin, Wrench, Loader2, Plus, SquarePen, Trash2 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
 
+const ANNOUNCEMENT_TYPES = [
+  { value: 'info', icon: Info, iconColor: 'text-primary', textColor: 'text-primary', labelKey: 'ui.information' },
+  { value: 'warning', icon: AlertTriangle, iconColor: 'text-yellow-500', textColor: 'text-yellow-600 dark:text-yellow-400', labelKey: 'ui.warning' },
+  { value: 'maintenance', icon: Wrench, iconColor: 'text-orange-500', textColor: 'text-orange-600 dark:text-orange-400', labelKey: 'ui.maintenance' },
+  { value: 'important', icon: AlertCircle, iconColor: 'text-red-500', textColor: 'text-red-600 dark:text-red-400', labelKey: 'ui.important' },
+] as const
+
+const ANNOUNCEMENT_TYPE_META = Object.fromEntries(ANNOUNCEMENT_TYPES.map(item => [item.value, item]))
+
+function createDefaultFormData() {
+  return {
+    title: '',
+    content: '',
+    type: 'info' as 'info' | 'warning' | 'maintenance' | 'important',
+    priority: 0,
+    is_pinned: false,
+    is_active: true,
+    requires_ack: false,
+  }
+}
+
+const { t } = useI18n()
 const { success, error: showError } = useToast()
 const authStore = useAuthStore()
 const announcementStore = useAnnouncementStore()
 const route = useRoute()
 const router = useRouter()
 const isAdmin = computed(() => authStore.isAdmin)
-const popupReminderLabel = computed(() => getI18nLocale() === 'zh-CN' ? '弹窗提醒' : 'Popup reminder')
+const popupReminderLabel = computed(() => (getI18nLocale() === 'zh-CN' ? '弹窗提醒' : 'Popup reminder'))
 
 const announcements = ref<Announcement[]>([])
 const loading = ref(false)
@@ -591,7 +573,6 @@ const unreadCount = computed(() => announcementStore.unreadCount ?? pageUnreadCo
 const currentPage = ref(1)
 const pageSize = ref(20)
 
-// 对话框状态
 const dialogOpen = ref(false)
 const deleteDialogOpen = ref(false)
 const detailDialogOpen = ref(false)
@@ -600,23 +581,11 @@ const deletingAnnouncement = ref<Announcement | null>(null)
 const viewingAnnouncement = ref<Announcement | null>(null)
 const saving = ref(false)
 const deleting = ref(false)
+const formData = ref(createDefaultFormData())
 
-// 表单数据
-const formData = ref({
-  title: '',
-  content: '',
-  type: 'info' as 'info' | 'warning' | 'maintenance' | 'important',
-  priority: 0,
-  is_pinned: false,
-  is_active: true,
-  requires_ack: false
-})
+onMounted(() => loadAnnouncements())
 
-onMounted(() => {
-  loadAnnouncements()
-})
-
-watch(() => route.query.create, value => {
+watch(() => route.query.create, (value) => {
   if (value !== '1') return
   if (isAdmin.value) openCreateDialog()
   const query = { ...route.query }
@@ -636,11 +605,10 @@ async function loadAnnouncements(page = 1) {
   loading.value = true
   currentPage.value = page
   try {
-    const params = {
+    const response = await announcementApi.getUserAnnouncements({
       limit: pageSize.value,
-      offset: (page - 1) * pageSize.value
-    }
-    const response = await announcementApi.getUserAnnouncements(params)
+      offset: (page - 1) * pageSize.value,
+    })
     announcements.value = response.items
     total.value = response.total
     pageUnreadCount.value = response.unread_count || 0
@@ -677,15 +645,7 @@ async function viewAnnouncementDetail(announcement: Announcement) {
 
 function openCreateDialog() {
   editingAnnouncement.value = null
-  formData.value = {
-    title: '',
-    content: '',
-    type: 'info',
-    priority: 0,
-    is_pinned: false,
-    is_active: true,
-    requires_ack: false
-  }
+  formData.value = createDefaultFormData()
   dialogOpen.value = true
 }
 
@@ -698,36 +658,28 @@ function openEditDialog(announcement: Announcement) {
     priority: announcement.priority,
     is_pinned: announcement.is_pinned,
     is_active: announcement.is_active,
-    requires_ack: !!announcement.requires_ack
+    requires_ack: !!announcement.requires_ack,
   }
   dialogOpen.value = true
 }
 
-async function toggleAnnouncementPin(announcement: Announcement, newStatus: boolean) {
+async function toggleAnnouncementField(
+  announcement: Announcement,
+  field: 'is_pinned' | 'is_active',
+  newStatus: boolean
+) {
   try {
-    await announcementApi.updateAnnouncement(announcement.id, {
-      is_pinned: newStatus
-    })
-    announcement.is_pinned = newStatus
-    success(newStatus ? t('ui.pinned') : t('ui.unpinned'))
+    await announcementApi.updateAnnouncement(announcement.id, { [field]: newStatus })
+    announcement[field] = newStatus
+    if (field === 'is_pinned') {
+      success(newStatus ? t('ui.pinned') : t('ui.unpinned'))
+    } else {
+      success(newStatus ? t('ui.enableddfb8022') : t('ui.disabledbc5a87a'))
+    }
     void announcementStore.refresh()
   } catch (error) {
-    log.error('更新置顶状态失败:', error)
-    showError(t('ui.failedToUpdatePinStatus'))
-  }
-}
-
-async function toggleAnnouncementActive(announcement: Announcement, newStatus: boolean) {
-  try {
-    await announcementApi.updateAnnouncement(announcement.id, {
-      is_active: newStatus
-    })
-    announcement.is_active = newStatus
-    success(newStatus ? t('ui.enableddfb8022') : t('ui.disabledbc5a87a'))
-    void announcementStore.refresh()
-  } catch (error) {
-    log.error('更新启用状态失败:', error)
-    showError(t('ui.failedToUpdateEnabledStatus'))
+    log.error(field === 'is_pinned' ? '更新置顶状态失败:' : '更新启用状态失败:', error)
+    showError(field === 'is_pinned' ? t('ui.failedToUpdatePinStatus') : t('ui.failedToUpdateEnabledStatus'))
   }
 }
 
@@ -736,21 +688,18 @@ async function saveAnnouncement() {
     showError(t('ui.enterATitleAndContent'))
     return
   }
-
   saving.value = true
   try {
     if (editingAnnouncement.value) {
-      // 更新
       await announcementApi.updateAnnouncement(editingAnnouncement.value.id, formData.value)
       success(t('ui.announcementUpdated'))
     } else {
-      // 创建
       await announcementApi.createAnnouncement(formData.value)
       success(t('ui.announcementCreated'))
     }
     dialogOpen.value = false
     void announcementStore.refresh()
-    loadAnnouncements(currentPage.value)
+    void loadAnnouncements(currentPage.value)
   } catch (error) {
     log.error('保存失败:', error)
     showError(t('ui.failedToSave'))
@@ -766,14 +715,13 @@ function confirmDelete(announcement: Announcement) {
 
 async function deleteAnnouncement() {
   if (!deletingAnnouncement.value) return
-
   deleting.value = true
   try {
     await announcementApi.deleteAnnouncement(deletingAnnouncement.value.id)
     success(t('ui.announcementDeleted'))
     deleteDialogOpen.value = false
     void announcementStore.refresh()
-    loadAnnouncements(currentPage.value)
+    void loadAnnouncements(currentPage.value)
   } catch (error) {
     log.error('删除失败:', error)
     showError(t('ui.deletionFailed'))
@@ -782,109 +730,11 @@ async function deleteAnnouncement() {
   }
 }
 
-function getAnnouncementIcon(type: string) {
-  switch (type) {
-    case 'important':
-      return AlertCircle
-    case 'warning':
-      return AlertTriangle
-    case 'maintenance':
-      return Wrench
-    default:
-      return Info
-  }
-}
-
-function getIconColor(type: string) {
-  switch (type) {
-    case 'important':
-      return 'text-red-500'
-    case 'warning':
-      return 'text-yellow-500'
-    case 'maintenance':
-      return 'text-orange-500'
-    default:
-      return 'text-primary'
-  }
-}
-
-function getTypeTextColor(type: string): string {
-  switch (type) {
-    case 'important':
-      return 'text-red-600 dark:text-red-400'
-    case 'warning':
-      return 'text-yellow-600 dark:text-yellow-400'
-    case 'maintenance':
-      return 'text-orange-600 dark:text-orange-400'
-    default:
-      return 'text-primary'
-  }
-}
-
-function getTypeLabel(type: string): string {
-  switch (type) {
-    case 'important':
-      return t('ui.important')
-    case 'warning':
-      return t('ui.warning')
-    case 'maintenance':
-      return t('ui.maintenance')
-    default:
-      return t('ui.information')
-  }
+function getTypeMeta(type: string) {
+  return ANNOUNCEMENT_TYPE_META[type] ?? ANNOUNCEMENT_TYPES[0]
 }
 
 function getPlainText(content: string): string {
-  // 简单地移除 Markdown 标记，用于预览
-  return content
-    .replace(/[#*_`~[\]()]/g, '')
-    .replace(/\n+/g, ' ')
-    .trim()
-    .substring(0, 200)
+  return content.replace(/[#*_`~[\]()]/g, '').replace(/\n+/g, ' ').trim().substring(0, 200)
 }
-
 </script>
-
-<style scoped>
-/* Markdown 内容样式 */
-:deep(.prose) {
-  max-width: none;
-}
-
-:deep(.prose p) {
-  margin-top: 0.5em;
-  margin-bottom: 0.5em;
-}
-
-:deep(.prose ul) {
-  margin-top: 0.5em;
-  margin-bottom: 0.5em;
-}
-
-:deep(.prose li) {
-  margin-top: 0.25em;
-  margin-bottom: 0.25em;
-}
-
-:deep(.prose h1),
-:deep(.prose h2),
-:deep(.prose h3) {
-  margin-top: 1em;
-  margin-bottom: 0.5em;
-}
-
-:deep(.prose code) {
-  @apply bg-gray-100 dark:bg-muted px-1 py-0.5 rounded text-sm;
-}
-
-:deep(.prose pre) {
-  @apply bg-gray-100 dark:bg-card p-3 rounded-lg overflow-x-auto;
-}
-
-.line-clamp-2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-</style>

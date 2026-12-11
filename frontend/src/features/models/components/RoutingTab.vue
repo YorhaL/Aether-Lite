@@ -133,7 +133,7 @@
                         <!-- 节点圆点 -->
                         <div
                           class="w-3 h-3 rounded-full border-2 shrink-0"
-                          :class="getGlobalKeyNodeClass(keyEntry, groupIndex, keyIndex)"
+                          :class="getTimelineNodeClass(keyEntry.key.is_active && keyEntry.provider.is_active && keyEntry.provider.model_is_active, groupIndex === 0 && keyIndex === 0)"
                         />
                         <!-- 下半段连线 -->
                         <div
@@ -149,7 +149,7 @@
                       >
                         <div
                           class="group rounded-lg transition-all px-3 py-2"
-                          :class="getGlobalKeyCardClass(keyEntry, groupIndex, keyIndex)"
+                          :class="getTimelineCardClass(keyEntry.key.is_active && keyEntry.provider.is_active && keyEntry.provider.model_is_active, groupIndex === 0 && keyIndex === 0)"
                         >
                           <div class="flex items-center gap-3">
                             <!-- 优先级标签 -->
@@ -194,44 +194,14 @@
                               </div>
                             </div>
 
-                            <!-- 熔断徽章 -->
-                            <Badge
-                              v-if="keyEntry.key.circuit_breaker_open"
-                              variant="destructive"
-                              class="text-[10px] px-1.5 py-0 shrink-0 tabular-nums"
-                            >
-                              {{ t('ui.circuitOpen') }}{{ getKeyProbeCountdown(keyEntry.key) }}
-                            </Badge>
-
-                            <!-- 健康度 -->
-                            <div class="flex items-center gap-1 shrink-0">
-                              <div class="w-10 h-1.5 bg-muted/80 rounded-full overflow-hidden">
-                                <div
-                                  class="h-full transition-all duration-300"
-                                  :class="getHealthScoreBarColor(keyEntry.key.health_score)"
-                                  :style="{ width: `${(keyEntry.key.health_score || 0) * 100}%` }"
-                                />
-                              </div>
-                              <span
-                                class="text-[10px] font-medium tabular-nums w-7 text-right"
-                                :class="getHealthScoreTextColor(keyEntry.key.health_score)"
-                              >
-                                {{ ((keyEntry.key.health_score || 0) * 100).toFixed(0) }}%
-                              </span>
-                            </div>
+                            <RoutingKeyHealth
+                              :routing-key="keyEntry.key"
+                              :probe-countdown="getKeyProbeCountdown(keyEntry.key)"
+                              @recover="handleRecoverKey(keyEntry.key.id, keyEntry.endpoint?.api_format || formatGroup.api_format)"
+                            />
 
                             <!-- 操作按钮 -->
                             <div class="flex items-center shrink-0">
-                              <Button
-                                v-if="keyEntry.key.circuit_breaker_open || (keyEntry.key.health_score ?? 1) < 0.5"
-                                variant="ghost"
-                                size="icon"
-                                class="h-6 w-6 text-green-600"
-                                :title="t('ui.refreshHealthStatus')"
-                                @click.stop="handleRecoverKey(keyEntry.key.id, keyEntry.endpoint?.api_format || formatGroup.api_format)"
-                              >
-                                <RefreshCw class="w-3 h-3" />
-                              </Button>
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -285,7 +255,7 @@
                         <!-- 节点圆点 -->
                         <div
                           class="w-3 h-3 rounded-full border-2 shrink-0"
-                          :class="getFormatProviderNodeClass(providerEntry, providerIndex)"
+                          :class="getTimelineNodeClass(providerEntry.provider.is_active && providerEntry.provider.model_is_active, providerIndex === 0)"
                         />
                         <!-- 下半段连线（延伸到底部） -->
                         <div
@@ -301,7 +271,7 @@
                       >
                         <div
                           class="group rounded-lg transition-all"
-                          :class="getFormatProviderCardClass(providerEntry, providerIndex)"
+                          :class="getTimelineCardClass(providerEntry.provider.is_active && providerEntry.provider.model_is_active, providerIndex === 0)"
                         >
                           <!-- 卡片头部 -->
                           <div
@@ -393,7 +363,7 @@
                                 class="relative"
                               >
                                 <div
-                                  v-for="(group, groupIndex) in getKeyPriorityGroups(providerEntry.keys)"
+                                  v-for="(group, groupIndex) in providerEntry.keyPriorityGroups"
                                   :key="groupIndex"
                                 >
                                   <!-- 第一组且有多个 key 时显示调度行为标签 -->
@@ -465,46 +435,19 @@
                                           </div>
                                         </div>
                                         <span class="flex-1" />
-                                        <!-- 熔断徽章（带倒计时）- 靠右 -->
-                                        <Badge
-                                          v-if="key.circuit_breaker_open"
-                                          variant="destructive"
-                                          class="text-[9px] px-1 py-0 h-4 shrink-0 tabular-nums"
-                                        >
-                                          {{ t('ui.circuitOpen') }}{{ getKeyProbeCountdown(key) }}
-                                        </Badge>
-                                        <!-- 健康度（进度条 + 百分比） -->
-                                        <div class="flex items-center gap-1 shrink-0">
-                                          <div class="w-8 h-1 bg-muted/80 rounded-full overflow-hidden">
-                                            <div
-                                              class="h-full transition-all duration-300"
-                                              :class="getHealthScoreBarColor(key.health_score)"
-                                              :style="{ width: `${(key.health_score || 0) * 100}%` }"
-                                            />
-                                          </div>
-                                          <span
-                                            class="text-[10px] font-medium tabular-nums"
-                                            :class="getHealthScoreTextColor(key.health_score)"
-                                          >
-                                            {{ ((key.health_score || 0) * 100).toFixed(0) }}%
-                                          </span>
-                                        </div>
-                                        <!-- 刷新健康按钮 -->
-                                        <button
-                                          v-if="key.circuit_breaker_open || (key.health_score ?? 1) < 0.5"
-                                          class="p-0.5 rounded hover:bg-muted/50 text-green-600 shrink-0"
-                                          :title="t('ui.refreshHealthStatus')"
-                                          @click.stop="handleRecoverKey(key.id, providerEntry.endpoint?.api_format || formatGroup.api_format)"
-                                        >
-                                          <RefreshCw class="w-3 h-3" />
-                                        </button>
+                                        <RoutingKeyHealth
+                                          :routing-key="key"
+                                          :probe-countdown="getKeyProbeCountdown(key)"
+                                          compact
+                                          @recover="handleRecoverKey(key.id, providerEntry.endpoint?.api_format || formatGroup.api_format)"
+                                        />
                                       </div>
                                     </div>
                                   </div>
 
                                   <!-- 优先级组之间的降级标记 -->
                                   <div
-                                    v-if="groupIndex < getKeyPriorityGroups(providerEntry.keys).length - 1"
+                                    v-if="groupIndex < providerEntry.keyPriorityGroups.length - 1"
                                     class="flex items-center my-0.5 text-[10px] text-muted-foreground/50"
                                   >
                                     <!-- 箭头居中于节点列 -->
@@ -512,7 +455,7 @@
                                       <ArrowDown class="w-3 h-3" />
                                     </div>
                                     <span>
-                                      {{ getDemoteLabel(getKeyPriorityGroups(providerEntry.keys)[groupIndex + 1].keys.length) }}
+                                      {{ getDemoteLabel(providerEntry.keyPriorityGroups[groupIndex + 1].keys.length) }}
                                     </span>
                                   </div>
                                 </div>
@@ -574,7 +517,7 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
+import { useI18n, type MessageKey } from '@/i18n'
 
 import { ref, computed, watch, onMounted } from 'vue'
 import {
@@ -587,9 +530,8 @@ import {
   Power,
   Link
 } from 'lucide-vue-next'
-import Card from '@/components/ui/card.vue'
-import Badge from '@/components/ui/badge.vue'
-import Button from '@/components/ui/button.vue'
+import { Badge, Button, Card } from '@/components/ui'
+import RoutingKeyHealth from './RoutingKeyHealth.vue'
 import {
   getGlobalModelRoutingPreview,
   type ModelRoutingPreviewResponse,
@@ -644,15 +586,20 @@ const isGlobalKeyMode = computed(() => routingData.value?.priority_mode === 'glo
 
 // ========== 数据结构定义 ==========
 
+interface KeyPriorityGroup {
+  priority: number | null
+  keys: RoutingKeyInfo[]
+}
+
 interface FormatProviderEntry {
   provider: RoutingProviderInfo
   endpoint: RoutingEndpointInfo | null
   keys: RoutingKeyInfo[]
+  keyPriorityGroups: KeyPriorityGroup[]
   active_keys: number
   priority_api_format: string
 }
 
-// 全局 Key 模式下的 Key 条目（包含 Provider 信息）
 interface GlobalKeyEntry {
   key: RoutingKeyInfo
   provider: RoutingProviderInfo
@@ -660,7 +607,6 @@ interface GlobalKeyEntry {
   priority_api_format: string
 }
 
-// 全局 Key 模式下的优先级分组
 interface GlobalKeyGroup {
   priority: number | null
   keys: GlobalKeyEntry[]
@@ -668,9 +614,7 @@ interface GlobalKeyGroup {
 
 interface ApiFormatGroup {
   api_format: string
-  // 提供商优先模式使用
   providers: FormatProviderEntry[]
-  // 全局 Key 优先模式使用
   keyGroups: GlobalKeyGroup[]
   total_providers: number
   active_providers: number
@@ -678,194 +622,139 @@ interface ApiFormatGroup {
   active_keys: number
 }
 
-function normalizeLegacyOpenAIFormatAlias(apiFormat: string): string {
-  switch (apiFormat.trim().toLowerCase()) {
-    default:
-      return apiFormat.trim().toLowerCase()
-  }
-}
-
-function targetFormatsForEndpoint(endpoint: RoutingEndpointInfo): string[] {
-  return [normalizeLegacyOpenAIFormatAlias(endpoint.api_format)]
-}
-
 function resolvedGlobalKeyPriority(keyEntry: GlobalKeyEntry): number {
-  const priorityByFormat = keyEntry.key.global_priority_by_format
-  if (!priorityByFormat) return 999
-  const value = priorityByFormat[keyEntry.priority_api_format]
+  const value = keyEntry.key.global_priority_by_format?.[keyEntry.priority_api_format]
   return typeof value === 'number' ? value : 999
 }
 
-// 按 API 格式分组的计算属性
+function groupKeysByPriority(keys: RoutingKeyInfo[]): KeyPriorityGroup[] {
+  const groups = new Map<number, KeyPriorityGroup>()
+  for (const key of keys) {
+    const priority = key.internal_priority ?? 999
+    let group = groups.get(priority)
+    if (!group) {
+      group = { priority: priority === 999 ? null : priority, keys: [] }
+      groups.set(priority, group)
+    }
+    group.keys.push(key)
+  }
+  return Array.from(groups.values()).sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+}
+
 const apiFormatGroups = computed<ApiFormatGroup[]>(() => {
   if (!routingData.value) return []
 
-  const formatMap = new Map<string, {
-    providers: FormatProviderEntry[]
-    allKeys: GlobalKeyEntry[]
-  }>()
-
-  // 遍历所有提供商和它们的 endpoints
+  const formatMap = new Map<string, { providers: FormatProviderEntry[]; allKeys: GlobalKeyEntry[] }>()
   for (const provider of routingData.value.providers) {
     for (const endpoint of provider.endpoints || []) {
-      for (const format of targetFormatsForEndpoint(endpoint)) {
-        if (!formatMap.has(format)) {
-          formatMap.set(format, { providers: [], allKeys: [] })
-        }
-
-        const data = formatMap.get(format)
-        if (!data) continue
-
-        data.providers.push({
-          provider,
-          endpoint,
-          keys: endpoint.keys || [],
-          active_keys: endpoint.active_keys || 0,
-          priority_api_format: endpoint.api_format
-        })
-
-        for (const key of endpoint.keys || []) {
-          data.allKeys.push({
-            key,
-            provider,
-            endpoint,
-            priority_api_format: endpoint.api_format
-          })
-        }
+      const format = endpoint.api_format.trim().toLowerCase()
+      let data = formatMap.get(format)
+      if (!data) {
+        data = { providers: [], allKeys: [] }
+        formatMap.set(format, data)
+      }
+      const keys = endpoint.keys || []
+      data.providers.push({
+        provider,
+        endpoint,
+        keys,
+        keyPriorityGroups: groupKeysByPriority(keys),
+        active_keys: endpoint.active_keys || 0,
+        priority_api_format: endpoint.api_format,
+      })
+      for (const key of keys) {
+        data.allKeys.push({ key, provider, endpoint, priority_api_format: endpoint.api_format })
       }
     }
   }
 
-  // 转换为数组并计算统计
   const groups: ApiFormatGroup[] = []
   for (const [format, data] of formatMap) {
-    // Provider 排序（提供商优先模式）
     const sortedProviders = [...data.providers].sort((a, b) => {
       const aActive = a.provider.is_active && a.provider.model_is_active
       const bActive = b.provider.is_active && b.provider.model_is_active
-      if (aActive !== bActive) return bActive ? 1 : -1
-      return a.provider.provider_priority - b.provider.provider_priority
+      return aActive !== bActive ? (bActive ? 1 : -1) : a.provider.provider_priority - b.provider.provider_priority
     })
 
-    // Key 按全局优先级分组排序（全局 Key 优先模式）
-    const keyGroupMap = new Map<string, GlobalKeyGroup>()
+    const keyGroupMap = new Map<number, GlobalKeyGroup>()
     for (const keyEntry of data.allKeys) {
       const priority = resolvedGlobalKeyPriority(keyEntry)
-      const groupKey = String(priority)
-      if (!keyGroupMap.has(groupKey)) {
-        keyGroupMap.set(groupKey, {
-          priority: priority === 999 ? null : priority,
-          keys: []
-        })
+      let group = keyGroupMap.get(priority)
+      if (!group) {
+        group = { priority: priority === 999 ? null : priority, keys: [] }
+        keyGroupMap.set(priority, group)
       }
-      keyGroupMap.get(groupKey)?.keys.push(keyEntry)
+      group.keys.push(keyEntry)
     }
 
-    // 转换为分组数组并排序
-    const keyGroups: GlobalKeyGroup[] = Array.from(keyGroupMap.values())
+    const keyGroups = Array.from(keyGroupMap.values())
       .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
       .map(group => ({
         ...group,
         keys: group.keys.sort((a, b) => {
-          // 同优先级内按活跃状态和健康度排序
           const aActive = a.key.is_active && a.provider.is_active && a.provider.model_is_active
           const bActive = b.key.is_active && b.provider.is_active && b.provider.model_is_active
-          if (aActive !== bActive) return bActive ? 1 : -1
-          return b.key.health_score - a.key.health_score
-        })
+          return aActive !== bActive ? (bActive ? 1 : -1) : b.key.health_score - a.key.health_score
+        }),
       }))
-
-    const activeProviders = sortedProviders.filter(
-      e => e.provider.is_active && e.provider.model_is_active && e.endpoint?.is_active && e.active_keys > 0
-    ).length
-    const totalKeys = sortedProviders.reduce((sum, e) => sum + e.keys.length, 0)
-    const activeKeys = sortedProviders.reduce((sum, e) => sum + e.active_keys, 0)
 
     groups.push({
       api_format: format,
       providers: sortedProviders,
       keyGroups,
       total_providers: sortedProviders.length,
-      active_providers: activeProviders,
-      total_keys: totalKeys,
-      active_keys: activeKeys
+      active_providers: sortedProviders.filter(e => e.provider.is_active && e.provider.model_is_active && e.endpoint?.is_active && e.active_keys > 0).length,
+      total_keys: sortedProviders.reduce((sum, e) => sum + e.keys.length, 0),
+      active_keys: sortedProviders.reduce((sum, e) => sum + e.active_keys, 0),
     })
   }
 
-  // 按 API 格式排序
-  groups.sort((a, b) => {
+  return groups.sort((a, b) => {
     const aIndex = API_FORMAT_ORDER.indexOf(a.api_format)
     const bIndex = API_FORMAT_ORDER.indexOf(b.api_format)
     if (aIndex === -1 && bIndex === -1) return a.api_format.localeCompare(b.api_format)
-    if (aIndex === -1) return 1
-    if (bIndex === -1) return -1
-    return aIndex - bIndex
+    return aIndex === -1 ? 1 : bIndex === -1 ? -1 : aIndex - bIndex
   })
-
-  return groups
 })
 
-// ========== 展开状态管理 ==========
-
 const expandedFormats = ref<Set<string>>(new Set())
-
-function isFormatExpanded(format: string): boolean {
-  return expandedFormats.value.has(format)
-}
-
-function toggleFormat(format: string) {
-  if (expandedFormats.value.has(format)) {
-    expandedFormats.value.delete(format)
-  } else {
-    expandedFormats.value.add(format)
-  }
-}
-
-// 提供商模式：格式内提供商级别的展开状态
 const expandedProvidersInFormat = ref<Set<string>>(new Set())
 
-function isProviderInFormatExpanded(format: string, providerId: string, endpointId?: string): boolean {
-  const key = endpointId ? `${format}:${providerId}:${endpointId}` : `${format}:${providerId}`
-  return expandedProvidersInFormat.value.has(key)
+function toggleSetEntry(target: Set<string>, key: string) {
+  if (target.has(key)) target.delete(key)
+  else target.add(key)
 }
 
-function toggleProviderInFormat(format: string, providerId: string, endpointId?: string) {
-  const key = endpointId ? `${format}:${providerId}:${endpointId}` : `${format}:${providerId}`
-  if (expandedProvidersInFormat.value.has(key)) {
-    expandedProvidersInFormat.value.delete(key)
-  } else {
-    expandedProvidersInFormat.value.add(key)
-  }
+const isFormatExpanded = (format: string) => expandedFormats.value.has(format)
+const toggleFormat = (format: string) => toggleSetEntry(expandedFormats.value, format)
+const providerFormatKey = (format: string, providerId: string, endpointId?: string) =>
+  endpointId ? `${format}:${providerId}:${endpointId}` : `${format}:${providerId}`
+const isProviderInFormatExpanded = (format: string, providerId: string, endpointId?: string) =>
+  expandedProvidersInFormat.value.has(providerFormatKey(format, providerId, endpointId))
+const toggleProviderInFormat = (format: string, providerId: string, endpointId?: string) =>
+  toggleSetEntry(expandedProvidersInFormat.value, providerFormatKey(format, providerId, endpointId))
+
+function syncCompiledMappingRegexes(patterns?: string[] | null) {
+  modelMappingRegexCache.clear()
+  keyMatchedModelsCache.clear()
+  compiledGlobalModelMappingRegexes.value = (patterns || [])
+    .map(pattern => getCompiledModelMappingRegex(pattern, modelMappingRegexCache))
+    .filter((regex): regex is RegExp => regex !== null)
 }
 
-// 加载数据（仅在没有外部数据时使用）
 async function loadRoutingData() {
-  // 如果有外部传入的数据，通知父组件刷新
   if (props.routingData !== undefined) {
     emit('refresh')
     return
   }
-
   if (!props.globalModelId) return
-
-  modelMappingRegexCache.clear()
-  keyMatchedModelsCache.clear()
-  compiledGlobalModelMappingRegexes.value = []
-
+  syncCompiledMappingRegexes([])
   internalLoading.value = true
   internalError.value = null
-
   try {
     const data = await getGlobalModelRoutingPreview(props.globalModelId)
-
-    const compiled: RegExp[] = []
-    for (const pattern of data.global_model_mappings || []) {
-      const regex = getCompiledModelMappingRegex(pattern, modelMappingRegexCache)
-      if (regex) compiled.push(regex)
-    }
-
     internalRoutingData.value = data
-    compiledGlobalModelMappingRegexes.value = compiled
+    syncCompiledMappingRegexes(data.global_model_mappings)
   } catch (err: unknown) {
     internalError.value = parseApiError(err, t('ui.failedToLoad'))
   } finally {
@@ -873,247 +762,84 @@ async function loadRoutingData() {
   }
 }
 
-// 监听外部 routingData 变化，更新编译后的正则
 watch(() => props.routingData, (data) => {
-  if (data) {
-    modelMappingRegexCache.clear()
-    keyMatchedModelsCache.clear()
-
-    const compiled: RegExp[] = []
-    for (const pattern of data.global_model_mappings || []) {
-      const regex = getCompiledModelMappingRegex(pattern, modelMappingRegexCache)
-      if (regex) compiled.push(regex)
-    }
-    compiledGlobalModelMappingRegexes.value = compiled
-  }
+  if (data) syncCompiledMappingRegexes(data.global_model_mappings)
 }, { immediate: true })
 
-// 获取调度模式标签
-function getSchedulingModeLabel(mode: string): string {
-  const labels: Record<string, string> = {
-    get cache_affinity() { return t('ui.cacheAffinity951ca1e') },
-    get fixed_order() { return t('ui.fixedOrder2d32d74') },
-    get load_balance() { return t('ui.loadBalancing9550295') }
-  }
-  return labels[mode] || mode
+const SCHEDULING_MODE_KEYS: Record<string, MessageKey> = {
+  cache_affinity: 'ui.cacheAffinity951ca1e',
+  fixed_order: 'ui.fixedOrder2d32d74',
+  load_balance: 'ui.loadBalancing9550295',
 }
 
-// 当前调度模式的显示标签（复用 getSchedulingModeLabel，computed 缓存避免重复计算）
+function getSchedulingModeLabel(mode: string): string {
+  const key = SCHEDULING_MODE_KEYS[mode]
+  return key ? t(key) : mode
+}
+
 const samePriorityLabel = computed(() =>
-  getSchedulingModeLabel(routingData.value?.scheduling_mode || 'cache_affinity')
+  getSchedulingModeLabel(routingData.value?.scheduling_mode || 'cache_affinity'),
 )
 
-// 获取降级标签（含同优先级调度行为）
-function getDemoteLabel(nextGroupKeyCount: number): string {
-  if (nextGroupKeyCount > 1) {
-    return `降级 · ${samePriorityLabel.value}`
-  }
-  return t('ui.fallback')
+const getDemoteLabel = (nextGroupKeyCount: number) =>
+  nextGroupKeyCount > 1 ? `降级 · ${samePriorityLabel.value}` : t('ui.fallback')
+
+const PRIORITY_MODE_KEYS: Record<string, MessageKey> = {
+  provider: 'ui.providerFirst',
+  global_key: 'ui.globalKeyFirst',
 }
 
-// 获取优先级模式标签
 function getPriorityModeLabel(mode: string): string {
-  const labels: Record<string, string> = {
-    get provider() { return t('ui.providerFirst') },
-    get global_key() { return t('ui.globalKeyFirst') }
-  }
-  return labels[mode] || mode
+  const key = PRIORITY_MODE_KEYS[mode]
+  return key ? t(key) : mode
 }
 
-// 判断是否存在模型映射（始终显示 provider_model_name）
-function hasModelMapping(provider: RoutingProviderInfo): boolean {
-  return !!provider.provider_model_name
-}
+const hasModelMapping = (provider: RoutingProviderInfo) => !!provider.provider_model_name
 
-// 获取 Key 的 allowed_models 中匹配当前 GlobalModel 的所有模型名
-// 逻辑：用 GlobalModel 的 model_mappings（正则模式）去匹配 Key 的 allowed_models 中的值
 function getKeyMatchedModels(key: RoutingKeyInfo): string[] {
   const cached = keyMatchedModelsCache.get(key.id)
-  if (cached !== undefined) {
-    return cached
-  }
-
-  if (!key.allowed_models || key.allowed_models.length === 0) {
-    keyMatchedModelsCache.set(key.id, [])
-    return []
-  }
+  if (cached !== undefined) return cached
   const globalModelName = routingData.value?.global_model_name
-  if (!globalModelName) {
-    keyMatchedModelsCache.set(key.id, [])
-    return []
-  }
-
   const patterns = compiledGlobalModelMappingRegexes.value
-  if (patterns.length === 0) {
-    keyMatchedModelsCache.set(key.id, [])
-    return []
-  }
-
-  const matched: string[] = []
-  // 遍历 Key 的白名单
-  for (const allowedModel of key.allowed_models) {
-    // 如果完全匹配 GlobalModel 名称，跳过（不需要显示）
-    if (allowedModel === globalModelName) {
-      continue
-    }
-    if (allowedModel.length > MAX_MODEL_NAME_LENGTH) continue
-
-    // 用 GlobalModel 的映射模式匹配白名单中的模型名
-    for (const regex of patterns) {
-      if (regex.test(allowedModel)) {
-        matched.push(allowedModel)
-        break // 该 allowedModel 已匹配，不需要继续检查其他 pattern
-      }
-    }
-  }
+  const matched = (!key.allowed_models?.length || !globalModelName || patterns.length === 0)
+    ? []
+    : key.allowed_models.filter(allowed =>
+        allowed !== globalModelName
+        && allowed.length <= MAX_MODEL_NAME_LENGTH
+        && patterns.some(regex => regex.test(allowed)),
+      )
   keyMatchedModelsCache.set(key.id, matched)
   return matched
 }
 
-// 格式化匹配的模型显示文本
-function formatMatchedModels(models: string[]): string {
-  if (models.length === 0) return ''
-  if (models.length === 1) return models[0]
-  return `${models[0]} +${models.length - 1}`
-}
+const formatMatchedModels = (models: string[]) =>
+  models.length <= 1 ? (models[0] || '') : `${models[0]} +${models.length - 1}`
 
-// 按优先级分组 Keys（提供商优先模式下使用）
-interface KeyPriorityGroup {
-  priority: number | null
-  keys: RoutingKeyInfo[]
-}
+const getProviderStatusClass = (provider: RoutingProviderInfo) =>
+  !provider.is_active ? 'bg-gray-400' : !provider.model_is_active ? 'bg-yellow-500' : 'bg-green-500'
 
-function getKeyPriorityGroups(keys: RoutingKeyInfo[]): KeyPriorityGroup[] {
-  const groups = new Map<number, KeyPriorityGroup>()
+const getTimelineNodeClass = (active: boolean, isFirst: boolean) =>
+  !active ? 'bg-muted border-muted-foreground/30' : isFirst ? 'bg-primary border-primary' : 'bg-background border-border'
 
-  for (const key of keys) {
-    // 提供商优先模式：按 internal_priority 分组
-    const priority = key.internal_priority ?? 999
+const getTimelineCardClass = (active: boolean, isFirst: boolean) =>
+  !active ? 'bg-muted/30 border border-border/40' : isFirst ? 'bg-primary/5 border border-primary/30 shadow-sm' : 'bg-muted/20 border border-border/50 hover:border-border'
 
-    if (!groups.has(priority)) {
-      groups.set(priority, {
-        priority: priority === 999 ? null : priority,
-        keys: []
-      })
-    }
-    groups.get(priority)?.keys.push(key)
-  }
+const isLastKeyInFormat = (formatGroup: ApiFormatGroup, groupIndex: number, keyIndex: number) =>
+  groupIndex === formatGroup.keyGroups.length - 1 && keyIndex === formatGroup.keyGroups[groupIndex].keys.length - 1
 
-  return Array.from(groups.values()).sort((a, b) => {
-    const pa = a.priority ?? 999
-    const pb = b.priority ?? 999
-    return pa - pb
-  })
-}
-
-// 获取提供商状态样式
-function getProviderStatusClass(provider: RoutingProviderInfo): string {
-  if (!provider.is_active) {
-    return 'bg-gray-400'
-  }
-  if (!provider.model_is_active) {
-    return 'bg-yellow-500'
-  }
-  return 'bg-green-500'
-}
-
-// 获取格式分组中提供商节点圆点样式（提供商优先模式）
-function getFormatProviderNodeClass(entry: FormatProviderEntry, index: number): string {
-  if (!entry.provider.is_active || !entry.provider.model_is_active) {
-    return 'bg-muted border-muted-foreground/30'
-  }
-  if (index === 0) {
-    return 'bg-primary border-primary'
-  }
-  return 'bg-background border-border'
-}
-
-// 获取格式分组中提供商卡片样式（提供商优先模式）
-function getFormatProviderCardClass(entry: FormatProviderEntry, index: number): string {
-  if (!entry.provider.is_active || !entry.provider.model_is_active) {
-    return 'bg-muted/30 border border-border/40'
-  }
-  if (index === 0) {
-    return 'bg-primary/5 border border-primary/30 shadow-sm'
-  }
-  return 'bg-muted/20 border border-border/50 hover:border-border'
-}
-
-// 获取全局 Key 节点圆点样式（全局 Key 优先模式）
-function getGlobalKeyNodeClass(entry: GlobalKeyEntry, groupIndex: number, keyIndex: number): string {
-  if (!entry.key.is_active || !entry.provider.is_active || !entry.provider.model_is_active) {
-    return 'bg-muted border-muted-foreground/30'
-  }
-  if (groupIndex === 0 && keyIndex === 0) {
-    return 'bg-primary border-primary'
-  }
-  return 'bg-background border-border'
-}
-
-// 判断是否为格式组中的最后一个 Key
-function isLastKeyInFormat(formatGroup: ApiFormatGroup, groupIndex: number, keyIndex: number): boolean {
-  const isLastGroup = groupIndex === formatGroup.keyGroups.length - 1
-  const isLastKeyInGroup = keyIndex === formatGroup.keyGroups[groupIndex].keys.length - 1
-  return isLastGroup && isLastKeyInGroup
-}
-
-// 获取全局 Key 卡片样式（全局 Key 优先模式）
-function getGlobalKeyCardClass(entry: GlobalKeyEntry, groupIndex: number, keyIndex: number): string {
-  if (!entry.key.is_active || !entry.provider.is_active || !entry.provider.model_is_active) {
-    return 'bg-muted/30 border border-border/40'
-  }
-  if (groupIndex === 0 && keyIndex === 0) {
-    return 'bg-primary/5 border border-primary/30 shadow-sm'
-  }
-  return 'bg-muted/20 border border-border/50 hover:border-border'
-}
-
-// 健康度进度条颜色（score 为 0-1 小数格式）
-function getHealthScoreBarColor(score: number): string {
-  if (score >= 0.8) return 'bg-green-500 dark:bg-green-400'
-  if (score >= 0.5) return 'bg-yellow-500 dark:bg-yellow-400'
-  return 'bg-red-500 dark:bg-red-400'
-}
-
-// 健康度文字颜色（score 为 0-1 小数格式）
-function getHealthScoreTextColor(score: number): string {
-  if (score >= 0.8) return 'text-green-600 dark:text-green-400'
-  if (score >= 0.5) return 'text-yellow-600 dark:text-yellow-400'
-  return 'text-red-600 dark:text-red-400'
-}
-
-// 获取 Key 状态样式（score 为 0-1 小数格式）
 function getKeyStatusClass(key: RoutingKeyInfo): string {
-  if (!key.is_active) {
-    return 'bg-gray-400'
-  }
-  if (key.circuit_breaker_open) {
-    return 'bg-red-500'
-  }
-  const score = key.health_score ?? 1
-  if (score < 0.5) {
-    return 'bg-red-500'
-  }
-  if (score < 0.8) {
-    return 'bg-yellow-500'
-  }
-  return 'bg-green-500'
+  if (!key.is_active) return 'bg-gray-400'
+  if (key.circuit_breaker_open || (key.health_score ?? 1) < 0.5) return 'bg-red-500'
+  return (key.health_score ?? 1) < 0.8 ? 'bg-yellow-500' : 'bg-green-500'
 }
 
-// 获取 Key 提示信息
 function getKeyTooltip(key: RoutingKeyInfo): string {
-  const parts: string[] = []
-  parts.push(`名称: ${key.name}`)
-  parts.push(`健康度: ${((key.health_score || 0) * 100).toFixed(0)}%`)
-  if (!key.is_active) {
-    parts.push('状态: 禁用')
-  } else if (key.circuit_breaker_open) {
-    parts.push(`熔断中: ${key.circuit_breaker_formats.join(', ')}`)
-  }
+  const parts = [`名称: ${key.name}`, `健康度: ${((key.health_score || 0) * 100).toFixed(0)}%`]
+  if (!key.is_active) parts.push('状态: 禁用')
+  else if (key.circuit_breaker_open) parts.push(`熔断中: ${key.circuit_breaker_formats.join(', ')}`)
   return parts.join('\n')
 }
 
-// 获取 Key 探测倒计时（用于 RoutingKeyInfo）
 function getKeyProbeCountdown(key: RoutingKeyInfo): string {
   if (!key.circuit_breaker_open) return ''
   const countdown = getProbeCountdown(key.next_probe_at, countdownTick.value)

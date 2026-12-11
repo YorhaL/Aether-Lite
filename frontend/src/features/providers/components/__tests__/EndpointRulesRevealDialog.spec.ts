@@ -1,64 +1,34 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, reactive } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 import EndpointRulesRevealDialog from '../EndpointRulesRevealDialog.vue'
 import type { ProviderEndpointRules } from '@/api/endpoints'
 
 const api = vi.hoisted(() => ({ revealEndpointRules: vi.fn() }))
 vi.mock('@/api/endpoints', () => api)
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    Dialog: defineComponent({
-      props: { modelValue: Boolean },
-      setup: (props, { slots }) => () => props.modelValue
-        ? h('section', [slots.default?.(), slots.footer?.()]) : null,
-    }),
-    Button: defineComponent({ setup: (_props, { slots }) => () => h('button', slots.default?.()) }),
-    Textarea: defineComponent({
-      props: { modelValue: String },
-      setup: (props) => () => h('textarea', { value: props.modelValue }),
-    }),
-  }
-})
+vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
 
-const mounted: Array<{ app: App, root: HTMLElement }> = []
 const savedRules: ProviderEndpointRules = {
   header_rules: [{ action: 'set', key: 'x-auth', value: 'request-secret' }],
   body_rules: [{ action: 'set', path: 'auth.token', value: 'body-secret' }],
   response_header_rules: [{ action: 'set', key: 'x-auth', value: 'response-secret' }],
 }
 
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(5)
 
 function mountDialog(open = true) {
   const props = reactive({ modelValue: open, endpointId: 'endpoint-1' as string | null })
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(defineComponent({
+  const { root, app } = mountComponent(defineComponent({
     setup: () => () => h(EndpointRulesRevealDialog, {
       ...props,
       'onUpdate:modelValue': (value: boolean) => { props.modelValue = value },
     }),
   }))
-  app.mount(root)
-  mounted.push({ app, root })
   return { props, root, app }
 }
 
 beforeEach(() => {
   api.revealEndpointRules.mockReset().mockResolvedValue(savedRules)
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
 })
 
 describe('endpoint rule reveal', () => {

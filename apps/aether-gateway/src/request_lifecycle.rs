@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use aether_routing_core::RoutingExecutionPolicy;
+use aether_common::routing::RoutingExecutionPolicy;
 use aether_usage_runtime::{UsageProducerGuard, UsageRuntime};
 use axum::body::{Body, Bytes, HttpBody};
 use http::Response;
@@ -16,12 +16,12 @@ use crate::GatewayError;
 
 tokio::task_local! {
     static CANCEL_ON_CLIENT_DISCONNECT: Arc<AtomicBool>;
-    static REQUEST_ACTIVITY: Arc<Mutex<Option<aether_runtime::AdmissionPermit>>>;
+    static REQUEST_ACTIVITY: Arc<Mutex<Option<aether_common::runtime::AdmissionPermit>>>;
 }
 
 /// Begin observing only after routing chose local AI execution. The surrounding
 /// request/body lifecycle keeps this holder alive through disconnect draining.
-pub(crate) fn track_request_activity(permit: aether_runtime::AdmissionPermit) {
+pub(crate) fn track_request_activity(permit: aether_common::runtime::AdmissionPermit) {
     let _ = REQUEST_ACTIVITY.try_with(|activity| {
         *activity.lock().unwrap_or_else(|error| error.into_inner()) = Some(permit);
     });
@@ -163,7 +163,7 @@ struct CompleteOnDisconnectBody {
     complete_on_disconnect: bool,
     // Drop the body first so its terminal handoff registers before this guard ends.
     producer: Option<Arc<UsageProducerGuard>>,
-    activity: Option<Arc<Mutex<Option<aether_runtime::AdmissionPermit>>>>,
+    activity: Option<Arc<Mutex<Option<aether_common::runtime::AdmissionPermit>>>>,
 }
 
 impl HttpBody for CompleteOnDisconnectBody {
@@ -243,7 +243,7 @@ mod tests {
 
     #[tokio::test]
     async fn disconnected_request_finishes_and_keeps_admission_and_diagnostics() {
-        let gate = aether_runtime::ConcurrencyGate::new("disconnect_request", 1);
+        let gate = aether_common::runtime::ConcurrencyGate::new("disconnect_request", 1);
         let permit = gate.try_acquire().unwrap();
         let (started_tx, started_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
@@ -295,7 +295,7 @@ mod tests {
     #[tokio::test]
     async fn disconnected_body_drains_without_buffering_and_holds_admission() {
         for consume_first_chunk in [false, true] {
-            let gate = aether_runtime::ConcurrencyGate::new("disconnect_body", 1);
+            let gate = aether_common::runtime::ConcurrencyGate::new("disconnect_body", 1);
             let permit = gate.try_acquire().unwrap();
             let (sender, receiver) = mpsc::channel(1);
             let (finished_tx, finished_rx) = oneshot::channel();

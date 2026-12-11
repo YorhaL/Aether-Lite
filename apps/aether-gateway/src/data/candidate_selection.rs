@@ -1,8 +1,7 @@
-use aether_data::DataLayerError;
-use aether_data_contracts::repository::candidate_selection::{
-    StoredApiFormatCandidateRowsQuery, StoredMinimalCandidateSelectionRow,
-    StoredRequestedModelCandidateRowsQuery,
+use aether_db::repository::candidate_selection::{
+    StoredMinimalCandidateSelectionRow, StoredRequestedModelCandidateRowsQuery,
 };
+use aether_db::DataLayerError;
 use aether_scheduler_core::{
     auth_constraints_allow_api_format, collect_global_model_names_for_required_capability,
     enumerate_minimal_candidate_selection_with_model_directives, normalize_api_format,
@@ -23,12 +22,6 @@ pub(crate) trait MinimalCandidateSelectionRowSource {
         global_model_name: &str,
     ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError>;
 
-    async fn read_minimal_candidate_selection_rows_for_api_format_and_requested_model(
-        &self,
-        api_format: &str,
-        requested_model_name: &str,
-    ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError>;
-
     async fn read_minimal_candidate_selection_rows_for_api_format_and_requested_model_page(
         &self,
         query: &StoredRequestedModelCandidateRowsQuery,
@@ -39,18 +32,6 @@ pub(crate) trait MinimalCandidateSelectionRowSource {
         api_format: &str,
     ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError>;
 
-    async fn read_minimal_candidate_selection_rows_for_api_format_page(
-        &self,
-        query: &StoredApiFormatCandidateRowsQuery,
-    ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
-        Ok(self
-            .read_minimal_candidate_selection_rows_for_api_format(&query.api_format)
-            .await?
-            .into_iter()
-            .skip(query.offset as usize)
-            .take(query.limit as usize)
-            .collect())
-    }
     async fn read_reserved_global_model_name(
         &self,
         _model_name: &str,
@@ -61,13 +42,6 @@ pub(crate) trait MinimalCandidateSelectionRowSource {
 
 pub(crate) const REQUESTED_MODEL_CANDIDATE_PAGE_SIZE: u32 = 256;
 pub(crate) const REQUESTED_MODEL_MAX_SCANNED_ROWS: u32 = 2048;
-
-#[derive(Debug, Clone)]
-pub(crate) struct RequestedModelCandidateRowsPage {
-    pub(crate) rows: Vec<StoredMinimalCandidateSelectionRow>,
-    pub(crate) scanned_rows: u32,
-    pub(crate) end_of_requested_name: bool,
-}
 
 pub(crate) async fn read_requested_model_rows(
     state: &(impl MinimalCandidateSelectionRowSource + Sync),
@@ -214,87 +188,6 @@ pub(crate) fn requested_model_candidate_names(
     requested_names
 }
 
-pub(crate) async fn read_requested_model_rows_fast_path_page(
-    state: &(impl MinimalCandidateSelectionRowSource + Sync),
-    api_format: &str,
-    requested_model_name: &str,
-    requested_name: &str,
-    offset: u32,
-    limit: u32,
-    enable_model_directives: bool,
-) -> Result<RequestedModelCandidateRowsPage, DataLayerError> {
-    let limit = limit.max(1);
-    let page = state
-        .read_minimal_candidate_selection_rows_for_api_format_and_requested_model_page(
-            &StoredRequestedModelCandidateRowsQuery {
-                api_format: api_format.to_string(),
-                requested_model_name: requested_name.to_string(),
-                offset,
-                limit,
-            },
-        )
-        .await?;
-    let scanned_rows = page.len() as u32;
-    let end_of_requested_name = scanned_rows < limit;
-    let rows = filter_rows_for_requested_model(
-        page,
-        requested_model_name,
-        api_format,
-        enable_model_directives,
-    );
-    Ok(RequestedModelCandidateRowsPage {
-        rows,
-        scanned_rows,
-        end_of_requested_name,
-    })
-}
-
-pub(crate) async fn read_api_format_rows_fallback_page(
-    state: &(impl MinimalCandidateSelectionRowSource + Sync),
-    api_format: &str,
-    offset: u32,
-    limit: u32,
-) -> Result<RequestedModelCandidateRowsPage, DataLayerError> {
-    let limit = limit.max(1);
-    let rows = state
-        .read_minimal_candidate_selection_rows_for_api_format_page(
-            &StoredApiFormatCandidateRowsQuery {
-                api_format: api_format.to_string(),
-                offset,
-                limit,
-            },
-        )
-        .await?;
-    let scanned_rows = rows.len() as u32;
-    Ok(RequestedModelCandidateRowsPage {
-        rows,
-        scanned_rows,
-        end_of_requested_name: scanned_rows < limit,
-    })
-}
-
-pub(crate) async fn enumerate_minimal_candidate_selection_with_required_capabilities(
-    state: &(impl MinimalCandidateSelectionRowSource + Sync),
-    api_format: &str,
-    requested_model_name: &str,
-    require_streaming: bool,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-    required_capabilities: Option<&serde_json::Value>,
-    enable_model_directives: bool,
-) -> Result<Vec<SchedulerMinimalCandidateSelectionCandidate>, DataLayerError> {
-    enumerate_minimal_candidate_selection_with_required_capabilities_for_request_operation(
-        state,
-        api_format,
-        requested_model_name,
-        require_streaming,
-        auth_snapshot,
-        required_capabilities,
-        enable_model_directives,
-        None,
-    )
-    .await
-}
-
 pub(crate) async fn enumerate_minimal_candidate_selection_with_required_capabilities_for_request_operation(
     state: &(impl MinimalCandidateSelectionRowSource + Sync),
     api_format: &str,
@@ -343,87 +236,6 @@ pub(crate) async fn enumerate_minimal_candidate_selection_with_required_capabili
     )
 }
 
-pub(crate) async fn read_global_model_names_for_required_capability(
-    state: &(impl MinimalCandidateSelectionRowSource + Sync),
-    api_format: &str,
-    required_capability: &str,
-    require_streaming: bool,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-) -> Result<Vec<String>, DataLayerError> {
-    let normalized_api_format = normalize_api_format(api_format);
-    let required_capability = required_capability.trim();
-    if normalized_api_format.is_empty() || required_capability.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    if !auth_constraints_allow_api_format(
-        auth_snapshot.map(auth_snapshot_constraints).as_ref(),
-        &normalized_api_format,
-    ) {
-        return Ok(Vec::new());
-    }
-
-    let rows = state
-        .read_minimal_candidate_selection_rows_for_api_format(&normalized_api_format)
-        .await?;
-    let auth_constraints = auth_snapshot.map(auth_snapshot_constraints);
-    Ok(collect_global_model_names_for_required_capability(
-        rows,
-        &normalized_api_format,
-        required_capability,
-        require_streaming,
-        auth_constraints.as_ref(),
-    ))
-}
-
-pub(crate) async fn read_global_model_names_for_api_format(
-    state: &(impl MinimalCandidateSelectionRowSource + Sync),
-    api_format: &str,
-    require_streaming: bool,
-    auth_snapshot: Option<&GatewayAuthApiKeySnapshot>,
-) -> Result<Vec<String>, DataLayerError> {
-    let normalized_api_format = normalize_api_format(api_format);
-    if normalized_api_format.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    if !auth_constraints_allow_api_format(
-        auth_snapshot.map(auth_snapshot_constraints).as_ref(),
-        &normalized_api_format,
-    ) {
-        return Ok(Vec::new());
-    }
-
-    let rows = state
-        .read_minimal_candidate_selection_rows_for_api_format(&normalized_api_format)
-        .await?;
-    let auth_constraints = auth_snapshot.map(auth_snapshot_constraints);
-    let mut model_names = BTreeSet::new();
-
-    for row in rows {
-        if require_streaming && !row.supports_streaming() {
-            continue;
-        }
-        if !aether_scheduler_core::auth_constraints_allow_provider(
-            auth_constraints.as_ref(),
-            &row.provider_id,
-            &row.provider_name,
-        ) {
-            continue;
-        }
-        if !aether_scheduler_core::auth_constraints_allow_model(
-            auth_constraints.as_ref(),
-            &row.global_model_name,
-            &row.global_model_name,
-        ) {
-            continue;
-        }
-        model_names.insert(row.global_model_name);
-    }
-
-    Ok(model_names.into_iter().collect())
-}
-
 pub(crate) fn auth_snapshot_constraints(
     snapshot: &GatewayAuthApiKeySnapshot,
 ) -> SchedulerAuthConstraints {
@@ -457,11 +269,11 @@ pub(crate) async fn resolve_reserved_global_model_name(
 #[cfg(test)]
 mod tests {
     use super::{
-        read_requested_model_rows, read_requested_model_rows_fast_path_page,
-        MinimalCandidateSelectionRowSource, StoredMinimalCandidateSelectionRow,
+        read_requested_model_rows, MinimalCandidateSelectionRowSource,
+        StoredMinimalCandidateSelectionRow,
     };
-    use aether_data::DataLayerError;
-    use aether_data_contracts::repository::candidate_selection::StoredRequestedModelCandidateRowsQuery;
+    use aether_db::repository::candidate_selection::StoredRequestedModelCandidateRowsQuery;
+    use aether_db::DataLayerError;
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -492,14 +304,6 @@ mod tests {
             &self,
             _api_format: &str,
             _global_model_name: &str,
-        ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
-            Ok(Vec::new())
-        }
-
-        async fn read_minimal_candidate_selection_rows_for_api_format_and_requested_model(
-            &self,
-            _api_format: &str,
-            _requested_model_name: &str,
         ) -> Result<Vec<StoredMinimalCandidateSelectionRow>, DataLayerError> {
             Ok(Vec::new())
         }
@@ -617,64 +421,6 @@ mod tests {
             (super::REQUESTED_MODEL_MAX_SCANNED_ROWS / super::REQUESTED_MODEL_CANDIDATE_PAGE_SIZE)
                 as usize
         );
-        assert_eq!(source.fallback_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn requested_model_rows_page_reads_only_requested_slice() {
-        let mut rows = Vec::new();
-        for index in 0..10 {
-            let mut row = sample_row("gpt-5");
-            row.key_id = format!("key-{index}");
-            rows.push(row);
-        }
-        let source = CountingSelectionSource::new(rows, Vec::new());
-
-        let page = read_requested_model_rows_fast_path_page(
-            &source,
-            "openai:chat",
-            "gpt-5",
-            "gpt-5",
-            4,
-            3,
-            false,
-        )
-        .await
-        .expect("page read should succeed");
-
-        assert_eq!(page.scanned_rows, 3);
-        assert!(!page.end_of_requested_name);
-        assert_eq!(
-            page.rows
-                .iter()
-                .map(|row| row.key_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["key-4", "key-5", "key-6"]
-        );
-        assert_eq!(source.fast_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(source.fallback_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn requested_model_rows_page_reports_end_of_requested_name() {
-        let source = CountingSelectionSource::new(vec![sample_row("gpt-5")], Vec::new());
-
-        let page = read_requested_model_rows_fast_path_page(
-            &source,
-            "openai:chat",
-            "gpt-5",
-            "gpt-5",
-            0,
-            3,
-            false,
-        )
-        .await
-        .expect("page read should succeed");
-
-        assert_eq!(page.scanned_rows, 1);
-        assert!(page.end_of_requested_name);
-        assert_eq!(page.rows.len(), 1);
-        assert_eq!(source.fast_calls.load(Ordering::SeqCst), 1);
         assert_eq!(source.fallback_calls.load(Ordering::SeqCst), 0);
     }
 }

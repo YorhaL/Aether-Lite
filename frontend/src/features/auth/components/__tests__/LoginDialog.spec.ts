@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, nextTick, type App } from 'vue'
+import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { flushPromises as settle, mountComponent } from '@/tests/helpers/mount'
 
 import LoginDialog from '../LoginDialog.vue'
 
@@ -75,83 +76,14 @@ vi.mock('@/utils/oauth-icons', () => ({
   getOAuthIcon: () => '',
 }))
 
-vi.mock('../RegisterDialog.vue', () => ({
-  default: defineComponent({
-    name: 'RegisterDialogStub',
-    setup() {
-      return () => null
-    },
-  }),
-}))
+vi.mock('../RegisterDialog.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).EmptyStub }))
+vi.mock('@/components/ui', async () => ({ Dialog: (await import('@/tests/helpers/uiStubs')).DialogStub }))
+vi.mock('@/components/ui/button.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).ButtonStub }))
+vi.mock('@/components/ui/label.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).LabelStub }))
 
-vi.mock('@/components/ui', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    Dialog: defineComponent({
-      name: 'DialogStub',
-      props: {
-        modelValue: { type: Boolean, default: false },
-      },
-      emits: ['update:modelValue'],
-      setup(props, { slots }) {
-        return () => props.modelValue ? h('div', { 'data-testid': 'dialog' }, slots.default?.()) : null
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/button.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ButtonStub',
-      props: {
-        disabled: { type: Boolean, default: false },
-        type: { type: String, default: 'button' },
-      },
-      setup(props, { attrs, slots }) {
-        return () => h('button', {
-          ...attrs,
-          type: props.type,
-          disabled: props.disabled,
-        }, slots.default?.())
-      },
-    }),
-  }
-})
-
-vi.mock('@/components/ui/label.vue', async () => {
-  const { defineComponent, h } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'LabelStub',
-      setup(_props, { attrs, slots }) {
-        return () => h('label', attrs, slots.default?.())
-      },
-    }),
-  }
-})
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
-function mountLoginDialog() {
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(LoginDialog, {
-    modelValue: true,
-    'onUpdate:modelValue': vi.fn(),
-  })
-  app.mount(root)
-  mountedApps.push({ app, root })
-  return root
-}
-
-async function settle() {
-  for (let index = 0; index < 4; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const mountLoginDialog = () => mountComponent(LoginDialog, {
+  props: { modelValue: true, 'onUpdate:modelValue': vi.fn() },
+}).root
 
 async function createDuplicatedNavigationFailure(path: string) {
   const router = createRouter({
@@ -193,10 +125,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
   document.body.innerHTML = ''
   sessionStorage.clear()
   localStorage.clear()

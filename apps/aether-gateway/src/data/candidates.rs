@@ -1,8 +1,8 @@
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 
 use super::state::GatewayDataState;
 
-pub(crate) use aether_data_contracts::repository::candidates::{
+pub(crate) use aether_db::repository::candidates::{
     RequestCandidateFinalStatus, RequestCandidateTrace,
 };
 
@@ -31,8 +31,7 @@ pub(crate) async fn read_request_candidate_trace(
 mod tests {
     use super::super::GatewayDataState;
     use super::{read_request_candidate_trace, RequestCandidateFinalStatus};
-    use aether_data::repository::candidates::InMemoryRequestCandidateRepository;
-    use aether_data_contracts::repository::candidates::{
+    use aether_db::repository::candidates::{
         derive_request_candidate_final_status, RequestCandidateStatus, StoredRequestCandidate,
     };
     use std::sync::Arc;
@@ -91,74 +90,5 @@ mod tests {
             derive_request_candidate_final_status(&candidates),
             RequestCandidateFinalStatus::Success
         );
-    }
-
-    #[tokio::test]
-    async fn read_request_candidate_trace_filters_attempted_rows() {
-        let repository = Arc::new(InMemoryRequestCandidateRepository::seed(vec![
-            sample_candidate(
-                "cand-1",
-                "req-1",
-                0,
-                RequestCandidateStatus::Pending,
-                None,
-                None,
-                None,
-            ),
-            sample_candidate(
-                "cand-2",
-                "req-1",
-                1,
-                RequestCandidateStatus::Failed,
-                Some(101),
-                Some(33),
-                Some(502),
-            ),
-        ]));
-        let state = GatewayDataState::with_request_candidate_reader_for_tests(repository);
-
-        let trace = read_request_candidate_trace(&state, "req-1", true)
-            .await
-            .expect("trace should succeed")
-            .expect("trace should exist");
-
-        assert_eq!(trace.total_candidates, 1);
-        assert_eq!(trace.candidates[0].id, "cand-2");
-        assert_eq!(trace.final_status, RequestCandidateFinalStatus::Failed);
-        assert_eq!(trace.total_latency_ms, 33);
-    }
-
-    #[tokio::test]
-    async fn request_candidate_trace_recovers_missing_transport_latency_from_timestamps() {
-        let repository = Arc::new(InMemoryRequestCandidateRepository::seed(vec![
-            sample_candidate(
-                "cand-timeout",
-                "req-failover",
-                0,
-                RequestCandidateStatus::Failed,
-                Some(100),
-                None,
-                None,
-            ),
-            sample_candidate(
-                "cand-success",
-                "req-failover",
-                1,
-                RequestCandidateStatus::Success,
-                Some(101),
-                Some(626),
-                Some(200),
-            ),
-        ]));
-        let state = GatewayDataState::with_request_candidate_reader_for_tests(repository);
-
-        let trace = read_request_candidate_trace(&state, "req-failover", true)
-            .await
-            .expect("trace should succeed")
-            .expect("trace should exist");
-
-        assert_eq!(trace.total_candidates, 2);
-        assert_eq!(trace.final_status, RequestCandidateFinalStatus::Success);
-        assert_eq!(trace.total_latency_ms, 1_626);
     }
 }

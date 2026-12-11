@@ -2,7 +2,7 @@ use super::super::usage_helpers::admin_monitoring_usage_is_error;
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::admin::shared::{provider_key_health_summary_at, unix_secs_to_rfc3339};
 use crate::GatewayError;
-use aether_data_contracts::repository::{
+use aether_db::repository::{
     provider_catalog::StoredProviderCatalogKey,
     usage::{UsageMonitoringErrorCountQuery, UsageMonitoringErrorListQuery},
 };

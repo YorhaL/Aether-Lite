@@ -1,5 +1,5 @@
-use aether_contracts::{ExecutionError, ExecutionPlan};
-use aether_data_contracts::repository::candidates::{
+use aether_common::contracts::{ExecutionError, ExecutionPlan};
+use aether_db::repository::candidates::{
     RequestCandidateStatus, StoredRequestCandidate, UpsertRequestCandidateRecord,
 };
 use serde_json::{Map, Value};
@@ -834,12 +834,10 @@ fn merge_request_candidate_extra_data(
 
 #[cfg(test)]
 mod tests {
-    use aether_contracts::{
+    use aether_common::contracts::{
         ExecutionError, ExecutionErrorKind, ExecutionPhase, ExecutionPlan, RequestBody,
     };
-    use aether_data_contracts::repository::candidates::{
-        RequestCandidateStatus, StoredRequestCandidate,
-    };
+    use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
     use serde_json::{json, Value};
 
     use super::{

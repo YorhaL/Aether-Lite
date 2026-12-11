@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
+use aether_common::cache::ExpiringMap;
 
 #[derive(Debug, Default)]
 pub(crate) struct AuthApiKeyLastUsedCache {

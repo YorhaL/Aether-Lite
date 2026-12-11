@@ -1,4 +1,4 @@
-use aether_routing_core::{
+use aether_common::routing::{
     apply_json_patch_operations, validate_header_patch, MutationError, MutationPlan,
     RoutingHeaderPatch,
 };
@@ -53,7 +53,7 @@ fn apply_header_patch(
 
 #[cfg(test)]
 mod tests {
-    use aether_routing_core::RoutingJsonPatchOperation;
+    use aether_common::routing::RoutingJsonPatchOperation;
     use serde_json::json;
 
     use super::*;

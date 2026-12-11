@@ -1,11 +1,9 @@
+use crate::admin_core::provider::redaction::{admin_secret_safe_json, admin_secret_safe_proxy};
 use crate::handlers::admin::shared::unix_secs_to_rfc3339;
-use crate::handlers::public::{request_candidate_event_unix_ms, request_candidate_status_label};
+use crate::handlers::public::request_candidate_event_unix_ms;
 use crate::provider_key_auth::provider_key_effective_api_formats;
-use aether_admin::provider::redaction::{admin_secret_safe_json, admin_secret_safe_proxy};
-use aether_data_contracts::repository::candidates::{
-    RequestCandidateStatus, StoredRequestCandidate,
-};
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::candidates::{RequestCandidateStatus, StoredRequestCandidate};
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey, StoredProviderCatalogProvider,
 };
 use aether_scheduler_core::provider_key_health_score;
@@ -22,9 +20,7 @@ pub(crate) fn build_admin_provider_summary_value(
     provider: &StoredProviderCatalogProvider,
     endpoints: &[StoredProviderCatalogEndpoint],
     keys: &[StoredProviderCatalogKey],
-    model_stats: Option<
-        &aether_data_contracts::repository::global_models::StoredProviderModelStats,
-    >,
+    model_stats: Option<&aether_db::repository::global_models::StoredProviderModelStats>,
     active_global_model_ids: Vec<String>,
     now_unix_secs: u64,
 ) -> serde_json::Value {

@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogProvider;
+use aether_db::repository::provider_catalog::StoredProviderCatalogProvider;
 
 pub(super) fn select_test_connection_provider(
     providers: Vec<StoredProviderCatalogProvider>,

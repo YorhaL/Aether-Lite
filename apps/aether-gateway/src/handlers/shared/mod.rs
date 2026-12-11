@@ -31,8 +31,7 @@ pub(crate) use self::catalog::{
     default_provider_key_status_snapshot, effective_catalog_encryption_key,
     encrypt_catalog_secret_with_fallbacks, masked_catalog_api_key,
     masked_catalog_api_key_for_provider, provider_catalog_key_supports_format,
-    provider_key_health_summary, provider_key_health_summary_at,
-    provider_key_status_snapshot_payload, take_secret_prefix, take_secret_suffix,
+    provider_key_health_summary_at, provider_key_status_snapshot_payload,
 };
 pub(crate) use self::email_templates::{
     admin_email_template_definition, admin_email_template_html_key,
@@ -64,15 +63,12 @@ pub(crate) use self::request_utils::{
     admin_proxy_local_requires_buffered_body, json_string_list,
     local_proxy_route_requires_buffered_body, mark_external_models_official_providers,
     public_support_local_requires_buffered_body, query_param_bool, query_param_optional_bool,
-    query_param_value, request_enables_control_execute, rust_auth_terminates_provider_credentials,
-    sanitize_upstream_path_and_query, security_log_url_origin,
-    should_strip_forwarded_provider_credential_header, should_strip_forwarded_trusted_admin_header,
-    strip_query_param, unix_ms_to_rfc3339, unix_secs_to_rfc3339,
+    query_param_value, request_enables_control_execute, security_log_url_origin,
+    unix_ms_to_rfc3339, unix_secs_to_rfc3339,
 };
 pub(crate) use self::runtime_secret::{
     open_runtime_secret_payload, open_runtime_secret_payload_with_encryption_key,
-    runtime_secret_payload_is_sealed, seal_runtime_secret_payload,
-    seal_runtime_secret_payload_with_encryption_key,
+    seal_runtime_secret_payload,
 };
 pub(crate) use self::system_config_values::{
     decrypt_or_migrate_smtp_password, decrypt_or_migrate_system_config_secret,

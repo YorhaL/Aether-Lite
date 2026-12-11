@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use aether_data_contracts::repository::candidates::{
+use aether_db::repository::candidates::{
     PublicHealthStatusCount, PublicHealthTimelineBucket, RequestCandidateReadRepository,
     StoredRequestCandidate,
 };
@@ -61,21 +61,21 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
     async fn list_by_request_id(
         &self,
         request_id: &str,
-    ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
+    ) -> Result<Vec<StoredRequestCandidate>, aether_db::DataLayerError> {
         self.inner.list_by_request_id(request_id).await
     }
 
     async fn list_attempted_by_request_id(
         &self,
         request_id: &str,
-    ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
+    ) -> Result<Vec<StoredRequestCandidate>, aether_db::DataLayerError> {
         self.inner.list_attempted_by_request_id(request_id).await
     }
 
     async fn list_recent(
         &self,
         limit: usize,
-    ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
+    ) -> Result<Vec<StoredRequestCandidate>, aether_db::DataLayerError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -99,7 +99,7 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         &self,
         user_id: &str,
         active_since_unix_secs: u64,
-    ) -> Result<u64, aether_data::DataLayerError> {
+    ) -> Result<u64, aether_db::DataLayerError> {
         self.inner
             .count_active_for_user_since(user_id, active_since_unix_secs)
             .await
@@ -109,7 +109,7 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         &self,
         provider_id: &str,
         limit: usize,
-    ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
+    ) -> Result<Vec<StoredRequestCandidate>, aether_db::DataLayerError> {
         self.inner.list_by_provider_id(provider_id, limit).await
     }
 
@@ -118,7 +118,7 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         endpoint_ids: &[String],
         since_unix_secs: u64,
         limit: usize,
-    ) -> Result<Vec<StoredRequestCandidate>, aether_data::DataLayerError> {
+    ) -> Result<Vec<StoredRequestCandidate>, aether_db::DataLayerError> {
         self.inner
             .list_finalized_by_endpoint_ids_since(endpoint_ids, since_unix_secs, limit)
             .await
@@ -128,7 +128,7 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         &self,
         endpoint_ids: &[String],
         since_unix_secs: u64,
-    ) -> Result<Vec<PublicHealthStatusCount>, aether_data::DataLayerError> {
+    ) -> Result<Vec<PublicHealthStatusCount>, aether_db::DataLayerError> {
         self.inner
             .count_finalized_statuses_by_endpoint_ids_since(endpoint_ids, since_unix_secs)
             .await
@@ -140,7 +140,7 @@ impl RequestCandidateReadRepository for CachedRequestCandidateReadRepository {
         since_unix_secs: u64,
         until_unix_secs: u64,
         segments: u32,
-    ) -> Result<Vec<PublicHealthTimelineBucket>, aether_data::DataLayerError> {
+    ) -> Result<Vec<PublicHealthTimelineBucket>, aether_db::DataLayerError> {
         self.inner
             .aggregate_finalized_timeline_by_endpoint_ids_since(
                 endpoint_ids,

@@ -1,9 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { describe, expect, it } from 'vitest'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { mountComponent } from '@/tests/helpers/mount'
 
 import SidebarNav from '@/components/layout/SidebarNav.vue'
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 
 const TestIcon = defineComponent({
   name: 'TestIcon',
@@ -24,20 +23,10 @@ const RouterLinkStub = defineComponent({
   },
 })
 
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-})
-
 describe('SidebarNav', () => {
   it('switches from labelled navigation to accessible icon-only links', async () => {
     const collapsed = ref(false)
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-
-    const app = createApp({
+    const { root } = mountComponent({
       setup: () => () => h(SidebarNav, {
         items: [{
           title: 'Overview',
@@ -54,10 +43,9 @@ describe('SidebarNav', () => {
         activePath: '/dashboard',
         collapsed: collapsed.value,
       }),
+    }, {
+      beforeMount: ({ app }) => { app.component('RouterLink', RouterLinkStub) },
     })
-    app.component('RouterLink', RouterLinkStub)
-    app.mount(root)
-    mountedApps.push({ app, root })
 
     expect(root.querySelector('nav')?.dataset.collapsed).toBe('false')
     expect(root.textContent).toContain('Overview')

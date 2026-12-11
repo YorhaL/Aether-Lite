@@ -6,9 +6,9 @@ use serde_json::{json, Map, Value};
 
 pub(crate) fn execution_error_analytics_context(
     context: Option<&Value>,
-    error: &aether_contracts::ExecutionError,
+    error: &aether_common::contracts::ExecutionError,
 ) -> Option<Value> {
-    use aether_contracts::{ExecutionErrorKind as Kind, ExecutionPhase as Phase};
+    use aether_common::contracts::{ExecutionErrorKind as Kind, ExecutionPhase as Phase};
     let stage = match error.phase {
         Phase::Connect => "connect",
         Phase::Handshake => "handshake",
@@ -247,9 +247,9 @@ mod tests {
     #[test]
     fn analytics_failure_structured_error_has_priority_over_http_diagnostic() {
         let context = json!({"error_flow": {"source": "upstream_response", "status_code": 502}});
-        let error = aether_contracts::ExecutionError {
-            kind: aether_contracts::ExecutionErrorKind::Internal,
-            phase: aether_contracts::ExecutionPhase::Decode,
+        let error = aether_common::contracts::ExecutionError {
+            kind: aether_common::contracts::ExecutionErrorKind::Internal,
+            phase: aether_common::contracts::ExecutionPhase::Decode,
             message: "secret diagnostic".into(),
             upstream_status: None,
             retryable: false,

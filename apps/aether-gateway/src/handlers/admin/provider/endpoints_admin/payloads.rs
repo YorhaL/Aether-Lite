@@ -1,6 +1,6 @@
+use crate::admin_core::provider::endpoints as admin_provider_endpoints_pure;
 use crate::handlers::admin::shared::AdminTypedObjectPatch;
-use aether_admin::provider::endpoints as admin_provider_endpoints_pure;
-use aether_data_contracts::repository::provider_catalog::{
+use aether_db::repository::provider_catalog::{
     StoredProviderCatalogEndpoint, StoredProviderCatalogKey,
 };
 use serde::Deserialize;

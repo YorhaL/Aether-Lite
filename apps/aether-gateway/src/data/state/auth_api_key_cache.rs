@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aether_cache::ExpiringMap;
-use aether_data::repository::auth::*;
-use aether_data::DataLayerError;
+use aether_common::cache::ExpiringMap;
+use aether_db::repository::auth::*;
+use aether_db::DataLayerError;
 use async_trait::async_trait;
 use tokio::sync::futures::OwnedNotified;
 use tokio::sync::Notify;
@@ -123,19 +123,6 @@ impl super::GatewayDataState {
         if let Some(repository) = self.auth_api_key_reader.as_ref() {
             repository.clear_cache();
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_cached_auth_api_key_repository_for_tests<T>(repository: Arc<T>) -> Self
-    where
-        T: AuthRepository + 'static,
-    {
-        let inner: Arc<dyn AuthApiKeyReadRepository> = repository.clone();
-        let cached: Arc<dyn AuthApiKeyReadRepository> =
-            Arc::new(CachedAuthApiKeyReadRepository::new(inner));
-        let mut state = Self::with_auth_api_key_repository_for_tests(repository);
-        state.auth_api_key_reader = Some(cached);
-        state
     }
 
     pub(crate) async fn read_auth_api_key_snapshot_strong(
@@ -460,7 +447,161 @@ impl AuthApiKeyReadRepository for CachedAuthApiKeyReadRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aether_data::repository::auth::InMemoryAuthApiKeySnapshotRepository;
+    use std::sync::{Mutex, RwLock};
+
+    #[derive(Default)]
+    struct StubAuthApiKeyReadRepository {
+        snapshots: RwLock<Vec<StoredAuthApiKeySnapshot>>,
+        lookup_counts: Mutex<HashMap<String, usize>>,
+        delay: Option<Duration>,
+    }
+
+    impl StubAuthApiKeyReadRepository {
+        fn seed(
+            items: impl IntoIterator<Item = (Option<String>, StoredAuthApiKeySnapshot)>,
+        ) -> Self {
+            Self {
+                snapshots: RwLock::new(items.into_iter().map(|(_, s)| s).collect()),
+                lookup_counts: Mutex::new(HashMap::new()),
+                delay: None,
+            }
+        }
+
+        fn with_lookup_delay_for_tests(mut self, delay: Duration) -> Self {
+            self.delay = Some(delay);
+            self
+        }
+
+        fn snapshot_lookup_count(&self, api_key_id: &str) -> usize {
+            *self
+                .lookup_counts
+                .lock()
+                .unwrap()
+                .get(api_key_id)
+                .unwrap_or(&0)
+        }
+
+        fn set_locked(&self, user_id: &str, api_key_id: &str, locked: bool) -> bool {
+            let mut rows = self.snapshots.write().unwrap();
+            for row in rows.iter_mut() {
+                if row.user_id == user_id && row.api_key_id == api_key_id {
+                    row.api_key_is_locked = locked;
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AuthApiKeyReadRepository for StubAuthApiKeyReadRepository {
+        async fn find_api_key_snapshot(
+            &self,
+            lookup: AuthApiKeyLookupKey<'_>,
+        ) -> Result<Option<StoredAuthApiKeySnapshot>, DataLayerError> {
+            if let Some(delay) = self.delay {
+                tokio::time::sleep(delay).await;
+            }
+            let key_id = match lookup {
+                AuthApiKeyLookupKey::ApiKeyId(id)
+                | AuthApiKeyLookupKey::UserApiKeyIds { api_key_id: id, .. } => id.to_string(),
+                AuthApiKeyLookupKey::KeyHash(h) => h.to_string(),
+            };
+            *self
+                .lookup_counts
+                .lock()
+                .unwrap()
+                .entry(key_id)
+                .or_insert(0) += 1;
+            let rows = self.snapshots.read().unwrap();
+            let found = rows.iter().find(|s| match lookup {
+                AuthApiKeyLookupKey::ApiKeyId(id) => s.api_key_id == id,
+                AuthApiKeyLookupKey::UserApiKeyIds {
+                    user_id,
+                    api_key_id,
+                } => s.user_id == user_id && s.api_key_id == api_key_id,
+                AuthApiKeyLookupKey::KeyHash(_) => false,
+            });
+            Ok(found.cloned())
+        }
+
+        async fn list_api_key_snapshots_by_ids(
+            &self,
+            _api_key_ids: &[String],
+        ) -> Result<Vec<StoredAuthApiKeySnapshot>, DataLayerError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_export_api_keys_by_user_ids(
+            &self,
+            _user_ids: &[String],
+        ) -> Result<Vec<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_export_api_keys_by_ids(
+            &self,
+            _api_key_ids: &[String],
+        ) -> Result<Vec<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_export_api_keys_by_name_search(
+            &self,
+            _name_search: &str,
+        ) -> Result<Vec<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_export_standalone_api_keys_page(
+            &self,
+            _query: &StandaloneApiKeyExportListQuery,
+        ) -> Result<Vec<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(Vec::new())
+        }
+
+        async fn count_export_standalone_api_keys(
+            &self,
+            _is_active: Option<bool>,
+        ) -> Result<u64, DataLayerError> {
+            Ok(0)
+        }
+
+        async fn summarize_export_api_keys_by_user_ids(
+            &self,
+            _user_ids: &[String],
+            _now_unix_secs: u64,
+        ) -> Result<AuthApiKeyExportSummary, DataLayerError> {
+            Ok(AuthApiKeyExportSummary::default())
+        }
+
+        async fn summarize_export_non_standalone_api_keys(
+            &self,
+            _now_unix_secs: u64,
+        ) -> Result<AuthApiKeyExportSummary, DataLayerError> {
+            Ok(AuthApiKeyExportSummary::default())
+        }
+
+        async fn summarize_export_standalone_api_keys(
+            &self,
+            _now_unix_secs: u64,
+        ) -> Result<AuthApiKeyExportSummary, DataLayerError> {
+            Ok(AuthApiKeyExportSummary::default())
+        }
+
+        async fn find_export_standalone_api_key_by_id(
+            &self,
+            _api_key_id: &str,
+        ) -> Result<Option<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(None)
+        }
+
+        async fn list_export_standalone_api_keys(
+            &self,
+        ) -> Result<Vec<StoredAuthApiKeyExportRecord>, DataLayerError> {
+            Ok(Vec::new())
+        }
+    }
 
     fn sample_snapshot(api_key_id: &str, user_id: &str) -> StoredAuthApiKeySnapshot {
         StoredAuthApiKeySnapshot::new(
@@ -490,11 +631,8 @@ mod tests {
     #[tokio::test]
     async fn concurrent_same_key_loads_once_and_reuses_cached_snapshot() {
         let inner = Arc::new(
-            InMemoryAuthApiKeySnapshotRepository::seed([(
-                None,
-                sample_snapshot("key-a", "user-a"),
-            )])
-            .with_lookup_delay_for_tests(Duration::from_millis(25)),
+            StubAuthApiKeyReadRepository::seed([(None, sample_snapshot("key-a", "user-a"))])
+                .with_lookup_delay_for_tests(Duration::from_millis(25)),
         );
         let repository = Arc::new(CachedAuthApiKeyReadRepository::new(inner.clone()));
         let mut tasks = Vec::new();
@@ -526,7 +664,7 @@ mod tests {
 
     #[tokio::test]
     async fn different_keys_use_independent_inflight_notifications() {
-        let inner = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([]));
+        let inner = Arc::new(StubAuthApiKeyReadRepository::seed([]));
         let repository = CachedAuthApiKeyReadRepository::new(inner);
         let key_a = AuthApiKeySnapshotCacheKey::ApiKeyId("key-a".to_string());
         let key_b = AuthApiKeySnapshotCacheKey::ApiKeyId("key-b".to_string());
@@ -552,7 +690,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_leader_releases_inflight_key() {
         let inner = Arc::new(
-            InMemoryAuthApiKeySnapshotRepository::seed([])
+            StubAuthApiKeyReadRepository::seed([])
                 .with_lookup_delay_for_tests(Duration::from_secs(30)),
         );
         let repository = Arc::new(CachedAuthApiKeyReadRepository::new(inner));
@@ -592,7 +730,7 @@ mod tests {
 
     #[tokio::test]
     async fn follower_observes_completion_before_first_poll() {
-        let inner = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([]));
+        let inner = Arc::new(StubAuthApiKeyReadRepository::seed([]));
         let repository = CachedAuthApiKeyReadRepository::new(inner);
         let key = AuthApiKeySnapshotCacheKey::ApiKeyId("key-a".to_string());
         let leader = match repository.register_inflight(&key) {
@@ -615,7 +753,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_flight_shares_error_and_preserves_replacement() {
-        let inner = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([]));
+        let inner = Arc::new(StubAuthApiKeyReadRepository::seed([]));
         let repository = CachedAuthApiKeyReadRepository::new(inner);
         let key = AuthApiKeySnapshotCacheKey::ApiKeyId("key-a".to_string());
         let old_leader = match repository.register_inflight(&key) {
@@ -653,7 +791,7 @@ mod tests {
 
     #[tokio::test]
     async fn strong_read_bypasses_a_fresh_cached_allow_snapshot() {
-        let inner = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([(
+        let inner = Arc::new(StubAuthApiKeyReadRepository::seed([(
             None,
             sample_snapshot("key-a", "user-a"),
         )]));
@@ -669,10 +807,7 @@ mod tests {
             .expect("initial lookup should succeed")
             .expect("snapshot should exist");
         assert!(!cached.api_key_is_locked);
-        assert!(inner
-            .set_user_api_key_locked("user-a", "key-a", true)
-            .await
-            .expect("cross-node lock should succeed"));
+        assert!(inner.set_locked("user-a", "key-a", true));
 
         let still_cached = repository
             .find_api_key_snapshot(lookup)
@@ -692,7 +827,7 @@ mod tests {
 
     #[test]
     fn clear_cache_rejects_old_leader_publication() {
-        let inner = Arc::new(InMemoryAuthApiKeySnapshotRepository::seed([]));
+        let inner = Arc::new(StubAuthApiKeyReadRepository::seed([]));
         let repository = CachedAuthApiKeyReadRepository::new(inner);
         let key = AuthApiKeySnapshotCacheKey::ApiKeyId("key-a".to_string());
         let leader = match repository.register_inflight(&key) {

@@ -1,10 +1,10 @@
+use crate::admin_core::system::serialize_admin_system_users_export_wallet;
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::handlers::admin::shared::{query_param_value, AdminTypedObjectPatch};
 use crate::handlers::admin::users::{
     format_optional_unix_secs_iso8601, masked_user_api_key_display,
 };
 use crate::handlers::shared::deserialize_optional_string_list_patch;
-use aether_admin::system::serialize_admin_system_users_export_wallet;
 use axum::{
     body::Body,
     http,
@@ -150,7 +150,7 @@ pub(super) fn admin_api_keys_parse_limit(query: Option<&str>) -> Result<usize, S
 
 fn masked_admin_api_key_display(
     state: &AdminAppState<'_>,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
 ) -> String {
     masked_user_api_key_display(state, record)
 }
@@ -158,7 +158,7 @@ fn masked_admin_api_key_display(
 pub(super) fn build_admin_api_key_list_item_payload(
     state: &AdminAppState<'_>,
     record: &crate::data::GatewayAuthApiKeyExportRecord,
-    wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
     json!({
         "id": record.api_key_id,
@@ -190,7 +190,7 @@ pub(super) fn build_admin_api_key_list_item_payload(
 pub(super) fn build_admin_api_key_detail_payload(
     state: &AdminAppState<'_>,
     record: &crate::data::GatewayAuthApiKeyExportRecord,
-    wallet: Option<&aether_data::repository::wallet::StoredWalletSnapshot>,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
     json!({
         "id": record.api_key_id,

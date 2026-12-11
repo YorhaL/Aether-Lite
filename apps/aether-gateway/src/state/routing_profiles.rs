@@ -1,10 +1,10 @@
-use aether_data_contracts::repository::routing_profiles::{
+use aether_common::routing::RoutingGroupConfig;
+use aether_db::repository::routing_profiles::{
     CreateRoutingGroupBindingRecord, CreateRoutingGroupRecord, CreateRoutingGroupVersionRecord,
     RoutingGroupBindingQuery, RoutingGroupLookupKey, RoutingGroupReadRepository,
     StoredRoutingGroup, StoredRoutingGroupBinding, StoredRoutingGroupVersion,
     UpdateRoutingGroupBindingRecord, UpdateRoutingGroupRecord,
 };
-use aether_routing_core::RoutingGroupConfig;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -91,51 +91,6 @@ impl AppState {
         self.data.has_routing_group_writer()
     }
 
-    pub(crate) fn routing_group_read_repository(
-        &self,
-    ) -> Option<Arc<dyn RoutingGroupReadRepository>> {
-        self.data.routing_group_read_repository()
-    }
-
-    pub(crate) async fn list_routing_groups(
-        &self,
-    ) -> Result<Vec<StoredRoutingGroup>, GatewayError> {
-        self.data
-            .list_routing_groups()
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn find_routing_group(
-        &self,
-        lookup: RoutingGroupLookupKey<'_>,
-    ) -> Result<Option<StoredRoutingGroup>, GatewayError> {
-        self.data
-            .find_routing_group(lookup)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn list_routing_group_bindings(
-        &self,
-        query: &RoutingGroupBindingQuery,
-    ) -> Result<Vec<StoredRoutingGroupBinding>, GatewayError> {
-        self.data
-            .list_routing_group_bindings(query)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn list_routing_group_versions(
-        &self,
-        group_id: &str,
-    ) -> Result<Vec<StoredRoutingGroupVersion>, GatewayError> {
-        self.data
-            .list_routing_group_versions(group_id)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
     pub(crate) async fn create_routing_group(
         &self,
         record: CreateRoutingGroupRecord,
@@ -161,7 +116,7 @@ impl AppState {
             .update_routing_group(id, patch)
             .await
             .map_err(|err| match err {
-                aether_data_contracts::DataLayerError::InvalidInput(ref message)
+                aether_db::DataLayerError::InvalidInput(ref message)
                     if message == "routing_group_version_conflict" =>
                 {
                     GatewayError::Client {
@@ -233,15 +188,5 @@ impl AppState {
             self.invalidate_provider_routing_caches();
         }
         Ok(deleted)
-    }
-
-    pub(crate) async fn create_routing_group_version(
-        &self,
-        record: CreateRoutingGroupVersionRecord,
-    ) -> Result<Option<StoredRoutingGroupVersion>, GatewayError> {
-        self.data
-            .create_routing_group_version(record)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 }

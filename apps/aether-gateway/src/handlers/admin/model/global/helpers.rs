@@ -3,9 +3,7 @@ use super::super::payloads::{
     model_tiered_pricing_first_tier_value,
 };
 use crate::handlers::admin::request::AdminAppState;
-use aether_data_contracts::repository::global_models::{
-    StoredAdminGlobalModel, StoredAdminProviderModel,
-};
+use aether_db::repository::global_models::{StoredAdminGlobalModel, StoredAdminProviderModel};
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 

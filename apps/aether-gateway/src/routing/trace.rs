@@ -1,4 +1,4 @@
-use aether_routing_core::{ResolvedRoutingPolicy, RoutingDecisionTrace};
+use aether_common::routing::{ResolvedRoutingPolicy, RoutingDecisionTrace};
 
 pub(crate) fn build_routing_trace_seed(
     policy: &ResolvedRoutingPolicy,
@@ -18,7 +18,7 @@ pub(crate) fn build_routing_trace_seed(
         resolved_model: policy.resolved_model.clone(),
         client_api_format: client_api_format.to_string(),
         client_request_patch_summary: routing_patch_summary(&policy.mutation_plan),
-        runtime_facts: aether_routing_core::RoutingRuntimeFacts {
+        runtime_facts: aether_common::routing::RoutingRuntimeFacts {
             scheduler_mode: Some(policy.scheduling_mode),
             priority_mode: Some(policy.priority_mode),
             ..Default::default()
@@ -28,9 +28,9 @@ pub(crate) fn build_routing_trace_seed(
 }
 
 fn routing_patch_summary(
-    plan: &aether_routing_core::MutationPlan,
-) -> aether_routing_core::RoutingPatchSummary {
-    aether_routing_core::RoutingPatchSummary {
+    plan: &aether_common::routing::MutationPlan,
+) -> aether_common::routing::RoutingPatchSummary {
+    aether_common::routing::RoutingPatchSummary {
         body_paths: plan
             .body_patch
             .iter()

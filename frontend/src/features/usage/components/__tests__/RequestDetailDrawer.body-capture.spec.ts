@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { cleanupMounted, mountComponent } from '@/tests/helpers/mount'
 import { AxiosError } from 'axios'
 import type { RequestBodyField, RequestDetail } from '@/api/dashboard'
 import { BodyDocumentError } from '../../utils/body-document-protocol'
@@ -21,7 +22,6 @@ vi.mock('../RequestDetailDrawer/JsonContent.vue', async () => {
   }) }
 })
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 const documents: Array<{ display: unknown, byteLength: number, dispose: ReturnType<typeof vi.fn>, copy: ReturnType<typeof vi.fn> }> = []
 function body(value: unknown) { return { bytes: new TextEncoder().encode(JSON.stringify(value)).buffer, encoding: 'json' as const } }
 
@@ -38,7 +38,7 @@ beforeEach(() => {
   })
 })
 afterEach(async () => {
-  for (const { app, root } of mountedApps.splice(0)) { app.unmount(); root.remove() }
+  cleanupMounted()
   await nextTick()
   document.body.replaceChildren()
   vi.useRealTimers()
@@ -64,11 +64,7 @@ function buildDetail(captured: boolean): RequestDetail {
 async function openDrawer() {
   const isOpen = ref(false)
   const requestId = ref('usage-full-capture')
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(defineComponent({ setup: () => () => h(RequestDetailDrawer, { isOpen: isOpen.value, requestId: requestId.value }) }))
-  app.mount(root)
-  mountedApps.push({ app, root })
+  mountComponent(defineComponent({ setup: () => () => h(RequestDetailDrawer, { isOpen: isOpen.value, requestId: requestId.value }) }))
   isOpen.value = true
   await nextTick()
   await vi.waitFor(() => expect(findButton('请求头')).toBeDefined())

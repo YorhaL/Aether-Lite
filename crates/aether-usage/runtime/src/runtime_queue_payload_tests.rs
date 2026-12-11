@@ -88,11 +88,8 @@ fn payload_event(request_id: &str, oversized: bool) -> UsageEvent {
 }
 
 async fn payload_queue(config: &UsageRuntimeConfig) -> (UsageQueue, Arc<FlakyAppendQueueStore>) {
-    let inner: Arc<dyn RuntimeQueueStore> =
-        Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default()));
-    let runner = Arc::new(FlakyAppendQueueStore::new(inner, 0));
-    let queue = UsageQueue::new(runner.clone(), config.clone()).expect("payload queue");
-    queue.ensure_consumer_group().await.expect("payload group");
+    let runner = Arc::new(FlakyAppendQueueStore::new(mem_queue(), 0));
+    let queue = init_queue(runner.clone(), config).await;
     (queue, runner)
 }
 
@@ -100,10 +97,7 @@ async fn payload_queue(config: &UsageRuntimeConfig) -> (UsageQueue, Arc<FlakyApp
 async fn terminal_oversize_uses_original_event_for_direct_fallback_without_opening_circuit() {
     let config = payload_config("terminal_direct");
     let (queue, runner) = payload_queue(&config).await;
-    let store = CloneQueueConfiguredUsageStore {
-        records: Arc::new(Mutex::new(Vec::new())),
-        queue: runner.clone(),
-    };
+    let store = CloneQueueConfiguredUsageStore::new(runner.clone());
     let runtime = UsageRuntime::new(config).expect("usage runtime");
     let event = payload_event("payload-terminal-direct", true);
     let expected = crate::build_upsert_usage_record_from_event(&event).expect("original record");
@@ -156,10 +150,7 @@ async fn terminal_oversize_direct_failure_preserves_first_byte_and_does_not_retr
 {
     let config = payload_config("terminal_failed");
     let (_, runner) = payload_queue(&config).await;
-    let store = FailingWriteQueueConfiguredUsageStore {
-        queue: runner.clone(),
-        upsert_attempts: Arc::new(AtomicUsize::new(0)),
-    };
+    let store = FailingWriteQueueConfiguredUsageStore::new(runner.clone());
     let runtime = UsageRuntime::new(config).expect("usage runtime");
     let request_id = "payload-terminal-failed";
     let generation = runtime
@@ -273,11 +264,11 @@ async fn terminal_oversize_direct_failure_stays_failed_when_primary_enqueue_is_d
         assert_eq!(snapshot.enqueue_retry_scheduled_total, 0);
         assert_eq!(snapshot.enqueue_retry_pending, 0);
         assert_eq!(
-            runtime.terminal_enqueue_state.in_flight(),
+            acq_u64(&runtime.terminal_enqueue_state.in_flight),
             u64::from(!circuit_open)
         );
         drop(held_guard);
-        assert_eq!(runtime.terminal_enqueue_state.in_flight(), 0);
+        assert_eq!(acq_u64(&runtime.terminal_enqueue_state.in_flight), 0);
     }
 }
 
@@ -290,10 +281,7 @@ async fn retry_worker_discards_oversize_and_drains_next_event_on_the_same_shard(
         senders: vec![sender],
         metrics: Arc::new(Default::default()),
     };
-    let metrics_view = UsageEnqueueRetryDispatcher {
-        senders: Vec::new(),
-        metrics: Arc::clone(&dispatcher.metrics),
-    };
+    let metrics = Arc::clone(&dispatcher.metrics);
     for (request_id, oversized) in [
         ("payload-retry-oversize", true),
         ("payload-retry-small", false),
@@ -308,20 +296,20 @@ async fn retry_worker_discards_oversize_and_drains_next_event_on_the_same_shard(
             )
             .is_some());
     }
-    assert_eq!(dispatcher.pending(), 2);
+    assert_eq!(acq_u64(&metrics.pending), 2);
     drop(dispatcher);
 
     // Run the real worker as a cancellable future, so a regression cannot leave a detached retry.
     timeout(
         Duration::from_secs(2),
-        run_usage_enqueue_retry_worker(0, config, receiver, Arc::clone(&metrics_view.metrics)),
+        run_usage_enqueue_retry_worker(0, config, receiver, Arc::clone(&metrics)),
     )
     .await
     .expect("the permanent failure must not block the shard");
 
-    assert_eq!(metrics_view.permanent_failure_total(), 1);
-    assert_eq!(metrics_view.recovered_total(), 1);
-    assert_eq!(metrics_view.pending(), 0);
+    assert_eq!(acq_u64(&metrics.permanent_failure_total), 1);
+    assert_eq!(acq_u64(&metrics.recovered_total), 1);
+    assert_eq!(acq_u64(&metrics.pending), 0);
     assert_eq!(runner.append_attempts.load(Ordering::Acquire), 1);
     let entries = queue
         .read_group("payload-retry-reader")
@@ -361,31 +349,28 @@ async fn retry_dispatcher_rejects_oversize_for_permanent_and_transient_causes_wi
             cause,
         ));
     }
-    assert_eq!(dispatcher.permanent_failure_total(), 3);
-    assert_eq!(dispatcher.pending(), 0);
-    assert_eq!(dispatcher.scheduled_total(), 0);
+    assert_eq!(acq_u64(&dispatcher.metrics.permanent_failure_total), 3);
+    assert_eq!(acq_u64(&dispatcher.metrics.pending), 0);
+    assert_eq!(acq_u64(&dispatcher.metrics.scheduled_total), 0);
     assert!(dispatcher.schedule(
         queue,
         payload_event("payload-after-reject", false),
         "terminal",
         DataLayerError::Redis("retryable failure".to_string()),
     ));
-    let metrics_view = UsageEnqueueRetryDispatcher {
-        senders: Vec::new(),
-        metrics: Arc::clone(&dispatcher.metrics),
-    };
+    let metrics = Arc::clone(&dispatcher.metrics);
     drop(dispatcher);
 
     timeout(
         Duration::from_secs(2),
-        run_usage_enqueue_retry_worker(0, config, receiver, Arc::clone(&metrics_view.metrics)),
+        run_usage_enqueue_retry_worker(0, config, receiver, Arc::clone(&metrics)),
     )
     .await
     .expect("retry worker drain");
 
-    assert_eq!(metrics_view.permanent_failure_total(), 3);
-    assert_eq!(metrics_view.recovered_total(), 1);
-    assert_eq!(metrics_view.pending(), 0);
+    assert_eq!(acq_u64(&metrics.permanent_failure_total), 3);
+    assert_eq!(acq_u64(&metrics.recovered_total), 1);
+    assert_eq!(acq_u64(&metrics.pending), 0);
     assert_eq!(runner.append_attempts.load(Ordering::Acquire), 1);
 }
 
@@ -393,10 +378,7 @@ async fn retry_dispatcher_rejects_oversize_for_permanent_and_transient_causes_wi
 async fn lifecycle_oversize_does_not_open_circuit_or_block_the_next_lifecycle_event() {
     let config = payload_config("lifecycle");
     let (queue, runner) = payload_queue(&config).await;
-    let store = CloneQueueConfiguredUsageStore {
-        records: Arc::new(Mutex::new(Vec::new())),
-        queue: runner.clone(),
-    };
+    let store = CloneQueueConfiguredUsageStore::new(runner.clone());
     let runtime = UsageRuntime::new(config).expect("usage runtime");
     let mut oversized = payload_event("payload-lifecycle-oversize", true);
     oversized.event_type = UsageEventType::Streaming;

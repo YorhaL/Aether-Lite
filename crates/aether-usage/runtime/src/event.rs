@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aether_data_contracts::repository::usage::UsageBodyCaptureState;
-use aether_data_contracts::DataLayerError;
+use aether_db::repository::usage::UsageBodyCaptureState;
+use aether_db::DataLayerError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -434,8 +434,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
-    use aether_data_contracts::DataLayerError;
+    use aether_db::repository::usage::UsageBodyCaptureState;
+    use aether_db::DataLayerError;
     use serde_json::json;
 
     use crate::event_capture_budget::EventCaptureMemoryBudget;

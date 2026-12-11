@@ -1,6 +1,6 @@
 use crate::control::management_token_permission_mode_and_summary;
 use crate::handlers::shared::unix_secs_to_rfc3339;
-use aether_data::repository::management_tokens::{
+use aether_db::repository::management_tokens::{
     StoredManagementToken, StoredManagementTokenUserSummary,
 };
 use serde_json::json;

@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
@@ -780,7 +780,7 @@ mod tests {
         LocalAdaptiveRateLimitProjection,
     };
     use crate::orchestration::LocalFailoverClassification;
-    use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+    use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
     use serde_json::{json, Value};
 
     fn sample_adaptive_key() -> StoredProviderCatalogKey {

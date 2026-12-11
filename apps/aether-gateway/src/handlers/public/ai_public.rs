@@ -126,15 +126,6 @@ pub(crate) async fn maybe_build_local_ai_public_response(
     None
 }
 
-fn allowed_ai_public_user_id(decision: &GatewayControlDecision) -> Option<&str> {
-    decision
-        .auth_context
-        .as_ref()
-        .filter(|auth_context| auth_context.access_allowed)
-        .map(|auth_context| auth_context.user_id.trim())
-        .filter(|value| !value.is_empty())
-}
-
 fn maybe_build_local_openai_request_validation_response(
     request_context: &GatewayPublicRequestContext,
     request_body: Option<&Bytes>,
@@ -1028,49 +1019,6 @@ fn build_ai_public_error_response(
     build_ai_public_error_payload(status, public_detail)
 }
 
-fn build_ai_public_internal_error_response(
-    operation: &'static str,
-    error_category: &'static str,
-) -> Response<Body> {
-    tracing::error!(
-        event_name = "ai_public_internal_error",
-        operation,
-        error_category,
-        "internal AI public operation failed"
-    );
-    build_ai_public_error_payload(
-        http::StatusCode::INTERNAL_SERVER_ERROR,
-        AI_PUBLIC_INTERNAL_ERROR_DETAIL,
-    )
-}
-
-fn build_ai_public_upstream_error_response(
-    response: Response<Body>,
-    operation: &'static str,
-) -> Response<Body> {
-    let upstream_status = response.status();
-    tracing::warn!(
-        event_name = "ai_public_upstream_error",
-        operation,
-        error_category = "upstream_response_projected",
-        "upstream error response body discarded"
-    );
-
-    // Preserve a provider 4xx status for caller retry/validation semantics, but never
-    // forward its body. Non-4xx responses are represented as a gateway failure.
-    let status = if upstream_status.is_client_error() {
-        upstream_status
-    } else {
-        http::StatusCode::BAD_GATEWAY
-    };
-    let detail = if status.is_server_error() {
-        AI_PUBLIC_INTERNAL_ERROR_DETAIL
-    } else {
-        AI_PUBLIC_UPSTREAM_ERROR_DETAIL
-    };
-    build_ai_public_error_payload(status, detail)
-}
-
 fn build_ai_public_error_payload(
     status: http::StatusCode,
     detail: impl Into<String>,
@@ -1080,15 +1028,12 @@ fn build_ai_public_error_payload(
 
 const AI_PUBLIC_INTERNAL_ERROR_DETAIL: &str = "Service temporarily unavailable";
 
-const AI_PUBLIC_UPSTREAM_ERROR_DETAIL: &str = "Upstream request failed";
-
 #[cfg(test)]
 mod tests {
     use super::{
-        build_ai_public_error_response, build_ai_public_upstream_error_response,
-        parse_multipart_fields, parse_openai_image_validation_input,
-        validate_claude_count_tokens_request, validate_openai_image_n, OpenAiImageOperation,
-        AI_PUBLIC_UPSTREAM_ERROR_DETAIL, CLAUDE_COUNT_TOKENS_BODY_REQUIRED_DETAIL,
+        build_ai_public_error_response, parse_multipart_fields,
+        parse_openai_image_validation_input, validate_claude_count_tokens_request,
+        validate_openai_image_n, OpenAiImageOperation, CLAUDE_COUNT_TOKENS_BODY_REQUIRED_DETAIL,
         CLAUDE_COUNT_TOKENS_INVALID_JSON_DETAIL, CLAUDE_COUNT_TOKENS_MESSAGES_REQUIRED_DETAIL,
         CLAUDE_COUNT_TOKENS_MODEL_REQUIRED_DETAIL, MAX_MULTIPART_PARTS,
         MAX_MULTIPART_PART_HEADER_BYTES, OPENAI_IMAGE_INVALID_MULTIPART_DETAIL,
@@ -1112,30 +1057,6 @@ mod tests {
             serde_json::from_slice(&body).expect("error response should be JSON");
         assert_eq!(payload["detail"], "Service temporarily unavailable");
         assert!(!String::from_utf8_lossy(&body).contains("internal-secret"));
-    }
-
-    #[tokio::test]
-    async fn ai_public_upstream_errors_discard_the_upstream_response_body() {
-        let upstream_response = axum::http::Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .body(Body::from(
-                r#"{"error":{"message":"Bearer upstream-secret at https://internal.test"}}"#,
-            ))
-            .expect("upstream response should build");
-
-        let response = build_ai_public_upstream_error_response(upstream_response, "test_operation");
-
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("projected response body should read");
-        let payload: serde_json::Value =
-            serde_json::from_slice(&body).expect("projected response should be JSON");
-        assert_eq!(payload["detail"], AI_PUBLIC_UPSTREAM_ERROR_DETAIL);
-        let body = String::from_utf8_lossy(&body);
-        for secret in ["upstream-secret", "Bearer", "internal.test"] {
-            assert!(!body.contains(secret));
-        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
-use aether_data::PostgresPoolConfig;
-use aether_data::{DataLayerConfig, SqlDatabaseConfig};
+use aether_db::PostgresPoolConfig;
+use aether_db::{DataLayerConfig, SqlDatabaseConfig};
 use std::fmt;
 
 #[derive(Clone, Default)]
@@ -152,7 +152,7 @@ impl GatewayDataConfig {
 #[cfg(test)]
 mod tests {
     use super::{GatewayDataConfig, PostgresPoolConfig};
-    use aether_data::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
+    use aether_db::{DatabaseDriver, SqlDatabaseConfig, SqlPoolConfig};
 
     #[test]
     fn runtime_pool_split_preserves_total_connection_budget() {

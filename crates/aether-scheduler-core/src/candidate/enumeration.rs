@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use aether_data_contracts::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
-use aether_data_contracts::DataLayerError;
+use aether_db::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
+use aether_db::DataLayerError;
 
 use super::types::{
     EnumerateMinimalCandidateSelectionInput, SchedulerMinimalCandidateSelectionCandidate,

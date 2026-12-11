@@ -70,18 +70,6 @@ export const announcementApi = {
     return response.data
   },
 
-  // 获取当前有效的公告
-  async getActiveAnnouncements(): Promise<AnnouncementListResponse> {
-    const response = await apiClient.get<AnnouncementListResponse>('/api/announcements/active')
-    return response.data
-  },
-
-  // 获取单个公告
-  async getAnnouncement(id: string): Promise<Announcement> {
-    const response = await apiClient.get<Announcement>(`/api/announcements/${id}`)
-    return response.data
-  },
-
   // 标记公告为已读
   async markAsRead(id: string): Promise<{ message: string }> {
     const response = await apiClient.patch<{ message: string }>(`/api/announcements/${id}/read-status`)

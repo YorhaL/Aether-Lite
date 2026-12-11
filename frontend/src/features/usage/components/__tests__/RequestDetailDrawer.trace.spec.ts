@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { cleanupMounted, mountComponent } from '@/tests/helpers/mount'
 import type { RequestDetail } from '@/api/dashboard'
 import RequestDetailDrawer from '../RequestDetailDrawer.vue'
 
@@ -38,13 +39,8 @@ vi.mock('../HorizontalRequestTimeline.vue', async () => {
 
 vi.mock('../RequestDetailDrawer/JsonContent.vue', () => ({ default: { render: () => null } }))
 
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
-
 afterEach(async () => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
+  cleanupMounted()
   await nextTick()
   document.body.replaceChildren()
   mocks.getRequestDetail.mockReset()
@@ -86,16 +82,9 @@ async function openDrawer(detail: RequestDetail) {
   mocks.getRequestDetail.mockResolvedValue(detail)
   const isOpen = ref(false)
   const requestId = ref(detail.id || detail.request_id || 'usage-row-1')
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(defineComponent({
-    setup: () => () => h(RequestDetailDrawer, {
-      isOpen: isOpen.value,
-      requestId: requestId.value,
-    }),
+  mountComponent(defineComponent({
+    setup: () => () => h(RequestDetailDrawer, { isOpen: isOpen.value, requestId: requestId.value }),
   }))
-  app.mount(root)
-  mountedApps.push({ app, root })
   isOpen.value = true
   await nextTick()
   await vi.waitFor(() => {

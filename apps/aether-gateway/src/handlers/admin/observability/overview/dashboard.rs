@@ -1,6 +1,6 @@
+use crate::admin_core::observability::analytics::{dashboard_value, parse_dashboard_query};
 use crate::handlers::admin::request::{AdminAppState, AdminRequestContext};
 use crate::GatewayError;
-use aether_admin::observability::analytics::{dashboard_value, parse_dashboard_query};
 use axum::{
     body::Body,
     http::{self, StatusCode},
@@ -49,7 +49,7 @@ pub(super) async fn total_response(
     context: &AdminRequestContext<'_>,
 ) -> Result<Response<Body>, GatewayError> {
     use crate::cache::OverviewTotalRead;
-    use aether_data_contracts::repository::usage::UsageDashboardAnalyticsQuery;
+    use aether_db::repository::usage::UsageDashboardAnalyticsQuery;
     use serde_json::json;
     use std::sync::Arc;
     use std::time::{Duration, Instant};

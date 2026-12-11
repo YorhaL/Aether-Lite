@@ -1,4 +1,4 @@
-use aether_routing_core::{
+use aether_common::routing::{
     resolve_routing_policy, MutationPlan, RankingOverlay, ResolvedRoutingPolicy,
     RoutingDefaultPolicy, RoutingGroupConfig, RoutingPolicyError, RoutingPolicyInput,
     RoutingRulePhase, RoutingSchedulingMode, RoutingSetPriorityMode, DEFAULT_STICKY_KEY_ATTEMPTS,
@@ -146,10 +146,10 @@ fn static_default_policy_fields(
             .ok_or_else(invalid_routing_group_config)?,
         None => DEFAULT_STICKY_KEY_ATTEMPTS,
     };
-    let execution_policy: aether_routing_core::RoutingExecutionPolicy =
+    let execution_policy: aether_common::routing::RoutingExecutionPolicy =
         serde_json::from_value(Value::Object(default_policy.clone()))
             .map_err(|_| invalid_routing_group_config())?;
-    aether_routing_core::validate_routing_failover_rules(&execution_policy.failover_rules)
+    aether_common::routing::validate_routing_failover_rules(&execution_policy.failover_rules)
         .map_err(|_| invalid_routing_group_config())?;
 
     Ok(Some(RoutingDefaultPolicy {

@@ -1,15 +1,15 @@
+use crate::admin_core::system::{
+    admin_email_template_not_found_error, build_admin_email_template_preview_payload,
+    build_admin_email_template_reset_payload, build_admin_email_template_saved_payload,
+    build_admin_email_templates_payload as build_admin_email_templates_payload_value,
+    parse_admin_email_template_preview_payload, parse_admin_email_template_update,
+};
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::shared::{
     admin_email_template_definition, admin_email_template_html_key,
     admin_email_template_subject_key, render_admin_email_template_html, system_config_string,
 };
 use crate::GatewayError;
-use aether_admin::system::{
-    admin_email_template_not_found_error, build_admin_email_template_preview_payload,
-    build_admin_email_template_reset_payload, build_admin_email_template_saved_payload,
-    build_admin_email_templates_payload as build_admin_email_templates_payload_value,
-    parse_admin_email_template_preview_payload, parse_admin_email_template_update,
-};
 use axum::{body::Bytes, http};
 use serde_json::json;
 use std::collections::BTreeMap;

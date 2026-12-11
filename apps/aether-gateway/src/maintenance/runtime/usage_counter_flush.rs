@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::data::GatewayDataState;
-use aether_data::DataLayerError;
-use aether_data_contracts::repository::usage::UsageCounterFlushSummary;
-use aether_runtime::{MetricKind, MetricLabel, MetricSample};
+use aether_common::runtime::{MetricLabel, MetricSample};
+use aether_db::repository::usage::UsageCounterFlushSummary;
+use aether_db::DataLayerError;
 
 const USAGE_COUNTER_FLUSH_INTERVAL_MS_ENV: &str = "AETHER_GATEWAY_USAGE_COUNTER_FLUSH_INTERVAL_MS";
 const USAGE_COUNTER_FLUSH_BATCH_SIZE_ENV: &str = "AETHER_GATEWAY_USAGE_COUNTER_FLUSH_BATCH_SIZE";
@@ -167,62 +167,17 @@ impl UsageCounterFlushRuntimeMetrics {
     }
 
     pub(crate) fn metric_samples(&self) -> Vec<MetricSample> {
-        let mut samples = vec![
-            MetricSample::new(
-                "usage_counter_outbox_flush_batches_total",
-                "Total non-empty usage counter outbox flush batches completed by this gateway process.",
-                MetricKind::Counter,
-                self.flush_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_flush_empty_batches_total",
-                "Total successful usage counter outbox flush checks that found no rows.",
-                MetricKind::Counter,
-                self.flush_empty_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_flush_rows_claimed_total",
-                "Total usage counter outbox rows claimed and processed by this gateway process.",
-                MetricKind::Counter,
-                self.flush_rows_claimed_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_flush_failed_batches_total",
-                "Total usage counter outbox flush batches that failed in this gateway process.",
-                MetricKind::Counter,
-                self.flush_failed_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_flush_deferred_total",
-                "Total usage counter outbox flush ticks deferred because of database pool pressure.",
-                MetricKind::Counter,
-                self.flush_deferred_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_cleanup_batches_total",
-                "Total usage counter outbox cleanup batches completed by this gateway process.",
-                MetricKind::Counter,
-                self.cleanup_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_cleanup_rows_total",
-                "Total processed usage counter outbox rows deleted by cleanup in this gateway process.",
-                MetricKind::Counter,
-                self.cleanup_rows_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_cleanup_failed_batches_total",
-                "Total usage counter outbox cleanup batches that failed in this gateway process.",
-                MetricKind::Counter,
-                self.cleanup_failed_batches_total.load(Ordering::Acquire),
-            ),
-            MetricSample::new(
-                "usage_counter_outbox_cleanup_deferred_total",
-                "Total usage counter outbox cleanup ticks deferred because of database pool pressure.",
-                MetricKind::Counter,
-                self.cleanup_deferred_total.load(Ordering::Acquire),
-            ),
-        ];
+        let mut samples = aether_common::metric_samples! {
+            Counter "usage_counter_outbox_flush_batches_total" => self.flush_batches_total.load(Ordering::Acquire), "Total non-empty usage counter outbox flush batches completed by this gateway process.";
+            Counter "usage_counter_outbox_flush_empty_batches_total" => self.flush_empty_batches_total.load(Ordering::Acquire), "Total successful usage counter outbox flush checks that found no rows.";
+            Counter "usage_counter_outbox_flush_rows_claimed_total" => self.flush_rows_claimed_total.load(Ordering::Acquire), "Total usage counter outbox rows claimed and processed by this gateway process.";
+            Counter "usage_counter_outbox_flush_failed_batches_total" => self.flush_failed_batches_total.load(Ordering::Acquire), "Total usage counter outbox flush batches that failed in this gateway process.";
+            Counter "usage_counter_outbox_flush_deferred_total" => self.flush_deferred_total.load(Ordering::Acquire), "Total usage counter outbox flush ticks deferred because of database pool pressure.";
+            Counter "usage_counter_outbox_cleanup_batches_total" => self.cleanup_batches_total.load(Ordering::Acquire), "Total usage counter outbox cleanup batches completed by this gateway process.";
+            Counter "usage_counter_outbox_cleanup_rows_total" => self.cleanup_rows_total.load(Ordering::Acquire), "Total processed usage counter outbox rows deleted by cleanup in this gateway process.";
+            Counter "usage_counter_outbox_cleanup_failed_batches_total" => self.cleanup_failed_batches_total.load(Ordering::Acquire), "Total usage counter outbox cleanup batches that failed in this gateway process.";
+            Counter "usage_counter_outbox_cleanup_deferred_total" => self.cleanup_deferred_total.load(Ordering::Acquire), "Total usage counter outbox cleanup ticks deferred because of database pool pressure.";
+        };
         for (kind, value) in [
             (
                 "api_key",
@@ -253,15 +208,11 @@ impl UsageCounterFlushRuntimeMetrics {
                     .load(Ordering::Acquire),
             ),
         ] {
-            samples.push(
-                MetricSample::new(
-                    "usage_counter_outbox_flush_targets_total",
-                    "Total usage counter outbox aggregate targets updated by target kind.",
-                    MetricKind::Counter,
-                    value,
-                )
-                .with_labels(vec![MetricLabel::new("kind", kind)]),
-            );
+            let kind_labels = [MetricLabel::new("kind", kind)];
+            aether_common::push_metric_samples! {
+                samples, labels = &kind_labels;
+                Counter "usage_counter_outbox_flush_targets_total" => value, "Total usage counter outbox aggregate targets updated by target kind.";
+            };
         }
         samples
     }
@@ -358,7 +309,7 @@ mod tests {
         }
     }
 
-    fn sample_value(samples: &[aether_runtime::MetricSample], name: &str) -> u64 {
+    fn sample_value(samples: &[aether_common::runtime::MetricSample], name: &str) -> u64 {
         samples
             .iter()
             .find(|sample| sample.name == name)
@@ -366,7 +317,7 @@ mod tests {
             .expect("sample should exist")
     }
 
-    fn target_value(samples: &[aether_runtime::MetricSample], kind: &str) -> u64 {
+    fn target_value(samples: &[aether_common::runtime::MetricSample], kind: &str) -> u64 {
         samples
             .iter()
             .find(|sample| {

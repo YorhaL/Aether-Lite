@@ -114,14 +114,14 @@ impl ResponsesWebSocketRedactionRestorer {
 }
 
 struct ResponsesTurnAdmission {
-    _upstream_execution: Option<aether_runtime::ConcurrencyPermit>,
+    _upstream_execution: Option<aether_common::runtime::ConcurrencyPermit>,
     _upstream_target: Option<crate::upstream_admission::UpstreamTargetAdmissionPermit>,
 }
 
 impl ResponsesTurnAdmission {
     async fn acquire(
         state: &AppState,
-        plan: &aether_contracts::ExecutionPlan,
+        plan: &aether_common::contracts::ExecutionPlan,
         trace_id: &str,
     ) -> Result<Self, GatewayError> {
         let upstream_execution = acquire_upstream_execution_gate(state, trace_id).await?;
@@ -895,7 +895,7 @@ async fn read_idle_upstream(upstream: Option<&mut &mut UpstreamSession>) -> Idle
     }
 }
 
-fn first_event_timeout(plan: &aether_contracts::ExecutionPlan) -> Duration {
+fn first_event_timeout(plan: &aether_common::contracts::ExecutionPlan) -> Duration {
     plan.timeouts
         .as_ref()
         .and_then(|timeouts| timeouts.first_byte_ms)
@@ -903,7 +903,7 @@ fn first_event_timeout(plan: &aether_contracts::ExecutionPlan) -> Duration {
         .unwrap_or(DEFAULT_FIRST_EVENT_TIMEOUT)
 }
 
-fn turn_timeout(plan: &aether_contracts::ExecutionPlan) -> Duration {
+fn turn_timeout(plan: &aether_common::contracts::ExecutionPlan) -> Duration {
     plan.timeouts
         .as_ref()
         .and_then(|timeouts| timeouts.total_ms)
@@ -933,7 +933,7 @@ async fn send_gateway_error(
     let _ = send_client_message(client, AxumWsMessage::Text(event.into())).await;
 }
 
-async fn wait_for_connection_permit_loss(permit: Option<&aether_runtime::AdmissionPermit>) {
+async fn wait_for_connection_permit_loss(permit: Option<&aether_common::runtime::AdmissionPermit>) {
     let Some(permit) = permit else {
         std::future::pending::<()>().await;
         return;

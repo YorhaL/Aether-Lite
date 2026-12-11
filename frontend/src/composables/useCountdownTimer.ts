@@ -33,7 +33,7 @@ export function useCountdownTimer() {
  * @param diffMs 剩余毫秒数
  * @returns 格式化的倒计时字符串（如 "1:30" 或 "1:02:30"）
  */
-export function formatCountdown(diffMs: number): string {
+function formatCountdown(diffMs: number): string {
   const totalSeconds = Math.ceil(diffMs / 1000)
   if (totalSeconds <= 0) return translate('ui.probing')
 
@@ -67,86 +67,6 @@ export function getProbeCountdown(nextProbeAt: string | null | undefined, _tick:
     return formatCountdown(diffMs)
   }
   return translate('ui.probing')
-}
-
-/**
- * Codex 配额重置倒计时状态
- */
-export interface CodexResetStatus {
-  text: string
-  isUrgent: boolean
-  isCritical: boolean
-  isExpired: boolean
-}
-
-/**
- * 计算 Codex 配额重置倒计时
- * @param resetAt 绝对重置时间（Unix 秒）
- * @param resetSecs 相对剩余秒数（用于 fallback）
- * @param updatedAt 元数据更新时间（Unix 秒）
- * @param _tick 响应式触发器（传入 tick.value 以触发响应式更新）
- * @param remainingPercent 当前窗口剩余额度百分比（0-100，100 表示满额不启动倒计时）
- */
-export function getCodexResetCountdown(
-  resetAt: number | null | undefined,
-  resetSecs: number | null | undefined,
-  updatedAt: number | null | undefined,
-  _tick: number,
-  remainingPercent?: number | null
-): CodexResetStatus | null {
-  void _tick
-
-  if (remainingPercent != null) {
-    const normalizedRemaining = Number(remainingPercent)
-    if (Number.isFinite(normalizedRemaining) && normalizedRemaining >= 100) {
-      return null
-    }
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000)
-  let remaining: number
-
-  if (resetAt != null && resetAt > 0) {
-    // 优先绝对时间戳，避免相对秒数快照漂移。
-    remaining = resetAt - nowSec
-  } else if (resetSecs != null && resetSecs >= 0) {
-    if (updatedAt != null && updatedAt > 0) {
-      // 时钟偏移下 updatedAt 可能晚于当前时间，elapsed 需要下限钳制到 0。
-      const elapsedSec = Math.max(nowSec - updatedAt, 0)
-      remaining = resetSecs - elapsedSec
-    } else {
-      remaining = resetSecs
-    }
-  } else {
-    return null
-  }
-
-  if (remaining <= 0) {
-    return { get text() { return translate('ui.resetd2cd2e2') }, isUrgent: false, isCritical: false, isExpired: true }
-  }
-
-  const total = Math.floor(remaining)
-  const days = Math.floor(total / 86400)
-  const hours = Math.floor((total % 86400) / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
-  const pad = (n: number) => n.toString().padStart(2, '0')
-
-  let text: string
-  if (days > 0) {
-    text = translate('time.countdownDays', { days, time: `${hours}:${pad(minutes)}:${pad(seconds)}` })
-  } else if (hours > 0) {
-    text = `${hours}:${pad(minutes)}:${pad(seconds)}`
-  } else {
-    text = `${minutes}:${pad(seconds)}`
-  }
-
-  return {
-    text,
-    isUrgent: total < 3600,
-    isCritical: total < 300,
-    isExpired: false,
-  }
 }
 
 /**

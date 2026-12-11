@@ -104,10 +104,6 @@ pub(crate) fn header_value_str(headers: &http::HeaderMap, key: &str) -> Option<S
         .map(ToOwned::to_owned)
 }
 
-pub(crate) fn header_value_u64(headers: &http::HeaderMap, key: &str) -> Option<u64> {
-    header_value_str(headers, key).and_then(|value| value.parse::<u64>().ok())
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RequestOrigin {
     pub(crate) client_ip: Option<String>,
@@ -121,15 +117,6 @@ pub(crate) fn request_origin_from_headers(headers: &http::HeaderMap) -> RequestO
         user_agent: header_value_str(headers, http::header::USER_AGENT.as_str())
             .map(|value| truncate_chars(value.as_str(), 1_000)),
         forwarded_headers_trusted: false,
-    }
-}
-
-pub(crate) fn request_origin_from_trusted_headers(headers: &http::HeaderMap) -> RequestOrigin {
-    RequestOrigin {
-        client_ip: client_ip_from_headers(headers),
-        user_agent: header_value_str(headers, http::header::USER_AGENT.as_str())
-            .map(|value| truncate_chars(value.as_str(), 1_000)),
-        forwarded_headers_trusted: true,
     }
 }
 
@@ -281,34 +268,12 @@ fn copy_tls_header(
     );
 }
 
-fn client_ip_from_headers(headers: &http::HeaderMap) -> Option<String> {
-    header_value_str(headers, "x-forwarded-for")
-        .and_then(|value| {
-            value
-                .split(',')
-                .map(str::trim)
-                .find(|segment| !segment.is_empty() && !segment.eq_ignore_ascii_case("unknown"))
-                .map(|segment| truncate_chars(segment, 45))
-        })
-        .or_else(|| {
-            header_value_str(headers, "x-real-ip").and_then(|value| {
-                let value = value.trim();
-                (!value.is_empty() && !value.eq_ignore_ascii_case("unknown"))
-                    .then(|| truncate_chars(value, 45))
-            })
-        })
-}
-
 fn truncate_chars(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
 pub(crate) fn should_skip_request_header(name: &str) -> bool {
     crate::provider_transport::should_skip_request_header(name)
-}
-
-pub(crate) fn should_skip_upstream_passthrough_header(name: &str) -> bool {
-    crate::provider_transport::should_skip_upstream_passthrough_header(name)
 }
 
 pub(crate) fn should_skip_response_header(name: &str) -> bool {
@@ -368,7 +333,7 @@ pub(crate) fn should_skip_response_header(name: &str) -> bool {
 }
 
 pub(crate) fn collect_control_headers(headers: &http::HeaderMap) -> BTreeMap<String, String> {
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         headers
             .get_all(http::header::CONNECTION)
             .iter()
@@ -494,30 +459,6 @@ impl fmt::Display for RequestBodyNormalizationError {
 
 impl std::error::Error for RequestBodyNormalizationError {}
 
-pub(crate) fn normalize_request_body_headers_and_bytes(
-    headers: &mut http::HeaderMap,
-    body_bytes: Bytes,
-) -> Result<Bytes, RequestBodyNormalizationError> {
-    normalize_request_body_headers_and_bytes_with_limit(
-        headers,
-        body_bytes,
-        max_request_body_bytes(),
-    )
-}
-
-pub(crate) fn normalize_request_body_headers_and_bytes_with_limit(
-    headers: &mut http::HeaderMap,
-    body_bytes: Bytes,
-    limit_bytes: u64,
-) -> Result<Bytes, RequestBodyNormalizationError> {
-    normalize_request_body_headers_and_bytes_with_budget(
-        headers,
-        body_bytes,
-        limit_bytes,
-        &mut |_| Ok(()),
-    )
-}
-
 pub(crate) fn normalize_request_body_headers_and_bytes_with_budget(
     headers: &mut http::HeaderMap,
     body_bytes: Bytes,
@@ -534,15 +475,6 @@ pub(crate) fn normalize_request_body_headers_and_bytes_with_budget(
     headers.remove(http::header::CONTENT_ENCODING);
     headers.remove(http::header::CONTENT_LENGTH);
     Ok(Bytes::from(decoded.into_owned()))
-}
-
-/// Rejects a request whose declared `Content-Length` already exceeds the body
-/// limit, before the body is buffered into memory. Chunked or length-less
-/// requests pass this check and stay bounded by the post-decode guard instead.
-pub(crate) fn check_request_content_length(
-    headers: &http::HeaderMap,
-) -> Result<(), RequestBodyNormalizationError> {
-    check_request_content_length_with_limit(headers, max_request_body_bytes())
 }
 
 pub(crate) fn check_request_content_length_with_limit(
@@ -674,27 +606,6 @@ fn declared_request_content_length(
         .map_err(|_| RequestBodyNormalizationError::InvalidBodyFraming)
 }
 
-fn decode_single_request_body(
-    encoding: &str,
-    body_bytes: &[u8],
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_single_request_body_with_limit(encoding, body_bytes, max_request_body_bytes())
-}
-
-fn decode_single_request_body_with_limit(
-    encoding: &str,
-    body_bytes: &[u8],
-    limit: u64,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_single_request_body_with_budget(
-        encoding,
-        body_bytes,
-        limit,
-        body_bytes.len(),
-        &mut |_| Ok(()),
-    )
-}
-
 fn decode_single_request_body_with_budget(
     encoding: &str,
     body_bytes: &[u8],
@@ -741,39 +652,6 @@ fn decode_single_request_body_with_budget(
     }
 }
 
-fn decode_gzip_body(
-    encoding: &str,
-    body_bytes: &[u8],
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_gzip_body_with_limit(encoding, body_bytes, max_request_body_bytes())
-}
-
-fn decode_gzip_body_with_limit(
-    encoding: &str,
-    body_bytes: &[u8],
-    limit: u64,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    let mut decoder = GzDecoder::new(body_bytes);
-    read_request_decoder_to_end_with_limit(encoding, &mut decoder, limit)
-}
-
-fn decode_deflate_body(
-    encoding: &str,
-    body_bytes: &[u8],
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_deflate_body_with_limit(encoding, body_bytes, max_request_body_bytes())
-}
-
-fn decode_deflate_body_with_limit(
-    encoding: &str,
-    body_bytes: &[u8],
-    limit: u64,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_deflate_body_with_budget(encoding, body_bytes, limit, body_bytes.len(), &mut |_| {
-        Ok(())
-    })
-}
-
 fn decode_deflate_body_with_budget(
     encoding: &str,
     body_bytes: &[u8],
@@ -811,42 +689,6 @@ fn decode_deflate_body_with_budget(
         }
         Err(error) => Err(error),
     }
-}
-
-fn decode_zstd_body(
-    encoding: &str,
-    body_bytes: &[u8],
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    decode_zstd_body_with_limit(encoding, body_bytes, max_request_body_bytes())
-}
-
-fn decode_zstd_body_with_limit(
-    encoding: &str,
-    body_bytes: &[u8],
-    limit: u64,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    let mut decoder = zstd::stream::read::Decoder::new(body_bytes).map_err(|err| {
-        RequestBodyNormalizationError::DecodeFailed {
-            encoding: encoding.to_string(),
-            reason: err.to_string(),
-        }
-    })?;
-    read_request_decoder_to_end_with_limit(encoding, &mut decoder, limit)
-}
-
-fn read_request_decoder_to_end(
-    encoding: &str,
-    decoder: &mut impl Read,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    read_request_decoder_to_end_with_limit(encoding, decoder, max_request_body_bytes())
-}
-
-fn read_request_decoder_to_end_with_limit(
-    encoding: &str,
-    decoder: &mut impl Read,
-    limit: u64,
-) -> Result<Vec<u8>, RequestBodyNormalizationError> {
-    read_request_decoder_to_end_with_budget(encoding, decoder, limit, 0, &mut |_| Ok(()))
 }
 
 fn read_request_decoder_to_end_with_budget(
@@ -912,24 +754,11 @@ fn read_request_decoder_to_end_with_budget(
     }
 }
 
-pub(crate) fn header_equals(
-    headers: &reqwest::header::HeaderMap,
-    key: &'static str,
-    expected: &str,
-) -> bool {
-    headers
-        .get(key)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| value.eq_ignore_ascii_case(expected))
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        decoded_request_body_bytes, effective_client_ip, normalize_request_body_headers_and_bytes,
-        request_origin_from_headers, request_origin_from_headers_and_remote_addr,
-        request_origin_from_trusted_headers, should_skip_response_header,
+        decoded_request_body_bytes, effective_client_ip, request_origin_from_headers,
+        request_origin_from_headers_and_remote_addr, should_skip_response_header,
         tls_fingerprint_from_headers, RequestBodyNormalizationError, RequestOrigin,
     };
 
@@ -992,30 +821,6 @@ mod tests {
         io::Write,
         net::{IpAddr, Ipv4Addr, SocketAddr},
     };
-
-    #[test]
-    fn trusted_request_origin_prefers_first_forwarded_for_ip() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            HeaderValue::from_static(" 203.0.113.8, 10.0.0.1 "),
-        );
-        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
-        headers.insert(
-            http::header::USER_AGENT,
-            HeaderValue::from_static("Claude-Code/1.0"),
-        );
-
-        assert_eq!(
-            request_origin_from_trusted_headers(&headers),
-            RequestOrigin {
-                client_ip: Some("203.0.113.8".to_string()),
-                user_agent: Some("Claude-Code/1.0".to_string()),
-                forwarded_headers_trusted: true,
-            }
-        );
-        assert_eq!(request_origin_from_headers(&headers).client_ip, None);
-    }
 
     #[test]
     fn effective_client_ip_ignores_forwarded_headers_from_untrusted_peers() {
@@ -1247,9 +1052,11 @@ mod tests {
             HeaderValue::from_static("999"),
         );
 
-        let decoded = normalize_request_body_headers_and_bytes(
+        let decoded = super::normalize_request_body_headers_and_bytes_with_budget(
             &mut headers,
             axum::body::Bytes::from(encoded),
+            super::max_request_body_bytes(),
+            &mut |_| Ok(()),
         )
         .expect("body should normalize");
 
@@ -1619,33 +1426,6 @@ mod tests {
                 }
             ));
         }
-    }
-
-    #[test]
-    fn check_request_content_length_allows_missing_or_within_limit() {
-        let empty = HeaderMap::new();
-        assert!(super::check_request_content_length(&empty).is_ok());
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            http::header::CONTENT_LENGTH,
-            HeaderValue::from_static("1024"),
-        );
-        assert!(super::check_request_content_length(&headers).is_ok());
-    }
-
-    #[test]
-    fn trusted_request_origin_uses_real_ip_after_empty_forwarded_for_segments() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", HeaderValue::from_static(" , unknown "));
-        headers.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
-
-        assert_eq!(
-            request_origin_from_trusted_headers(&headers)
-                .client_ip
-                .as_deref(),
-            Some("198.51.100.4")
-        );
     }
 
     #[test]

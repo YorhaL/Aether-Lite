@@ -12,35 +12,6 @@ pub(crate) fn resolve_core_error_background_report_kind(report_kind: &str) -> Op
     core_error_background_report_kind(report_kind).map(ToOwned::to_owned)
 }
 
-pub(crate) fn resolve_local_sync_error_status_code(
-    status_code: u16,
-    body_json: &serde_json::Value,
-) -> u16 {
-    if (400..600).contains(&status_code) {
-        return status_code;
-    }
-
-    let object = body_json.as_object();
-    let error = object
-        .and_then(|value| value.get("error"))
-        .and_then(serde_json::Value::as_object);
-    for key in ["status", "code"] {
-        for source in [error, object].into_iter().flatten() {
-            let Some(value) = source.get(key) else {
-                continue;
-            };
-            let parsed = value
-                .as_u64()
-                .and_then(|value| u16::try_from(value).ok())
-                .or_else(|| value.as_str().and_then(|value| value.parse::<u16>().ok()));
-            if parsed.is_some_and(|value| (400..600).contains(&value)) {
-                return parsed.unwrap_or(400);
-            }
-        }
-    }
-    400
-}
-
 pub(crate) fn strip_utf8_bom_and_ws(mut body: &[u8]) -> &[u8] {
     loop {
         body = body
@@ -53,17 +24,6 @@ pub(crate) fn strip_utf8_bom_and_ws(mut body: &[u8]) -> &[u8] {
             return body;
         }
     }
-}
-
-pub(crate) fn has_nested_error(value: &serde_json::Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    object.get("error").is_some_and(|error| !error.is_null())
-        || object
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| value == "error")
 }
 
 pub(crate) async fn submit_local_core_error_or_sync_finalize(

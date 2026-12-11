@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, reactive, type App, type ComponentPublicInstance } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick, reactive, type ComponentPublicInstance } from 'vue'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 import ProviderSchedulingView from '@/features/providers/components/ProviderSchedulingView.vue'
 import { createEmptyModelPolicy, createEmptyRoutingGroupConfig, getModelScheduling, savePerModelRoutingConfig, type RoutingModelPolicy } from '@/features/routing/utils/routingPolicy'
 import { createSchedulingPolicy, readSchedulingPolicies, writeSchedulingPolicies } from '@/features/routing/utils/schedulingPolicies'
@@ -24,7 +25,6 @@ vi.mock('@/features/providers/composables/useSchedulingProviderBalance', () => (
 vi.mock('@/utils/logger', () => ({ log: { error: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/features/routing/components/RoutingPriorityPolicyEditor.vue', () => ({ default: { render: () => null } }))
 
-const mounted: Array<{ app: App, root: HTMLElement }> = []
 let workspaceInstance: ComponentPublicInstance & { updatePriorityPolicy: (policy: RoutingModelPolicy) => void }
 
 function group(id: string): RoutingGroupRecord {
@@ -41,11 +41,7 @@ function group(id: string): RoutingGroupRecord {
   }
 }
 
-async function flush() {
-  await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
-  await nextTick()
-}
+const flush = () => settleDom()
 
 async function mountPage(groups = [group('strategy-a'), group('strategy-b')]) {
   routingApi.listRoutingGroups.mockResolvedValue({ items: groups, total: groups.length })
@@ -54,11 +50,8 @@ async function mountPage(groups = [group('strategy-a'), group('strategy-b')]) {
     ...payload,
     version: 2,
   }))
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp(ProviderSchedulingView, { onContextChange: contextChange })
-  workspaceInstance = app.mount(root) as typeof workspaceInstance
-  mounted.push({ app, root })
+  const { root, vm } = mountComponent(ProviderSchedulingView, { props: { onContextChange: contextChange } })
+  workspaceInstance = vm as typeof workspaceInstance
   await flush()
   button(root, '故障转移').click()
   await flush()
@@ -90,25 +83,12 @@ async function editJson(root: HTMLElement, section: string, value: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  })
   globalModelsApi.getGlobalModels.mockResolvedValue({ models: [
     { id: 'id-a', name: 'model-a', display_name: '模型 A' },
     { id: 'id-b', name: 'model-b', display_name: '模型 B' },
   ] })
   route.name = 'ProviderManagement'
   route.query.group = 'strategy-a'
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  vi.unstubAllGlobals()
 })
 
 describe('ProviderSchedulingView failover persistence', () => {

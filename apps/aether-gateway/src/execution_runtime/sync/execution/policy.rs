@@ -1,4 +1,4 @@
-use aether_contracts::ResponseBody;
+use aether_common::contracts::ResponseBody;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -72,7 +72,7 @@ fn remove_header_case_insensitive(headers: &mut BTreeMap<String, String>, name: 
 mod tests {
     use std::collections::BTreeMap;
 
-    use aether_contracts::ResponseBody;
+    use aether_common::contracts::ResponseBody;
     use base64::Engine as _;
     use serde_json::json;
 

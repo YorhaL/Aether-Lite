@@ -2,10 +2,8 @@ use super::super::error::GatewayError;
 use super::super::{scheduler, usage};
 use super::AppState;
 
-mod announcements;
 mod api_key_exports;
 mod auth;
-mod background_tasks;
 mod billing;
 mod candidate_queries;
 mod security;

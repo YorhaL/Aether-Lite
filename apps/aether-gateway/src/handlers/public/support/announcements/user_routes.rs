@@ -1,4 +1,4 @@
-use aether_data::repository::announcements::UserAnnouncementListQuery;
+use aether_db::repository::announcements::UserAnnouncementListQuery;
 use axum::{
     body::Body,
     http,
@@ -256,7 +256,7 @@ async fn mark_all_announcements_read(
     loop {
         let page = state
             .list_announcements(
-                &aether_data::repository::announcements::AnnouncementListQuery {
+                &aether_db::repository::announcements::AnnouncementListQuery {
                     active_only: true,
                     offset,
                     limit: PAGE_SIZE,

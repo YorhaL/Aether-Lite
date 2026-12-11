@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
+use aether_db::repository::candidate_selection::StoredMinimalCandidateSelectionRow;
 use axum::{
     body::Body,
     http,

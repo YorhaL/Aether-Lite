@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type LocationQueryRaw } from 'vue-router'
+import { mountComponent, settleDom } from '@/tests/helpers/mount'
 import ProviderSchedulingView from '../ProviderSchedulingView.vue'
 import ProviderTableHeader from '../ProviderTableHeader.vue'
 import { createEmptyRoutingGroupConfig, setDefaultProviderPriorityOverrides, type RoutingGroupConfig } from '@/features/routing/utils/routingPolicy'
@@ -43,16 +44,13 @@ vi.mock('@/features/routing/components/RoutingSchedulingPolicyEditor.vue', async
   }
 })
 
-const mounted: Array<{ app: App; root: HTMLElement }> = []
 const collapsedStorageKey = 'aether-provider-policy-collapsed'
 const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
 function group(id: string, overrides: Partial<RoutingGroupRecord> = {}): RoutingGroupRecord {
   return { id, name: id, enabled: true, is_system_default: false, sort_order: 0, config_json: createEmptyRoutingGroupConfig(), version: 1, created_at: 1, updated_at: 1, ...overrides }
 }
 async function flush() {
-  await nextTick()
-  await new Promise(resolve => setTimeout(resolve, 0))
-  await nextTick()
+  await settleDom()
   await vi.waitFor(() => {
     expect(document.querySelector('#provider-policy-editor.policy-panel-enter-active, #provider-policy-editor.policy-panel-leave-active')).toBeNull()
   }, { interval: 10 })
@@ -81,12 +79,7 @@ async function mountWorkspace(query: LocationQueryRaw = {}, items = [group('firs
   ] })
   await router.push({ name: 'ProviderManagement', query })
   await router.isReady()
-  const root = document.createElement('div')
-  document.body.appendChild(root)
-  const app = createApp({ render: () => h(RouterView) })
-  app.use(router)
-  app.mount(root)
-  mounted.push({ app, root })
+  const { root } = mountComponent({ render: () => h(RouterView) }, { plugins: [router] })
   await flush()
   return { root, router, providerRevision, workspace }
 }
@@ -127,7 +120,6 @@ beforeEach(() => {
   localStorage.removeItem(collapsedStorageKey)
   commitFailoverDrafts.mockReturnValue(true)
   confirm.mockResolvedValue(false)
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
     matches: false,
     media: query,
@@ -141,7 +133,6 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true })
 })
 afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) { app.unmount(); root.remove() }
   localStorage.removeItem(collapsedStorageKey)
   vi.unstubAllGlobals()
   if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)

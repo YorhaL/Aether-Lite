@@ -61,15 +61,6 @@ export interface AsyncTaskItem {
   submitted_at?: string | null
 }
 
-export interface AsyncTaskEvent {
-  id: string
-  run_id: string
-  event_type: string
-  message: string
-  payload: unknown
-  created_at: string
-}
-
 export interface CandidateKeyInfo {
   index: number
   provider_id: string
@@ -178,11 +169,6 @@ export const asyncTasksApi = {
 
   async getDetail(taskId: string): Promise<AsyncTaskDetail> {
     const response = await apiClient.get<AsyncTaskDetail>(`/api/admin/tasks/${taskId}`)
-    return response.data
-  },
-
-  async getEvents(taskId: string): Promise<{ items: AsyncTaskEvent[] }> {
-    const response = await apiClient.get<{ items: AsyncTaskEvent[] }>(`/api/admin/tasks/${taskId}/events`)
     return response.data
   },
 

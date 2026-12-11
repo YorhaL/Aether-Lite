@@ -193,7 +193,7 @@ function hasTerminalSuccessStatusCode(
     record.status_code < 300
 }
 
-export function isUsageRecordFailed(record: UsageFailureSignal & Pick<UsageRecord, 'status'>): boolean {
+export function isUsageRecordFailed(record: UsageDisplayStatusRecord): boolean {
   const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : ''
   if (status) {
     if (status === 'pending' || status === 'streaming') {

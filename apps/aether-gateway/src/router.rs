@@ -1,5 +1,5 @@
-use aether_gateway_frontdoor::http_connection_limit;
-use aether_gateway_frontdoor::HttpConnectionBudget;
+use crate::frontdoor::http_connection_limit;
+use crate::frontdoor::HttpConnectionBudget;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use tower::{Service as _, ServiceExt};
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::warn;
 
-use aether_gateway_frontdoor::access_log_middleware;
-use aether_runtime::{prometheus_response, ConcurrencyError};
+use crate::frontdoor::access_log_middleware;
+use aether_common::runtime::{prometheus_response, ConcurrencyError};
 use aether_runtime_state::RuntimeSemaphoreError;
 
 use super::{api, handlers::proxy::proxy_request, middleware, state::AppState};

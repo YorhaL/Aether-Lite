@@ -1,4 +1,4 @@
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -56,24 +56,6 @@ pub(super) async fn system_config_usize(
             .unwrap_or(default),
         Some(Value::String(value)) => value.trim().parse::<usize>().unwrap_or(default),
         _ => default,
-    })
-}
-
-pub(super) async fn system_config_string(
-    data: &GatewayDataState,
-    key: &str,
-    default: &str,
-) -> Result<String, DataLayerError> {
-    Ok(match data.find_system_config_value(key).await? {
-        Some(Value::String(value)) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                default.to_string()
-            } else {
-                trimmed.to_string()
-            }
-        }
-        _ => default.to_string(),
     })
 }
 

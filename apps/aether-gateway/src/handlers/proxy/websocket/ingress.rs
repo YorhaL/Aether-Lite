@@ -34,7 +34,7 @@ pub(crate) struct WebSocketRequestContext {
     pub(crate) remote_addr: SocketAddr,
     pub(crate) client_ip: IpAddr,
     pub(crate) decision: GatewayControlDecision,
-    pub(crate) websocket_connection_permit: Option<aether_runtime::AdmissionPermit>,
+    pub(crate) websocket_connection_permit: Option<aether_common::runtime::AdmissionPermit>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +50,7 @@ pub(crate) enum AuthenticatedAiWebSocketUpgradePreparation {
 pub(crate) struct AuthenticatedAiWebSocketUpgrade {
     state: AppState,
     context: WebSocketRequestContext,
-    request_permit: Option<aether_runtime::AdmissionPermit>,
+    request_permit: Option<aether_common::runtime::AdmissionPermit>,
 }
 
 impl AuthenticatedAiWebSocketUpgrade {
@@ -340,7 +340,7 @@ fn websocket_admission_error_response(
     error: RequestAdmissionError,
 ) -> Result<Response<Body>, GatewayError> {
     match error {
-        RequestAdmissionError::Local(aether_runtime::ConcurrencyError::Saturated {
+        RequestAdmissionError::Local(aether_common::runtime::ConcurrencyError::Saturated {
             gate,
             limit,
         })
@@ -350,9 +350,11 @@ fn websocket_admission_error_response(
         | RequestAdmissionError::Distributed(
             aether_runtime_state::RuntimeSemaphoreError::Unavailable { gate, limit, .. },
         ) => build_local_overloaded_response(trace_id, Some(decision), request_path, gate, limit),
-        RequestAdmissionError::Local(aether_runtime::ConcurrencyError::Closed { gate }) => Err(
-            GatewayError::Internal(format!("gateway concurrency gate {gate} is closed")),
-        ),
+        RequestAdmissionError::Local(aether_common::runtime::ConcurrencyError::Closed { gate }) => {
+            Err(GatewayError::Internal(format!(
+                "gateway concurrency gate {gate} is closed"
+            )))
+        }
         RequestAdmissionError::Distributed(
             aether_runtime_state::RuntimeSemaphoreError::InvalidConfiguration(message),
         ) => Err(GatewayError::Internal(message)),

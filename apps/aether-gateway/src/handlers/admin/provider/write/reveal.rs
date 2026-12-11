@@ -1,5 +1,5 @@
 use crate::handlers::admin::request::AdminAppState;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use serde_json::json;
 
 pub(crate) fn build_admin_reveal_key_payload(

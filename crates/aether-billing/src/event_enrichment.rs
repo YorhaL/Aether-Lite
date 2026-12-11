@@ -1,13 +1,13 @@
-use aether_data_contracts::repository::billing::StoredBillingModelContext;
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::billing::StoredBillingModelContext;
+use aether_db::repository::usage::{
     extract_provider_cache_ttl_minutes_from_metadata, resolve_provider_cache_ttl_minutes,
     resolve_provider_service_tier_from_request_capture,
 };
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     CANCELLED_REQUEST_FEE_METADATA_KEY, USAGE_AVAILABLE_METADATA_KEY,
     USAGE_PRICING_AVAILABLE_METADATA_KEY,
 };
-use aether_data_contracts::DataLayerError;
+use aether_db::DataLayerError;
 use aether_usage_runtime::{UsageEvent, UsageEventType};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
@@ -498,8 +498,8 @@ fn clear_usage_costs(event: &mut UsageEvent) {
 #[cfg(test)]
 mod tests {
 
-    use aether_data_contracts::repository::billing::StoredBillingModelContext;
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+    use aether_db::repository::billing::StoredBillingModelContext;
+    use aether_db::repository::usage::UsageBodyCaptureState;
 
     use aether_usage_runtime::{UsageEvent, UsageEventData, UsageEventType};
     use async_trait::async_trait;
@@ -522,8 +522,7 @@ mod tests {
             _provider_id: &str,
             _provider_api_key_id: Option<&str>,
             _model_id: &str,
-        ) -> Result<Option<StoredBillingModelContext>, aether_data_contracts::DataLayerError>
-        {
+        ) -> Result<Option<StoredBillingModelContext>, aether_db::DataLayerError> {
             Ok(self.model_id_context.clone())
         }
 
@@ -532,8 +531,7 @@ mod tests {
             _provider_id: &str,
             _provider_api_key_id: Option<&str>,
             _global_model_name: &str,
-        ) -> Result<Option<StoredBillingModelContext>, aether_data_contracts::DataLayerError>
-        {
+        ) -> Result<Option<StoredBillingModelContext>, aether_db::DataLayerError> {
             Ok(self.name_context.clone())
         }
     }
@@ -1305,9 +1303,7 @@ mod tests {
             assert_eq!(event.data.output_tokens, Some(500));
             let metadata = event.data.request_metadata.as_ref().unwrap();
             assert_eq!(
-                aether_data_contracts::repository::usage::cancelled_request_fee_is_billable(Some(
-                    metadata
-                )),
+                aether_db::repository::usage::cancelled_request_fee_is_billable(Some(metadata)),
                 request_price.is_some()
             );
             if request_price.is_some() {

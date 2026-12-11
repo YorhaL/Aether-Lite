@@ -1,4 +1,4 @@
-use aether_data::repository::wallet::{AdminWalletListQuery, StoredAdminWalletListItem};
+use aether_db::repository::wallet::{AdminWalletListQuery, StoredAdminWalletListItem};
 
 use crate::{AppState, GatewayError};
 

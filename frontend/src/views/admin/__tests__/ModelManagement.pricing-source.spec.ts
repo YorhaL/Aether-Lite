@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import type { GlobalModelResponse } from '@/api/global-models'
 import type { ModelsDevModelItem } from '@/api/models-dev'
@@ -61,45 +61,12 @@ vi.mock('@/composables/useClipboard', () => ({
   useClipboard: () => ({ copyToClipboard: vi.fn() }),
 }))
 
-vi.mock('@/features/models/components/GlobalModelFormDialog.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ChildStub',
-      setup: () => () => null,
-    }),
-  }
-})
+const emptyComponent = vi.hoisted(() => async () => ({ default: (await import('@/tests/helpers/uiStubs')).EmptyStub }))
 
-vi.mock('@/features/models/components/ModelDetailDrawer.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ChildStub',
-      setup: () => () => null,
-    }),
-  }
-})
-
-vi.mock('@/features/models/components/ExternalModelsAccessControl.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ChildStub',
-      setup: () => () => null,
-    }),
-  }
-})
-
-vi.mock('@/features/providers/components/ProviderModelFormDialog.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ChildStub',
-      setup: () => () => null,
-    }),
-  }
-})
+vi.mock('@/features/models/components/GlobalModelFormDialog.vue', emptyComponent)
+vi.mock('@/features/models/components/ModelDetailDrawer.vue', emptyComponent)
+vi.mock('@/features/models/components/ExternalModelsAccessControl.vue', emptyComponent)
+vi.mock('@/features/providers/components/ProviderModelFormDialog.vue', emptyComponent)
 
 const pricing = {
   tiers: [{
@@ -120,20 +87,13 @@ const onlineModel: ModelsDevModelItem = {
   tieredPricing: pricing,
 }
 
-let mountedApp: App | null = null
-let mountedRoot: HTMLElement | null = null
 let persistedModel: GlobalModelResponse
 
 function cloneModel(model: GlobalModelResponse): GlobalModelResponse {
   return JSON.parse(JSON.stringify(model)) as GlobalModelResponse
 }
 
-async function settle() {
-  for (let index = 0; index < 8; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(8)
 
 function findButton(text: string): HTMLButtonElement {
   const button = [...document.body.querySelectorAll('button')]
@@ -144,12 +104,7 @@ function findButton(text: string): HTMLButtonElement {
   return button
 }
 
-function mountView() {
-  mountedRoot = document.createElement('div')
-  document.body.appendChild(mountedRoot)
-  mountedApp = createApp(ModelManagement)
-  mountedApp.mount(mountedRoot)
-}
+const mountView = () => mountComponent(ModelManagement)
 
 beforeEach(() => {
   persistedModel = {
@@ -190,14 +145,6 @@ beforeEach(() => {
   apiMocks.getProvidersSummary.mockResolvedValue({ items: [] })
   interactionMocks.confirm.mockResolvedValue(true)
   interactionMocks.confirmDanger.mockResolvedValue(true)
-})
-
-afterEach(() => {
-  mountedApp?.unmount()
-  mountedRoot?.remove()
-  mountedApp = null
-  mountedRoot = null
-  document.body.innerHTML = ''
 })
 
 describe('ModelManagement pricing-source workflow', () => {

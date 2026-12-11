@@ -15,10 +15,7 @@ fn config() -> UsageRuntimeConfig {
 }
 
 fn store() -> CloneQueueConfiguredUsageStore {
-    CloneQueueConfiguredUsageStore {
-        records: Arc::new(Mutex::new(Vec::new())),
-        queue: Arc::new(RuntimeState::memory(MemoryRuntimeStateConfig::default())),
-    }
+    CloneQueueConfiguredUsageStore::memory()
 }
 
 fn terminal(request_id: &str) -> UsageEvent {
@@ -37,6 +34,25 @@ fn terminal(request_id: &str) -> UsageEvent {
     )
 }
 
+async fn stream_len(queue: &Arc<dyn RuntimeQueueStore>, runtime: &UsageRuntime) -> u64 {
+    queue
+        .stats(&runtime.config.stream_key, None)
+        .await
+        .unwrap()
+        .stream_length
+}
+
+async fn group_pending(queue: &Arc<dyn RuntimeQueueStore>, runtime: &UsageRuntime) -> u64 {
+    queue
+        .stats(
+            &runtime.config.stream_key,
+            Some(&runtime.config.consumer_group),
+        )
+        .await
+        .unwrap()
+        .group_pending
+}
+
 #[tokio::test]
 async fn usage_shutdown_waits_for_a_producer_before_closing_admission() {
     let runtime = UsageRuntime::new(config()).unwrap();
@@ -53,12 +69,7 @@ async fn usage_shutdown_waits_for_a_producer_before_closing_admission() {
     task.await.unwrap().unwrap();
     assert_eq!(runtime.local_work_pending(), 0);
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         1
     );
     runtime.shutdown(Duration::from_secs(1)).await.unwrap();
@@ -69,12 +80,7 @@ async fn usage_shutdown_waits_for_a_producer_before_closing_admission() {
         .record_terminal_event(&store, terminal("closed-direct-api"))
         .await;
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         1
     );
 }
@@ -100,12 +106,7 @@ async fn usage_shutdown_persists_concurrent_terminal_handoffs() {
         result.unwrap();
     }
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         128
     );
     assert_eq!(runtime.local_work_pending(), 0);
@@ -125,15 +126,10 @@ async fn usage_shutdown_wakes_retry_backoff_and_preserves_all_buffered_events() 
         ));
     }
     runtime.shutdown(Duration::from_secs(3)).await.unwrap();
-    assert_eq!(runtime.enqueue_retry.pending(), 0);
-    assert_eq!(runtime.enqueue_retry.recovered_total(), 32);
+    assert_eq!(acq_u64(&runtime.enqueue_retry.metrics.pending), 0);
+    assert_eq!(acq_u64(&runtime.enqueue_retry.metrics.recovered_total), 32);
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         32
     );
 }
@@ -155,18 +151,13 @@ async fn usage_shutdown_failure_retains_retry_work_for_a_later_attempt() {
     ));
     let result = runtime.shutdown(Duration::from_millis(150)).await;
     assert!(matches!(result, Err(DataLayerError::TimedOut(_))));
-    assert_eq!(runtime.enqueue_retry.pending(), 1);
+    assert_eq!(acq_u64(&runtime.enqueue_retry.metrics.pending), 1);
     assert!(flaky.append_attempts.load(Ordering::Acquire) <= 4);
     flaky.remaining_failures.store(0, Ordering::Release);
     runtime.shutdown(Duration::from_secs(3)).await.unwrap();
-    assert_eq!(runtime.enqueue_retry.recovered_total(), 1);
+    assert_eq!(acq_u64(&runtime.enqueue_retry.metrics.recovered_total), 1);
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         1
     );
 }
@@ -189,12 +180,7 @@ async fn usage_shutdown_flushes_delayed_lifecycle_without_waiting_for_its_timer(
     runtime.shutdown(Duration::from_secs(3)).await.unwrap();
     assert_eq!(runtime.local_work_pending(), 0);
     assert_eq!(
-        store
-            .queue
-            .stats(&runtime.config.stream_key, None)
-            .await
-            .unwrap()
-            .stream_length,
+        stream_len(&store.queue, &runtime).await,
         1
     );
 }
@@ -225,15 +211,8 @@ async fn usage_shutdown_stops_every_idle_worker_and_supervisor() {
 #[tokio::test]
 async fn usage_shutdown_does_not_cancel_a_write_or_ack_its_unfinished_record() {
     let runtime = UsageRuntime::new(config()).unwrap();
-    let store = BlockingWriteQueueConfiguredUsageStore {
-        records: Arc::new(Mutex::new(Vec::new())),
-        queue: store().queue,
-        write_started: Arc::new(tokio::sync::Notify::new()),
-        release_writes: Arc::new(tokio::sync::Notify::new()),
-        writes_completed: Arc::new(AtomicUsize::new(0)),
-    };
-    let queue = UsageQueue::new(Arc::clone(&store.queue), runtime.config.clone()).unwrap();
-    queue.ensure_consumer_group().await.unwrap();
+    let store = BlockingWriteQueueConfiguredUsageStore::memory();
+    let queue = init_queue(Arc::clone(&store.queue), &runtime.config).await;
     queue.enqueue(&terminal("in-flight-worker")).await.unwrap();
     let worker = runtime.spawn_worker(Arc::new(store.clone())).unwrap();
     timeout(Duration::from_secs(3), store.write_started.notified())
@@ -242,15 +221,7 @@ async fn usage_shutdown_does_not_cancel_a_write_or_ack_its_unfinished_record() {
     assert!(runtime.shutdown(Duration::from_millis(50)).await.is_err());
     assert!(!worker.is_finished());
     assert_eq!(
-        store
-            .queue
-            .stats(
-                &runtime.config.stream_key,
-                Some(&runtime.config.consumer_group)
-            )
-            .await
-            .unwrap()
-            .group_pending,
+        group_pending(&store.queue, &runtime).await,
         1
     );
     store.release_writes.notify_one();
@@ -258,15 +229,7 @@ async fn usage_shutdown_does_not_cancel_a_write_or_ack_its_unfinished_record() {
     worker.await.unwrap();
     assert_eq!(store.writes_completed.load(Ordering::Acquire), 1);
     assert_eq!(
-        store
-            .queue
-            .stats(
-                &runtime.config.stream_key,
-                Some(&runtime.config.consumer_group)
-            )
-            .await
-            .unwrap()
-            .group_pending,
+        group_pending(&store.queue, &runtime).await,
         0
     );
 }
@@ -298,15 +261,7 @@ async fn usage_shutdown_consumes_process_local_queue_before_stopping_workers() {
     worker.await.unwrap();
     assert_eq!(store.records.lock().unwrap().len(), 64);
     assert_eq!(
-        store
-            .queue
-            .stats(
-                &runtime.config.stream_key,
-                Some(&runtime.config.consumer_group)
-            )
-            .await
-            .unwrap()
-            .group_pending,
+        group_pending(&store.queue, &runtime).await,
         0
     );
 }

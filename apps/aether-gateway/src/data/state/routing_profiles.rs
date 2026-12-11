@@ -1,4 +1,4 @@
-use aether_data_contracts::repository::routing_profiles::{
+use aether_db::repository::routing_profiles::{
     CreateRoutingGroupBindingRecord, CreateRoutingGroupRecord, CreateRoutingGroupVersionRecord,
     RoutingGroupBindingQuery, RoutingGroupLookupKey, RoutingGroupReadRepository,
     StoredRoutingGroup, StoredRoutingGroupBinding, StoredRoutingGroupVersion,
@@ -58,27 +58,9 @@ impl GatewayDataState {
         &self,
         record: CreateRoutingGroupRecord,
     ) -> Result<Option<StoredRoutingGroup>, DataLayerError> {
-        match &self.routing_group_writer {
+        match self.pg().map(aether_db::PostgresBackend::routing_groups) {
             Some(repository) => repository.create_routing_group(record).await.map(Some),
             None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn update_routing_group(
-        &self,
-        id: &str,
-        patch: UpdateRoutingGroupRecord,
-    ) -> Result<Option<StoredRoutingGroup>, DataLayerError> {
-        match &self.routing_group_writer {
-            Some(repository) => repository.update_routing_group(id, patch).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn delete_routing_group(&self, id: &str) -> Result<bool, DataLayerError> {
-        match &self.routing_group_writer {
-            Some(repository) => repository.delete_routing_group(id).await,
-            None => Ok(false),
         }
     }
 
@@ -86,7 +68,7 @@ impl GatewayDataState {
         &self,
         record: CreateRoutingGroupBindingRecord,
     ) -> Result<Option<StoredRoutingGroupBinding>, DataLayerError> {
-        match &self.routing_group_writer {
+        match self.pg().map(aether_db::PostgresBackend::routing_groups) {
             Some(repository) => repository
                 .create_routing_group_binding(record)
                 .await
@@ -95,32 +77,11 @@ impl GatewayDataState {
         }
     }
 
-    pub(crate) async fn update_routing_group_binding(
-        &self,
-        id: &str,
-        patch: UpdateRoutingGroupBindingRecord,
-    ) -> Result<Option<StoredRoutingGroupBinding>, DataLayerError> {
-        match &self.routing_group_writer {
-            Some(repository) => repository.update_routing_group_binding(id, patch).await,
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) async fn delete_routing_group_binding(
-        &self,
-        id: &str,
-    ) -> Result<bool, DataLayerError> {
-        match &self.routing_group_writer {
-            Some(repository) => repository.delete_routing_group_binding(id).await,
-            None => Ok(false),
-        }
-    }
-
     pub(crate) async fn create_routing_group_version(
         &self,
         record: CreateRoutingGroupVersionRecord,
     ) -> Result<Option<StoredRoutingGroupVersion>, DataLayerError> {
-        match &self.routing_group_writer {
+        match self.pg().map(aether_db::PostgresBackend::routing_groups) {
             Some(repository) => repository
                 .create_routing_group_version(record)
                 .await
@@ -128,4 +89,11 @@ impl GatewayDataState {
             None => Ok(None),
         }
     }
+}
+
+pg_delegate! {
+    update_routing_group(id: &str, patch: UpdateRoutingGroupRecord) -> Option<StoredRoutingGroup> => routing_groups.update_routing_group(id, patch) else Ok(None);
+    delete_routing_group(id: &str) -> bool => routing_groups.delete_routing_group(id) else Ok(false);
+    update_routing_group_binding(id: &str, patch: UpdateRoutingGroupBindingRecord) -> Option<StoredRoutingGroupBinding> => routing_groups.update_routing_group_binding(id, patch) else Ok(None);
+    delete_routing_group_binding(id: &str) -> bool => routing_groups.delete_routing_group_binding(id) else Ok(false);
 }

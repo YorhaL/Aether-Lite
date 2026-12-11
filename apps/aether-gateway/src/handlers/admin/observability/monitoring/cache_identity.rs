@@ -25,7 +25,7 @@ async fn admin_monitoring_list_user_summaries_by_ids(
     state: &AdminAppState<'_>,
     user_ids: &[String],
 ) -> Result<
-    std::collections::BTreeMap<String, aether_data::repository::users::StoredUserSummary>,
+    std::collections::BTreeMap<String, aether_db::repository::users::StoredUserSummary>,
     GatewayError,
 > {
     if user_ids.is_empty() {
@@ -46,7 +46,7 @@ pub(super) async fn admin_monitoring_load_affinity_identity_maps(
 ) -> Result<
     (
         std::collections::BTreeMap<String, crate::data::GatewayAuthApiKeyExportRecord>,
-        std::collections::BTreeMap<String, aether_data::repository::users::StoredUserSummary>,
+        std::collections::BTreeMap<String, aether_db::repository::users::StoredUserSummary>,
     ),
     GatewayError,
 > {
@@ -71,7 +71,7 @@ pub(super) async fn admin_monitoring_load_affinity_identity_maps(
 pub(super) async fn admin_monitoring_find_user_summary_by_id(
     state: &AdminAppState<'_>,
     user_id: &str,
-) -> Result<Option<aether_data::repository::users::StoredUserSummary>, GatewayError> {
+) -> Result<Option<aether_db::repository::users::StoredUserSummary>, GatewayError> {
     if user_id.trim().is_empty() {
         return Ok(None);
     }

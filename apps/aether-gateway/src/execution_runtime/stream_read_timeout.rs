@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use aether_contracts::ExecutionPlan;
+use aether_common::contracts::ExecutionPlan;
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
 

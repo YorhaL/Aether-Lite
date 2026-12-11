@@ -1,10 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, reactive, ref, type App } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, reactive, ref } from 'vue'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import ModelsTab from '../ModelsTab.vue'
-import { createI18n } from '@/i18n'
 import type { Model, ProviderWithEndpointsSummary } from '@/api/endpoints'
-import type {  } from '@/api/endpoints/keys'
 
 const keyMocks = vi.hoisted(() => ({ getProviderKeys: vi.fn() }))
 const testMocks = vi.hoisted(() => ({ startTest: vi.fn() }))
@@ -40,14 +39,9 @@ vi.mock('@/composables/useModelTest', () => ({
     stopPolling: vi.fn(),
   }),
 }))
-vi.mock('../ModelTestDialog.vue', () => ({
-  default: defineComponent({
-    name: 'ModelTestDialogStub',
-    setup: () => () => null,
-  }),
+vi.mock('../ModelTestDialog.vue', async () => ({
+  default: (await import('@/tests/helpers/uiStubs')).EmptyStub,
 }))
-
-const mountedApps: Array<{ app: App, root: HTMLElement }> = []
 
 function createProvider(id = 'provider-1'): ProviderWithEndpointsSummary {
   return {
@@ -100,12 +94,7 @@ const sampleModels = [
   }),
 ]
 
-async function settle() {
-  for (let index = 0; index < 5; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
-}
+const settle = () => flushPromises(5)
 
 function mountTab(options?: {
   models?: Model[]
@@ -113,8 +102,6 @@ function mountTab(options?: {
   endpoints?: InstanceType<typeof ModelsTab>['$props']['endpoints']
 }) {
   const tabRef = ref<InstanceType<typeof ModelsTab> | null>(null)
-  const root = document.createElement('div')
-  document.body.appendChild(root)
   const state = reactive({
     models: options?.models ?? sampleModels,
     provider: options?.provider ?? createProvider(),
@@ -122,7 +109,7 @@ function mountTab(options?: {
   const onRefresh = vi.fn()
   const onBatchAssign = vi.fn()
   const onEditModel = vi.fn()
-  const app = createApp(defineComponent({
+  const { root } = mountComponent(defineComponent({
     setup() {
       return () => h(ModelsTab, {
         ref: tabRef,
@@ -134,10 +121,7 @@ function mountTab(options?: {
         onEditModel,
       })
     },
-  }))
-  app.use(createI18n())
-  app.mount(root)
-  mountedApps.push({ app, root })
+  }), { withI18n: true })
   const testState = (tabRef.value!.$ as unknown as {
     setupState: {
       testModelConnection: (model: Model) => Promise<void>
@@ -152,12 +136,6 @@ function mountTab(options?: {
 }
 
 beforeEach(() => {
-  class ResizeObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  }
-  vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   keyMocks.getProviderKeys.mockReset()
   keyMocks.getProviderKeys.mockResolvedValue([])
   testMocks.startTest.mockReset()
@@ -166,14 +144,6 @@ beforeEach(() => {
   modelMocks.updateModel.mockReset()
   toastMocks.success.mockReset()
   toastMocks.error.mockReset()
-})
-
-afterEach(() => {
-  for (const { app, root } of mountedApps.splice(0)) {
-    app.unmount()
-    root.remove()
-  }
-  vi.unstubAllGlobals()
 })
 
 describe('ModelsTab model list', () => {

@@ -1,4 +1,4 @@
-use aether_ai_serving::{
+use aether_ai::serving::{
     run_ai_stream_execution_path, AiPlanFallbackReason, AiServingExecutionOutcome,
     AiStreamExecutionPathPort, AiStreamExecutionStep, OriginalRequestPayload,
 };

@@ -1,13 +1,13 @@
-use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::admin::shared::build_proxy_error_response;
-use crate::GatewayError;
-use aether_admin::system::{
+use crate::admin_core::system::{
     admin_adaptive_dispatcher_not_found_response, admin_adaptive_key_not_found_response,
     admin_adaptive_key_payload, build_admin_adaptive_reset_learning_payload,
     build_admin_adaptive_set_limit_payload, build_admin_adaptive_stats_payload,
     build_admin_adaptive_summary_payload, build_admin_adaptive_toggle_mode_payload,
 };
-use aether_data_contracts::repository::provider_catalog::{
+use crate::handlers::admin::request::AdminAppState;
+use crate::handlers::admin::shared::build_proxy_error_response;
+use crate::GatewayError;
+use aether_db::repository::provider_catalog::{
     ProviderCatalogKeyAdaptiveState, ProviderCatalogKeyAdaptiveStateUpdate,
 };
 use axum::{
@@ -186,7 +186,7 @@ impl<'a> AdminAppState<'a> {
         &self,
         key_id: &str,
     ) -> Result<
-        Option<aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey>,
+        Option<aether_db::repository::provider_catalog::StoredProviderCatalogKey>,
         GatewayError,
     > {
         Ok(self
@@ -199,10 +199,8 @@ impl<'a> AdminAppState<'a> {
     async fn load_admin_adaptive_candidate_keys(
         &self,
         provider_id: Option<&str>,
-    ) -> Result<
-        Vec<aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey>,
-        GatewayError,
-    > {
+    ) -> Result<Vec<aether_db::repository::provider_catalog::StoredProviderCatalogKey>, GatewayError>
+    {
         if let Some(provider_id) = provider_id.filter(|value| !value.trim().is_empty()) {
             return self
                 .list_provider_catalog_keys_by_provider_ids(std::slice::from_ref(

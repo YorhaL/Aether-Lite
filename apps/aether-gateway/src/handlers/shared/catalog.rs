@@ -1,18 +1,18 @@
-use aether_crypto::looks_like_fernet_ciphertext;
+use aether_common::crypto::looks_like_fernet_ciphertext;
 use std::borrow::Cow;
 
 #[cfg(test)]
-use aether_crypto::DEVELOPMENT_ENCRYPTION_KEY;
-use aether_crypto::{decrypt_fernet_ciphertext, encrypt_fernet_plaintext};
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_common::crypto::DEVELOPMENT_ENCRYPTION_KEY;
+use aether_common::crypto::{decrypt_fernet_ciphertext, encrypt_fernet_plaintext};
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
 use serde_json::{json, Value};
 
+use crate::admin_core::provider::redaction::admin_secret_safe_json;
 use crate::handlers::shared::{json_string_list, masked_secret_display, unix_secs_to_rfc3339};
 use crate::model_fetch::safe_model_fetch_error;
 use crate::provider_key_auth::provider_key_configured_api_formats;
 use crate::AppState;
-use aether_admin::provider::redaction::admin_secret_safe_json;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StoredCatalogSecret {
@@ -26,9 +26,9 @@ pub(crate) fn provider_catalog_key_supports_format(
 ) -> bool {
     let formats = provider_key_configured_api_formats(key);
     formats.is_empty()
-        || formats
-            .iter()
-            .any(|candidate| aether_ai_formats::api_format_permission_covers(candidate, api_format))
+        || formats.iter().any(|candidate| {
+            aether_ai::formats::api_format_permission_covers(candidate, api_format)
+        })
 }
 
 pub(crate) fn decrypt_catalog_secret_with_fallbacks(
@@ -60,21 +60,6 @@ pub(crate) fn decrypt_catalog_secret_with_fallbacks(
         }
     }
     None
-}
-
-pub(crate) fn decrypt_catalog_secret_or_legacy_plaintext(
-    encryption_key: Option<&str>,
-    stored_value: &str,
-) -> Result<StoredCatalogSecret, ()> {
-    if let Some(plaintext) = decrypt_catalog_secret_with_fallbacks(encryption_key, stored_value) {
-        return Ok(StoredCatalogSecret::Encrypted(plaintext));
-    }
-    if looks_like_fernet_ciphertext(stored_value) {
-        return Err(());
-    }
-    Ok(StoredCatalogSecret::LegacyPlaintext(
-        stored_value.to_string(),
-    ))
 }
 
 pub(crate) fn effective_catalog_encryption_key(state: &AppState) -> Option<Cow<'_, str>> {
@@ -113,28 +98,6 @@ pub(crate) fn encrypt_catalog_secret_with_fallbacks(
     encrypt_fernet_plaintext(encryption_key.as_ref(), plaintext).ok()
 }
 
-pub(crate) fn take_secret_prefix(value: &str, prefix_chars: usize) -> &str {
-    let end = value
-        .char_indices()
-        .nth(prefix_chars)
-        .map(|(index, _)| index)
-        .unwrap_or(value.len());
-    &value[..end]
-}
-
-pub(crate) fn take_secret_suffix(value: &str, suffix_chars: usize) -> &str {
-    if suffix_chars == 0 {
-        return &value[value.len()..];
-    }
-    let start = value
-        .char_indices()
-        .rev()
-        .nth(suffix_chars - 1)
-        .map(|(index, _)| index)
-        .unwrap_or(0);
-    &value[start..]
-}
-
 pub(crate) fn masked_catalog_api_key(state: &AppState, key: &StoredProviderCatalogKey) -> String {
     if key
         .encrypted_api_key
@@ -171,23 +134,6 @@ pub(crate) fn provider_key_status_snapshot_payload(
         .filter(|value| value.is_object())
         .cloned()
         .unwrap_or_else(default_provider_key_status_snapshot)
-}
-
-pub(crate) fn provider_key_health_summary(
-    key: &StoredProviderCatalogKey,
-) -> (
-    f64,
-    i64,
-    Option<String>,
-    bool,
-    serde_json::Map<String, serde_json::Value>,
-) {
-    provider_key_health_summary_with_circuit_predicate(key, |value| {
-        value
-            .get("open")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    })
 }
 
 pub(crate) fn provider_key_health_summary_at(
@@ -362,12 +308,4 @@ pub(crate) fn build_admin_provider_key_response(
         "created_at": unix_secs_to_rfc3339(key.created_at_unix_ms.unwrap_or(now_unix_secs)),
         "updated_at": unix_secs_to_rfc3339(key.updated_at_unix_secs.unwrap_or(now_unix_secs)),
     })
-}
-
-pub(crate) fn encrypt_catalog_secret_with_configured_key_fallbacks(
-    encryption_key: Option<&str>,
-    plaintext: &str,
-) -> Option<String> {
-    let encryption_key = effective_catalog_encryption_key_from_config(encryption_key)?;
-    encrypt_fernet_plaintext(encryption_key.as_ref(), plaintext).ok()
 }

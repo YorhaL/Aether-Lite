@@ -370,8 +370,8 @@ fn parse_group_record(
     request_body: Option<&axum::body::Bytes>,
 ) -> Result<
     (
-        aether_data::repository::users::UpsertUserGroupRecord,
-        aether_data::repository::admission::AdmissionPolicyDocument,
+        aether_db::repository::users::UpsertUserGroupRecord,
+        aether_db::repository::admission::AdmissionPolicyDocument,
     ),
     String,
 > {
@@ -380,7 +380,7 @@ fn parse_group_record(
     };
     let payload = serde_json::from_slice::<AdminUserGroupPayload>(body)
         .map_err(|_| "请求数据验证失败".to_string())?;
-    let name = aether_data::repository::users::normalize_user_group_name(&payload.name);
+    let name = aether_db::repository::users::normalize_user_group_name(&payload.name);
     if name.is_empty() {
         return Err("分组名称不能为空".to_string());
     }
@@ -407,12 +407,12 @@ fn parse_group_record(
     let rate_limit_mode = normalize_rate_mode(&payload.rate_limit_mode)?;
     let request_limit =
         (rate_limit_mode == "custom").then_some(payload.rate_limit.unwrap_or(0).max(0) as u32);
-    let admission_policy = aether_data::repository::admission::AdmissionPolicyDocument::default()
+    let admission_policy = aether_db::repository::admission::AdmissionPolicyDocument::default()
         .with_requests_per_minute(request_limit)
         .with_daily_usage_limit_usd(daily_usage_limit_usd)
         .with_concurrent_requests(concurrent_limit);
     Ok((
-        aether_data::repository::users::UpsertUserGroupRecord {
+        aether_db::repository::users::UpsertUserGroupRecord {
             name,
             description: payload
                 .description
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn group_payload_returns_concurrent_policy_for_form_rehydration() {
-        let stored = aether_data::repository::users::StoredUserGroup {
+        let stored = aether_db::repository::users::StoredUserGroup {
             id: "group-1".to_string(),
             name: "Internal".to_string(),
             normalized_name: "internal".to_string(),
@@ -618,7 +618,7 @@ mod tests {
             created_at: None,
             updated_at: None,
         };
-        let policy = aether_data::repository::admission::AdmissionPolicyDocument::default()
+        let policy = aether_db::repository::admission::AdmissionPolicyDocument::default()
             .with_concurrent_requests(Some(8));
         let group = crate::data::GatewayUserGroup::from_stored(stored, &policy)
             .expect("stored group should enrich");

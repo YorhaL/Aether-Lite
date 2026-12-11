@@ -13,15 +13,15 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex, OnceLock, RwLock as StdRwLock}
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use aether_contracts::{
+use aether_common::contracts::{
     ExecutionPlan, ExecutionResponseBodyMode, ExecutionResponseObservation, ExecutionResult,
     ExecutionTelemetry, ResolvedTransportProfile, ResponseBody,
     EXECUTION_REQUEST_FOLLOW_REDIRECTS_HEADER, EXECUTION_REQUEST_HTTP1_ONLY_HEADER,
     EXECUTION_RESPONSE_BODY_MODE_HEADER, TRANSPORT_BACKEND_REQWEST_RUSTLS,
     TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE, TRANSPORT_HTTP_MODE_HTTP1_ONLY,
 };
-use aether_http::{apply_http_client_config, HttpClientConfig};
-use aether_runtime::{MetricKind, MetricSample};
+use aether_common::http::{apply_http_client_config, HttpClientConfig};
+use aether_common::runtime::MetricSample;
 use axum::body::Bytes;
 use base64::Engine as _;
 use flate2::read::{DeflateDecoder, GzDecoder};
@@ -44,11 +44,7 @@ use thiserror::Error;
 use tokio::net::TcpStream;
 use tokio::sync::OnceCell as TokioOnceCell;
 
-#[cfg(test)]
-use crate::execution_runtime::remote_test_support::execute_sync_plan_via_remote_execution_runtime;
-use crate::frontdoor_loop_guard::{
-    configured_gateway_frontdoor_base_url, gateway_frontdoor_self_loop_guard_error,
-};
+use crate::frontdoor_loop_guard::gateway_frontdoor_self_loop_guard_error;
 use crate::stage_metrics::observe_gateway_stage_ms;
 use crate::upstream_admission::UpstreamTargetAdmissionPermit;
 use crate::{AppState, GatewayError};
@@ -423,7 +419,7 @@ struct ExecutionSafeHyperDnsResolver;
 fn dns_host_explicitly_allows_loopback(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     host.eq_ignore_ascii_case("localhost")
-        || aether_http::parse_ip_literal_host(host).is_some_and(|ip| ip.is_loopback())
+        || aether_common::http::parse_ip_literal_host(host).is_some_and(|ip| ip.is_loopback())
 }
 
 fn validate_resolved_execution_addresses(
@@ -465,9 +461,12 @@ async fn resolve_execution_target_addresses_with_policy(
     port: u16,
     provider_execution: bool,
 ) -> Result<Vec<SocketAddr>, std::io::Error> {
-    let addresses =
-        aether_http::lookup_host_with_limits(host, port, aether_http::DEFAULT_DNS_LOOKUP_TIMEOUT)
-            .await?;
+    let addresses = aether_common::http::lookup_host_with_limits(
+        host,
+        port,
+        aether_common::http::DEFAULT_DNS_LOOKUP_TIMEOUT,
+    )
+    .await?;
     validate_resolved_execution_addresses(host, addresses, provider_execution)
 }
 
@@ -875,25 +874,6 @@ pub(crate) enum DirectUpstreamResponse {
     HyperH2c(hyper::Response<HyperIncomingBody>),
 }
 
-pub(crate) fn direct_upstream_response_byte_stream(
-    prefetched_body: VecDeque<Result<Bytes, String>>,
-    response: DirectUpstreamResponse,
-) -> futures_util::stream::BoxStream<'static, Result<Bytes, String>> {
-    let response_stream = match response {
-        DirectUpstreamResponse::Reqwest(response) => response
-            .bytes_stream()
-            .map(|item| item.map_err(|err| format_upstream_request_error(&err)))
-            .boxed(),
-        DirectUpstreamResponse::HyperH2c(response) => response
-            .into_body()
-            .into_data_stream()
-            .map(|item| item.map_err(|err| format_hyper_error_chain(&err)))
-            .boxed(),
-    };
-    let upstream = futures_util::stream::iter(prefetched_body).chain(response_stream);
-    crate::execution_runtime::stream_read_timeout::skip_empty_upstream_chunks(upstream).boxed()
-}
-
 pub(crate) struct DirectUpstreamStreamExecution {
     pub(crate) activity: Option<crate::execution_activity::ExecutionActivityGuard>,
     pub(crate) request_id: String,
@@ -1060,23 +1040,7 @@ pub(crate) async fn execute_sync_plan_with_report_context(
     plan: &ExecutionPlan,
     report_context: Option<&serde_json::Value>,
 ) -> Result<ExecutionResult, GatewayError> {
-    #[cfg(test)]
-    {
-        let remote_execution_runtime_base_url = state
-            .execution_runtime_override_base_url()
-            .unwrap_or_default();
-        if !remote_execution_runtime_base_url.trim().is_empty() {
-            return execute_sync_plan_via_remote_execution_runtime(
-                state,
-                remote_execution_runtime_base_url,
-                trace_id,
-                plan,
-            )
-            .await;
-        }
-    }
-
-    let _ = trace_id;
+    let _ = (state, trace_id);
     DirectSyncExecutionRuntime::new()
         .execute_sync(plan)
         .await
@@ -1386,10 +1350,11 @@ async fn prewarm_direct_h2c_sender_cache_urls(
 
     let connect_timeout_ms =
         env_positive_usize(DIRECT_H2C_PREWARM_CONNECT_TIMEOUT_MS_ENV).map(|value| value as u64);
-    let timeouts = connect_timeout_ms.map(|connect_ms| aether_contracts::ExecutionTimeouts {
-        connect_ms: Some(connect_ms),
-        ..Default::default()
-    });
+    let timeouts =
+        connect_timeout_ms.map(|connect_ms| aether_common::contracts::ExecutionTimeouts {
+            connect_ms: Some(connect_ms),
+            ..Default::default()
+        });
     let (keys, parse_failures, mut first_error) =
         direct_h2c_sender_prewarm_cache_keys(&urls, timeouts.as_ref());
     let unique_targets = keys.len() as u64;
@@ -1456,7 +1421,7 @@ async fn prewarm_direct_h2c_sender_cache_key(
 
 fn direct_h2c_sender_prewarm_cache_keys(
     urls: &[String],
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
 ) -> (Vec<DirectHyperH2cClientCacheKey>, u64, Option<String>) {
     let mut seen = HashSet::new();
     let mut keys = Vec::new();
@@ -1502,7 +1467,7 @@ fn direct_h2c_prewarm_ready_required() -> bool {
 
 async fn cached_direct_h2c_sender(
     request_url: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
 ) -> Result<DirectHyperH2cSenderLease, ExecutionRuntimeTransportError> {
     let cache_key = direct_h2c_client_cache_key(request_url, timeouts)?;
     let cell = direct_h2c_sender_cache_cell(&cache_key);
@@ -1576,7 +1541,7 @@ fn direct_h2c_sender_cache_cell(
 
 fn direct_h2c_client_cache_key(
     request_url: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
 ) -> Result<DirectHyperH2cClientCacheKey, ExecutionRuntimeTransportError> {
     if reqwest::Url::parse(request_url).is_err() {
         return Err(ExecutionRuntimeTransportError::UpstreamRequest(
@@ -1712,72 +1677,6 @@ async fn connect_direct_h2c_sender_on_current_runtime(
         }
     });
     Ok(sender)
-}
-
-fn cached_direct_h2c_client(
-    request_url: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
-) -> Result<DirectHyperH2cClient, ExecutionRuntimeTransportError> {
-    let cache_key = direct_h2c_client_cache_key(request_url, timeouts)?;
-
-    let cache_lock_started_at = Instant::now();
-    if let Ok(mut cache) = DIRECT_H2C_CLIENT_CACHE.lock() {
-        observe_gateway_stage_ms(
-            "direct_reqwest_client_cache_lock",
-            cache_lock_started_at.elapsed().as_millis() as u64,
-        );
-        if let Some(entry) = cache.get(&cache_key) {
-            DIRECT_H2C_CLIENT_CACHE_METRICS
-                .hits
-                .fetch_add(1, Ordering::Relaxed);
-            return Ok(entry.select());
-        }
-
-        DIRECT_H2C_CLIENT_CACHE_METRICS
-            .misses
-            .fetch_add(1, Ordering::Relaxed);
-        let target_len = direct_h2c_client_shard_count();
-        let mut clients = Vec::with_capacity(target_len);
-        for _ in 0..target_len {
-            clients.push(build_direct_h2c_client_from_cache_key(&cache_key));
-            DIRECT_H2C_CLIENT_CACHE_METRICS
-                .builds
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        let entry = DirectHyperH2cClientCacheEntry::new(clients, target_len);
-        let client = entry.select();
-        cache.insert(cache_key, entry);
-        return Ok(client);
-    }
-
-    observe_gateway_stage_ms(
-        "direct_reqwest_client_cache_lock",
-        cache_lock_started_at.elapsed().as_millis() as u64,
-    );
-    DIRECT_H2C_CLIENT_CACHE_METRICS
-        .misses
-        .fetch_add(1, Ordering::Relaxed);
-    DIRECT_H2C_CLIENT_CACHE_METRICS
-        .builds
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(build_direct_h2c_client_from_cache_key(&cache_key))
-}
-
-fn build_direct_h2c_client_from_cache_key(
-    cache_key: &DirectHyperH2cClientCacheKey,
-) -> DirectHyperH2cClient {
-    let mut connector = HttpConnector::new_with_resolver(ExecutionSafeHyperDnsResolver);
-    connector.enforce_http(true);
-    connector.set_nodelay(true);
-    connector.set_connect_timeout(cache_key.connect_timeout_ms.map(Duration::from_millis));
-
-    let mut builder = HyperLegacyClient::builder(TokioExecutor::new());
-    builder.http2_only(true);
-    builder.http2_adaptive_window(true);
-    builder.pool_max_idle_per_host(cache_key.pool_max_idle_per_host);
-    builder.pool_timer(TokioTimer::new());
-    builder.pool_idle_timeout(Duration::from_millis(upstream_pool_idle_timeout_ms()));
-    builder.build(connector)
 }
 
 fn direct_h2c_pool_max_idle_per_host() -> usize {
@@ -2076,7 +1975,7 @@ fn zstd_bytes(body_bytes: &[u8]) -> Result<Vec<u8>, ExecutionRuntimeTransportErr
 pub(crate) fn resolve_non_stream_total_timeout_for_request(
     is_stream: bool,
     provider_api_format: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
 ) -> Option<Duration> {
     if is_stream {
         return None;
@@ -2103,7 +2002,7 @@ fn resolve_non_stream_total_timeout(plan: &ExecutionPlan) -> Option<Duration> {
 
 pub(crate) fn resolve_stream_first_byte_timeout_for_request(
     is_stream: bool,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
 ) -> Option<Duration> {
     if !is_stream {
         return None;
@@ -2187,7 +2086,7 @@ pub(crate) fn stream_first_byte_timeout_message(timeout: Duration) -> String {
 fn build_client(
     request_url: &str,
     key_id: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
     transport_profile: Option<&ResolvedTransportProfile>,
     transport_controls: ExecutionTransportControls,
 ) -> Result<reqwest::Client, ExecutionRuntimeTransportError> {
@@ -2517,14 +2416,6 @@ fn spawn_direct_reqwest_client_cache_warm(
     true
 }
 
-fn mark_direct_reqwest_client_cache_warming(cache_key: &DirectReqwestClientCacheKey) {
-    if let Ok(mut cache) = DIRECT_REQWEST_CLIENT_CACHE.lock() {
-        if let Some(entry) = cache.get_mut(cache_key) {
-            entry.warming = true;
-        }
-    }
-}
-
 fn mark_direct_reqwest_client_cache_not_warming(cache_key: &DirectReqwestClientCacheKey) {
     if let Ok(mut cache) = DIRECT_REQWEST_CLIENT_CACHE.lock() {
         if let Some(entry) = cache.get_mut(cache_key) {
@@ -2571,7 +2462,7 @@ fn evict_direct_reqwest_client_cache_for_insert(
 fn direct_reqwest_client_cache_key(
     request_url: &str,
     key_id: &str,
-    timeouts: Option<&aether_contracts::ExecutionTimeouts>,
+    timeouts: Option<&aether_common::contracts::ExecutionTimeouts>,
     transport_profile: Option<&ResolvedTransportProfile>,
     transport_controls: ExecutionTransportControls,
 ) -> DirectReqwestClientCacheKey {
@@ -2641,24 +2532,6 @@ fn direct_reqwest_transport_profile_cache_key(
 
 fn stable_json_cache_key(value: Option<&Value>) -> Option<String> {
     value.and_then(|value| serde_json::to_string(value).ok())
-}
-
-fn build_direct_reqwest_client_cache_entry_from_cache_key(
-    cache_key: &DirectReqwestClientCacheKey,
-    proxy_url: Option<&str>,
-) -> Result<DirectReqwestClientCacheEntry, ExecutionRuntimeTransportError> {
-    let shard_count = direct_reqwest_client_shard_count(cache_key);
-    let mut clients = Vec::with_capacity(shard_count);
-    for _ in 0..shard_count {
-        clients.push(build_direct_reqwest_client_from_cache_key(
-            cache_key, proxy_url,
-        )?);
-    }
-    Ok(DirectReqwestClientCacheEntry::new(
-        clients,
-        shard_count,
-        false,
-    ))
 }
 
 fn direct_reqwest_client_shard_count(cache_key: &DirectReqwestClientCacheKey) -> usize {
@@ -2920,247 +2793,45 @@ pub(crate) fn direct_reqwest_client_cache_metric_samples() -> Vec<MetricSample> 
                 max_in_flight,
             )
         });
-    let mut samples = vec![
-        MetricSample::new(
-            "direct_reqwest_client_cache_entries",
-            "Number of cached direct reqwest clients.",
-            MetricKind::Gauge,
-            entries,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_clients",
-            "Number of direct reqwest clients across all cache entries.",
-            MetricKind::Gauge,
-            clients,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_target_clients",
-            "Target number of direct reqwest clients across all cache entries.",
-            MetricKind::Gauge,
-            target_clients,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_ready_entries",
-            "Number of direct reqwest client cache entries at target shard count.",
-            MetricKind::Gauge,
-            ready_entries,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_warming_entries",
-            "Number of direct reqwest client cache entries currently warming in the background.",
-            MetricKind::Gauge,
-            warming_entries,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_pending_clients",
-            "Number of direct reqwest client shards still missing from target cache size.",
-            MetricKind::Gauge,
-            pending_clients,
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_hits_total",
-            "Number of direct reqwest client cache hits.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .hits
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_misses_total",
-            "Number of direct reqwest client cache misses.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .misses
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_builds_total",
-            "Number of direct reqwest clients built after cache misses.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .builds
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_warm_enqueue_total",
-            "Number of background direct reqwest client cache warm jobs enqueued.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .warm_enqueues
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_warm_skipped_total",
-            "Number of direct reqwest client cache warm attempts skipped before enqueue.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .warm_skipped_total
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_cache_evictions_total",
-            "Number of least-recently-used direct reqwest client cache entries evicted at the configured capacity.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .evictions
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_http1_select_total",
-            "Number of direct reqwest client selections using forced HTTP/1.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .http1_selections
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_h2c_select_total",
-            "Number of direct reqwest client selections using h2c prior knowledge.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .h2c_selections
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_reqwest_client_auto_select_total",
-            "Number of direct reqwest client selections using reqwest automatic protocol negotiation.",
-            MetricKind::Counter,
-            DIRECT_REQWEST_CLIENT_CACHE_METRICS
-                .auto_selections
-                .load(Ordering::Relaxed),
-        ),
-    ];
-    samples.extend([
-        MetricSample::new(
-            "direct_h2c_client_cache_entries",
-            "Number of cached direct H2C client entries.",
-            MetricKind::Gauge,
-            h2c_entries,
-        ),
-        MetricSample::new(
-            "direct_h2c_client_cache_clients",
-            "Number of direct H2C clients across all cache entries.",
-            MetricKind::Gauge,
-            h2c_clients,
-        ),
-        MetricSample::new(
-            "direct_h2c_client_cache_target_clients",
-            "Target number of direct H2C clients across all cache entries.",
-            MetricKind::Gauge,
-            h2c_target_clients,
-        ),
-        MetricSample::new(
-            "direct_h2c_client_cache_hits_total",
-            "Number of direct H2C client cache hits.",
-            MetricKind::Counter,
-            DIRECT_H2C_CLIENT_CACHE_METRICS.hits.load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_client_cache_misses_total",
-            "Number of direct H2C client cache misses.",
-            MetricKind::Counter,
-            DIRECT_H2C_CLIENT_CACHE_METRICS
-                .misses
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_client_cache_builds_total",
-            "Number of direct H2C clients built after cache misses.",
-            MetricKind::Counter,
-            DIRECT_H2C_CLIENT_CACHE_METRICS
-                .builds
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_entries",
-            "Number of cached direct H2C sender entries.",
-            MetricKind::Gauge,
-            h2c_sender_entries,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_senders",
-            "Number of direct H2C senders across all cache entries.",
-            MetricKind::Gauge,
-            h2c_senders,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_ready_entries",
-            "Number of direct H2C sender cache entries at target sender count.",
-            MetricKind::Gauge,
-            h2c_sender_ready_entries,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_target_senders",
-            "Target number of direct H2C senders across all cache entries.",
-            MetricKind::Gauge,
-            h2c_target_senders,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_pending_senders",
-            "Number of direct H2C sender connections still missing from target cache size.",
-            MetricKind::Gauge,
-            h2c_pending_senders,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_in_flight",
-            "Current number of direct H2C requests waiting for upstream headers across sender slots.",
-            MetricKind::Gauge,
-            h2c_sender_in_flight,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_max_slot_in_flight",
-            "Highest observed in-flight request count on a single direct H2C sender slot.",
-            MetricKind::Gauge,
-            h2c_sender_max_in_flight,
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_hits_total",
-            "Number of direct H2C sender cache hits.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS.hits.load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_misses_total",
-            "Number of direct H2C sender cache misses.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS
-                .misses
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_builds_total",
-            "Number of direct H2C senders built after cache misses.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS
-                .builds
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_prewarm_requested_total",
-            "Number of direct H2C sender prewarm URLs requested.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS
-                .prewarm_requested
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_prewarm_success_total",
-            "Number of direct H2C sender cache targets successfully prewarmed.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS
-                .prewarm_success
-                .load(Ordering::Relaxed),
-        ),
-        MetricSample::new(
-            "direct_h2c_sender_cache_prewarm_failed_total",
-            "Number of direct H2C sender cache prewarm targets or URLs that failed.",
-            MetricKind::Counter,
-            DIRECT_H2C_SENDER_CACHE_METRICS
-                .prewarm_failed
-                .load(Ordering::Relaxed),
-        ),
-    ]);
-    samples
+    let reqwest_metrics = &DIRECT_REQWEST_CLIENT_CACHE_METRICS;
+    let h2c_metrics = &DIRECT_H2C_CLIENT_CACHE_METRICS;
+    let sender_metrics = &DIRECT_H2C_SENDER_CACHE_METRICS;
+    aether_common::metric_samples! {
+        Gauge "direct_reqwest_client_cache_entries" => entries, "Number of cached direct reqwest clients.";
+        Gauge "direct_reqwest_client_cache_clients" => clients, "Number of direct reqwest clients across all cache entries.";
+        Gauge "direct_reqwest_client_cache_target_clients" => target_clients, "Target number of direct reqwest clients across all cache entries.";
+        Gauge "direct_reqwest_client_cache_ready_entries" => ready_entries, "Number of direct reqwest client cache entries at target shard count.";
+        Gauge "direct_reqwest_client_cache_warming_entries" => warming_entries, "Number of direct reqwest client cache entries currently warming in the background.";
+        Gauge "direct_reqwest_client_cache_pending_clients" => pending_clients, "Number of direct reqwest client shards still missing from target cache size.";
+        Counter "direct_reqwest_client_cache_hits_total" => reqwest_metrics.hits.load(Ordering::Relaxed), "Number of direct reqwest client cache hits.";
+        Counter "direct_reqwest_client_cache_misses_total" => reqwest_metrics.misses.load(Ordering::Relaxed), "Number of direct reqwest client cache misses.";
+        Counter "direct_reqwest_client_cache_builds_total" => reqwest_metrics.builds.load(Ordering::Relaxed), "Number of direct reqwest clients built after cache misses.";
+        Counter "direct_reqwest_client_cache_warm_enqueue_total" => reqwest_metrics.warm_enqueues.load(Ordering::Relaxed), "Number of background direct reqwest client cache warm jobs enqueued.";
+        Counter "direct_reqwest_client_cache_warm_skipped_total" => reqwest_metrics.warm_skipped_total.load(Ordering::Relaxed), "Number of direct reqwest client cache warm attempts skipped before enqueue.";
+        Counter "direct_reqwest_client_cache_evictions_total" => reqwest_metrics.evictions.load(Ordering::Relaxed), "Number of least-recently-used direct reqwest client cache entries evicted at the configured capacity.";
+        Counter "direct_reqwest_client_http1_select_total" => reqwest_metrics.http1_selections.load(Ordering::Relaxed), "Number of direct reqwest client selections using forced HTTP/1.";
+        Counter "direct_reqwest_client_h2c_select_total" => reqwest_metrics.h2c_selections.load(Ordering::Relaxed), "Number of direct reqwest client selections using h2c prior knowledge.";
+        Counter "direct_reqwest_client_auto_select_total" => reqwest_metrics.auto_selections.load(Ordering::Relaxed), "Number of direct reqwest client selections using reqwest automatic protocol negotiation.";
+        Gauge "direct_h2c_client_cache_entries" => h2c_entries, "Number of cached direct H2C client entries.";
+        Gauge "direct_h2c_client_cache_clients" => h2c_clients, "Number of direct H2C clients across all cache entries.";
+        Gauge "direct_h2c_client_cache_target_clients" => h2c_target_clients, "Target number of direct H2C clients across all cache entries.";
+        Counter "direct_h2c_client_cache_hits_total" => h2c_metrics.hits.load(Ordering::Relaxed), "Number of direct H2C client cache hits.";
+        Counter "direct_h2c_client_cache_misses_total" => h2c_metrics.misses.load(Ordering::Relaxed), "Number of direct H2C client cache misses.";
+        Counter "direct_h2c_client_cache_builds_total" => h2c_metrics.builds.load(Ordering::Relaxed), "Number of direct H2C clients built after cache misses.";
+        Gauge "direct_h2c_sender_cache_entries" => h2c_sender_entries, "Number of cached direct H2C sender entries.";
+        Gauge "direct_h2c_sender_cache_senders" => h2c_senders, "Number of direct H2C senders across all cache entries.";
+        Gauge "direct_h2c_sender_cache_ready_entries" => h2c_sender_ready_entries, "Number of direct H2C sender cache entries at target sender count.";
+        Gauge "direct_h2c_sender_cache_target_senders" => h2c_target_senders, "Target number of direct H2C senders across all cache entries.";
+        Gauge "direct_h2c_sender_cache_pending_senders" => h2c_pending_senders, "Number of direct H2C sender connections still missing from target cache size.";
+        Gauge "direct_h2c_sender_cache_in_flight" => h2c_sender_in_flight, "Current number of direct H2C requests waiting for upstream headers across sender slots.";
+        Gauge "direct_h2c_sender_cache_max_slot_in_flight" => h2c_sender_max_in_flight, "Highest observed in-flight request count on a single direct H2C sender slot.";
+        Counter "direct_h2c_sender_cache_hits_total" => sender_metrics.hits.load(Ordering::Relaxed), "Number of direct H2C sender cache hits.";
+        Counter "direct_h2c_sender_cache_misses_total" => sender_metrics.misses.load(Ordering::Relaxed), "Number of direct H2C sender cache misses.";
+        Counter "direct_h2c_sender_cache_builds_total" => sender_metrics.builds.load(Ordering::Relaxed), "Number of direct H2C senders built after cache misses.";
+        Counter "direct_h2c_sender_cache_prewarm_requested_total" => sender_metrics.prewarm_requested.load(Ordering::Relaxed), "Number of direct H2C sender prewarm URLs requested.";
+        Counter "direct_h2c_sender_cache_prewarm_success_total" => sender_metrics.prewarm_success.load(Ordering::Relaxed), "Number of direct H2C sender cache targets successfully prewarmed.";
+        Counter "direct_h2c_sender_cache_prewarm_failed_total" => sender_metrics.prewarm_failed.load(Ordering::Relaxed), "Number of direct H2C sender cache prewarm targets or URLs that failed.";
+    }
 }
 
 fn same_origin_reqwest_redirect_policy() -> Policy {
@@ -3221,17 +2892,6 @@ pub(crate) fn validate_reqwest_transport_profile(
     ))
 }
 
-fn transport_profile_http1_only(transport_profile: Option<&ResolvedTransportProfile>) -> bool {
-    transport_profile
-        .map(|profile| {
-            profile
-                .http_mode
-                .trim()
-                .eq_ignore_ascii_case(TRANSPORT_HTTP_MODE_HTTP1_ONLY)
-        })
-        .unwrap_or(false)
-}
-
 fn transport_profile_h2c_prior_knowledge(
     transport_profile: Option<&ResolvedTransportProfile>,
 ) -> bool {
@@ -3243,25 +2903,6 @@ fn transport_profile_h2c_prior_knowledge(
                 .eq_ignore_ascii_case(TRANSPORT_HTTP_MODE_H2C_PRIOR_KNOWLEDGE)
         })
         .unwrap_or(false)
-}
-
-fn apply_transport_profile(
-    builder: reqwest::ClientBuilder,
-    transport_profile: Option<&ResolvedTransportProfile>,
-) -> reqwest::ClientBuilder {
-    let Some(profile) = transport_profile else {
-        return builder;
-    };
-    let profile_id = profile.profile_id.trim();
-    if profile_id.is_empty() || transport_profile_h2c_prior_knowledge(Some(profile)) {
-        return builder;
-    }
-
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
-    builder.use_preconfigured_tls(build_best_effort_transport_tls_config(
-        transport_profile_http1_only(transport_profile),
-    ))
 }
 
 fn apply_transport_profile_cache_key(
@@ -3305,7 +2946,7 @@ pub(crate) fn build_request_headers(
     allow_passthrough_content_encoding: bool,
 ) -> Result<HeaderMap, ExecutionRuntimeTransportError> {
     let mut out = HeaderMap::new();
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         headers
             .iter()
             .filter(|(name, _)| name.eq_ignore_ascii_case(http::header::CONNECTION.as_str()))
@@ -3400,10 +3041,6 @@ fn parse_execution_transport_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 fn header_map_to_string_map(headers: &HeaderMap) -> BTreeMap<String, String> {
     headers
         .iter()
@@ -3433,7 +3070,7 @@ fn is_hop_by_hop_header(name: &str) -> bool {
 }
 
 pub(crate) fn collect_response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    let connection_declared = aether_http::connection_declared_header_names(
+    let connection_declared = aether_common::http::connection_declared_header_names(
         headers
             .get_all(http::header::CONNECTION)
             .iter()
@@ -3638,7 +3275,7 @@ fn is_allowed_private_provider_upstream_ip(ip: IpAddr) -> bool {
     }
 }
 
-use aether_http::is_private_or_reserved_ip;
+use aether_common::http::is_private_or_reserved_ip;
 
 pub(crate) fn maximum_base64_len_for_decoded_limit(decoded_limit: usize) -> usize {
     decoded_limit
@@ -3699,17 +3336,6 @@ const MAX_SAFE_REDIRECTS: usize = 10;
 
 const LEGACY_EXECUTION_REQUEST_ACCEPT_INVALID_CERTS_HEADER: &str =
     "x-aether-execution-accept-invalid-certs";
-
-pub(crate) fn execution_result_envelope_limit_bytes(decoded_body_limit: usize) -> usize {
-    maximum_base64_len_for_decoded_limit(decoded_body_limit)
-        .saturating_add(decoded_body_limit)
-        .saturating_add(EXECUTION_RESULT_ENVELOPE_METADATA_BYTES)
-        .min(MAX_EXECUTION_RESULT_ENVELOPE_BYTES)
-}
-
-const EXECUTION_RESULT_ENVELOPE_METADATA_BYTES: usize = 8 * 1024 * 1024;
-
-const MAX_EXECUTION_RESULT_ENVELOPE_BYTES: usize = 256 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {

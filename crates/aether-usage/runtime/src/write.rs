@@ -1,19 +1,24 @@
-use aether_data_contracts::repository::usage::{
+use aether_db::repository::usage::{
     BILLING_MULTIPLIER_SNAPSHOT_METADATA_KEY, ROUTING_GROUP_BILLING_MULTIPLIER_METADATA_KEY,
     ROUTING_GROUP_ID_METADATA_KEY, ROUTING_GROUP_NAME_METADATA_KEY,
 };
 use std::collections::BTreeMap;
 
-use aether_ai_formats::UPSTREAM_IS_STREAM_KEY;
-use aether_contracts::{ExecutionPlan, ExecutionTelemetry};
-use aether_data_contracts::repository::usage::{UpsertUsageRecord, UsageBodyCaptureState};
-use aether_data_contracts::DataLayerError;
+use aether_ai::formats::UPSTREAM_IS_STREAM_KEY;
+use aether_common::contracts::{ExecutionPlan, ExecutionTelemetry};
+use aether_db::repository::usage::{UpsertUsageRecord, UsageBodyCaptureState};
+use aether_db::DataLayerError;
 use serde_json::{json, Map, Value};
 
 use crate::body_capture::{
     append_runtime_body_capture_metadata, build_payload_body_capture_metadata,
     build_plan_body_capture_metadata, build_runtime_body_capture_states, decoded_base64_len_hint,
-    RuntimeBodyCaptureMetadataInput,
+    json_serialized_len, sanitize_usage_body_ref, sanitize_usage_body_ref as empty_to_none,
+    usage_value_kind, RuntimeBodyCaptureMetadataInput,
+};
+use crate::report::{
+    combine_stream_terminal_states, filter_incomplete_capture_terminal_state, for_each_sse_payload,
+    is_openai_responses_family_format_alias, stream_report_kind_requires_observed_terminal_event,
 };
 use crate::request_metadata::{
     attach_client_request_body_metadata, attach_provider_actual_service_tier_metadata,
@@ -21,8 +26,8 @@ use crate::request_metadata::{
     build_usage_request_metadata_seed, merge_usage_request_metadata,
     merge_usage_request_metadata_owned, refresh_provider_response_body_metadata,
     refresh_provider_response_model_metadata, sanitize_usage_request_metadata,
-    sanitize_usage_request_metadata_ref,
 };
+use crate::usage_mapper::image_response_count;
 use crate::{
     decode_internal_report_body_base64, map_usage_from_response, stream_capture_terminal_state,
     GatewayStreamReportRequest, GatewaySyncReportRequest, StandardizedUsage,
@@ -232,25 +237,38 @@ pub struct TerminalUsageSeed {
 
 pub type TerminalUsageOutcome = TerminalUsageSeed;
 
-struct LifecycleUsageRecordInput<'a> {
-    seed: &'a LifecycleUsageSeed,
-    options: LifecycleUsageRecordOptions,
-}
-
-struct OwnedLifecycleUsageRecordInput {
-    seed: LifecycleUsageSeed,
-    options: LifecycleUsageRecordOptions,
-}
-
 struct LifecycleUsageRecordOptions {
     lifecycle_state: UsageLifecycleState,
     status_code: Option<u16>,
     response_time_ms: Option<u64>,
     first_byte_time_ms: Option<u64>,
-    response_headers: Option<Value>,
-    client_response_headers: Option<Value>,
     updated_at_unix_secs: u64,
-    trusted_request_metadata: bool,
+}
+
+impl LifecycleUsageRecordOptions {
+    fn pending(updated_at_unix_secs: u64) -> Self {
+        Self {
+            lifecycle_state: UsageLifecycleState::Pending,
+            status_code: None,
+            response_time_ms: None,
+            first_byte_time_ms: None,
+            updated_at_unix_secs,
+        }
+    }
+
+    fn streaming(
+        status_code: Option<u16>,
+        telemetry: Option<&ExecutionTelemetry>,
+        updated_at_unix_secs: u64,
+    ) -> Self {
+        Self {
+            lifecycle_state: UsageLifecycleState::Streaming,
+            status_code,
+            response_time_ms: telemetry.and_then(|value| value.elapsed_ms),
+            first_byte_time_ms: telemetry.and_then(|value| value.ttfb_ms),
+            updated_at_unix_secs,
+        }
+    }
 }
 
 const MAX_USAGE_CAPTURE_DEPTH: usize = 64;
@@ -337,58 +355,27 @@ pub fn build_pending_usage_record(
     report_context: Option<&Value>,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    let seed = build_lifecycle_usage_seed(plan, report_context);
-    build_lifecycle_usage_record_owned(OwnedLifecycleUsageRecordInput {
-        seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Pending,
-            status_code: None,
-            response_time_ms: None,
-            first_byte_time_ms: None,
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+    build_pending_usage_record_from_owned_seed(
+        build_lifecycle_usage_seed(plan, report_context),
+        updated_at_unix_secs,
+    )
 }
 
 pub fn build_pending_usage_record_from_seed(
     seed: &LifecycleUsageSeed,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    build_lifecycle_usage_record(LifecycleUsageRecordInput {
-        seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Pending,
-            status_code: None,
-            response_time_ms: None,
-            first_byte_time_ms: None,
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+    build_pending_usage_record_from_owned_seed(seed.clone(), updated_at_unix_secs)
 }
 
 pub(crate) fn build_pending_usage_record_from_owned_seed(
     seed: LifecycleUsageSeed,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    build_lifecycle_usage_record_owned(OwnedLifecycleUsageRecordInput {
+    build_lifecycle_usage_record_owned(
         seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Pending,
-            status_code: None,
-            response_time_ms: None,
-            first_byte_time_ms: None,
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+        LifecycleUsageRecordOptions::pending(updated_at_unix_secs),
+    )
 }
 
 pub(crate) fn build_pending_usage_event_from_owned_seed(
@@ -409,20 +396,10 @@ pub fn build_streaming_usage_record(
     telemetry: Option<&ExecutionTelemetry>,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    let seed = build_lifecycle_usage_seed(plan, report_context);
-    build_lifecycle_usage_record_owned(OwnedLifecycleUsageRecordInput {
-        seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Streaming,
-            status_code: Some(status_code),
-            response_time_ms: telemetry.and_then(|value| value.elapsed_ms),
-            first_byte_time_ms: telemetry.and_then(|value| value.ttfb_ms),
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+    build_lifecycle_usage_record_owned(
+        build_lifecycle_usage_seed(plan, report_context),
+        LifecycleUsageRecordOptions::streaming(Some(status_code), telemetry, updated_at_unix_secs),
+    )
 }
 
 pub fn build_streaming_usage_record_from_seed(
@@ -431,38 +408,20 @@ pub fn build_streaming_usage_record_from_seed(
     telemetry: Option<&ExecutionTelemetry>,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    build_lifecycle_usage_record(LifecycleUsageRecordInput {
-        seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Streaming,
-            status_code: Some(status_code),
-            response_time_ms: telemetry.and_then(|value| value.elapsed_ms),
-            first_byte_time_ms: telemetry.and_then(|value| value.ttfb_ms),
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+    build_lifecycle_usage_record_owned(
+        seed.clone(),
+        LifecycleUsageRecordOptions::streaming(Some(status_code), telemetry, updated_at_unix_secs),
+    )
 }
 
 pub(crate) fn build_active_usage_event_from_owned_seed(
     seed: LifecycleUsageSeed,
     updated_at_unix_secs: u64,
 ) -> Result<UsageEvent, DataLayerError> {
-    let record = build_lifecycle_usage_record_owned(OwnedLifecycleUsageRecordInput {
+    let record = build_lifecycle_usage_record_owned(
         seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Streaming,
-            status_code: None,
-            response_time_ms: None,
-            first_byte_time_ms: None,
-            response_headers: None,
-            client_response_headers: None,
-            updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })?;
+        LifecycleUsageRecordOptions::streaming(None, None, updated_at_unix_secs),
+    )?;
     Ok(build_lifecycle_usage_event_from_record(
         record,
         UsageEventType::Streaming,
@@ -475,19 +434,14 @@ pub(crate) fn build_streaming_usage_record_from_owned_seed(
     telemetry: Option<ExecutionTelemetry>,
     updated_at_unix_secs: u64,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    build_lifecycle_usage_record_owned(OwnedLifecycleUsageRecordInput {
+    build_lifecycle_usage_record_owned(
         seed,
-        options: LifecycleUsageRecordOptions {
-            lifecycle_state: UsageLifecycleState::Streaming,
-            status_code: Some(status_code),
-            response_time_ms: telemetry.as_ref().and_then(|value| value.elapsed_ms),
-            first_byte_time_ms: telemetry.as_ref().and_then(|value| value.ttfb_ms),
-            response_headers: None,
-            client_response_headers: None,
+        LifecycleUsageRecordOptions::streaming(
+            Some(status_code),
+            telemetry.as_ref(),
             updated_at_unix_secs,
-            trusted_request_metadata: false,
-        },
-    })
+        ),
+    )
 }
 
 pub(crate) fn build_streaming_usage_event_from_owned_seed(
@@ -590,10 +544,8 @@ pub fn build_sync_terminal_usage_event(
     report_context: Option<&Value>,
     payload: &GatewaySyncReportRequest,
 ) -> Result<UsageEvent, DataLayerError> {
-    let context_seed = build_terminal_usage_context_seed(plan, report_context);
-    let payload_seed = build_sync_terminal_usage_payload_seed(payload);
     build_terminal_usage_event_from_seed_impl(
-        build_sync_terminal_usage_seed(context_seed, payload_seed),
+        build_sync_terminal_usage_outcome(plan, report_context, payload),
         true,
     )
 }
@@ -603,10 +555,8 @@ pub fn build_stream_terminal_usage_event(
     report_context: Option<&Value>,
     payload: &GatewayStreamReportRequest,
 ) -> Result<UsageEvent, DataLayerError> {
-    let context_seed = build_terminal_usage_context_seed(plan, report_context);
-    let payload_seed = build_stream_terminal_usage_payload_seed(payload);
     build_terminal_usage_event_from_seed_impl(
-        build_stream_terminal_usage_seed(context_seed, payload_seed, false),
+        build_stream_terminal_usage_outcome(plan, report_context, payload),
         true,
     )
 }
@@ -812,7 +762,7 @@ fn build_terminal_usage_event_from_seed_impl(
     }
 
     let data = if trusted_request_metadata {
-        sanitize_usage_event_capture_fields_trusted(data)
+        sanitize_usage_event_capture_fields(data)
     } else {
         sanitize_usage_event_data(data)
     };
@@ -1064,23 +1014,75 @@ pub fn build_sync_terminal_usage_seed(
         status_code,
         provider_response_full.as_ref(),
     );
+    finish_terminal_usage_seed(
+        context_seed,
+        TerminalSeedPayload {
+            token_measurement_source,
+            terminal_state,
+            status_code,
+            terminal_error_message: None,
+            terminal_failure_category: None,
+            response_time_ms,
+            first_byte_time_ms,
+            provider_response_headers,
+            provider_response_full,
+            provider_response_body_state,
+            client_response_headers,
+            client_response,
+            client_response_body_state,
+            provider_actual_service_tier: None,
+            capture_metadata,
+            standardized_usage,
+        },
+    )
+}
+
+struct TerminalSeedPayload {
+    token_measurement_source: &'static str,
+    terminal_state: UsageTerminalState,
+    status_code: u16,
+    terminal_error_message: Option<String>,
+    terminal_failure_category: Option<String>,
+    response_time_ms: Option<u64>,
+    first_byte_time_ms: Option<u64>,
+    provider_response_headers: Option<Value>,
+    provider_response_full: Option<Value>,
+    provider_response_body_state: Option<UsageBodyCaptureState>,
+    client_response_headers: Option<Value>,
+    client_response: Option<Value>,
+    client_response_body_state: Option<UsageBodyCaptureState>,
+    provider_actual_service_tier: Option<String>,
+    capture_metadata: Option<Value>,
+    standardized_usage: Option<StandardizedUsage>,
+}
+
+fn finish_terminal_usage_seed(
+    context_seed: TerminalUsageContextSeed,
+    payload: TerminalSeedPayload,
+) -> TerminalUsageSeed {
     let request_metadata = refresh_provider_response_body_metadata(
         context_seed.request_metadata,
-        provider_response_full.as_ref(),
+        payload.provider_response_full.as_ref(),
     );
     let request_metadata = refresh_provider_response_model_metadata(
         request_metadata,
         context_seed.request_body.as_ref(),
         context_seed.body_states.request_body_state,
         Some(context_seed.client_contract.as_str()),
-        provider_response_full.as_ref(),
-        provider_response_body_state,
+        payload.provider_response_full.as_ref(),
+        payload.provider_response_body_state,
         Some(context_seed.provider_contract.as_str()),
+    );
+    // The parser's terminal summary is authoritative when a response body is truncated or the
+    // body and summary disagree; attach it after the body refresh so it wins.
+    let request_metadata = attach_provider_actual_service_tier_metadata(
+        request_metadata,
+        payload.provider_actual_service_tier.as_deref(),
     );
 
     TerminalUsageSeed {
-        token_measurement_source,
-        terminal_state,
+        token_measurement_source: payload.token_measurement_source,
+        terminal_state: payload.terminal_state,
         client_contract: context_seed.client_contract,
         provider_contract: context_seed.provider_contract,
         request_id: context_seed.request_id,
@@ -1098,11 +1100,11 @@ pub fn build_sync_terminal_usage_seed(
         provider_api_key_id: context_seed.provider_api_key_id,
         request_type: context_seed.request_type,
         is_stream: context_seed.is_stream,
-        status_code,
-        terminal_error_message: None,
-        terminal_failure_category: None,
-        response_time_ms,
-        first_byte_time_ms,
+        status_code: payload.status_code,
+        terminal_error_message: payload.terminal_error_message,
+        terminal_failure_category: payload.terminal_failure_category,
+        response_time_ms: payload.response_time_ms,
+        first_byte_time_ms: payload.first_byte_time_ms,
         request_headers: context_seed.request_headers,
         request_body: context_seed.request_body,
         provider_request_headers: context_seed.provider_request_headers,
@@ -1111,17 +1113,17 @@ pub fn build_sync_terminal_usage_seed(
         body_states: UsageBodyStatesSeed {
             request_body_state: context_seed.body_states.request_body_state,
             provider_request_body_state: context_seed.body_states.provider_request_body_state,
-            response_body_state: provider_response_body_state,
-            client_response_body_state,
+            response_body_state: payload.provider_response_body_state,
+            client_response_body_state: payload.client_response_body_state,
         },
         routing: context_seed.routing,
-        provider_response_headers,
-        provider_response: provider_response_full,
-        client_response_headers,
-        client_response,
+        provider_response_headers: payload.provider_response_headers,
+        provider_response: payload.provider_response_full,
+        client_response_headers: payload.client_response_headers,
+        client_response: payload.client_response,
         request_metadata,
-        audit_payload: capture_metadata,
-        standardized_usage,
+        audit_payload: payload.capture_metadata,
+        standardized_usage: payload.standardized_usage,
     }
 }
 
@@ -1251,71 +1253,28 @@ pub fn build_stream_terminal_usage_seed(
         missing_observed_finish,
         terminal_error_message.is_some(),
     );
-    let request_metadata = refresh_provider_response_body_metadata(
-        context_seed.request_metadata,
-        provider_response_full.as_ref(),
-    );
-    let request_metadata = refresh_provider_response_model_metadata(
-        request_metadata,
-        context_seed.request_body.as_ref(),
-        context_seed.body_states.request_body_state,
-        Some(context_seed.client_contract.as_str()),
-        provider_response_full.as_ref(),
-        provider_response_body_state,
-        Some(context_seed.provider_contract.as_str()),
-    );
-    // The parser's terminal summary is authoritative when a response body is truncated or the
-    // body and summary disagree; attach it after the body refresh so it wins.
-    let request_metadata = attach_provider_actual_service_tier_metadata(
-        request_metadata,
-        provider_actual_service_tier.as_deref(),
-    );
-
-    TerminalUsageSeed {
-        token_measurement_source: context_seed.token_measurement_source,
-        terminal_state,
-        client_contract: context_seed.client_contract,
-        provider_contract: context_seed.provider_contract,
-        request_id: context_seed.request_id,
-        user_id: context_seed.user_id,
-        api_key_id: context_seed.api_key_id,
-        username: context_seed.username,
-        api_key_name: context_seed.api_key_name,
-        provider_name: context_seed.provider_name,
-        model: context_seed.model,
-        target_model: context_seed.target_model,
-        model_id: context_seed.model_id,
-        global_model_id: context_seed.global_model_id,
-        provider_id: context_seed.provider_id,
-        provider_endpoint_id: context_seed.provider_endpoint_id,
-        provider_api_key_id: context_seed.provider_api_key_id,
-        request_type: context_seed.request_type,
-        is_stream: context_seed.is_stream,
-        status_code,
-        terminal_error_message,
-        terminal_failure_category,
-        response_time_ms,
-        first_byte_time_ms,
-        request_headers: context_seed.request_headers,
-        request_body: context_seed.request_body,
-        provider_request_headers: context_seed.provider_request_headers,
-        provider_request: context_seed.provider_request,
-        body_refs: context_seed.body_refs,
-        body_states: UsageBodyStatesSeed {
-            request_body_state: context_seed.body_states.request_body_state,
-            provider_request_body_state: context_seed.body_states.provider_request_body_state,
-            response_body_state: provider_response_body_state,
+    let token_measurement_source = context_seed.token_measurement_source;
+    finish_terminal_usage_seed(
+        context_seed,
+        TerminalSeedPayload {
+            token_measurement_source,
+            terminal_state,
+            status_code,
+            terminal_error_message,
+            terminal_failure_category,
+            response_time_ms,
+            first_byte_time_ms,
+            provider_response_headers,
+            provider_response_full,
+            provider_response_body_state,
+            client_response_headers,
+            client_response,
             client_response_body_state,
+            provider_actual_service_tier,
+            capture_metadata,
+            standardized_usage,
         },
-        routing: context_seed.routing,
-        provider_response_headers,
-        provider_response: provider_response_full,
-        client_response_headers,
-        client_response,
-        request_metadata,
-        audit_payload: capture_metadata,
-        standardized_usage,
-    }
+    )
 }
 
 fn infer_sync_terminal_state(
@@ -1352,6 +1311,18 @@ fn infer_stream_terminal_state(
     }
 }
 
+fn stream_terminal_capture_requirements(
+    report_kind: &str,
+    client_contract: &str,
+    provider_contract: &str,
+) -> (bool, bool) {
+    let provider = is_openai_responses_family_format_alias(provider_contract);
+    let client = is_openai_responses_family_format_alias(client_contract);
+    let fallback =
+        stream_report_kind_requires_observed_terminal_event(report_kind) && !provider && !client;
+    (provider || fallback, client || fallback)
+}
+
 fn captured_stream_terminal_state(
     report_kind: &str,
     client_contract: &str,
@@ -1361,79 +1332,26 @@ fn captured_stream_terminal_state(
     client_response: Option<&Value>,
     client_response_body_state: Option<UsageBodyCaptureState>,
 ) -> Option<StreamCapturedTerminalState> {
-    let report_kind_requires_terminal_event =
-        stream_report_kind_requires_observed_terminal_event(report_kind);
-    let provider_contract_requires_terminal_event =
-        is_openai_responses_family_format_alias(provider_contract);
-    let client_contract_requires_terminal_event =
-        is_openai_responses_family_format_alias(client_contract);
-    let fallback_requires_terminal_event = report_kind_requires_terminal_event
-        && !provider_contract_requires_terminal_event
-        && !client_contract_requires_terminal_event;
-
-    combine_stream_capture_terminal_states(
-        (provider_contract_requires_terminal_event || fallback_requires_terminal_event)
+    let (provider_req, client_req) =
+        stream_terminal_capture_requirements(report_kind, client_contract, provider_contract);
+    combine_stream_terminal_states(
+        provider_req
             .then(|| {
-                captured_stream_terminal_state_from_body(
-                    provider_response,
+                filter_incomplete_capture_terminal_state(
+                    provider_response.and_then(stream_capture_terminal_state),
                     provider_response_body_state,
                 )
             })
             .flatten(),
-        (client_contract_requires_terminal_event || fallback_requires_terminal_event)
+        client_req
             .then(|| {
-                captured_stream_terminal_state_from_body(
-                    client_response,
+                filter_incomplete_capture_terminal_state(
+                    client_response.and_then(stream_capture_terminal_state),
                     client_response_body_state,
                 )
             })
             .flatten(),
     )
-}
-
-fn captured_stream_terminal_state_from_body(
-    response: Option<&Value>,
-    body_state: Option<UsageBodyCaptureState>,
-) -> Option<StreamCapturedTerminalState> {
-    let state = response.and_then(stream_capture_terminal_state);
-    match state {
-        Some(StreamCapturedTerminalState::Missing)
-            if !stream_body_capture_can_prove_missing_terminal(body_state) =>
-        {
-            None
-        }
-        other => other,
-    }
-}
-
-fn stream_body_capture_can_prove_missing_terminal(
-    body_state: Option<UsageBodyCaptureState>,
-) -> bool {
-    matches!(
-        body_state,
-        None | Some(UsageBodyCaptureState::Inline) | Some(UsageBodyCaptureState::None)
-    )
-}
-
-fn combine_stream_capture_terminal_states(
-    current: Option<StreamCapturedTerminalState>,
-    next: Option<StreamCapturedTerminalState>,
-) -> Option<StreamCapturedTerminalState> {
-    match (current, next) {
-        (Some(StreamCapturedTerminalState::Failed), _)
-        | (_, Some(StreamCapturedTerminalState::Failed)) => {
-            Some(StreamCapturedTerminalState::Failed)
-        }
-        (Some(StreamCapturedTerminalState::Missing), _)
-        | (_, Some(StreamCapturedTerminalState::Missing)) => {
-            Some(StreamCapturedTerminalState::Missing)
-        }
-        (Some(StreamCapturedTerminalState::Completed), _)
-        | (_, Some(StreamCapturedTerminalState::Completed)) => {
-            Some(StreamCapturedTerminalState::Completed)
-        }
-        (None, None) => None,
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1446,19 +1364,8 @@ fn stream_empty_required_captures_missing_terminal(
     client_response: Option<&Value>,
     client_response_body_state: Option<UsageBodyCaptureState>,
 ) -> bool {
-    let report_kind_requires_terminal_event =
-        stream_report_kind_requires_observed_terminal_event(report_kind);
-    let provider_contract_requires_terminal_event =
-        is_openai_responses_family_format_alias(provider_contract);
-    let client_contract_requires_terminal_event =
-        is_openai_responses_family_format_alias(client_contract);
-    let fallback_requires_terminal_event = report_kind_requires_terminal_event
-        && !provider_contract_requires_terminal_event
-        && !client_contract_requires_terminal_event;
-    let provider_requires_terminal =
-        provider_contract_requires_terminal_event || fallback_requires_terminal_event;
-    let client_requires_terminal =
-        client_contract_requires_terminal_event || fallback_requires_terminal_event;
+    let (provider_requires_terminal, client_requires_terminal) =
+        stream_terminal_capture_requirements(report_kind, client_contract, provider_contract);
 
     let mut has_required_capture = false;
     let mut all_required_captures_empty = true;
@@ -1478,13 +1385,6 @@ fn stream_empty_required_captures_missing_terminal(
     has_required_capture && all_required_captures_empty
 }
 
-fn stream_report_kind_requires_observed_terminal_event(report_kind: &str) -> bool {
-    let report_kind = report_kind.trim().to_ascii_lowercase();
-    report_kind.starts_with("openai_responses_")
-        || report_kind.starts_with("openai_compact_")
-        || report_kind.starts_with("openai_cli_")
-}
-
 fn stream_usage_requires_observed_terminal_event(
     report_kind: &str,
     client_contract: &str,
@@ -1495,31 +1395,16 @@ fn stream_usage_requires_observed_terminal_event(
         || is_openai_responses_family_format_alias(provider_contract)
 }
 
-fn is_openai_responses_family_format_alias(value: &str) -> bool {
-    let normalized = value.trim().to_ascii_lowercase().replace('_', ":");
-    aether_ai_formats::is_openai_responses_family_format(normalized.as_str())
-}
-
-fn build_lifecycle_usage_record(
-    input: LifecycleUsageRecordInput<'_>,
-) -> Result<UpsertUsageRecord, DataLayerError> {
-    let LifecycleUsageRecordInput { seed, options } = input;
-    build_lifecycle_usage_record_impl(seed, options)
-}
-
 fn build_lifecycle_usage_record_owned(
-    input: OwnedLifecycleUsageRecordInput,
+    seed: LifecycleUsageSeed,
+    options: LifecycleUsageRecordOptions,
 ) -> Result<UpsertUsageRecord, DataLayerError> {
-    let OwnedLifecycleUsageRecordInput { seed, options } = input;
     let LifecycleUsageRecordOptions {
         lifecycle_state,
         status_code,
         response_time_ms,
         first_byte_time_ms,
-        response_headers,
-        client_response_headers,
         updated_at_unix_secs,
-        trusted_request_metadata,
     } = options;
     let (status, billing_status) = lifecycle_status_and_billing(lifecycle_state);
     let LifecycleUsageSeed {
@@ -1552,11 +1437,7 @@ fn build_lifecycle_usage_record_owned(
         UsageBodyRefsSeed::default(),
         request_metadata.as_ref(),
     );
-    let request_metadata = if trusted_request_metadata {
-        request_metadata
-    } else {
-        sanitize_usage_request_metadata(request_metadata)
-    };
+    let request_metadata = sanitize_usage_request_metadata(request_metadata);
 
     Ok(UpsertUsageRecord {
         capture_retention: Default::default(),
@@ -1606,108 +1487,11 @@ fn build_lifecycle_usage_record_owned(
         provider_request_body: None,
         provider_request_body_ref: body_refs.provider_request_body_ref,
         provider_request_body_state: body_states.provider_request_body_state,
-        response_headers: sanitize_usage_header_capture(response_headers),
+        response_headers: None,
         response_body: None,
         response_body_ref: body_refs.response_body_ref,
         response_body_state: Some(UsageBodyCaptureState::None),
-        client_response_headers: sanitize_usage_header_capture(client_response_headers),
-        client_response_body: None,
-        client_response_body_ref: body_refs.client_response_body_ref,
-        client_response_body_state: Some(UsageBodyCaptureState::None),
-        candidate_id: routing.candidate_id,
-        candidate_index: routing.candidate_index,
-        key_name: routing.key_name,
-        planner_kind: routing.planner_kind,
-        route_family: routing.route_family,
-        route_kind: routing.route_kind,
-        execution_path: routing.execution_path,
-        local_execution_runtime_miss_reason: routing.local_execution_runtime_miss_reason,
-        request_metadata,
-        finalized_at_unix_secs: None,
-        created_at_unix_ms: Some(updated_at_unix_secs),
-        updated_at_unix_secs,
-    })
-}
-
-fn build_lifecycle_usage_record_impl(
-    seed: &LifecycleUsageSeed,
-    options: LifecycleUsageRecordOptions,
-) -> Result<UpsertUsageRecord, DataLayerError> {
-    let LifecycleUsageRecordOptions {
-        lifecycle_state,
-        status_code,
-        response_time_ms,
-        first_byte_time_ms,
-        response_headers,
-        client_response_headers,
-        updated_at_unix_secs,
-        trusted_request_metadata,
-    } = options;
-    let (status, billing_status) = lifecycle_status_and_billing(lifecycle_state);
-    let routing = merge_routing_seed_with_metadata(&seed.routing, seed.request_metadata.as_ref());
-    let body_refs = merge_body_refs_seed_with_metadata(
-        &UsageBodyRefsSeed::default(),
-        seed.request_metadata.as_ref(),
-    );
-    let request_metadata = if trusted_request_metadata {
-        seed.request_metadata.clone()
-    } else {
-        sanitize_usage_request_metadata_ref(seed.request_metadata.as_ref())
-    };
-
-    Ok(UpsertUsageRecord {
-        capture_retention: Default::default(),
-        request_id: seed.request_id.clone(),
-        user_id: seed.user_id.clone(),
-        api_key_id: seed.api_key_id.clone(),
-        username: seed.username.clone(),
-        api_key_name: seed.api_key_name.clone(),
-        provider_name: seed.provider_name.clone(),
-        model: seed.model.clone(),
-        target_model: seed.target_model.clone(),
-        provider_id: seed.provider_id.clone(),
-        provider_endpoint_id: seed.provider_endpoint_id.clone(),
-        provider_api_key_id: seed.provider_api_key_id.clone(),
-        request_type: Some(seed.request_type.clone()),
-        api_format: seed.api_format.clone(),
-        api_family: seed.api_family.clone(),
-        endpoint_kind: seed.endpoint_kind.clone(),
-        endpoint_api_format: seed.endpoint_api_format.clone(),
-        provider_api_family: seed.provider_api_family.clone(),
-        provider_endpoint_kind: seed.provider_endpoint_kind.clone(),
-        is_stream: Some(seed.is_stream),
-        input_tokens: None,
-        output_tokens: None,
-        total_tokens: None,
-        cache_creation_input_tokens: None,
-        cache_creation_ephemeral_5m_input_tokens: None,
-        cache_creation_ephemeral_1h_input_tokens: None,
-        cache_read_input_tokens: None,
-        cache_creation_cost_usd: None,
-        cache_read_cost_usd: None,
-        output_price_per_1m: None,
-        total_cost_usd: None,
-        actual_total_cost_usd: None,
-        status_code,
-        error_message: None,
-        error_category: None,
-        response_time_ms,
-        first_byte_time_ms,
-        status: status.to_string(),
-        billing_status: billing_status.to_string(),
-        request_headers: None,
-        request_body: None,
-        request_body_ref: body_refs.request_body_ref,
-        request_body_state: seed.body_states.request_body_state,
-        provider_request_headers: None,
-        provider_request_body: None,
-        provider_request_body_ref: body_refs.provider_request_body_ref,
-        provider_request_body_state: seed.body_states.provider_request_body_state,
-        response_headers: sanitize_usage_header_capture(response_headers),
-        response_body: None,
-        response_body_ref: body_refs.response_body_ref,
-        response_body_state: Some(UsageBodyCaptureState::None),
-        client_response_headers: sanitize_usage_header_capture(client_response_headers),
+        client_response_headers: None,
         client_response_body: None,
         client_response_body_ref: body_refs.client_response_body_ref,
         client_response_body_state: Some(UsageBodyCaptureState::None),
@@ -1881,86 +1665,36 @@ fn build_runtime_routing_seed(
     }
 }
 
-fn routing_string_from_metadata(value: Option<&Value>, key: &str) -> Option<String> {
-    value
-        .and_then(Value::as_object)
-        .and_then(|object| object.get(key))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn merge_routing_seed_with_metadata(
-    routing: &UsageRoutingSeed,
-    metadata: Option<&Value>,
-) -> UsageRoutingSeed {
-    UsageRoutingSeed {
-        candidate_id: routing
-            .candidate_id
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "candidate_id")),
-        candidate_index: routing
-            .candidate_index
-            .or_else(|| routing_u64_from_metadata(metadata, "candidate_index")),
-        key_name: routing
-            .key_name
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "key_name")),
-        planner_kind: routing
-            .planner_kind
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "planner_kind")),
-        route_family: routing
-            .route_family
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "route_family")),
-        route_kind: routing
-            .route_kind
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "route_kind")),
-        execution_path: routing
-            .execution_path
-            .clone()
-            .or_else(|| routing_string_from_metadata(metadata, "execution_path")),
-        local_execution_runtime_miss_reason: routing
-            .local_execution_runtime_miss_reason
-            .clone()
-            .or_else(|| {
-                routing_string_from_metadata(metadata, "local_execution_runtime_miss_reason")
-            }),
-    }
-}
-
 fn merge_routing_seed_with_metadata_owned(
     routing: UsageRoutingSeed,
     metadata: Option<&Value>,
 ) -> UsageRoutingSeed {
+    let object = metadata.and_then(Value::as_object);
     UsageRoutingSeed {
         candidate_id: routing
             .candidate_id
-            .or_else(|| routing_string_from_metadata(metadata, "candidate_id")),
+            .or_else(|| context_string(object, "candidate_id")),
         candidate_index: routing
             .candidate_index
-            .or_else(|| routing_u64_from_metadata(metadata, "candidate_index")),
+            .or_else(|| context_u64(object, "candidate_index")),
         key_name: routing
             .key_name
-            .or_else(|| routing_string_from_metadata(metadata, "key_name")),
+            .or_else(|| context_string(object, "key_name")),
         planner_kind: routing
             .planner_kind
-            .or_else(|| routing_string_from_metadata(metadata, "planner_kind")),
+            .or_else(|| context_string(object, "planner_kind")),
         route_family: routing
             .route_family
-            .or_else(|| routing_string_from_metadata(metadata, "route_family")),
+            .or_else(|| context_string(object, "route_family")),
         route_kind: routing
             .route_kind
-            .or_else(|| routing_string_from_metadata(metadata, "route_kind")),
+            .or_else(|| context_string(object, "route_kind")),
         execution_path: routing
             .execution_path
-            .or_else(|| routing_string_from_metadata(metadata, "execution_path")),
-        local_execution_runtime_miss_reason: routing.local_execution_runtime_miss_reason.or_else(
-            || routing_string_from_metadata(metadata, "local_execution_runtime_miss_reason"),
-        ),
+            .or_else(|| context_string(object, "execution_path")),
+        local_execution_runtime_miss_reason: routing
+            .local_execution_runtime_miss_reason
+            .or_else(|| context_string(object, "local_execution_runtime_miss_reason")),
     }
 }
 
@@ -1980,16 +1714,6 @@ fn context_u64(context: Option<&Map<String, Value>>, key: &str) -> Option<u64> {
                 .or_else(|| raw.as_i64().and_then(|number| u64::try_from(number).ok()))
         })
     })
-}
-
-fn routing_u64_from_metadata(value: Option<&Value>, key: &str) -> Option<u64> {
-    value
-        .and_then(Value::as_object)
-        .and_then(|object| object.get(key))
-        .and_then(|raw| {
-            raw.as_u64()
-                .or_else(|| raw.as_i64().and_then(|number| u64::try_from(number).ok()))
-        })
 }
 
 fn context_bool(context: Option<&Map<String, Value>>, key: &str) -> Option<bool> {
@@ -2281,12 +2005,6 @@ fn plan_body_size_bytes(plan: &ExecutionPlan) -> Option<u64> {
     plan.body.json_body.as_ref().and_then(json_serialized_len)
 }
 
-fn json_serialized_len(value: &Value) -> Option<u64> {
-    serde_json::to_vec(value)
-        .ok()
-        .and_then(|bytes| u64::try_from(bytes.len()).ok())
-}
-
 fn format_data_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -2382,31 +2100,6 @@ fn build_runtime_body_states_seed_from_parts(
     }
 }
 
-fn merge_body_refs_seed_with_metadata(
-    seed: &UsageBodyRefsSeed,
-    metadata: Option<&Value>,
-) -> UsageBodyRefsSeed {
-    let object = metadata.and_then(Value::as_object);
-    UsageBodyRefsSeed {
-        request_body_ref: seed
-            .request_body_ref
-            .clone()
-            .or_else(|| context_string(object, "request_body_ref")),
-        provider_request_body_ref: seed
-            .provider_request_body_ref
-            .clone()
-            .or_else(|| context_string(object, "provider_request_body_ref")),
-        response_body_ref: seed
-            .response_body_ref
-            .clone()
-            .or_else(|| context_string(object, "response_body_ref")),
-        client_response_body_ref: seed
-            .client_response_body_ref
-            .clone()
-            .or_else(|| context_string(object, "client_response_body_ref")),
-    }
-}
-
 fn merge_body_refs_seed_with_metadata_owned(
     seed: UsageBodyRefsSeed,
     metadata: Option<&Value>,
@@ -2455,10 +2148,6 @@ fn sanitize_usage_event_capture_fields(mut data: UsageEventData) -> UsageEventDa
     data
 }
 
-fn sanitize_usage_event_capture_fields_trusted(data: UsageEventData) -> UsageEventData {
-    sanitize_usage_event_capture_fields(data)
-}
-
 fn sanitize_usage_event_data(mut data: UsageEventData) -> UsageEventData {
     data = sanitize_usage_event_capture_fields(data);
     data.request_metadata = sanitize_usage_request_metadata(data.request_metadata);
@@ -2467,21 +2156,6 @@ fn sanitize_usage_event_data(mut data: UsageEventData) -> UsageEventData {
 
 fn sanitize_usage_header_capture(value: Option<Value>) -> Option<Value> {
     validate_usage_headers_in_json_value(value).map(capture_usage_storage_value)
-}
-
-fn trim_owned_non_empty_string(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.len() == value.len() {
-        return Some(value);
-    }
-    Some(trimmed.to_string())
-}
-
-fn sanitize_usage_body_ref(value: Option<String>) -> Option<String> {
-    value.and_then(trim_owned_non_empty_string)
 }
 
 fn usage_capture_within_limits(value: &Value) -> bool {
@@ -2525,17 +2199,6 @@ fn usage_capture_within_limits(value: &Value) -> bool {
     true
 }
 
-fn usage_value_kind(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
-}
-
 fn usage_value_size_hint(value: &Value) -> usize {
     match value {
         Value::Null => 4,
@@ -2573,7 +2236,7 @@ fn infer_request_type_from_contracts(
         .flatten()
     {
         if let Some(operation) =
-            aether_ai_formats::openai_responses_request_operation(api_format, provider_request)
+            aether_ai::formats::openai_responses_request_operation(api_format, provider_request)
         {
             return operation.to_string();
         }
@@ -2724,7 +2387,7 @@ fn mask_sensitive_header_value(_value: &str) -> String {
 /// Non-object values cannot be established as a valid header map and are
 /// discarded instead of being persisted verbatim.
 fn validate_usage_headers_in_json_value(value: Option<Value>) -> Option<Value> {
-    aether_data_contracts::repository::usage::sanitize_usage_headers_for_persistence(value)
+    aether_db::repository::usage::sanitize_usage_headers_for_persistence(value)
 }
 
 fn mask_sensitive_body_fields(mut value: Value) -> Value {
@@ -2949,60 +2612,6 @@ fn decode_body_for_storage(body_base64: Option<&str>) -> Option<Value> {
     Some(Value::String(body_base64.to_string()))
 }
 
-fn flush_sse_payload<F>(payload: &mut String, has_payload: &mut bool, on_payload: &mut F)
-where
-    F: FnMut(&str),
-{
-    if !*has_payload {
-        return;
-    }
-    on_payload(payload);
-    payload.clear();
-    *has_payload = false;
-}
-
-fn for_each_sse_payload<F>(text: &str, mut on_payload: F)
-where
-    F: FnMut(&str),
-{
-    let mut payload = String::new();
-    let mut has_payload = false;
-    let bytes = text.as_bytes();
-    let mut line_start = 0usize;
-    let mut cursor = 0usize;
-
-    while cursor <= bytes.len() {
-        if cursor < bytes.len() && bytes[cursor] != b'\n' && bytes[cursor] != b'\r' {
-            cursor += 1;
-            continue;
-        }
-
-        let line = text[line_start..cursor].trim();
-        if line.is_empty() {
-            flush_sse_payload(&mut payload, &mut has_payload, &mut on_payload);
-        } else if let Some(data) = line.strip_prefix("data:").map(str::trim) {
-            if !data.is_empty() {
-                if has_payload {
-                    payload.push('\n');
-                }
-                payload.push_str(data);
-                has_payload = true;
-            }
-        }
-
-        if cursor == bytes.len() {
-            break;
-        }
-        if bytes[cursor] == b'\r' && bytes.get(cursor + 1) == Some(&b'\n') {
-            cursor += 2;
-        } else {
-            cursor += 1;
-        }
-        line_start = cursor;
-    }
-    flush_sse_payload(&mut payload, &mut has_payload, &mut on_payload);
-}
-
 fn parse_sse_body_for_storage(text: &str) -> Option<Value> {
     let mut chunks = Vec::new();
     let mut total_chunks = 0_u64;
@@ -3212,25 +2821,6 @@ fn set_usage_dimension_if_absent(data: &mut UsageEventData, key: &str, value: Va
     dimensions.entry(key.to_string()).or_insert(value);
     metadata.insert("dimensions".to_string(), Value::Object(dimensions));
     data.request_metadata = Some(Value::Object(metadata));
-}
-
-fn image_response_count(value: Option<&Value>) -> Option<i64> {
-    let value = value?;
-    value
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|items| items.len() as i64)
-        .filter(|count| *count > 0)
-        .or_else(|| image_result_count(value.get("result")))
-}
-
-fn image_result_count(value: Option<&Value>) -> Option<i64> {
-    match value? {
-        Value::Array(items) => Some(items.len() as i64).filter(|count| *count > 0),
-        Value::Object(object) if !object.is_empty() => Some(1),
-        Value::String(text) if !text.trim().is_empty() => Some(1),
-        _ => None,
-    }
 }
 
 fn image_request_count(value: Option<&Value>) -> Option<i64> {
@@ -3506,10 +3096,6 @@ fn extract_token_counts_from_json(value: &Value) -> Option<(u64, u64, u64)> {
     None
 }
 
-fn empty_to_none(value: Option<String>) -> Option<String> {
-    value.and_then(trim_owned_non_empty_string)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3521,22 +3107,128 @@ mod tests {
         build_terminal_usage_event_from_seed, build_usage_event_data_seed,
         extract_token_counts_from_json, extract_token_counts_from_value, headers_to_json,
         mask_sensitive_body_fields, parse_sse_body_for_storage, resolve_error_message,
-        trim_owned_non_empty_string, validate_usage_headers_in_json_value, LifecycleUsageSeed,
-        TerminalUsageSeed, UsageBodyRefsSeed, UsageBodyStatesSeed, UsageRoutingSeed,
-        UsageTerminalState, MAX_USAGE_CAPTURE_BYTES, MAX_USAGE_CAPTURE_DEPTH,
+        validate_usage_headers_in_json_value, LifecycleUsageSeed, TerminalUsageSeed,
+        UsageBodyRefsSeed, UsageBodyStatesSeed, UsageRoutingSeed, UsageTerminalState,
+        MAX_USAGE_CAPTURE_BYTES, MAX_USAGE_CAPTURE_DEPTH,
     };
+    use crate::body_capture::trim_owned_non_empty_string;
     use crate::build_usage_event_data_seed_describing_request_bodies;
     use crate::{
         build_upsert_usage_record_from_event, GatewayStreamReportRequest, GatewaySyncReportRequest,
         UsageEvent, UsageEventData, UsageEventType,
     };
-    use aether_contracts::{
+    use aether_common::contracts::{
         ExecutionPlan, ExecutionStreamTerminalSummary, RequestBody, StandardizedUsage,
     };
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
+    use aether_db::repository::usage::UsageBodyCaptureState;
     use base64::Engine as _;
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
+
+    fn b64(bytes: impl AsRef<[u8]>) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn empty_body() -> RequestBody {
+        RequestBody {
+            json_body: None,
+            body_bytes_b64: None,
+            body_ref: None,
+        }
+    }
+
+    fn test_plan(request_id: &str) -> ExecutionPlan {
+        ExecutionPlan {
+            request_id: request_id.to_string(),
+            candidate_id: None,
+            provider_name: Some("OpenAI".to_string()),
+            provider_id: "provider-1".to_string(),
+            endpoint_id: "endpoint-1".to_string(),
+            key_id: "key-1".to_string(),
+            method: "POST".to_string(),
+            url: "https://example.com/v1/responses".to_string(),
+            headers: BTreeMap::new(),
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
+            stream: false,
+            client_api_format: "openai:responses".to_string(),
+            provider_api_format: "openai:responses".to_string(),
+            model_name: Some("gpt-5.4".to_string()),
+            transport_profile: None,
+            timeouts: None,
+        }
+    }
+
+    fn test_codex_plan(request_id: &str, candidate_id: &str) -> ExecutionPlan {
+        ExecutionPlan {
+            candidate_id: Some(candidate_id.to_string()),
+            provider_name: Some("Codex Proxy".to_string()),
+            url: "https://example.com/v1/messages".to_string(),
+            client_api_format: "claude:messages".to_string(),
+            ..test_plan(request_id)
+        }
+    }
+
+    fn test_stream_plan(request_id: &str, candidate_id: &str) -> ExecutionPlan {
+        ExecutionPlan {
+            candidate_id: Some(candidate_id.to_string()),
+            content_type: None,
+            body: empty_body(),
+            stream: true,
+            ..test_plan(request_id)
+        }
+    }
+
+    fn test_chat_plan(request_id: &str, candidate_id: Option<&str>) -> ExecutionPlan {
+        ExecutionPlan {
+            candidate_id: candidate_id.map(str::to_string),
+            url: "https://example.com/v1/chat/completions".to_string(),
+            body: RequestBody::from_json(json!({"model": "gpt-5"})),
+            client_api_format: "openai:chat".to_string(),
+            provider_api_format: "openai:chat".to_string(),
+            model_name: Some("gpt-5".to_string()),
+            ..test_plan(request_id)
+        }
+    }
+
+    fn test_sync_payload(
+        trace_id: &str,
+        report_kind: &str,
+        report_context: Value,
+    ) -> GatewaySyncReportRequest {
+        GatewaySyncReportRequest {
+            trace_id: trace_id.to_string(),
+            report_kind: report_kind.to_string(),
+            report_context: Some(report_context),
+            status_code: 200,
+            headers: BTreeMap::new(),
+            body_json: None,
+            body_base64: None,
+            client_body_json: None,
+            telemetry: None,
+        }
+    }
+
+    fn test_stream_payload(
+        trace_id: &str,
+        report_kind: &str,
+        report_context: Value,
+    ) -> GatewayStreamReportRequest {
+        GatewayStreamReportRequest {
+            trace_id: trace_id.to_string(),
+            report_kind: report_kind.to_string(),
+            report_context: Some(report_context),
+            status_code: 200,
+            headers: BTreeMap::new(),
+            provider_body_base64: None,
+            provider_body_state: Some(UsageBodyCaptureState::None),
+            client_body_base64: None,
+            client_body_state: Some(UsageBodyCaptureState::None),
+            terminal_summary: None,
+            telemetry: None,
+        }
+    }
 
     #[test]
     fn extracts_openai_usage_tokens() {
@@ -3695,31 +3387,16 @@ mod tests {
     #[test]
     fn pending_usage_records_stay_lightweight() {
         let plan = ExecutionPlan {
-            request_id: "req-pending-usage-1".to_string(),
-            candidate_id: Some("cand-pending-usage-1".to_string()),
-            provider_name: Some("Codex Proxy".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/messages".to_string(),
             headers: BTreeMap::from([(
                 "authorization".to_string(),
                 "Bearer pending-secret".to_string(),
             )]),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5.4",
                 "messages": [{"role": "user", "content": "hello"}],
                 "reasoning": {"effort": "max"}
             })),
-            stream: false,
-            client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_codex_plan("req-pending-usage-1", "cand-pending-usage-1")
         };
 
         let record = build_pending_usage_record(
@@ -3791,26 +3468,7 @@ mod tests {
 
     #[test]
     fn pending_usage_event_round_trips_to_lightweight_upsert_record() {
-        let plan = ExecutionPlan {
-            request_id: "req-pending-event-1".to_string(),
-            candidate_id: Some("cand-pending-event-1".to_string()),
-            provider_name: Some("Codex Proxy".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/messages".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
-            stream: false,
-            client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_codex_plan("req-pending-event-1", "cand-pending-event-1");
 
         let event = build_pending_usage_event_from_owned_seed(
             super::build_lifecycle_usage_seed(
@@ -3845,24 +3503,8 @@ mod tests {
     #[test]
     fn streaming_usage_event_round_trips_to_lightweight_upsert_record() {
         let plan = ExecutionPlan {
-            request_id: "req-streaming-event-1".to_string(),
-            candidate_id: Some("cand-streaming-event-1".to_string()),
-            provider_name: Some("Codex Proxy".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/messages".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
             stream: true,
-            client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_codex_plan("req-streaming-event-1", "cand-streaming-event-1")
         };
 
         let event = build_streaming_usage_event_from_owned_seed(
@@ -3908,7 +3550,7 @@ mod tests {
         assert_eq!(metadata["routing_group_name"], "折扣分组");
         assert_eq!(metadata["routing_group_billing_multiplier"], 0.5);
         assert_eq!(
-            aether_data_contracts::repository::usage::billing_multiplier_snapshot(Some(metadata))
+            aether_db::repository::usage::billing_multiplier_snapshot(Some(metadata))
                 .unwrap()
                 .unwrap()
                 .multiplier(),
@@ -3918,27 +3560,11 @@ mod tests {
 
     #[test]
     fn lifecycle_routing_snapshot_preserves_legacy_factors_and_invalid_markers() {
-        use aether_data_contracts::repository::usage::billing_multiplier_snapshot;
+        use aether_db::repository::usage::billing_multiplier_snapshot;
 
         let plan = ExecutionPlan {
-            request_id: "req-lifecycle-snapshot".to_string(),
-            candidate_id: None,
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
             stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-lifecycle-snapshot")
         };
 
         for (snapshot, expected_multiplier) in [
@@ -4015,26 +3641,7 @@ mod tests {
 
     #[test]
     fn pending_usage_record_preserves_standalone_key_metadata() {
-        let plan = ExecutionPlan {
-            request_id: "req-pending-standalone-1".to_string(),
-            candidate_id: None,
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_plan("req-pending-standalone-1");
 
         let record = build_pending_usage_record(
             &plan,
@@ -4074,24 +3681,8 @@ mod tests {
     #[test]
     fn streaming_usage_records_stay_lightweight_by_default() {
         let plan = ExecutionPlan {
-            request_id: "req-streaming-usage-1".to_string(),
-            candidate_id: Some("cand-streaming-usage-1".to_string()),
-            provider_name: Some("Codex Proxy".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/messages".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
             stream: true,
-            client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_codex_plan("req-streaming-usage-1", "cand-streaming-usage-1")
         };
 
         let record = build_streaming_usage_record(
@@ -4129,41 +3720,20 @@ mod tests {
             });
         }
 
-        let plan = ExecutionPlan {
-            request_id: "req-sync-usage-deep-1".to_string(),
-            candidate_id: Some("cand-sync-usage-deep-1".to_string()),
-            provider_name: Some("Codex Proxy".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/messages".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
-            stream: false,
-            client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_codex_plan("req-sync-usage-deep-1", "cand-sync-usage-deep-1");
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-usage-deep-1".to_string(),
-            report_kind: "claude_cli_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "claude:messages",
-                "provider_api_format": "openai:responses",
-                "original_request_body": nested,
-                "provider_request_body": {"input": "safe"}
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({"id": "resp-1"})),
-            body_base64: None,
             client_body_json: Some(json!({"type": "message"})),
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-usage-deep-1",
+                "claude_cli_sync_success",
+                json!({
+                    "client_api_format": "claude:messages",
+                    "provider_api_format": "openai:responses",
+                    "original_request_body": nested,
+                    "provider_request_body": {"input": "safe"}
+                }),
+            )
         };
 
         let event =
@@ -4285,46 +3855,36 @@ mod tests {
     #[test]
     fn sync_terminal_usage_redacts_provider_request_body_secrets_from_context() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-redact-provider-request-1".to_string(),
             candidate_id: Some("cand-sync-redact-provider-request-1".to_string()),
             provider_name: Some("Windsurf".to_string()),
             provider_id: "provider-windsurf".to_string(),
             endpoint_id: "endpoint-windsurf".to_string(),
             key_id: "key-windsurf".to_string(),
-            method: "POST".to_string(),
             url: "https://server.codeium.com/exa.api_server_pb.ApiServerService/GetChatMessage"
                 .to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({"model": "windsurf-model"})),
-            stream: false,
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "openai:chat".to_string(),
             model_name: Some("windsurf-model".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-redact-provider-request-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-redact-provider-request-1".to_string(),
-            report_kind: "openai_chat_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:chat",
-                "provider_request_body": {
-                    "metadata": {
-                        "apiKey": "devin-session-token$abc",
-                        "sessionToken": "session-token-secret"
-                    },
-                    "message": "safe prompt"
-                }
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({"id": "resp_1", "choices": []})),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-redact-provider-request-1",
+                "openai_chat_sync_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:chat",
+                    "provider_request_body": {
+                        "metadata": {
+                            "apiKey": "devin-session-token$abc",
+                            "sessionToken": "session-token-secret"
+                        },
+                        "message": "safe prompt"
+                    }
+                }),
+            )
         };
 
         let event =
@@ -4357,58 +3917,29 @@ mod tests {
     #[test]
     fn builds_stream_terminal_usage_from_provider_body_and_preserves_client_body() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-usage-1".to_string(),
-            candidate_id: Some("cand-stream-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
             client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan("req-stream-usage-1", "cand-stream-usage-1")
         };
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-usage-1".to_string(),
-            report_kind: "openai_chat_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(
-                    serde_json::to_vec(&json!({
-                        "usage": {
-                            "prompt_tokens": 3,
-                            "completion_tokens": 5,
-                            "total_tokens": 8
-                        }
-                    }))
-                    .expect("provider body should encode"),
-                ),
-            ),
+            provider_body_base64: Some(b64(serde_json::to_vec(&json!({
+                "usage": {
+                    "prompt_tokens": 3,
+                    "completion_tokens": 5,
+                    "total_tokens": 8
+                }
+            }))
+            .expect("provider body should encode"))),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode("data: {\"id\":\"chatcmpl_123\"}\n\ndata: [DONE]\n"),
-            ),
+            client_body_base64: Some(b64("data: {\"id\":\"chatcmpl_123\"}\n\ndata: [DONE]\n")),
             client_body_state: Some(UsageBodyCaptureState::Inline),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-usage-1",
+                "openai_chat_stream_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -4450,28 +3981,14 @@ mod tests {
     #[test]
     fn cancelled_stream_usage_does_not_estimate_tokens_from_request_or_partial_response() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-cancelled-estimated-usage-1".to_string(),
             candidate_id: Some("cand-stream-cancelled-estimated-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5.4",
                 "input": "Write a short greeting for a usage test",
                 "stream": true
             })),
             stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-stream-cancelled-estimated-usage-1")
         };
         let sse_body = concat!(
             "event: response.created\n",
@@ -4480,25 +3997,22 @@ mod tests {
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello there friend\"}\n\n"
         );
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-cancelled-estimated-usage-1".to_string(),
-            report_kind: "openai_responses_stream_cancelled".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-                "provider_request_body": {
-                    "model": "gpt-5.4",
-                    "input": "Write a short greeting for a usage test",
-                    "stream": true
-                }
-            })),
             status_code: 499,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(base64::engine::general_purpose::STANDARD.encode(sse_body)),
+            provider_body_base64: Some(b64(sse_body)),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-cancelled-estimated-usage-1",
+                "openai_responses_stream_cancelled",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                    "provider_request_body": {
+                        "model": "gpt-5.4",
+                        "input": "Write a short greeting for a usage test",
+                        "stream": true
+                    }
+                }),
+            )
         };
 
         let event =
@@ -4521,43 +4035,26 @@ mod tests {
             "stream": true
         });
         let plan = ExecutionPlan {
-            request_id: "req-stream-cancelled-cache-estimated-usage-1".to_string(),
             candidate_id: Some("cand-stream-cancelled-cache-estimated-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(request_body.clone()),
             stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-stream-cancelled-cache-estimated-usage-1")
         };
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-cancelled-cache-estimated-usage-1".to_string(),
-            report_kind: "openai_responses_stream_cancelled".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-                "provider_request_body": request_body
-            })),
             status_code: 499,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(base64::engine::general_purpose::STANDARD.encode(
+            provider_body_base64: Some(b64(
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cached answer\"}\n\n",
             )),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-cancelled-cache-estimated-usage-1",
+                "openai_responses_stream_cancelled",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                    "provider_request_body": request_body
+                }),
+            )
         };
 
         let event =
@@ -4574,28 +4071,14 @@ mod tests {
     #[test]
     fn cancelled_stream_usage_preserves_terminal_summary_usage() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-cancelled-summary-usage-1".to_string(),
             candidate_id: Some("cand-stream-cancelled-summary-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5.4",
                 "input": "This cancelled request has terminal upstream usage",
                 "stream": true
             })),
             stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-stream-cancelled-summary-usage-1")
         };
         let mut standardized_usage = StandardizedUsage::new();
         standardized_usage.input_tokens = 13;
@@ -4603,29 +4086,22 @@ mod tests {
         standardized_usage.cache_creation_tokens = 2;
         standardized_usage.cache_read_tokens = 3;
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-cancelled-summary-usage-1".to_string(),
-            report_kind: "openai_responses_stream_cancelled".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses"
-            })),
             status_code: 499,
-            headers: BTreeMap::new(),
-            provider_body_base64: None,
-            provider_body_state: Some(UsageBodyCaptureState::None),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 standardized_usage: Some(standardized_usage),
-                finish_reason: None,
                 response_id: Some("resp_cancel_summary_1".to_string()),
                 model: Some("gpt-5.4".to_string()),
-                provider_actual_service_tier: None,
                 observed_finish: true,
-                unknown_event_count: 0,
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-cancelled-summary-usage-1",
+                "openai_responses_stream_cancelled",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses"
+                }),
+            )
         };
 
         let event =
@@ -4643,51 +4119,34 @@ mod tests {
     #[test]
     fn failed_stream_usage_does_not_estimate_partial_response_tokens() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-failed-estimated-usage-1".to_string(),
             candidate_id: Some("cand-stream-failed-estimated-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5.4",
                 "input": "This failed request should not be billed",
                 "stream": true
             })),
             stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-stream-failed-estimated-usage-1")
         };
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-failed-estimated-usage-1".to_string(),
-            report_kind: "openai_responses_stream_failed".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-                "provider_request_body": {
-                    "model": "gpt-5.4",
-                    "input": "This failed request should not be billed",
-                    "stream": true
-                }
-            })),
             status_code: 500,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(base64::engine::general_purpose::STANDARD.encode(
+            provider_body_base64: Some(b64(
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial text\"}\n\n",
             )),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-failed-estimated-usage-1",
+                "openai_responses_stream_failed",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                    "provider_request_body": {
+                        "model": "gpt-5.4",
+                        "input": "This failed request should not be billed",
+                        "stream": true
+                    }
+                }),
+            )
         };
 
         let event =
@@ -4703,28 +4162,15 @@ mod tests {
     #[test]
     fn stream_terminal_usage_marks_redirect_status_as_failed() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-redirect-usage".to_string(),
-            candidate_id: Some("cand-stream-redirect-usage".to_string()),
             provider_name: Some("ChatGPTWeb".to_string()),
             provider_id: "provider-redirect".to_string(),
             endpoint_id: "endpoint-redirect".to_string(),
             key_id: "key-redirect".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1beta/models/gemini:streamGenerateContent".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
             client_api_format: "gemini:generate_content".to_string(),
             provider_api_format: "gemini:generate_content".to_string(),
             model_name: Some("gemini".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan("req-stream-redirect-usage", "cand-stream-redirect-usage")
         };
         let client_body = json!({
             "error": {
@@ -4736,29 +4182,25 @@ mod tests {
             }
         });
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-redirect-usage".to_string(),
-            report_kind: "gemini_chat_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "gemini:generate_content",
-                "provider_api_format": "gemini:generate_content"
-            })),
             status_code: 302,
             headers: BTreeMap::from([
                 ("content-type".to_string(), "application/json".to_string()),
                 ("x-aether-upstream-status".to_string(), "302".to_string()),
             ]),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode(br#"{"error":{"message":"raw redirect body"}}"#),
-            ),
+            provider_body_base64: Some(b64(br#"{"error":{"message":"raw redirect body"}}"#)),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode(serde_json::to_vec(&client_body).expect("body should encode")),
-            ),
+            client_body_base64: Some(b64(
+                serde_json::to_vec(&client_body).expect("body should encode")
+            )),
             client_body_state: Some(UsageBodyCaptureState::Inline),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-redirect-usage",
+                "gemini_chat_stream_success",
+                json!({
+                    "client_api_format": "gemini:generate_content",
+                    "provider_api_format": "gemini:generate_content"
+                }),
+            )
         };
 
         let event =
@@ -4777,28 +4219,8 @@ mod tests {
     #[test]
     fn builds_stream_terminal_usage_from_terminal_summary_usage_without_decoding_bodies() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-summary-usage-1".to_string(),
-            candidate_id: Some("cand-stream-summary-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
             client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan("req-stream-summary-usage-1", "cand-stream-summary-usage-1")
         };
         let mut standardized_usage = StandardizedUsage::new();
         standardized_usage.input_tokens = 13;
@@ -4806,18 +4228,6 @@ mod tests {
         standardized_usage.cache_creation_tokens = 2;
         standardized_usage.cache_read_tokens = 3;
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-summary-usage-1".to_string(),
-            report_kind: "openai_chat_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: None,
-            provider_body_state: Some(UsageBodyCaptureState::None),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 standardized_usage: Some(standardized_usage),
                 finish_reason: Some("stop".to_string()),
@@ -4825,10 +4235,16 @@ mod tests {
                 model: Some("gpt-5.4".to_string()),
                 provider_actual_service_tier: Some("Default".to_string()),
                 observed_finish: true,
-                unknown_event_count: 0,
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-summary-usage-1",
+                "openai_chat_stream_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -4856,49 +4272,27 @@ mod tests {
     #[test]
     fn stream_terminal_usage_marks_missing_observed_finish_as_failed() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-missing-finish-1".to_string(),
-            candidate_id: Some("cand-stream-missing-finish-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan(
+                "req-stream-missing-finish-1",
+                "cand-stream-missing-finish-1",
+            )
         };
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-missing-finish-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses"
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: None,
-            provider_body_state: Some(UsageBodyCaptureState::None),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 response_id: Some("resp_missing_finish".to_string()),
                 model: Some("gpt-5.5".to_string()),
                 observed_finish: false,
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-missing-finish-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses"
+                }),
+            )
         };
 
         let event =
@@ -4922,45 +4316,17 @@ mod tests {
     #[test]
     fn stream_terminal_usage_marks_empty_openai_responses_capture_as_missing_terminal() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-empty-capture-1".to_string(),
-            candidate_id: Some("cand-stream-empty-capture-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan("req-stream-empty-capture-1", "cand-stream-empty-capture-1")
         };
-        let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-empty-capture-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
+        let payload = test_stream_payload(
+            "trace-stream-empty-capture-1",
+            "openai_responses_stream_success",
+            json!({
                 "client_api_format": "openai:responses",
                 "provider_api_format": "openai:responses"
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: None,
-            provider_body_state: Some(UsageBodyCaptureState::None),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
-        };
+            }),
+        );
 
         let event =
             build_stream_terminal_usage_event(&plan, payload.report_context.as_ref(), &payload)
@@ -4995,28 +4361,11 @@ mod tests {
     #[test]
     fn stream_terminal_usage_marks_missing_captured_openai_responses_terminal_as_failed() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-missing-captured-finish-1".to_string(),
-            candidate_id: Some("cand-stream-missing-captured-finish-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan(
+                "req-stream-missing-captured-finish-1",
+                "cand-stream-missing-captured-finish-1",
+            )
         };
         let provider_sse = concat!(
             "event: response.created\n",
@@ -5025,25 +4374,20 @@ mod tests {
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
         );
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-missing-captured-finish-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses"
-            })),
-            status_code: 200,
             headers: BTreeMap::from([(
                 "content-type".to_string(),
                 "text/event-stream".to_string(),
             )]),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()),
-            ),
+            provider_body_base64: Some(b64(provider_sse.as_bytes())),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-missing-captured-finish-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses"
+                }),
+            )
         };
 
         let event =
@@ -5065,28 +4409,11 @@ mod tests {
     #[test]
     fn stream_terminal_usage_ignores_missing_terminal_from_truncated_capture() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-truncated-captured-finish-1".to_string(),
-            candidate_id: Some("cand-stream-truncated-captured-finish-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan(
+                "req-stream-truncated-captured-finish-1",
+                "cand-stream-truncated-captured-finish-1",
+            )
         };
         let provider_sse = concat!(
             "event: response.created\n",
@@ -5095,25 +4422,20 @@ mod tests {
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n"
         );
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-truncated-captured-finish-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses"
-            })),
-            status_code: 200,
             headers: BTreeMap::from([(
                 "content-type".to_string(),
                 "text/event-stream".to_string(),
             )]),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(provider_sse.as_bytes()),
-            ),
+            provider_body_base64: Some(b64(provider_sse.as_bytes())),
             provider_body_state: Some(UsageBodyCaptureState::Truncated),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-truncated-captured-finish-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses"
+                }),
+            )
         };
 
         let event =
@@ -5129,28 +4451,11 @@ mod tests {
     #[test]
     fn stream_terminal_usage_marks_http_200_response_failed_as_stream_terminal_error() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-response-failed-1".to_string(),
-            candidate_id: Some("cand-stream-response-failed-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan(
+                "req-stream-response-failed-1",
+                "cand-stream-response-failed-1",
+            )
         };
         let message = "This content was flagged for possible cybersecurity risk";
         let provider_sse = format!(
@@ -5161,23 +4466,12 @@ mod tests {
             message
         );
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-response-failed-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses"
-            })),
-            status_code: 200,
             headers: BTreeMap::from([(
                 "content-type".to_string(),
                 "text/event-stream".to_string(),
             )]),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(provider_sse),
-            ),
+            provider_body_base64: Some(b64(provider_sse)),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 response_id: Some("resp_failed".to_string()),
                 model: Some("gpt-5.5".to_string()),
@@ -5185,7 +4479,14 @@ mod tests {
                 parser_error: Some(message.to_string()),
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-response-failed-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses"
+                }),
+            )
         };
 
         let event =
@@ -5224,17 +4525,8 @@ mod tests {
     #[test]
     fn completed_image_usage_estimates_request_tokens_when_provider_usage_is_missing() {
         let plan = ExecutionPlan {
-            request_id: "req-image-completed-estimate-1".to_string(),
             candidate_id: Some("cand-image-completed-estimate-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/images/generations".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-image-2",
                 "prompt": "draw a small red cube on a clean desk",
@@ -5245,8 +4537,7 @@ mod tests {
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "openai:image".to_string(),
             model_name: Some("gpt-image-2".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-image-completed-estimate-1")
         };
         let mut standardized_usage = StandardizedUsage::new();
         standardized_usage.request_count = 1;
@@ -5260,33 +4551,26 @@ mod tests {
             .dimensions
             .insert("image_quality".to_string(), json!("medium"));
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-image-completed-estimate-1".to_string(),
-            report_kind: "openai_chat_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:image",
-                "image_request": {
-                    "size": "1024x1024",
-                    "quality": "medium"
-                }
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: None,
-            provider_body_state: Some(UsageBodyCaptureState::None),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 standardized_usage: Some(standardized_usage),
                 finish_reason: Some("stop".to_string()),
                 response_id: Some("resp_image_estimate_1".to_string()),
                 model: Some("gpt-image-2".to_string()),
-                provider_actual_service_tier: None,
                 observed_finish: true,
-                unknown_event_count: 0,
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-image-completed-estimate-1",
+                "openai_chat_stream_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:image",
+                    "image_request": {
+                        "size": "1024x1024",
+                        "quality": "medium"
+                    }
+                }),
+            )
         };
 
         let event =
@@ -5323,42 +4607,28 @@ mod tests {
             "output_format": "png"
         });
         let plan = ExecutionPlan {
-            request_id: "req-image-sync-completed-dimensions-1".to_string(),
             candidate_id: Some("cand-image-sync-completed-dimensions-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/images/generations".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(request_body.clone()),
-            stream: false,
             client_api_format: "openai:image".to_string(),
             provider_api_format: "openai:image".to_string(),
             model_name: Some("gpt-image-2".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-image-sync-completed-dimensions-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-image-sync-completed-dimensions-1".to_string(),
-            report_kind: "openai_image_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:image",
-                "provider_api_format": "openai:image",
-                "provider_request_body": request_body
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({
                 "created": 1_700_000_000,
                 "data": [{ "b64_json": "abc" }]
             })),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-image-sync-completed-dimensions-1",
+                "openai_image_sync_success",
+                json!({
+                    "client_api_format": "openai:image",
+                    "provider_api_format": "openai:image",
+                    "provider_request_body": request_body
+                }),
+            )
         };
 
         let event =
@@ -5388,35 +4658,15 @@ mod tests {
             "quality": "medium"
         });
         let plan = ExecutionPlan {
-            request_id: "req-image-sync-native-usage-1".to_string(),
             candidate_id: Some("cand-image-sync-native-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/images/generations".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(request_body.clone()),
-            stream: false,
             client_api_format: "openai:image".to_string(),
             provider_api_format: "openai:image".to_string(),
             model_name: Some("gpt-image-2".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-image-sync-native-usage-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-image-sync-native-usage-1".to_string(),
-            report_kind: "openai_image_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:image",
-                "provider_api_format": "openai:image",
-                "provider_request_body": request_body
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({
                 "usage": {
                     "input_tokens": 11,
@@ -5425,9 +4675,15 @@ mod tests {
                 },
                 "data": [{ "b64_json": "abc" }]
             })),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-image-sync-native-usage-1",
+                "openai_image_sync_success",
+                json!({
+                    "client_api_format": "openai:image",
+                    "provider_api_format": "openai:image",
+                    "provider_request_body": request_body
+                }),
+            )
         };
 
         let event =
@@ -5452,28 +4708,11 @@ mod tests {
     #[test]
     fn stream_terminal_usage_prefers_more_complete_provider_chunks_usage() {
         let plan = ExecutionPlan {
-            request_id: "req-stream-provider-chunks-usage-1".to_string(),
-            candidate_id: Some("cand-stream-provider-chunks-usage-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan(
+                "req-stream-provider-chunks-usage-1",
+                "cand-stream-provider-chunks-usage-1",
+            )
         };
         let mut partial_summary_usage = StandardizedUsage::new();
         partial_summary_usage.output_tokens = 148;
@@ -5518,31 +4757,23 @@ mod tests {
             }
         });
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-provider-chunks-usage-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(provider_body.to_string()),
-            ),
+            provider_body_base64: Some(b64(provider_body.to_string())),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
             terminal_summary: Some(ExecutionStreamTerminalSummary {
                 standardized_usage: Some(partial_summary_usage),
-                finish_reason: None,
                 response_id: Some("resp_123".to_string()),
                 model: Some("gpt-5.5".to_string()),
-                provider_actual_service_tier: None,
                 observed_finish: true,
-                unknown_event_count: 0,
                 ..ExecutionStreamTerminalSummary::default()
             }),
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-provider-chunks-usage-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -5557,30 +4788,7 @@ mod tests {
 
     #[test]
     fn builds_stream_terminal_usage_from_sse_chunks_and_extracts_usage() {
-        let plan = ExecutionPlan {
-            request_id: "req-stream-usage-2".to_string(),
-            candidate_id: Some("cand-stream-usage-2".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_stream_plan("req-stream-usage-2", "cand-stream-usage-2");
         let sse_body = concat!(
             "event: response.created\n",
             "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_123\",\"object\":\"response\",\"model\":\"gpt-5.4\",\"status\":\"in_progress\"}}\n\n",
@@ -5591,20 +4799,16 @@ mod tests {
             "data: [DONE]\n",
         );
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-usage-2".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(base64::engine::general_purpose::STANDARD.encode(sse_body)),
+            provider_body_base64: Some(b64(sse_body)),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-usage-2",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -5681,37 +4885,20 @@ mod tests {
     #[test]
     fn builds_sync_terminal_usage_from_provider_body_and_preserves_client_body() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-usage-1".to_string(),
             candidate_id: Some("cand-sync-usage-1".to_string()),
             provider_name: Some("Gemini".to_string()),
             provider_id: "provider-2".to_string(),
             endpoint_id: "endpoint-2".to_string(),
             key_id: "key-2".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1beta/models/gemini:generateContent".to_string(),
-            headers: BTreeMap::new(),
             content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: false,
+            body: empty_body(),
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "gemini:generate_content".to_string(),
             model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-usage-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-usage-1".to_string(),
-            report_kind: "openai_chat_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "gemini:generate_content",
-            })),
-            status_code: 200,
             headers: BTreeMap::from([
                 (
                     "authorization".to_string(),
@@ -5730,8 +4917,14 @@ mod tests {
                 "id": "chatcmpl_456",
                 "object": "chat.completion"
             })),
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-usage-1",
+                "openai_chat_sync_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "gemini:generate_content",
+                }),
+            )
         };
 
         let event =
@@ -5824,38 +5017,12 @@ mod tests {
             "data: [DONE]\n",
         );
         let plan = ExecutionPlan {
-            request_id: "req-sync-upstream-stream-1".to_string(),
             candidate_id: Some("cand-sync-upstream-stream-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
             content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            body: empty_body(),
+            ..test_plan("req-sync-upstream-stream-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-upstream-stream-1".to_string(),
-            report_kind: "openai_responses_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-                "upstream_is_stream": true
-            })),
-            status_code: 200,
             headers: BTreeMap::from([(
                 "content-type".to_string(),
                 "text/event-stream".to_string(),
@@ -5889,8 +5056,16 @@ mod tests {
                     "total_tokens": 8
                 }
             })),
-            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(sse_body)),
-            telemetry: None,
+            body_base64: Some(b64(sse_body)),
+            ..test_sync_payload(
+                "trace-sync-upstream-stream-1",
+                "openai_responses_sync_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                    "upstream_is_stream": true
+                }),
+            )
         };
 
         let event =
@@ -5939,38 +5114,14 @@ mod tests {
             "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"cmd\\\":\"}\n\n",
         );
         let plan = ExecutionPlan {
-            request_id: "req-sync-upstream-stream-error-1".to_string(),
             candidate_id: Some("cand-sync-upstream-stream-error-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
             content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: false,
+            body: empty_body(),
             client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
             model_name: Some("gpt-5.5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-upstream-stream-error-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-upstream-stream-error-1".to_string(),
-            report_kind: "openai_responses_sync_error".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "claude:messages",
-                "provider_api_format": "openai:responses",
-                "upstream_is_stream": true,
-            })),
-            status_code: 200,
             headers: BTreeMap::from([(
                 "content-type".to_string(),
                 "text/event-stream".to_string(),
@@ -5981,9 +5132,16 @@ mod tests {
                     "message": "error decoding response body: stream error received"
                 }
             })),
-            client_body_json: None,
-            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(partial_sse_body)),
-            telemetry: None,
+            body_base64: Some(b64(partial_sse_body)),
+            ..test_sync_payload(
+                "trace-sync-upstream-stream-error-1",
+                "openai_responses_sync_error",
+                json!({
+                    "client_api_format": "claude:messages",
+                    "provider_api_format": "openai:responses",
+                    "upstream_is_stream": true,
+                }),
+            )
         };
 
         let event =
@@ -6010,38 +5168,20 @@ mod tests {
     #[test]
     fn sync_terminal_seed_path_matches_legacy_wrapper_event() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-seed-match-1".to_string(),
             candidate_id: Some("cand-sync-seed-match-1".to_string()),
             provider_name: Some("Gemini".to_string()),
             provider_id: "provider-2".to_string(),
             endpoint_id: "endpoint-2".to_string(),
             key_id: "key-2".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1beta/models/gemini:generateContent".to_string(),
-            headers: BTreeMap::new(),
             content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: false,
+            body: empty_body(),
             client_api_format: "openai:chat".to_string(),
             provider_api_format: "gemini:generate_content".to_string(),
             model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-seed-match-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-seed-match-1".to_string(),
-            report_kind: "openai_chat_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "gemini:generate_content",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({
                 "usageMetadata": {
                     "promptTokenCount": 4,
@@ -6053,8 +5193,14 @@ mod tests {
                 "id": "chatcmpl_456",
                 "object": "chat.completion"
             })),
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-seed-match-1",
+                "openai_chat_sync_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "gemini:generate_content",
+                }),
+            )
         };
 
         let legacy_event =
@@ -6077,17 +5223,7 @@ mod tests {
     #[test]
     fn sync_terminal_usage_exposes_provider_request_body_ref_as_typed_field() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-body-ref-1".to_string(),
             candidate_id: Some("cand-sync-body-ref-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody {
                 json_body: Some(json!({
                     "model": "gpt-5.4",
@@ -6096,27 +5232,19 @@ mod tests {
                 body_bytes_b64: None,
                 body_ref: Some("blob://provider-request-1".to_string()),
             },
-            stream: false,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-body-ref-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-body-ref-1".to_string(),
-            report_kind: "openai_responses_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-                "trace_id": "trace-sync-body-ref-1"
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({"id": "resp_123"})),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-body-ref-1",
+                "openai_responses_sync_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                    "trace_id": "trace-sync-body-ref-1"
+                }),
+            )
         };
 
         let event =
@@ -6138,52 +5266,31 @@ mod tests {
 
     #[test]
     fn sync_terminal_usage_records_human_readable_request_body_sizes_in_metadata() {
-        let client_body_bytes = vec![b'c'; 1024];
-        let provider_body_bytes = vec![b'p'; 4096];
-        let client_body_base64 =
-            base64::engine::general_purpose::STANDARD.encode(client_body_bytes);
-        let provider_body_base64 =
-            base64::engine::general_purpose::STANDARD.encode(provider_body_bytes);
+        let client_body_base64 = b64(vec![b'c'; 1024]);
+        let provider_body_base64 = b64(vec![b'p'; 4096]);
         let plan = ExecutionPlan {
-            request_id: "req-sync-body-size-1".to_string(),
             candidate_id: Some("cand-sync-body-size-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody {
                 json_body: None,
                 body_bytes_b64: Some(provider_body_base64),
                 body_ref: None,
             },
-            stream: false,
             client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-body-size-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-body-size-1".to_string(),
-            report_kind: "openai_chat_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:responses",
-                "original_request_body": {
-                    "body_bytes_b64": client_body_base64
-                }
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({"id": "resp_123"})),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-body-size-1",
+                "openai_chat_sync_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:responses",
+                    "original_request_body": {
+                        "body_bytes_b64": client_body_base64
+                    }
+                }),
+            )
         };
 
         let context_seed =
@@ -6229,49 +5336,23 @@ mod tests {
             b"{\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}";
         let client_bytes = b"data: {\"id\":\"chatcmpl_123\"}\n\ndata: [DONE]\n";
         let plan = ExecutionPlan {
-            request_id: "req-stream-bytes-1".to_string(),
-            candidate_id: Some("cand-stream-bytes-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
             client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_stream_plan("req-stream-bytes-1", "cand-stream-bytes-1")
         };
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-bytes-1".to_string(),
-            report_kind: "openai_chat_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:chat",
-                "provider_api_format": "openai:responses",
-                "trace_id": "trace-stream-bytes-1"
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(provider_bytes),
-            ),
+            provider_body_base64: Some(b64(provider_bytes)),
             provider_body_state: Some(UsageBodyCaptureState::Inline),
-            client_body_base64: Some(
-                base64::engine::general_purpose::STANDARD.encode(client_bytes),
-            ),
+            client_body_base64: Some(b64(client_bytes)),
             client_body_state: Some(UsageBodyCaptureState::Inline),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-bytes-1",
+                "openai_chat_stream_success",
+                json!({
+                    "client_api_format": "openai:chat",
+                    "provider_api_format": "openai:responses",
+                    "trace_id": "trace-stream-bytes-1"
+                }),
+            )
         };
 
         let event =
@@ -6313,45 +5394,18 @@ mod tests {
             ),
             delta = large_delta
         );
-        let plan = ExecutionPlan {
-            request_id: "req-stream-usage-large-1".to_string(),
-            candidate_id: Some("cand-stream-usage-large-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: None,
-            content_encoding: None,
-            body: RequestBody {
-                json_body: None,
-                body_bytes_b64: None,
-                body_ref: None,
-            },
-            stream: true,
-            client_api_format: "openai:responses".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_stream_plan("req-stream-usage-large-1", "cand-stream-usage-large-1");
         let payload = GatewayStreamReportRequest {
-            trace_id: "trace-stream-usage-large-1".to_string(),
-            report_kind: "openai_responses_stream_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:responses",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
-            provider_body_base64: Some(base64::engine::general_purpose::STANDARD.encode(&sse_body)),
+            provider_body_base64: Some(b64(&sse_body)),
             provider_body_state: Some(UsageBodyCaptureState::Truncated),
-            client_body_base64: None,
-            client_body_state: Some(UsageBodyCaptureState::None),
-            terminal_summary: None,
-            telemetry: None,
+            ..test_stream_payload(
+                "trace-stream-usage-large-1",
+                "openai_responses_stream_success",
+                json!({
+                    "client_api_format": "openai:responses",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -6380,42 +5434,25 @@ mod tests {
     #[test]
     fn sync_terminal_usage_does_not_fallback_request_body_to_plan_when_client_echo_is_absent() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-no-client-echo-1".to_string(),
             candidate_id: Some("cand-sync-no-client-echo-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/responses".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5.4",
                 "input": [{"role": "user", "content": "provider-side compiled body"}],
             })),
-            stream: false,
             client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-no-client-echo-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-no-client-echo-1".to_string(),
-            report_kind: "claude_cli_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "claude:messages",
-                "provider_api_format": "openai:responses",
-                "original_request_body": null,
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({"id": "resp_1"})),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-no-client-echo-1",
+                "claude_cli_sync_success",
+                json!({
+                    "client_api_format": "claude:messages",
+                    "provider_api_format": "openai:responses",
+                    "original_request_body": null,
+                }),
+            )
         };
 
         let event =
@@ -6445,17 +5482,13 @@ mod tests {
     #[test]
     fn openai_image_sync_terminal_usage_captures_request_and_response_bodies() {
         let plan = ExecutionPlan {
-            request_id: "req-openai-image-sync-body-1".to_string(),
             candidate_id: Some("cand-openai-image-sync-body-1".to_string()),
             provider_name: Some("Upstream Aether".to_string()),
             provider_id: "provider-aether-1".to_string(),
             endpoint_id: "endpoint-aether-1".to_string(),
             key_id: "key-aether-1".to_string(),
-            method: "POST".to_string(),
             url: "https://upstream-aether.example/v1/images/generations".to_string(),
             headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-image-2-upstream",
                 "prompt": "Draw a red kite",
@@ -6463,34 +5496,12 @@ mod tests {
                 "n": 1,
                 "response_format": "b64_json"
             })),
-            stream: false,
             client_api_format: "openai:image".to_string(),
             provider_api_format: "openai:image".to_string(),
             model_name: Some("gpt-image-2".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-openai-image-sync-body-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-openai-image-sync-body-1".to_string(),
-            report_kind: "openai_image_sync_finalize".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "openai:image",
-                "provider_api_format": "openai:image",
-                "original_request_body": {
-                    "model": "gpt-image-2",
-                    "prompt": "Draw a red kite",
-                    "size": "1024x1024",
-                    "response_format": "b64_json"
-                },
-                "provider_request_body": {
-                    "model": "gpt-image-2-upstream",
-                    "prompt": "Draw a red kite",
-                    "size": "1024x1024",
-                    "n": 1,
-                    "response_format": "b64_json"
-                }
-            })),
-            status_code: 200,
             headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
             body_json: Some(json!({
                 "created": 1776839946,
@@ -6504,9 +5515,27 @@ mod tests {
                     "total_tokens": 33
                 }
             })),
-            client_body_json: None,
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-openai-image-sync-body-1",
+                "openai_image_sync_finalize",
+                json!({
+                    "client_api_format": "openai:image",
+                    "provider_api_format": "openai:image",
+                    "original_request_body": {
+                        "model": "gpt-image-2",
+                        "prompt": "Draw a red kite",
+                        "size": "1024x1024",
+                        "response_format": "b64_json"
+                    },
+                    "provider_request_body": {
+                        "model": "gpt-image-2-upstream",
+                        "prompt": "Draw a red kite",
+                        "size": "1024x1024",
+                        "n": 1,
+                        "response_format": "b64_json"
+                    }
+                }),
+            )
         };
 
         let event =
@@ -6548,34 +5577,12 @@ mod tests {
     #[test]
     fn sync_terminal_usage_treats_null_error_field_as_success() {
         let plan = ExecutionPlan {
-            request_id: "req-sync-null-error-1".to_string(),
             candidate_id: Some("cand-sync-null-error-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
             url: "https://example.com/v1/messages".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5.4"})),
-            stream: false,
             client_api_format: "claude:messages".to_string(),
-            provider_api_format: "openai:responses".to_string(),
-            model_name: Some("gpt-5.4".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_plan("req-sync-null-error-1")
         };
         let payload = GatewaySyncReportRequest {
-            trace_id: "trace-sync-null-error-1".to_string(),
-            report_kind: "claude_cli_sync_success".to_string(),
-            report_context: Some(json!({
-                "client_api_format": "claude:messages",
-                "provider_api_format": "openai:responses",
-            })),
-            status_code: 200,
-            headers: BTreeMap::new(),
             body_json: Some(json!({
                 "id": "resp_1",
                 "status": "completed",
@@ -6593,8 +5600,14 @@ mod tests {
                     "output_tokens": 11
                 }
             })),
-            body_base64: None,
-            telemetry: None,
+            ..test_sync_payload(
+                "trace-sync-null-error-1",
+                "claude_cli_sync_success",
+                json!({
+                    "client_api_format": "claude:messages",
+                    "provider_api_format": "openai:responses",
+                }),
+            )
         };
 
         let event =
@@ -6775,26 +5788,7 @@ mod tests {
 
     #[test]
     fn usage_event_data_seed_preserves_headers_before_outcome_paths_use_it() {
-        let plan = ExecutionPlan {
-            request_id: "req-seed-sanitize-1".to_string(),
-            candidate_id: Some("cand-seed-sanitize-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_chat_plan("req-seed-sanitize-1", Some("cand-seed-sanitize-1"));
 
         let data = build_usage_event_data_seed(
             &plan,
@@ -6826,26 +5820,7 @@ mod tests {
 
     #[test]
     fn usage_event_data_seed_preserves_timing_and_runtime_body_metadata() {
-        let plan = ExecutionPlan {
-            request_id: "req-seed-metadata-1".to_string(),
-            candidate_id: Some("cand-seed-metadata-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let plan = test_chat_plan("req-seed-metadata-1", Some("cand-seed-metadata-1"));
 
         let data = build_usage_event_data_seed(
             &plan,
@@ -6884,28 +5859,12 @@ mod tests {
     #[test]
     fn describing_request_bodies_matches_the_capturing_seed_apart_from_the_bodies() {
         let plan = ExecutionPlan {
-            request_id: "req-seed-describe-1".to_string(),
-            candidate_id: Some("cand-seed-describe-1".to_string()),
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
             body: RequestBody::from_json(json!({
                 "model": "gpt-5",
                 "service_tier": "priority",
                 "reasoning": {"effort": "high"}
             })),
-            stream: false,
-            client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
+            ..test_chat_plan("req-seed-describe-1", Some("cand-seed-describe-1"))
         };
         let report_context = json!({
             "client_api_format": "openai:chat",
@@ -6956,26 +5915,7 @@ mod tests {
 
     #[test]
     fn describing_request_bodies_keeps_the_unavailable_marker_for_raw_bodies() {
-        let mut plan = ExecutionPlan {
-            request_id: "req-seed-describe-2".to_string(),
-            candidate_id: None,
-            provider_name: Some("OpenAI".to_string()),
-            provider_id: "provider-1".to_string(),
-            endpoint_id: "endpoint-1".to_string(),
-            key_id: "key-1".to_string(),
-            method: "POST".to_string(),
-            url: "https://example.com/v1/chat/completions".to_string(),
-            headers: BTreeMap::new(),
-            content_type: Some("application/json".to_string()),
-            content_encoding: None,
-            body: RequestBody::from_json(json!({"model": "gpt-5"})),
-            stream: false,
-            client_api_format: "openai:chat".to_string(),
-            provider_api_format: "openai:chat".to_string(),
-            model_name: Some("gpt-5".to_string()),
-            transport_profile: None,
-            timeouts: None,
-        };
+        let mut plan = test_chat_plan("req-seed-describe-2", None);
         plan.body.json_body = None;
         plan.body.body_bytes_b64 = Some("eyJtb2RlbCI6ICJncHQtNSJ9".to_string());
 
@@ -7066,12 +6006,10 @@ mod tests {
 
     #[test]
     fn resolve_error_message_extracts_generic_message_from_base64_body() {
-        let body_base64 = base64::engine::general_purpose::STANDARD.encode(
-            serde_json::to_vec(&json!({
-                "message": "upstream exploded"
-            }))
-            .expect("json should serialize"),
-        );
+        let body_base64 = b64(serde_json::to_vec(&json!({
+            "message": "upstream exploded"
+        }))
+        .expect("json should serialize"));
 
         assert_eq!(
             resolve_error_message(500, None, Some(body_base64.as_str())),

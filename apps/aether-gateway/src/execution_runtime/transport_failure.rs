@@ -73,7 +73,7 @@ pub(crate) fn mark_stream_candidate_watchdog_terminal_started() {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_transport_error_stop_response(
     state: &AppState,
-    plan: &aether_contracts::ExecutionPlan,
+    plan: &aether_common::contracts::ExecutionPlan,
     report_context: Option<&Value>,
     trace_id: &str,
     decision: &GatewayControlDecision,

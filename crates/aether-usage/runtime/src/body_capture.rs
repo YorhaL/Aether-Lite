@@ -1,8 +1,6 @@
 use std::io::{self, Write};
 
-use aether_data_contracts::repository::usage::{
-    UpsertUsageRecord, UsageBodyCaptureState, UsageBodyField,
-};
+use aether_db::repository::usage::{UpsertUsageRecord, UsageBodyCaptureState, UsageBodyField};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -535,7 +533,7 @@ fn truncate_usage_body_string(value: &str, max_bytes: usize) -> String {
     .to_string()
 }
 
-fn json_serialized_len<T: Serialize>(value: &T) -> Option<u64> {
+pub(crate) fn json_serialized_len<T: Serialize>(value: &T) -> Option<u64> {
     let mut writer = CountingWriter::default();
     serde_json::to_writer(&mut writer, value).ok()?;
     Some(writer.bytes)
@@ -735,7 +733,7 @@ fn append_body_capture_metadata_entry(
 }
 
 pub(crate) fn mark_usage_event_capture_truncated(metadata: &mut Option<Value>, key: &str) {
-    aether_data_contracts::repository::usage::mark_usage_capture_memory_omitted(metadata, key);
+    aether_db::repository::usage::mark_usage_capture_memory_omitted(metadata, key);
 }
 
 fn upsert_body_capture_metadata_value_entry(
@@ -838,11 +836,11 @@ pub(crate) fn decoded_base64_len_hint(body_base64: &str) -> Option<u64> {
     Some(decoded_len as u64)
 }
 
-fn sanitize_usage_body_ref(value: Option<String>) -> Option<String> {
+pub(crate) fn sanitize_usage_body_ref(value: Option<String>) -> Option<String> {
     value.and_then(trim_owned_non_empty_string)
 }
 
-fn trim_owned_non_empty_string(value: String) -> Option<String> {
+pub(crate) fn trim_owned_non_empty_string(value: String) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
@@ -853,7 +851,7 @@ fn trim_owned_non_empty_string(value: String) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn usage_value_kind(value: &Value) -> &'static str {
+pub(crate) fn usage_value_kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "bool",
@@ -872,10 +870,10 @@ mod tests {
         sync_usage_body_ref_metadata, trim_owned_non_empty_string, truncate_usage_body_string,
         upsert_body_capture_metadata_value_entry,
     };
-    use aether_data_contracts::repository::usage::UsageBodyCaptureState;
-    use aether_data_contracts::repository::usage::UsageBodyField;
+    use aether_db::repository::usage::UsageBodyCaptureState;
+    use aether_db::repository::usage::UsageBodyField;
     use base64::Engine as _;
-    use serde_json::{json, Map, Value};
+    use serde_json::{json, Value};
 
     use crate::{
         UsageBodyCapturePolicy, UsageEvent, UsageEventData, UsageEventType, UsageRequestRecordLevel,
@@ -905,40 +903,19 @@ mod tests {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn assert_sensitive_bodies_disabled(
-        request_body: &Option<Value>,
-        request_body_ref: &Option<String>,
-        request_body_state: Option<UsageBodyCaptureState>,
-        provider_request_body: &Option<Value>,
-        provider_request_body_ref: &Option<String>,
-        provider_request_body_state: Option<UsageBodyCaptureState>,
-        response_body: &Option<Value>,
-        response_body_ref: &Option<String>,
-        response_body_state: Option<UsageBodyCaptureState>,
-        client_response_body: &Option<Value>,
-        client_response_body_ref: &Option<String>,
-        client_response_body_state: Option<UsageBodyCaptureState>,
+        slots: [(
+            &Option<Value>,
+            &Option<String>,
+            Option<UsageBodyCaptureState>,
+        ); 4],
         request_metadata: &Option<Value>,
     ) {
-        assert!(request_body.is_none());
-        assert!(request_body_ref.is_none());
-        assert_eq!(request_body_state, Some(UsageBodyCaptureState::Disabled));
-        assert!(provider_request_body.is_none());
-        assert!(provider_request_body_ref.is_none());
-        assert_eq!(
-            provider_request_body_state,
-            Some(UsageBodyCaptureState::Disabled)
-        );
-        assert!(response_body.is_none());
-        assert!(response_body_ref.is_none());
-        assert_eq!(response_body_state, Some(UsageBodyCaptureState::Disabled));
-        assert!(client_response_body.is_none());
-        assert!(client_response_body_ref.is_none());
-        assert_eq!(
-            client_response_body_state,
-            Some(UsageBodyCaptureState::Disabled)
-        );
+        for (body, body_ref, state) in slots {
+            assert!(body.is_none());
+            assert!(body_ref.is_none());
+            assert_eq!(state, Some(UsageBodyCaptureState::Disabled));
+        }
         let body_capture = request_metadata
             .as_ref()
             .and_then(|metadata| metadata.get("body_capture"))
@@ -955,6 +932,38 @@ mod tests {
         }
     }
 
+    fn assert_event_sensitive_bodies_disabled(event: &UsageEvent) {
+        let d = &event.data;
+        assert_sensitive_bodies_disabled(
+            [
+                (&d.request_body, &d.request_body_ref, d.request_body_state),
+                (
+                    &d.provider_request_body,
+                    &d.provider_request_body_ref,
+                    d.provider_request_body_state,
+                ),
+                (
+                    &d.response_body,
+                    &d.response_body_ref,
+                    d.response_body_state,
+                ),
+                (
+                    &d.client_response_body,
+                    &d.client_response_body_ref,
+                    d.client_response_body_state,
+                ),
+            ],
+            &d.request_metadata,
+        );
+    }
+
+    fn full_policy() -> UsageBodyCapturePolicy {
+        UsageBodyCapturePolicy {
+            record_level: UsageRequestRecordLevel::Full,
+            ..UsageBodyCapturePolicy::default()
+        }
+    }
+
     #[test]
     fn build_plan_body_capture_metadata_returns_none_without_base64_body() {
         assert!(build_plan_body_capture_metadata(None).is_none());
@@ -963,30 +972,8 @@ mod tests {
     #[test]
     fn full_policy_never_captures_sensitive_oauth_event_bodies() {
         let mut event = sensitive_oauth_event("oauth:exchange");
-
-        apply_usage_body_capture_policy_to_event(
-            UsageBodyCapturePolicy {
-                record_level: UsageRequestRecordLevel::Full,
-                ..UsageBodyCapturePolicy::default()
-            },
-            &mut event,
-        );
-
-        assert_sensitive_bodies_disabled(
-            &event.data.request_body,
-            &event.data.request_body_ref,
-            event.data.request_body_state,
-            &event.data.provider_request_body,
-            &event.data.provider_request_body_ref,
-            event.data.provider_request_body_state,
-            &event.data.response_body,
-            &event.data.response_body_ref,
-            event.data.response_body_state,
-            &event.data.client_response_body,
-            &event.data.client_response_body_ref,
-            event.data.client_response_body_state,
-            &event.data.request_metadata,
-        );
+        apply_usage_body_capture_policy_to_event(full_policy(), &mut event);
+        assert_event_sensitive_bodies_disabled(&event);
     }
 
     #[test]
@@ -994,28 +981,30 @@ mod tests {
         let event = sensitive_oauth_event("provider_oauth:exchange");
         let mut record = crate::record::build_upsert_usage_record_from_event(&event)
             .expect("usage record should build");
-
-        apply_usage_body_capture_policy_to_record(
-            UsageBodyCapturePolicy {
-                record_level: UsageRequestRecordLevel::Full,
-                ..UsageBodyCapturePolicy::default()
-            },
-            &mut record,
-        );
-
+        apply_usage_body_capture_policy_to_record(full_policy(), &mut record);
         assert_sensitive_bodies_disabled(
-            &record.request_body,
-            &record.request_body_ref,
-            record.request_body_state,
-            &record.provider_request_body,
-            &record.provider_request_body_ref,
-            record.provider_request_body_state,
-            &record.response_body,
-            &record.response_body_ref,
-            record.response_body_state,
-            &record.client_response_body,
-            &record.client_response_body_ref,
-            record.client_response_body_state,
+            [
+                (
+                    &record.request_body,
+                    &record.request_body_ref,
+                    record.request_body_state,
+                ),
+                (
+                    &record.provider_request_body,
+                    &record.provider_request_body_ref,
+                    record.provider_request_body_state,
+                ),
+                (
+                    &record.response_body,
+                    &record.response_body_ref,
+                    record.response_body_state,
+                ),
+                (
+                    &record.client_response_body,
+                    &record.client_response_body_ref,
+                    record.client_response_body_state,
+                ),
+            ],
             &record.request_metadata,
         );
     }
@@ -1027,30 +1016,8 @@ mod tests {
             "vertex_ai:service_account_token",
         ] {
             let mut event = sensitive_oauth_event(api_format);
-
-            apply_usage_body_capture_policy_to_event(
-                UsageBodyCapturePolicy {
-                    record_level: UsageRequestRecordLevel::Full,
-                    ..UsageBodyCapturePolicy::default()
-                },
-                &mut event,
-            );
-
-            assert_sensitive_bodies_disabled(
-                &event.data.request_body,
-                &event.data.request_body_ref,
-                event.data.request_body_state,
-                &event.data.provider_request_body,
-                &event.data.provider_request_body_ref,
-                event.data.provider_request_body_state,
-                &event.data.response_body,
-                &event.data.response_body_ref,
-                event.data.response_body_state,
-                &event.data.client_response_body,
-                &event.data.client_response_body_ref,
-                event.data.client_response_body_state,
-                &event.data.request_metadata,
-            );
+            apply_usage_body_capture_policy_to_event(full_policy(), &mut event);
+            assert_event_sensitive_bodies_disabled(&event);
         }
     }
 
@@ -1069,18 +1036,14 @@ mod tests {
 
     #[test]
     fn upsert_body_capture_metadata_value_entry_ignores_none_state() {
-        let mut metadata = Some(Value::Object(Map::<String, Value>::new()));
+        let mut metadata = Some(json!({}));
         upsert_body_capture_metadata_value_entry(&mut metadata, "response", None, None, None, None);
-        assert_eq!(metadata, Some(Value::Object(Map::new())));
+        assert_eq!(metadata, Some(json!({})));
     }
 
     #[test]
     fn upsert_body_capture_metadata_value_entry_preserves_existing_metadata_fields() {
-        let mut metadata = Some(Value::Object(Map::from_iter([(
-            "request_body_ref".to_string(),
-            Value::String("blob://body-ref-1".to_string()),
-        )])));
-
+        let mut metadata = Some(json!({"request_body_ref": "blob://body-ref-1"}));
         upsert_body_capture_metadata_value_entry(
             &mut metadata,
             "response",
@@ -1089,59 +1052,33 @@ mod tests {
             None,
             None,
         );
-
         assert_eq!(
             metadata,
-            Some(Value::Object(Map::from_iter([
-                (
-                    "request_body_ref".to_string(),
-                    Value::String("blob://body-ref-1".to_string()),
-                ),
-                (
-                    "body_capture".to_string(),
-                    Value::Object(Map::from_iter([(
-                        "response".to_string(),
-                        Value::Object(Map::from_iter([(
-                            "state".to_string(),
-                            Value::String("reference".to_string()),
-                        )])),
-                    )])),
-                ),
-            ]))),
+            Some(json!({
+                "request_body_ref": "blob://body-ref-1",
+                "body_capture": {"response": {"state": "reference"}}
+            })),
         );
     }
 
     #[test]
     fn sync_usage_body_ref_metadata_clears_empty_metadata_object() {
-        let mut metadata = Some(Value::Object(Map::from_iter([(
-            "request_body_ref".to_string(),
-            Value::String("blob://body-ref-1".to_string()),
-        )])));
-
+        let mut metadata = Some(json!({"request_body_ref": "blob://body-ref-1"}));
         sync_usage_body_ref_metadata(&mut metadata, UsageBodyField::RequestBody, None);
-
         assert!(metadata.is_none());
     }
 
     #[test]
     fn sync_usage_body_ref_metadata_preserves_existing_ref_value() {
-        let mut metadata = Some(Value::Object(Map::from_iter([(
-            "request_body_ref".to_string(),
-            Value::String("blob://body-ref-1".to_string()),
-        )])));
-
+        let mut metadata = Some(json!({"request_body_ref": "blob://body-ref-1"}));
         sync_usage_body_ref_metadata(
             &mut metadata,
             UsageBodyField::RequestBody,
             Some("blob://body-ref-1"),
         );
-
         assert_eq!(
             metadata,
-            Some(Value::Object(Map::from_iter([(
-                "request_body_ref".to_string(),
-                Value::String("blob://body-ref-1".to_string()),
-            )]))),
+            Some(json!({"request_body_ref": "blob://body-ref-1"})),
         );
     }
 

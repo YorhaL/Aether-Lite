@@ -3,12 +3,12 @@ use super::{
     render_admin_email_template_html, system_config_string, AppState, GatewayError,
     AUTH_EMAIL_VERIFICATION_PREFIX, AUTH_EMAIL_VERIFIED_PREFIX, AUTH_EMAIL_VERIFIED_TTL_SECS,
 };
-use crate::email_delivery::{
-    read_smtp_delivery_config, send_smtp_email, ComposedEmail, SmtpDeliveryConfig,
-};
-use aether_admin::system::{
+use crate::admin_core::system::{
     admin_email_template_subject_is_valid, ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES,
     ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES,
+};
+use crate::email_delivery::{
+    read_smtp_delivery_config, send_smtp_email, ComposedEmail, SmtpDeliveryConfig,
 };
 use hmac::Mac;
 use sha2::{Digest, Sha256};

@@ -130,6 +130,15 @@ impl RuntimeQueueStore for TransferProbe {
     }
 }
 
+fn set_dlq_budget(worker: &mut UsageQueueWorker, bytes: usize, max_jobs: usize) -> Arc<DeadLetterEncodingBudget> {
+    let budget = Arc::new(DeadLetterEncodingBudget::new(bytes, max_jobs));
+    worker.queue = worker
+        .queue
+        .clone()
+        .with_dead_letter_encoding_budget(Arc::clone(&budget));
+    budget
+}
+
 async fn transfer_worker(
     native: bool,
 ) -> (
@@ -140,27 +149,15 @@ async fn transfer_worker(
 ) {
     let runner = Arc::new(TransferProbe::new(native));
     let recorder = Arc::new(SelectiveFailingRecorder::default());
-    let (telemetry, observations) = tokio::sync::mpsc::channel(32);
-    let mut worker = UsageQueueWorker::new(
-        runner.clone(),
-        recorder.clone(),
-        UsageRuntimeConfig {
-            enabled: true,
-            consumer_batch_size: 10,
-            consumer_block_ms: 1,
-            ..UsageRuntimeConfig::default()
-        },
-        None,
-    )
-    .expect("worker")
-    .with_supervisor(UsageWorkerControl::default(), telemetry);
-    worker.queue =
-        worker
-            .queue
-            .with_dead_letter_encoding_budget(Arc::new(DeadLetterEncodingBudget::new(
-                64 * 1024 * 1024,
-                4,
-            )));
+    let config = UsageRuntimeConfig {
+        enabled: true,
+        consumer_batch_size: 10,
+        consumer_block_ms: 1,
+        ..UsageRuntimeConfig::default()
+    };
+    let (mut worker, _control, observations) =
+        supervised_worker(runner.clone(), recorder.clone(), config, None, None);
+    set_dlq_budget(&mut worker, 64 * 1024 * 1024, 4);
     worker.queue.ensure_consumer_group().await.expect("group");
     (runner, worker, recorder, observations)
 }
@@ -211,11 +208,7 @@ async fn native_transfer_replay_does_not_append_or_ack_twice() {
         .await
         .expect("transfer");
     worker.process_entries(entries).await.expect("stale replay");
-    assert_eq!(worker.queue.stats().await.expect("stats").group_pending, 0);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        1
-    );
+    assert_queue_counts(&worker.queue, 0, 0, Some(1)).await;
     assert_eq!(observed_totals(&mut observations), (1, 1));
     assert!(runner.ack_calls.lock().expect("acks").is_empty());
     assert_eq!(runner.append_calls.load(Ordering::Relaxed), 0);
@@ -232,11 +225,7 @@ async fn committed_transfer_lost_reply_retries_without_duplicate_or_false_metric
         Err(DataLayerError::TimedOut(_))
     ));
     worker.process_entries(entries).await.expect("retry");
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        1
-    );
-    assert_eq!(worker.queue.stats().await.expect("stats").stream_length, 0);
+    assert_queue_counts(&worker.queue, 0, 0, Some(1)).await;
     assert_eq!(observed_totals(&mut observations), (0, 0));
     assert!(runner.ack_calls.lock().expect("acks").is_empty());
     assert_eq!(runner.append_calls.load(Ordering::Relaxed), 0);
@@ -259,11 +248,7 @@ async fn source_no_longer_pending_is_not_reported_as_archived_or_deleted() {
         .process_entries(entries)
         .await
         .expect("no longer pending");
-    assert_eq!(worker.queue.stats().await.expect("stats").stream_length, 1);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        0
-    );
+    assert_queue_counts(&worker.queue, 1, 0, Some(0)).await;
     assert_eq!(observed_totals(&mut observations), (0, 0));
     assert!(runner.ack_calls.lock().expect("acks").is_empty());
 }
@@ -272,9 +257,11 @@ async fn source_no_longer_pending_is_not_reported_as_archived_or_deleted() {
 async fn failed_transfer_acknowledges_successful_prefix_and_preserves_suffix_for_retry() {
     let (runner, worker, recorder, mut observations) = transfer_worker(true).await;
     for request_id in ["prefix", "req-worker-poison", "suffix"] {
-        let mut event = sample_event();
-        event.request_id = request_id.to_string();
-        worker.queue.enqueue(&event).await.expect("enqueue");
+        worker
+            .queue
+            .enqueue(&sample_event_with_id(request_id))
+            .await
+            .expect("enqueue");
     }
     let entries = worker
         .queue
@@ -293,19 +280,11 @@ async fn failed_transfer_acknowledges_successful_prefix_and_preserves_suffix_for
         *runner.ack_calls.lock().expect("acks"),
         vec![vec![prefix_id]]
     );
-    assert_eq!(worker.queue.stats().await.expect("stats").group_pending, 2);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        0
-    );
+    assert_queue_counts(&worker.queue, 2, 2, Some(0)).await;
     assert_eq!(observed_totals(&mut observations), (1, 0));
     runner.fail_write.store(false, Ordering::Release);
     worker.process_entries(retry).await.expect("retry suffix");
-    assert_eq!(worker.queue.stats().await.expect("stats").stream_length, 0);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        1
-    );
+    assert_queue_counts(&worker.queue, 0, 0, Some(1)).await;
     assert_eq!(observed_totals(&mut observations), (2, 1));
     assert_eq!(runner.append_calls.load(Ordering::Relaxed), 3);
 }
@@ -317,15 +296,11 @@ async fn legacy_transfer_fallback_only_acknowledges_after_append_succeeds() {
     runner.fail_write.store(true, Ordering::Release);
     assert!(worker.process_entries(entries.clone()).await.is_err());
     assert!(runner.ack_calls.lock().expect("acks").is_empty());
-    assert_eq!(worker.queue.stats().await.expect("stats").group_pending, 1);
+    assert_queue_counts(&worker.queue, 1, 1, None).await;
     assert_eq!(observed_totals(&mut observations), (0, 0));
     runner.fail_write.store(false, Ordering::Release);
     worker.process_entries(entries).await.expect("legacy retry");
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        1
-    );
-    assert_eq!(worker.queue.stats().await.expect("stats").stream_length, 0);
+    assert_queue_counts(&worker.queue, 0, 0, Some(1)).await;
     assert_eq!(runner.ack_calls.lock().expect("acks").len(), 1);
     assert_eq!(observed_totals(&mut observations), (1, 1));
 }
@@ -333,44 +308,20 @@ async fn legacy_transfer_fallback_only_acknowledges_after_append_succeeds() {
 #[tokio::test]
 async fn encoding_rejection_preserves_pending_original_until_budget_allows_retry() {
     let (runner, mut worker, _, mut observations) = transfer_worker(true).await;
-    let small = Arc::new(DeadLetterEncodingBudget::new(1, 1));
-    worker.queue = worker.queue.with_dead_letter_encoding_budget(small.clone());
+    let small = set_dlq_budget(&mut worker, 1, 1);
     let entries = malformed_entries(&runner, &worker).await;
     let original = entries[0].fields.clone();
     assert!(worker.process_entries(entries.clone()).await.is_err());
     assert_eq!(small.snapshot().reserved_bytes, 0);
     assert_eq!(small.snapshot().active_jobs, 0);
-    assert_eq!(worker.queue.stats().await.expect("stats").group_pending, 1);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        0
-    );
+    assert_queue_counts(&worker.queue, 1, 1, Some(0)).await;
     assert_eq!(observed_totals(&mut observations), (0, 0));
-    worker.queue = worker
-        .queue
-        .with_dead_letter_encoding_budget(Arc::new(DeadLetterEncodingBudget::new(64 * 1024, 1)));
+    set_dlq_budget(&mut worker, 64 * 1024, 1);
     worker
         .process_entries(entries)
         .await
         .expect("retry with capacity");
-    runner
-        .inner
-        .ensure_consumer_group(&worker.config.dlq_stream_key, "inspect", "0-0")
-        .await
-        .expect("dlq group");
-    let dlq = runner
-        .inner
-        .read_group(
-            &worker.config.dlq_stream_key,
-            "inspect",
-            "inspector",
-            1,
-            Some(1),
-        )
-        .await
-        .expect("dlq read");
-    let payload: serde_json::Value =
-        serde_json::from_str(&dlq[0].fields["payload"]).expect("wire JSON");
+    let payload = read_dlq_payload(&runner.inner, &worker.config.dlq_stream_key).await;
     assert_eq!(
         payload["fields"],
         serde_json::to_value(original).expect("original JSON")
@@ -404,9 +355,11 @@ async fn oversized_dead_letter_does_not_block_healthy_entries_in_the_same_batch(
     let (runner, mut worker, recorder, mut observations) = transfer_worker(true).await;
     let bad = malformed_entries(&runner, &worker).await;
     for request_id in ["healthy-first", "healthy-second"] {
-        let mut event = sample_event();
-        event.request_id = request_id.to_string();
-        worker.queue.enqueue(&event).await.expect("healthy enqueue");
+        worker
+            .queue
+            .enqueue(&sample_event_with_id(request_id))
+            .await
+            .expect("healthy enqueue");
     }
     let mut entries = bad.clone();
     entries.extend(
@@ -416,34 +369,21 @@ async fn oversized_dead_letter_does_not_block_healthy_entries_in_the_same_batch(
             .await
             .expect("healthy read"),
     );
-    worker.queue = worker
-        .queue
-        .with_dead_letter_encoding_budget(Arc::new(DeadLetterEncodingBudget::new(1, 1)));
+    set_dlq_budget(&mut worker, 1, 1);
     assert!(worker.process_entries(entries).await.is_err());
     assert_eq!(
         recorder.calls.lock().expect("calls").as_slice(),
         ["healthy-first", "healthy-second"]
     );
-    let stats = worker.queue.stats().await.expect("stats");
-    assert_eq!((stats.group_pending, stats.stream_length), (1, 1));
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        0
-    );
+    assert_queue_counts(&worker.queue, 1, 1, Some(0)).await;
     assert_eq!(observed_totals(&mut observations), (2, 0));
     assert!(worker.process_entries(bad.clone()).await.is_err());
     assert_eq!(observed_totals(&mut observations), (0, 0));
-    worker.queue = worker
-        .queue
-        .with_dead_letter_encoding_budget(Arc::new(DeadLetterEncodingBudget::new(64 * 1024, 1)));
+    set_dlq_budget(&mut worker, 64 * 1024, 1);
     worker
         .process_entries(bad)
         .await
         .expect("archive after raising budget");
-    assert_eq!(worker.queue.stats().await.expect("stats").group_pending, 0);
-    assert_eq!(
-        worker.queue.dlq_stats().await.expect("dlq").stream_length,
-        1
-    );
+    assert_queue_counts(&worker.queue, 0, 0, Some(1)).await;
     assert_eq!(observed_totals(&mut observations), (1, 1));
 }

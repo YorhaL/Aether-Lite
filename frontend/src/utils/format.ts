@@ -225,18 +225,6 @@ export function formatDateTimeFull(value: DateInput, nullLabel = '-'): string {
   })
 }
 
-// Month, day and time without the year, for dense tables (e.g. 09/07 12:30)
-export function formatDateTimeCompact(value: DateInput, nullLabel = '-'): string {
-  const date = toValidDate(value)
-  if (!date) return nullLabel
-  return date.toLocaleString(getI18nLocale(), {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
-
 // Relative wording for recent timestamps, falling back to the date after a week
 export function formatTimeAgo(value: DateInput, nullLabel = '-'): string {
   const date = toValidDate(value)

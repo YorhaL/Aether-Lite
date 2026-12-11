@@ -1,8 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
-use aether_data_contracts::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
-use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
-use aether_data_contracts::{DataLayerError, DataLayerError::InvalidInput};
+use aether_db::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
+use aether_db::repository::usage::StoredRequestUsageAudit;
+use aether_db::{DataLayerError, DataLayerError::InvalidInput};
 use async_trait::async_trait;
 
 use crate::keyed_lock::KeyedAsyncLockPool;
@@ -26,7 +26,7 @@ pub async fn settle_usage_if_needed(
     }
     if !(matches!(usage.status.as_str(), "completed" | "failed")
         || (usage.status == "cancelled"
-            && aether_data_contracts::repository::usage::cancelled_request_fee_is_billable(
+            && aether_db::repository::usage::cancelled_request_fee_is_billable(
                 usage.request_metadata.as_ref(),
             )))
     {
@@ -105,8 +105,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{settle_usage_if_needed, UsageSettlementWriter};
-    use aether_data_contracts::repository::settlement::UsageSettlementInput;
-    use aether_data_contracts::repository::usage::StoredRequestUsageAudit;
+    use aether_db::repository::settlement::UsageSettlementInput;
+    use aether_db::repository::usage::StoredRequestUsageAudit;
     use async_trait::async_trait;
     use serde_json::json;
 
@@ -133,8 +133,8 @@ mod tests {
             &self,
             input: UsageSettlementInput,
         ) -> Result<
-            Option<aether_data_contracts::repository::settlement::StoredUsageSettlement>,
-            aether_data_contracts::DataLayerError,
+            Option<aether_db::repository::settlement::StoredUsageSettlement>,
+            aether_db::DataLayerError,
         > {
             self.inputs
                 .lock()
@@ -154,8 +154,8 @@ mod tests {
             &self,
             input: UsageSettlementInput,
         ) -> Result<
-            Option<aether_data_contracts::repository::settlement::StoredUsageSettlement>,
-            aether_data_contracts::DataLayerError,
+            Option<aether_db::repository::settlement::StoredUsageSettlement>,
+            aether_db::DataLayerError,
         > {
             let active = self.active.fetch_add(1, Ordering::AcqRel) + 1;
             self.max_active.fetch_max(active, Ordering::AcqRel);
@@ -300,10 +300,7 @@ mod tests {
             .await
             .expect_err("non-finite costs should be rejected");
 
-        assert!(matches!(
-            err,
-            aether_data_contracts::DataLayerError::InvalidInput(_)
-        ));
+        assert!(matches!(err, aether_db::DataLayerError::InvalidInput(_)));
         let inputs = writer.inputs.lock().expect("settlement inputs lock");
         assert!(inputs.is_empty());
     }

@@ -1,11 +1,11 @@
 use crate::handlers::admin::request::AdminAppState;
 use crate::handlers::shared::masked_secret_display;
 use crate::handlers::shared::open_auth_api_key_secret;
-use aether_data_contracts::repository::provider_catalog::StoredProviderCatalogKey;
+use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 
 pub(super) fn admin_monitoring_masked_user_api_key_prefix(
     state: &AdminAppState<'_>,
-    record: &aether_data::repository::auth::StoredAuthApiKeyExportRecord,
+    record: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
 ) -> Option<String> {
     let projection = open_auth_api_key_secret(state.app(), record).ok()?;
     Some(masked_secret_display(&projection.plaintext, 10, 4, "..."))

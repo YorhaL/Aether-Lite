@@ -23,11 +23,11 @@ pub(super) struct ResponsesUpstreamBinding {
     key_id: String,
     url: String,
     handshake_headers: BTreeMap<String, String>,
-    transport_profile: Option<aether_contracts::ResolvedTransportProfile>,
+    transport_profile: Option<aether_common::contracts::ResolvedTransportProfile>,
 }
 
 impl ResponsesUpstreamBinding {
-    fn from_plan(plan: &aether_contracts::ExecutionPlan) -> Result<Self, GatewayError> {
+    fn from_plan(plan: &aether_common::contracts::ExecutionPlan) -> Result<Self, GatewayError> {
         let mut headers =
             crate::handlers::proxy::websocket::transport::websocket_handshake_headers(
                 &plan.headers,
@@ -62,7 +62,7 @@ impl ResponsesUpstreamBinding {
 }
 
 pub(super) struct PlannedResponsesTurn {
-    pub(super) plan: aether_contracts::ExecutionPlan,
+    pub(super) plan: aether_common::contracts::ExecutionPlan,
     pub(super) report_context: Option<Value>,
     pub(super) provider_event: String,
     pub(super) binding: ResponsesUpstreamBinding,
@@ -133,7 +133,8 @@ pub(super) async fn plan_responses_turn(
             })?,
             &event.value,
         )?;
-        attempt.plan.body = aether_contracts::RequestBody::from_json(provider_event.clone());
+        attempt.plan.body =
+            aether_common::contracts::RequestBody::from_json(provider_event.clone());
         let provider_event = serde_json::to_string(&provider_event)
             .map_err(|error| GatewayError::Internal(error.to_string()))?;
         let redaction_session =

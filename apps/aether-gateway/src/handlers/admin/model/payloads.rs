@@ -1,5 +1,5 @@
 use crate::handlers::admin::shared::unix_secs_to_rfc3339;
-use aether_data_contracts::repository::global_models::StoredAdminProviderModel;
+use aether_db::repository::global_models::StoredAdminProviderModel;
 
 const EMBEDDING_API_FORMATS: &[&str] = &["openai:embedding", "gemini:embedding"];
 
