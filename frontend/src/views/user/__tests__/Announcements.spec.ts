@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { mountComponent, settleDom } from '@/tests/helpers/mount'
 import Announcements from '../Announcements.vue'
-import type { Announcement } from '@/api/announcements'
+import type { UserAnnouncement as Announcement } from '@/api/announcements'
 
-const api = vi.hoisted(() => ({ getAnnouncements: vi.fn(), getUserAnnouncements: vi.fn(), createAnnouncement: vi.fn(), updateAnnouncement: vi.fn(), deleteAnnouncement: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), feed: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() }))
 const store = vi.hoisted(() => ({ markRead: vi.fn(), refresh: vi.fn(), items: [] as Announcement[], unreadCount: null as number | null }))
 const auth = vi.hoisted(() => ({ isAdmin: true, canAccessAdmin: true }))
 const route = vi.hoisted(() => ({ query: {} as Record<string, string> }))
@@ -27,7 +27,8 @@ vi.mock('@/components/common', async () => {
 const notice = (overrides: Partial<Announcement> = {}): Announcement => ({
   id: 'notice-1', title: 'Release notice', content: 'The release is available.', type: 'info',
   priority: 0, is_pinned: false, is_active: true, requires_ack: false, is_read: false,
-  author: { id: 'admin', username: 'Admin' }, created_at: '2026-09-14T00:00:00Z', updated_at: '2026-09-14T00:00:00Z', ...overrides,
+  author: { id: 'admin', username: 'Admin' }, start_time: null, end_time: null,
+  created_at: '2026-09-14T00:00:00Z', updated_at: '2026-09-14T00:00:00Z', ...overrides,
 })
 const settle = () => settleDom()
 async function mount() {
@@ -47,8 +48,8 @@ function fill(root: HTMLElement, selector: string, value: string) {
 }
 function fixture(items: Announcement[]) {
   const response = { items, total: items.length, unread_count: items.filter(item => !item.is_read).length }
-  api.getAnnouncements.mockResolvedValue(response)
-  api.getUserAnnouncements.mockResolvedValue(response)
+  api.list.mockResolvedValue(response)
+  api.feed.mockResolvedValue(response)
 }
 
 beforeEach(() => {
@@ -60,7 +61,7 @@ beforeEach(() => {
   store.items = []
   store.unreadCount = null
   fixture([notice()])
-  for (const action of [api.createAnnouncement, api.updateAnnouncement, api.deleteAnnouncement, store.markRead, store.refresh, router.replace]) action.mockResolvedValue(undefined)
+  for (const action of [api.create, api.update, api.remove, store.markRead, store.refresh, router.replace]) action.mockResolvedValue(undefined)
 })
 afterEach(() => {
   vi.restoreAllMocks()
@@ -70,8 +71,8 @@ describe('announcement publication and reading', () => {
   it('opens the administrator create deep link once and preserves unrelated query parameters', async () => {
     route.query = { create: '1', page: '2' }
     const root = await mount()
-    expect(api.getUserAnnouncements).toHaveBeenCalledWith({ limit: 20, offset: 0 })
-    expect(api.getAnnouncements).not.toHaveBeenCalled()
+    expect(api.list).toHaveBeenCalledWith({ limit: 20, offset: 0 })
+    expect(api.feed).not.toHaveBeenCalled()
     expect(router.replace).toHaveBeenCalledWith({ query: { page: '2' } })
     expect(root.querySelector('[role="dialog"]')?.textContent).toContain('发布新的系统公告')
     expect(root.querySelector<HTMLInputElement>('#requires-ack')?.checked).toBe(false)
@@ -82,7 +83,7 @@ describe('announcement publication and reading', () => {
     await nextTick()
     button(root, '创建').click()
     await settle()
-    expect(api.createAnnouncement).toHaveBeenCalledWith(expect.objectContaining({ title: 'Routine notice', requires_ack: false }))
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ title: 'Routine notice', requires_ack: false }))
     expect(store.refresh).toHaveBeenCalledTimes(1)
     expect(root.querySelector('[role="dialog"]')).toBeNull()
   })
@@ -92,8 +93,8 @@ describe('announcement publication and reading', () => {
     auth.canAccessAdmin = canAccessAdmin
     route.query = { create: '1' }
     const root = await mount()
-    expect(api.getUserAnnouncements).toHaveBeenCalledWith({ limit: 20, offset: 0 })
-    expect(api.getAnnouncements).not.toHaveBeenCalled()
+    expect(api.feed).toHaveBeenCalledWith({ limit: 20, offset: 0 })
+    expect(api.list).not.toHaveBeenCalled()
     expect(root.querySelector('[role="dialog"]')).toBeNull()
     expect(root.querySelector('[title="新建公告"]')).toBeNull()
     expect(router.replace).toHaveBeenCalledWith({ query: {} })
@@ -153,20 +154,20 @@ describe('announcement publication and reading', () => {
     expect(root.querySelector<HTMLInputElement>('#requires-ack')?.checked).toBe(true)
     button(root, '保存').click()
     await settle()
-    expect(api.updateAnnouncement).toHaveBeenLastCalledWith('notice-1', expect.objectContaining({ requires_ack: true }))
+    expect(api.update).toHaveBeenLastCalledWith('notice-1', expect.objectContaining({ requires_ack: true }))
     expect(store.refresh).toHaveBeenCalledTimes(1)
     root.querySelectorAll<HTMLButtonElement>('tbody [role="switch"]')[0]!.click()
     await settle()
-    expect(api.updateAnnouncement).toHaveBeenLastCalledWith('notice-1', { is_pinned: true })
+    expect(api.update).toHaveBeenLastCalledWith('notice-1', { is_pinned: true })
     root.querySelectorAll<HTMLButtonElement>('tbody [role="switch"]')[1]!.click()
     await settle()
-    expect(api.updateAnnouncement).toHaveBeenLastCalledWith('notice-1', { is_active: false })
+    expect(api.update).toHaveBeenLastCalledWith('notice-1', { is_active: false })
     expect(store.refresh).toHaveBeenCalledTimes(3)
     root.querySelector('tbody .lucide-trash-2')?.closest('button')?.click()
     await nextTick()
     root.querySelector<HTMLButtonElement>('[data-confirm-delete]')!.click()
     await settle()
-    expect(api.deleteAnnouncement).toHaveBeenCalledWith('notice-1')
+    expect(api.remove).toHaveBeenCalledWith('notice-1')
     expect(store.refresh).toHaveBeenCalledTimes(4)
   })
 
@@ -199,7 +200,7 @@ describe('announcement publication and reading', () => {
     await nextTick()
     expect(root.textContent).not.toContain('条未读')
     expect(root.querySelector('tbody')?.textContent).not.toContain('未读')
-    expect(api.getUserAnnouncements).toHaveBeenCalledTimes(1)
+    expect(api.list).toHaveBeenCalledTimes(1)
     expect(store.markRead).not.toHaveBeenCalled()
   })
 })

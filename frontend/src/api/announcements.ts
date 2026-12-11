@@ -1,114 +1,51 @@
 import apiClient from './client'
+import type { Announcement } from './types/Announcement'
+import type { AnnouncementInput } from './types/AnnouncementInput'
+import type { UnreadAnnouncements } from './types/UnreadAnnouncements'
+import type { UserAnnouncementPage } from './types/UserAnnouncementPage'
 
-export interface Announcement {
-  id: string // UUID
-  title: string
-  content: string  // Markdown格式
-  type: 'info' | 'warning' | 'maintenance' | 'important'
-  priority: number
-  is_pinned: boolean
-  is_active: boolean
-  requires_ack: boolean
-  author: {
-    id: string // UUID
-    username: string
-  }
-  start_time?: string
-  end_time?: string
-  created_at: string
-  updated_at: string
-  is_read?: boolean
-}
+export type { Announcement } from './types/Announcement'
+export type { AnnouncementInput } from './types/AnnouncementInput'
+export type { AnnouncementKind } from './types/AnnouncementKind'
+export type { UserAnnouncement } from './types/UserAnnouncement'
 
-export interface AnnouncementListResponse {
-  items: Announcement[]
-  total: number
-  unread_count: number
-}
-
-export interface CreateAnnouncementRequest {
-  title: string
-  content: string
-  type?: 'info' | 'warning' | 'maintenance' | 'important'
-  priority?: number
-  is_pinned?: boolean
-  requires_ack?: boolean
-  start_time?: string
-  end_time?: string
-}
-
-export interface UpdateAnnouncementRequest {
-  title?: string
-  content?: string
-  type?: string
-  priority?: number
-  is_active?: boolean
-  is_pinned?: boolean
-  requires_ack?: boolean
-  start_time?: string
-  end_time?: string
+interface Paging {
+  limit?: number
+  offset?: number
 }
 
 export const announcementApi = {
-  async getUserAnnouncements(params?: {
-    unread_only?: boolean
-    limit?: number
-    offset?: number
-  }): Promise<AnnouncementListResponse> {
-    const response = await apiClient.get<AnnouncementListResponse>('/api/announcements/users/me', { params })
-    return response.data
+  /** The signed-in user's announcements with read state. */
+  async feed(params?: Paging & { unread_only?: boolean }): Promise<UserAnnouncementPage> {
+    return (await apiClient.get<UserAnnouncementPage>('/api/me/announcements', { params })).data
   },
 
-  // 获取公告列表
-  async getAnnouncements(params?: {
-    active_only?: boolean
-    unread_only?: boolean
-    limit?: number
-    offset?: number
-  }): Promise<AnnouncementListResponse> {
-    const response = await apiClient.get<AnnouncementListResponse>('/api/announcements', { params })
-    return response.data
+  async unread(): Promise<UnreadAnnouncements> {
+    return (await apiClient.get<UnreadAnnouncements>('/api/me/announcements/unread')).data
   },
 
-  // 标记公告为已读
-  async markAsRead(id: string): Promise<{ message: string }> {
-    const response = await apiClient.patch<{ message: string }>(`/api/announcements/${id}/read-status`)
-    return response.data
+  async markRead(id: string): Promise<void> {
+    await apiClient.post(`/api/me/announcements/${encodeURIComponent(id)}/read`)
   },
 
-  // 标记所有公告为已读
-  async markAllAsRead(): Promise<{ message: string }> {
-    const response = await apiClient.post<{ message: string }>('/api/announcements/read-all')
-    return response.data
+  async markAllRead(): Promise<void> {
+    await apiClient.post('/api/me/announcements/read-all')
   },
 
-  // 获取未读公告数量
-  async getUnreadCount(): Promise<{ unread_count: number }> {
-    const response = await apiClient.get<{ unread_count: number }>('/api/announcements/users/me/unread-count')
-    return response.data
+  /** Admin: every announcement, including inactive and scheduled ones, with the admin's read state. */
+  async list(params?: Paging): Promise<UserAnnouncementPage> {
+    return (await apiClient.get<UserAnnouncementPage>('/api/admin/announcements', { params })).data
   },
 
-  async getRequiredUnreadAnnouncements(): Promise<AnnouncementListResponse> {
-    const response = await apiClient.get<AnnouncementListResponse>('/api/announcements/users/me/required-unread')
-    return response.data
+  async create(input: AnnouncementInput): Promise<Announcement> {
+    return (await apiClient.post<Announcement>('/api/admin/announcements', input)).data
   },
 
-  // 管理员方法
-  // 创建公告
-  async createAnnouncement(data: CreateAnnouncementRequest): Promise<{ id: string; title: string; message: string }> {
-    const response = await apiClient.post<{ id: string; title: string; message: string }>('/api/announcements', data)
-    return response.data
+  async update(id: string, input: AnnouncementInput): Promise<Announcement> {
+    return (await apiClient.patch<Announcement>(`/api/admin/announcements/${encodeURIComponent(id)}`, input)).data
   },
 
-  // 更新公告
-  async updateAnnouncement(id: string, data: UpdateAnnouncementRequest): Promise<{ message: string }> {
-    const response = await apiClient.put<{ message: string }>(`/api/announcements/${id}`, data)
-    return response.data
+  async remove(id: string): Promise<void> {
+    await apiClient.delete(`/api/admin/announcements/${encodeURIComponent(id)}`)
   },
-
-  // 删除公告
-  async deleteAnnouncement(id: string): Promise<{ message: string }> {
-    const response = await apiClient.delete<{ message: string }>(`/api/announcements/${id}`)
-    return response.data
-  }
 }

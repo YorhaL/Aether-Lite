@@ -28,7 +28,7 @@ const USER_HEALTH: Spec = Spec::new("health_user", "health_v2", "user:health");
 const PUBLIC_HEALTH: Spec = Spec::new("public_catalog", "health_v2", CATALOG);
 
 pub(super) fn routes(routes: PublicRoutes) -> PublicRoutes {
-    let routes = crate::api::announcements::public_routes(routes);
+    let routes = crate::api::announcements::user_routes(routes);
     let routes = health(routes);
     let routes = super::catalog::routes(routes);
     let routes = auth_routes(routes);

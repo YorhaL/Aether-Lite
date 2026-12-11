@@ -84,33 +84,13 @@ async fn representative_routes_resolve_to_their_declared_specs() {
     for (method, path, expected) in [
         (
             Method::GET,
-            "/api/announcements",
-            "announcements|list|public:announcements",
+            "/api/me/announcements",
+            "announcement_user|list|user:announcements",
         ),
         (
-            Method::GET,
-            "/api/announcements/",
-            "announcements|list|public:announcements",
-        ),
-        (
-            Method::GET,
-            "/api/announcements/active",
-            "announcements|active|public:announcements",
-        ),
-        (
-            Method::GET,
-            "/api/announcements/a1",
-            "announcements|detail|public:announcements",
-        ),
-        (
-            Method::GET,
-            "/api/announcements/users/me/unread-count/",
-            "announcement_user|unread_count|user:announcements",
-        ),
-        (
-            Method::PATCH,
-            "/api/announcements/a1/read-status",
-            "announcement_user|read_status|user:announcements",
+            Method::POST,
+            "/api/me/announcements/a1/read",
+            "announcement_user|read|user:announcements",
         ),
         (
             Method::GET,

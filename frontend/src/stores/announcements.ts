@@ -1,11 +1,11 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { announcementApi, type Announcement } from '@/api/announcements'
+import { announcementApi, type UserAnnouncement } from '@/api/announcements'
 import { getI18nLocale } from '@/i18n'
 
 export const useAnnouncementStore = defineStore('announcements', () => {
-  const items = ref<Announcement[]>([])
-  const requiredItems = ref<Announcement[]>([])
+  const items = ref<UserAnnouncement[]>([])
+  const requiredItems = ref<UserAnnouncement[]>([])
   const unreadCount = ref<number | null>(null)
   const total = ref(0)
   const nextOffset = ref(0)
@@ -48,17 +48,15 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     if (statusPromise) return statusPromise
     const version = revision
     const request = (async () => {
-      const [count, required] = await Promise.allSettled([
-        announcementApi.getUnreadCount(),
-        announcementApi.getRequiredUnreadAnnouncements(),
-      ])
-      if (version !== revision) return
-      if (count.status === 'fulfilled') unreadCount.value = count.value.unread_count
-      if (required.status === 'fulfilled') {
-        requiredItems.value = required.value.items.filter(item => item.requires_ack && !item.is_read)
+      try {
+        const unread = await announcementApi.unread()
+        if (version !== revision) return
+        unreadCount.value = unread.count
+        requiredItems.value = unread.required.map(item => ({ ...item, is_read: false }))
+        statusError.value = null
+      } catch {
+        if (version === revision) statusError.value = message('公告暂时无法更新', 'Announcements could not be refreshed')
       }
-      statusError.value = count.status === 'rejected' || required.status === 'rejected'
-        ? message('公告暂时无法更新', 'Announcements could not be refreshed') : null
     })()
     statusPromise = request
     try {
@@ -76,7 +74,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     loading.value = true
     listError.value = null
     try {
-      const response = await announcementApi.getUserAnnouncements({ limit: 20, offset })
+      const response = await announcementApi.feed({ limit: 20, offset })
       if (requestId !== listRequestId || version !== revision) return
       items.value = more
         ? Array.from(new Map([...items.value, ...response.items].map(item => [item.id, item])).values())
@@ -112,7 +110,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     if (pending) return pending
     const owner = sessionVersion
     const request = (async () => {
-      await announcementApi.markAsRead(id)
+      await announcementApi.markRead(id)
       if (sessionVersion !== owner) return
       invalidateReads()
       const wasUnread = items.value.some(item => item.id === id && item.is_read === false)
@@ -135,7 +133,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     const owner = sessionVersion
     markingAll.value = true
     try {
-      await announcementApi.markAllAsRead()
+      await announcementApi.markAllRead()
       if (sessionVersion !== owner) return
       invalidateReads()
       items.value = items.value.map(item => ({ ...item, is_read: true }))

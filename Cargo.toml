@@ -53,6 +53,7 @@ regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+ts-rs = { version = "12", features = ["chrono-impl", "serde-json-impl", "no-serde-warnings"] }
 serde_path_to_error = "0.1"
 sha2 = "0.10"
 socket2 = "0.6"

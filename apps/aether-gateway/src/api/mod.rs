@@ -10,6 +10,7 @@ pub(crate) mod native;
 mod ops;
 pub(crate) mod public;
 pub(crate) mod response;
+pub(crate) mod types;
 
 pub(crate) use ai::mount_ai_routes;
 pub(crate) use backend::mount_public_support_routes;

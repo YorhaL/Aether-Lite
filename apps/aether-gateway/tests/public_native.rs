@@ -167,14 +167,6 @@ async fn public_catalog_and_announcements_are_anonymous() {
     assert_eq!(site.status, StatusCode::OK, "{}", site.body);
     assert!(site.body["site_name"].is_string());
 
-    for path in [
-        "/api/announcements",
-        "/api/announcements/",
-        "/api/announcements/active",
-    ] {
-        let reply = send(&fixture.router, Method::GET, path, &[], None).await;
-        assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
-    }
     let settings = send(
         &fixture.router,
         Method::GET,
@@ -184,17 +176,6 @@ async fn public_catalog_and_announcements_are_anonymous() {
     )
     .await;
     assert_eq!(settings.status, StatusCode::OK, "{}", settings.body);
-
-    // Unknown announcement → the family's not-found answer, not a 405.
-    let missing = send(
-        &fixture.router,
-        Method::GET,
-        "/api/announcements/does-not-exist",
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
 
     // Unregistered methods fall back to the proxy pipeline instead of 405.
     let wrong_method = send(&fixture.router, Method::DELETE, "/api/auth/me", &[], None).await;
@@ -210,7 +191,7 @@ async fn user_announcement_read_state_and_own_management_tokens() {
     let created = fixture
         .admin(
             Method::POST,
-            "/api/announcements",
+            "/api/admin/announcements",
             Some(json!({ "title": "t", "content": "c", "type": "info", "requires_ack": true })),
         )
         .await;
@@ -219,60 +200,56 @@ async fn user_announcement_read_state_and_own_management_tokens() {
     let anonymous = send(
         &fixture.router,
         Method::GET,
-        "/api/announcements/users/me",
+        "/api/me/announcements",
         &[],
         None,
     )
     .await;
     assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
     let page = fixture
-        .admin(Method::GET, "/api/announcements/users/me?limit=5", None)
+        .admin(Method::GET, "/api/me/announcements?limit=5", None)
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(
         (
             page.body["total"].clone(),
-            page.body["unread_count"].clone(),
-            page.body["limit"].clone()
+            page.body["unread_count"].clone()
         ),
-        (json!(1), json!(1), json!(5))
+        (json!(1), json!(1))
     );
     assert_eq!(page.body["items"][0]["is_read"], false);
-    let rejected = fixture
-        .admin(Method::GET, "/api/announcements/users/me?foo=1", None)
+    let unread = fixture
+        .admin(Method::GET, "/api/me/announcements/unread", None)
         .await;
-    assert_eq!(
-        rejected.body["detail"],
-        "unsupported announcement query parameter: foo"
-    );
-    let required = fixture
-        .admin(
-            Method::GET,
-            "/api/announcements/users/me/required-unread",
-            None,
-        )
+    assert_eq!(unread.body["count"], 1);
+    assert_eq!(unread.body["required"][0]["id"], id.as_str());
+
+    let missing = fixture
+        .admin(Method::POST, "/api/me/announcements/missing/read", None)
         .await;
-    assert_eq!(required.body["total"], 1);
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
     let read = fixture
         .admin(
-            Method::PATCH,
-            &format!("/api/announcements/{id}/read-status"),
+            Method::POST,
+            &format!("/api/me/announcements/{id}/read"),
             None,
         )
         .await;
-    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    assert_eq!(read.status, StatusCode::NO_CONTENT, "{}", read.body);
     let unread = fixture
-        .admin(
-            Method::GET,
-            "/api/announcements/users/me/unread-count",
-            None,
-        )
+        .admin(Method::GET, "/api/me/announcements/unread", None)
         .await;
-    assert_eq!(unread.body["unread_count"], 0);
+    assert_eq!(
+        (
+            unread.body["count"].clone(),
+            unread.body["required"].clone()
+        ),
+        (json!(0), json!([]))
+    );
     let read_all = fixture
-        .admin(Method::POST, "/api/announcements/read-all", None)
+        .admin(Method::POST, "/api/me/announcements/read-all", None)
         .await;
-    assert_eq!(read_all.body["message"], "已全部标记为已读");
+    assert_eq!(read_all.status, StatusCode::NO_CONTENT);
 
     // Self-service tokens: no owner in the view, quota reported, duplicates rejected.
     let created = fixture

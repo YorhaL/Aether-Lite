@@ -3,17 +3,19 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
+use ts_rs::TS;
 
 use crate::serde_time::{rfc3339, rfc3339_opt};
 use crate::DataLayerError;
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, TS)]
 pub struct Announcement {
     pub id: String,
     pub title: String,
     pub content: String,
     #[sqlx(rename = "type")]
     #[serde(rename = "type")]
+    #[ts(as = "AnnouncementKind")]
     pub kind: String,
     pub priority: i32,
     pub is_active: bool,
@@ -31,7 +33,7 @@ pub struct Announcement {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, TS)]
 pub struct AnnouncementAuthor {
     #[sqlx(rename = "author_id")]
     pub id: Option<String>,
@@ -39,7 +41,7 @@ pub struct AnnouncementAuthor {
     pub username: Option<String>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, TS)]
 pub struct UserAnnouncement {
     #[sqlx(flatten)]
     #[serde(flatten)]
@@ -47,14 +49,22 @@ pub struct UserAnnouncement {
     pub is_read: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct UserAnnouncementPage {
     pub items: Vec<UserAnnouncement>,
     pub total: i64,
     pub unread_count: i64,
 }
 
-/// Writable fields; `None` keeps the stored value (or the column default on create).
+/// The announcement categories, as stored in `announcements.type`.
+#[derive(TS)]
+#[ts(type = "'info' | 'warning' | 'maintenance' | 'important'")]
+pub struct AnnouncementKind;
+
+pub const ANNOUNCEMENT_KINDS: [&str; 4] = ["info", "warning", "maintenance", "important"];
+
+/// Writable fields; `None` keeps the stored value (or the column default on
+/// create). The schedule bounds can also be cleared: `Some(None)`.
 #[derive(Debug, Clone, Default)]
 pub struct AnnouncementFields {
     pub title: Option<String>,
@@ -64,8 +74,8 @@ pub struct AnnouncementFields {
     pub is_active: Option<bool>,
     pub is_pinned: Option<bool>,
     pub requires_ack: Option<bool>,
-    pub start_time: Option<DateTime<Utc>>,
-    pub end_time: Option<DateTime<Utc>>,
+    pub start_time: Option<Option<DateTime<Utc>>>,
+    pub end_time: Option<Option<DateTime<Utc>>>,
 }
 
 impl AnnouncementFields {
@@ -74,11 +84,19 @@ impl AnnouncementFields {
             .into_iter()
             .flatten()
             .any(|value| value.trim().is_empty());
-        match blank {
-            true => Err(DataLayerError::InvalidInput(
+        if blank {
+            return Err(DataLayerError::InvalidInput(
                 "announcement title, content and type cannot be empty".into(),
-            )),
-            false => Ok(()),
+            ));
+        }
+        match &self.kind {
+            Some(kind) if !ANNOUNCEMENT_KINDS.contains(&kind.as_str()) => {
+                Err(DataLayerError::InvalidInput(format!(
+                    "announcement type must be one of: {}",
+                    ANNOUNCEMENT_KINDS.join(", ")
+                )))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -112,23 +130,31 @@ impl Announcements {
             .await?)
     }
 
-    pub async fn list_visible(
+    /// Every announcement, including inactive and scheduled ones (admin
+    /// view), with the viewing user's read state.
+    pub async fn list_all(
         &self,
+        user_id: &str,
         limit: i64,
         offset: i64,
-    ) -> Result<(Vec<Announcement>, i64), DataLayerError> {
-        let total = sqlx::query_scalar(&format!(
-            "SELECT COUNT(*) FROM announcements a WHERE {VISIBLE}"
-        ))
-        .fetch_one(&self.pool)
-        .await?;
-        let sql = format!("SELECT {COLUMNS} {FROM} WHERE {VISIBLE} {ORDER} LIMIT $1 OFFSET $2");
+    ) -> Result<UserAnnouncementPage, DataLayerError> {
+        let total = sqlx::query_scalar("SELECT COUNT(*) FROM announcements")
+            .fetch_one(&self.pool)
+            .await?;
+        let unread_count = self.count_unread(user_id).await?;
+        let sql =
+            format!("SELECT {COLUMNS}, {IS_READ} AS is_read {FROM} {ORDER} LIMIT $2 OFFSET $3");
         let items = sqlx::query_as(&sql)
+            .bind(user_id)
             .bind(limit)
             .bind(offset)
             .fetch_all(&self.pool)
             .await?;
-        Ok((items, total))
+        Ok(UserAnnouncementPage {
+            items,
+            total,
+            unread_count,
+        })
     }
 
     pub async fn list_for_user(
@@ -216,40 +242,44 @@ impl Announcements {
             .bind(author_id)
             .bind(fields.is_pinned)
             .bind(fields.requires_ack)
-            .bind(fields.start_time)
-            .bind(fields.end_time)
+            .bind(fields.start_time.flatten())
+            .bind(fields.end_time.flatten())
             .fetch_one(&self.pool)
             .await?)
     }
 
-    /// Returns whether the announcement exists.
+    /// The updated announcement, or `None` when it does not exist.
     pub async fn update(
         &self,
         id: &str,
         fields: &AnnouncementFields,
-    ) -> Result<bool, DataLayerError> {
+    ) -> Result<Option<Announcement>, DataLayerError> {
         fields.validate()?;
-        let updated = sqlx::query(
-            "UPDATE announcements SET title = COALESCE($2, title), content = COALESCE($3, content), \
-               type = COALESCE($4, type), priority = COALESCE($5, priority), \
-               is_active = COALESCE($6, is_active), is_pinned = COALESCE($7, is_pinned), \
-               requires_ack = COALESCE($8, requires_ack), start_time = COALESCE($9, start_time), \
-               end_time = COALESCE($10, end_time), updated_at = NOW() \
-             WHERE id = $1",
-        )
-        .bind(id)
-        .bind(&fields.title)
-        .bind(&fields.content)
-        .bind(&fields.kind)
-        .bind(fields.priority)
-        .bind(fields.is_active)
-        .bind(fields.is_pinned)
-        .bind(fields.requires_ack)
-        .bind(fields.start_time)
-        .bind(fields.end_time)
-        .execute(&self.pool)
-        .await?;
-        Ok(updated.rows_affected() > 0)
+        let sql = format!(
+            "WITH a AS (UPDATE announcements SET title = COALESCE($2, title), \
+               content = COALESCE($3, content), type = COALESCE($4, type), \
+               priority = COALESCE($5, priority), is_active = COALESCE($6, is_active), \
+               is_pinned = COALESCE($7, is_pinned), requires_ack = COALESCE($8, requires_ack), \
+               start_time = CASE WHEN $9 THEN $10 ELSE start_time END, \
+               end_time = CASE WHEN $11 THEN $12 ELSE end_time END, updated_at = NOW() \
+             WHERE id = $1 RETURNING *) \
+             SELECT {COLUMNS} FROM a LEFT JOIN users u ON u.id = a.author_id"
+        );
+        Ok(sqlx::query_as(&sql)
+            .bind(id)
+            .bind(&fields.title)
+            .bind(&fields.content)
+            .bind(&fields.kind)
+            .bind(fields.priority)
+            .bind(fields.is_active)
+            .bind(fields.is_pinned)
+            .bind(fields.requires_ack)
+            .bind(fields.start_time.is_some())
+            .bind(fields.start_time.flatten())
+            .bind(fields.end_time.is_some())
+            .bind(fields.end_time.flatten())
+            .fetch_optional(&self.pool)
+            .await?)
     }
 
     /// Deletes the announcement and its read receipts; returns whether it existed.

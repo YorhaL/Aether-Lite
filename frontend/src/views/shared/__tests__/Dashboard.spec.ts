@@ -9,7 +9,7 @@ const dashboardApiMocks = vi.hoisted(() => ({
   getDailyStats: vi.fn(),
 }))
 const overviewApiMocks = vi.hoisted(() => ({ dashboard: vi.fn(), dashboardTotal: vi.fn(), summary: vi.fn(), dashboardSummary: vi.fn(), dashboardCharts: vi.fn() }))
-const announcementApiMocks = vi.hoisted(() => ({ getAnnouncements: vi.fn(), markAsRead: vi.fn() }))
+const announcementApiMocks = vi.hoisted(() => ({ list: vi.fn(), feed: vi.fn(), markRead: vi.fn() }))
 
 vi.mock('@/api/overview', () => ({ overviewApi: overviewApiMocks }))
 
@@ -185,7 +185,7 @@ describe('Dashboard refresh controls', () => {
       expect(dashboardApiMocks.getStats).toHaveBeenCalledTimes(1)
       expect(dashboardApiMocks.getDailyStats).toHaveBeenCalledTimes(1)
       expect(overviewApiMocks.dashboardCharts).not.toHaveBeenCalled()
-      expect(announcementApiMocks.getAnnouncements).not.toHaveBeenCalled()
+      expect(announcementApiMocks.list).not.toHaveBeenCalled()
       expect(overviewApiMocks.dashboard).not.toHaveBeenCalled()
 
       await vi.advanceTimersByTimeAsync(60_000)

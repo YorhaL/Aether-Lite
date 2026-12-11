@@ -12,7 +12,7 @@ import { useAnnouncementStore } from '@/stores/announcements'
 
 const api = vi.hoisted(() => ({ dashboardSummary: vi.fn(), summary: vi.fn(), dashboardTotal: vi.fn(), dashboardCharts: vi.fn() }))
 const legacyApi = vi.hoisted(() => ({ getStats: vi.fn(), getDailyStats: vi.fn() }))
-const announcementApi = vi.hoisted(() => ({ getAnnouncements: vi.fn(), getUserAnnouncements: vi.fn(), markAsRead: vi.fn() }))
+const announcementApi = vi.hoisted(() => ({ list: vi.fn(), feed: vi.fn(), markRead: vi.fn() }))
 const auth = vi.hoisted(() => ({ canAccessAdmin: true, isAdmin: true, isAuditAdmin: false }))
 const picker = vi.hoisted(() => ({ next: null as DateRangeParams | null }))
 vi.mock('@/api/overview', () => ({ overviewApi: api }))
@@ -79,7 +79,7 @@ beforeEach(() => {
   Object.assign(auth, { canAccessAdmin: true, isAdmin: true, isAuditAdmin: false })
   api.dashboardSummary.mockResolvedValue(dashboardSummary())
   api.dashboardCharts.mockResolvedValue({ data: charts() })
-  announcementApi.getUserAnnouncements.mockResolvedValue({ items: [], total: 0, unread_count: 0 })
+  announcementApi.feed.mockResolvedValue({ items: [], total: 0, unread_count: 0 })
   legacyApi.getStats.mockResolvedValue({
     stats: [{ name: 'Legacy request metric', value: '999999', icon: 'Activity' }],
     system_health: { avg_response_time: 1.5, error_rate: 2, error_requests: 1, fallback_count: 3, total_requests: 50 },
@@ -150,8 +150,8 @@ describe('administrator dashboard compact presentation', () => {
     expect(api.dashboardCharts).toHaveBeenCalledWith(expect.objectContaining({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, from: expect.any(String), to: expect.any(String) }), expect.any(AbortSignal))
     expect(legacyApi.getStats).not.toHaveBeenCalled()
     expect(legacyApi.getDailyStats).not.toHaveBeenCalled()
-    expect(announcementApi.getAnnouncements).not.toHaveBeenCalled()
-    expect(announcementApi.getUserAnnouncements).toHaveBeenCalledExactlyOnceWith({ limit: 20, offset: 0 })
+    expect(announcementApi.list).not.toHaveBeenCalled()
+    expect(announcementApi.feed).toHaveBeenCalledExactlyOnceWith({ limit: 20, offset: 0 })
     expect(root.querySelector('#announcements-section')?.textContent).toContain('系统公告')
     expect(root.querySelector('#announcements-section a')?.getAttribute('href')).toBe('/admin/announcements')
   })

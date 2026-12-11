@@ -118,7 +118,7 @@ async fn wallets_crud_permissions_and_errors() {
 }
 
 #[tokio::test]
-async fn announcements_admin_lifecycle_and_public_reads() {
+async fn announcements_admin_lifecycle() {
     let Some(fixture) = AdminFixture::start().await else {
         return;
     };
@@ -126,61 +126,91 @@ async fn announcements_admin_lifecycle_and_public_reads() {
     let invalid = fixture
         .admin(
             Method::POST,
-            "/api/announcements",
-            Some(json!({ "title": 1 })),
+            "/api/admin/announcements",
+            Some(json!({ "title": "only a title" })),
         )
         .await;
     assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
-    assert_eq!(invalid.body["detail"], "请求体必须是合法的 JSON 对象");
+    assert_eq!(
+        invalid.body["detail"],
+        "title, content and type are required"
+    );
+    let bad_kind = fixture
+        .admin(
+            Method::POST,
+            "/api/admin/announcements",
+            Some(json!({ "title": "t", "content": "c", "type": "spam" })),
+        )
+        .await;
+    assert_eq!(
+        bad_kind.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_kind.body
+    );
 
     let created = fixture
         .admin(
             Method::POST,
-            "/api/announcements",
+            "/api/admin/announcements",
             Some(json!({
                 "title": "Native maintenance",
                 "content": "Gateway upgrade tonight",
-                "type": "info",
+                "type": "maintenance",
                 "priority": 3,
                 "is_pinned": true,
+                "end_time": "2099-01-01T00:00:00Z",
             })),
         )
         .await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
-    assert_eq!(created.body["message"], "公告创建成功");
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     assert_eq!(created.body["title"], "Native maintenance");
+    assert_eq!(created.body["end_time"], "2099-01-01T00:00:00Z");
     let id = created.body["id"].as_str().expect("id").to_string();
+    let path = format!("/api/admin/announcements/{id}");
 
-    // Public reads on the same path still go through the public pipeline.
-    let public_list = send(
-        &fixture.router,
-        Method::GET,
-        "/api/announcements",
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(public_list.status, StatusCode::OK, "{}", public_list.body);
-
+    // PATCH keeps absent fields and clears a schedule bound sent as null.
     let updated = fixture
         .admin(
-            Method::PUT,
-            &format!("/api/announcements/{id}"),
-            Some(json!({ "title": "Native maintenance (updated)" })),
+            Method::PATCH,
+            &path,
+            Some(json!({ "title": "Native maintenance (updated)", "end_time": null, "is_active": false })),
         )
         .await;
     assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
-    assert_eq!(updated.body["message"], "公告更新成功");
+    assert_eq!(updated.body["title"], "Native maintenance (updated)");
+    assert_eq!(updated.body["content"], "Gateway upgrade tonight");
+    assert_eq!(updated.body["end_time"], serde_json::Value::Null);
+    assert_eq!(updated.body["is_active"], false);
 
-    let deleted = fixture
-        .admin(Method::DELETE, &format!("/api/announcements/{id}"), None)
+    // Admins still see (and can re-enable) an inactive announcement.
+    let listed = fixture
+        .admin(Method::GET, "/api/admin/announcements", None)
         .await;
-    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
-    assert_eq!(deleted.body["message"], "公告已删除");
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body["total"], 1);
+    assert_eq!(listed.body["items"][0]["id"], id.as_str());
+    assert_eq!(listed.body["items"][0]["is_read"], false);
+    let feed = fixture
+        .admin(Method::GET, "/api/me/announcements", None)
+        .await;
+    assert_eq!(
+        feed.body["total"], 0,
+        "inactive announcements are not in the feed"
+    );
 
-    let deleted_again = fixture
-        .admin(Method::DELETE, &format!("/api/announcements/{id}"), None)
+    let missing = fixture
+        .admin(
+            Method::PATCH,
+            "/api/admin/announcements/missing",
+            Some(json!({ "title": "x" })),
+        )
         .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let deleted = fixture.admin(Method::DELETE, &path, None).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let deleted_again = fixture.admin(Method::DELETE, &path, None).await;
     assert_eq!(deleted_again.status, StatusCode::NOT_FOUND);
     assert_eq!(deleted_again.body["detail"], "Announcement not found");
 
@@ -732,9 +762,6 @@ async fn native_routes_keep_legacy_matching_edges() {
         // HEAD never ran admin handlers.
         (Method::HEAD, "/api/admin/system/data/export"),
         (Method::HEAD, "/api/admin/wallets"),
-        // `active` is a public path, never an announcement id.
-        (Method::PUT, "/api/announcements/active"),
-        (Method::DELETE, "/api/announcements/active"),
     ] {
         let reply = fixture.admin(method.clone(), path, None).await;
         assert_eq!(
@@ -759,15 +786,6 @@ async fn native_routes_keep_legacy_matching_edges() {
         let reply = fixture.admin(Method::GET, path, None).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
     }
-    let active = send(
-        &fixture.router,
-        Method::GET,
-        "/api/announcements/active",
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(active.status, StatusCode::OK, "{}", active.body);
 
     // Unsupported task keys are rejected before the body is parsed.
     let mut request = Request::builder()
@@ -1291,46 +1309,21 @@ async fn rewritten_domains_keep_their_json_contracts() {
         wallet["balance"].as_f64().map(|balance| balance + 2.5)
     );
 
-    // Announcements: admin create echoes the public view.
+    // Announcements: created resources carry the author and RFC 3339 times.
     let created = fixture
         .admin(
             Method::POST,
-            "/api/announcements",
+            "/api/admin/announcements",
             Some(json!({ "title": "t", "content": "c", "type": "info", "requires_ack": true })),
         )
         .await;
-    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
-    assert_eq!(created.body["type"], "info");
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     assert_eq!(created.body["author"]["username"], "native_admin");
     assert_eq!(created.body["start_time"], Value::Null);
     assert!(is_rfc3339_secs(&created.body["created_at"]));
-    let id = created.body["id"].as_str().unwrap().to_string();
-    let missing_update = fixture
-        .admin(
-            Method::PUT,
-            "/api/announcements/missing",
-            Some(json!({ "title": "x" })),
-        )
+    let bad_limit = fixture
+        .admin(Method::GET, "/api/admin/announcements?limit=0", None)
         .await;
-    assert_eq!(missing_update.status, StatusCode::SERVICE_UNAVAILABLE);
-    let public = send(
-        &fixture.router,
-        Method::GET,
-        &format!("/api/announcements/{id}"),
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(public.status, StatusCode::OK, "{}", public.body);
-    assert_eq!(public.body["requires_ack"], true);
-    let bad_limit = send(
-        &fixture.router,
-        Method::GET,
-        "/api/announcements?limit=0",
-        &[],
-        None,
-    )
-    .await;
     assert_eq!(bad_limit.body["detail"], "limit must be between 1 and 100");
 
     // Tasks: list items carry presence flags, never payloads.

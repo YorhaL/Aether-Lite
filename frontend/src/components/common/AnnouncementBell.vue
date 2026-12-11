@@ -150,7 +150,7 @@
 import { computed } from 'vue'
 import { Bell, CheckCheck, ChevronDown, Loader2, Plus, RefreshCw } from 'lucide-vue-next'
 import { marked } from 'marked'
-import type { Announcement } from '@/api/announcements'
+import type { UserAnnouncement as Announcement } from '@/api/announcements'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { getI18nLocale } from '@/i18n'

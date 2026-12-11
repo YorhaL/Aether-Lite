@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, nextTick, reactive, type ComputedRef } from 'vue'
 import { mountComponent } from '@/tests/helpers/mount'
 import AnnouncementBell from '../AnnouncementBell.vue'
-import type { Announcement } from '@/api/announcements'
+import type { UserAnnouncement as Announcement } from '@/api/announcements'
 import { setI18nLocale } from '@/i18n'
 
 interface PopoverState { open: ComputedRef<boolean>; toggle: () => void }
@@ -32,7 +32,8 @@ const announcement = (is_read = false): Announcement => ({
   id: is_read ? 'read' : 'unread', title: is_read ? 'Earlier notice' : 'Service update',
   content: '**Scheduled maintenance** with [details](https://example.com).', type: 'info',
   priority: 0, is_pinned: false, is_active: true, requires_ack: false, is_read,
-  author: { id: 'admin', username: 'Admin' }, created_at: '2026-09-15T02:00:00Z', updated_at: '2026-09-15T02:00:00Z',
+  author: { id: 'admin', username: 'Admin' }, start_time: null, end_time: null,
+  created_at: '2026-09-15T02:00:00Z', updated_at: '2026-09-15T02:00:00Z',
 })
 type Props = InstanceType<typeof AnnouncementBell>['$props']
 function mount(overrides: Partial<Props> = {}) {

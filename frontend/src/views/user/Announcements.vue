@@ -382,7 +382,7 @@ import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n, getI18nLocale } from '@/i18n'
 import { formatTimeAgo } from '@/utils/format'
-import { announcementApi, type Announcement } from '@/api/announcements'
+import { announcementApi, type AnnouncementKind, type UserAnnouncement } from '@/api/announcements'
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
 import {
@@ -417,11 +417,14 @@ const ANNOUNCEMENT_TYPES = [
 
 const ANNOUNCEMENT_TYPE_META = Object.fromEntries(ANNOUNCEMENT_TYPES.map(item => [item.value, item]))
 
+/** A row: admins see every announcement, users their feed; both with read state. */
+type Announcement = UserAnnouncement
+
 function createDefaultFormData() {
   return {
     title: '',
     content: '',
-    type: 'info' as 'info' | 'warning' | 'maintenance' | 'important',
+    type: 'info' as AnnouncementKind,
     priority: 0,
     is_pinned: false,
     is_active: true,
@@ -489,7 +492,7 @@ watch([() => announcementStore.items, () => announcementStore.unreadCount], ([it
   const readStates = new Map(items.map(item => [item.id, item.is_read]))
   for (const announcement of announcements.value) {
     if (count === 0 && isCurrentAnnouncement(announcement)) announcement.is_read = true
-    else if (readStates.has(announcement.id)) announcement.is_read = readStates.get(announcement.id)
+    else announcement.is_read = readStates.get(announcement.id) ?? announcement.is_read
   }
 })
 
@@ -497,13 +500,11 @@ async function loadAnnouncements(page = 1) {
   loading.value = true
   currentPage.value = page
   try {
-    const response = await announcementApi.getUserAnnouncements({
-      limit: pageSize.value,
-      offset: (page - 1) * pageSize.value,
-    })
+    const paging = { limit: pageSize.value, offset: (page - 1) * pageSize.value }
+    const response = isAdmin.value ? await announcementApi.list(paging) : await announcementApi.feed(paging)
     announcements.value = response.items
     total.value = response.total
-    pageUnreadCount.value = response.unread_count || 0
+    pageUnreadCount.value = response.unread_count
   } catch (error) {
     log.error('加载公告失败:', error)
     showError(t('ui.failedToLoadAnnouncements'))
@@ -561,7 +562,7 @@ async function toggleAnnouncementField(
   newStatus: boolean
 ) {
   try {
-    await announcementApi.updateAnnouncement(announcement.id, { [field]: newStatus })
+    await announcementApi.update(announcement.id, { [field]: newStatus })
     announcement[field] = newStatus
     if (field === 'is_pinned') {
       success(newStatus ? t('ui.pinned') : t('ui.unpinned'))
@@ -583,10 +584,10 @@ async function saveAnnouncement() {
   saving.value = true
   try {
     if (editingAnnouncement.value) {
-      await announcementApi.updateAnnouncement(editingAnnouncement.value.id, formData.value)
+      await announcementApi.update(editingAnnouncement.value.id, formData.value)
       success(t('ui.announcementUpdated'))
     } else {
-      await announcementApi.createAnnouncement(formData.value)
+      await announcementApi.create(formData.value)
       success(t('ui.announcementCreated'))
     }
     dialogOpen.value = false
@@ -609,7 +610,7 @@ async function deleteAnnouncement() {
   if (!deletingAnnouncement.value) return
   deleting.value = true
   try {
-    await announcementApi.deleteAnnouncement(deletingAnnouncement.value.id)
+    await announcementApi.remove(deletingAnnouncement.value.id)
     success(t('ui.announcementDeleted'))
     deleteDialogOpen.value = false
     void announcementStore.refresh()
