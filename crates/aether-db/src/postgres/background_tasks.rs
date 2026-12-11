@@ -3,9 +3,10 @@
 //! Every run and event is sanitized both before it is written and after it is
 //! read, so diagnostics persisted by older versions never leak through the API.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
+use ts_rs::TS;
 
 use crate::serde_time::{unix_rfc3339, unix_rfc3339_opt};
 use crate::DataLayerError;
@@ -33,7 +34,8 @@ const SAFE_BACKGROUND_TASK_METADATA_FIELDS: &[&str] = &[
 
 macro_rules! text_enum {
     ($name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+        #[serde(try_from = "String")]
         pub enum $name {
             $(#[serde(rename = $text)] $variant),+
         }
@@ -87,8 +89,9 @@ text_enum!(BackgroundTaskStatus {
     Skipped = "skipped",
 });
 
-/// A run row. Serializes as the admin detail view.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+/// A run row. Serializes as the admin detail view; `payload`, `result` and
+/// `error_message` hold only sanitized metadata and error codes.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, TS)]
 pub struct BackgroundTaskRun {
     pub id: String,
     pub task_key: String,
@@ -99,8 +102,14 @@ pub struct BackgroundTaskRun {
     pub status: BackgroundTaskStatus,
     pub attempt: i32,
     pub max_attempts: i32,
+    /// Never persisted (see `sanitize`).
+    #[serde(skip_serializing)]
+    #[ts(skip)]
     pub owner_instance: Option<String>,
     pub progress_percent: i32,
+    /// Never persisted (see `sanitize`).
+    #[serde(skip_serializing)]
+    #[ts(skip)]
     pub progress_message: Option<String>,
     #[serde(rename = "payload")]
     pub payload_json: Option<Value>,
@@ -110,12 +119,16 @@ pub struct BackgroundTaskRun {
     pub cancel_requested: bool,
     pub created_by: Option<String>,
     #[serde(rename = "created_at", serialize_with = "unix_rfc3339")]
+    #[ts(type = "string")]
     pub created_at_unix_secs: i64,
     #[serde(rename = "started_at", serialize_with = "unix_rfc3339_opt")]
+    #[ts(type = "string | null")]
     pub started_at_unix_secs: Option<i64>,
     #[serde(rename = "finished_at", serialize_with = "unix_rfc3339_opt")]
+    #[ts(type = "string | null")]
     pub finished_at_unix_secs: Option<i64>,
     #[serde(rename = "updated_at", serialize_with = "unix_rfc3339")]
+    #[ts(type = "string")]
     pub updated_at_unix_secs: i64,
 }
 
@@ -136,7 +149,7 @@ impl BackgroundTaskRun {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize, TS)]
 pub struct BackgroundTaskEvent {
     pub id: String,
     pub run_id: String,
@@ -145,6 +158,7 @@ pub struct BackgroundTaskEvent {
     #[serde(rename = "payload")]
     pub payload_json: Option<Value>,
     #[serde(rename = "created_at", serialize_with = "unix_rfc3339")]
+    #[ts(type = "string")]
     pub created_at_unix_secs: i64,
 }
 
@@ -170,11 +184,13 @@ pub struct BackgroundTaskFilter {
     pub trigger: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 pub struct BackgroundTaskSummary {
     pub total: i64,
     pub running_count: i64,
+    #[ts(as = "std::collections::BTreeMap<BackgroundTaskStatus, i64>")]
     pub by_status: std::collections::BTreeMap<String, i64>,
+    #[ts(as = "std::collections::BTreeMap<BackgroundTaskKind, i64>")]
     pub by_kind: std::collections::BTreeMap<String, i64>,
 }
 

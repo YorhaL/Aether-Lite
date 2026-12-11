@@ -164,6 +164,38 @@ impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Path<T>
 }
 
 /// Field deserializers for [`Query`] structs: query values arrive as strings.
+/// `?limit=&offset=` for list endpoints: `limit` is 1..=200 (default 20),
+/// `offset` is non-negative (default 0). Flatten it into a list's query.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+pub(crate) struct Paging {
+    #[serde(default = "Paging::default_limit", deserialize_with = "Paging::limit")]
+    pub(crate) limit: i64,
+    #[serde(default, deserialize_with = "Paging::offset")]
+    pub(crate) offset: i64,
+}
+
+impl Paging {
+    fn default_limit() -> i64 {
+        20
+    }
+
+    fn limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        de::checked(
+            deserializer,
+            |limit| (1..=200).contains(limit),
+            "limit must be an integer between 1 and 200",
+        )
+    }
+
+    fn offset<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        de::checked(
+            deserializer,
+            |offset| *offset >= 0,
+            "offset must be a non-negative integer",
+        )
+    }
+}
+
 pub(crate) mod de {
     use std::str::FromStr;
 

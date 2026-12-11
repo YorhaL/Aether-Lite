@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{AdminRouteSpec, AdminRoutes};
-use crate::api::http::{de, ApiError, ApiResult, Json, JsonBody, Path, Query};
+use crate::api::http::{de, ApiError, ApiResult, Json, JsonBody, Paging, Path, Query};
 use crate::handlers::shared::attach_admin_audit_response;
 use crate::AppState;
 
@@ -32,34 +32,12 @@ pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
 
 #[derive(Deserialize)]
 struct ListQuery {
-    #[serde(default = "default_limit", deserialize_with = "limit")]
-    limit: i64,
-    #[serde(default, deserialize_with = "offset")]
-    offset: i64,
+    #[serde(flatten)]
+    paging: Paging,
     #[serde(default, deserialize_with = "owner_type")]
     owner_type: Option<String>,
     user_id: Option<String>,
     status: Option<String>,
-}
-
-fn default_limit() -> i64 {
-    50
-}
-
-fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    de::checked(
-        deserializer,
-        |limit| (1..=200).contains(limit),
-        "limit must be an integer between 1 and 200",
-    )
-}
-
-fn offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    de::checked(
-        deserializer,
-        |offset| *offset >= 0,
-        "offset must be a non-negative integer",
-    )
 }
 
 /// Unknown owner types do not filter.
@@ -100,7 +78,7 @@ async fn list_wallets(
     let (items, total) = state
         .db()?
         .wallets()
-        .list_admin(&filter, query.limit, query.offset)
+        .list_admin(&filter, query.paging.limit, query.paging.offset)
         .await?;
     Ok(Json(AdminWalletPage { items, total }))
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::admin::{AdminContext, AdminRouteSpec, AdminRoutes};
-use super::http::{de, ApiError, ApiResult, Json, JsonBody, Path, Query};
+use super::http::{de, ApiError, ApiResult, Json, JsonBody, Paging, Path, Query};
 use super::public::{LocalUser, PublicRouteSpec, PublicRoutes};
 use crate::{AppState, GatewayError};
 
@@ -72,33 +72,11 @@ pub(crate) fn user_routes(routes: PublicRoutes) -> PublicRoutes {
 }
 
 #[derive(Deserialize)]
-struct Paging {
-    #[serde(default = "default_limit", deserialize_with = "limit")]
-    limit: i64,
-    #[serde(default, deserialize_with = "offset")]
-    offset: i64,
+struct FeedQuery {
+    #[serde(flatten)]
+    paging: Paging,
     #[serde(default)]
     unread_only: bool,
-}
-
-fn default_limit() -> i64 {
-    20
-}
-
-fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    de::checked(
-        deserializer,
-        |limit| (1..=100).contains(limit),
-        "limit must be between 1 and 100",
-    )
-}
-
-fn offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    de::checked(
-        deserializer,
-        |offset| *offset >= 0,
-        "offset must be a non-negative integer",
-    )
 }
 
 // ---- admin ---------------------------------------------------------------
@@ -228,12 +206,16 @@ struct UnreadAnnouncements {
 async fn feed(
     State(state): State<AppState>,
     LocalUser(user): LocalUser,
-    Query(paging): Query<Paging>,
+    Query(query): Query<FeedQuery>,
 ) -> ApiResult<Json<UserAnnouncementPage>> {
+    let FeedQuery {
+        paging,
+        unread_only,
+    } = query;
     let page = state
         .db()?
         .announcements()
-        .list_for_user(&user.id, paging.unread_only, paging.limit, paging.offset)
+        .list_for_user(&user.id, unread_only, paging.limit, paging.offset)
         .await?;
     Ok(Json(page))
 }

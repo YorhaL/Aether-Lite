@@ -459,7 +459,7 @@ fn access_for_route(method: &http::Method, decision: &GatewayControlDecision) ->
             )
             | (Some("admin:usage"), Some("detail" | "curl" | "replay"))
             | (Some("admin:monitoring"), Some("trace_request"))
-            | (Some("admin:tasks"), Some("detail" | "events"))
+            | (Some("admin:tasks"), Some("detail"))
     ) || (*method == http::Method::GET
         && signature == Some("admin:api_keys")
         && route_kind == Some("api_key_detail")
@@ -1303,7 +1303,7 @@ mod tests {
     }
 
     #[test]
-    fn task_read_permission_excludes_raw_detail_and_events() {
+    fn task_read_permission_excludes_raw_detail() {
         let read_permissions = vec!["admin:tasks:read".to_string()];
         let admin_permissions = vec!["admin:tasks:admin".to_string()];
 
@@ -1327,7 +1327,8 @@ mod tests {
             .is_ok());
         }
 
-        for route_kind in ["detail", "events"] {
+        {
+            let route_kind = "detail";
             let decision = GatewayControlDecision::synthetic(
                 "/api/admin/tasks/run-1".to_string(),
                 Some("admin_proxy".to_string()),

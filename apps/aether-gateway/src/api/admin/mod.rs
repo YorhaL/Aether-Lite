@@ -24,7 +24,7 @@ mod routing;
 pub(crate) mod shared;
 pub(crate) mod support;
 pub(crate) mod system;
-mod tasks;
+pub(crate) mod tasks;
 mod user_groups;
 pub(crate) mod users;
 pub(crate) mod wallets;

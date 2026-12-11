@@ -1,188 +1,43 @@
 import apiClient from './client'
+import type { BackgroundTaskKind } from './types/BackgroundTaskKind'
+import type { BackgroundTaskStatus } from './types/BackgroundTaskStatus'
+import type { TaskRunDetail } from './types/TaskRunDetail'
+import type { TaskRunPage } from './types/TaskRunPage'
+import type { TaskStats } from './types/TaskStats'
 
-export type AsyncTaskStatus =
-  | 'queued'
-  | 'running'
-  | 'retrying'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'skipped'
-  | 'pending'
-  | 'submitted'
-  | 'processing'
-  | 'completed'
+export type { BackgroundTaskEvent } from './types/BackgroundTaskEvent'
+export type { BackgroundTaskKind } from './types/BackgroundTaskKind'
+export type { BackgroundTaskStatus } from './types/BackgroundTaskStatus'
+export type { TaskRunDetail } from './types/TaskRunDetail'
+export type { TaskRunSummary } from './types/TaskRunSummary'
+export type { TaskStats } from './types/TaskStats'
 
-export type AsyncTaskKind = 'scheduled' | 'daemon' | 'on_demand' | 'fire_and_forget'
-export type AsyncTaskType = AsyncTaskKind
-
-export interface AsyncTaskDefinition {
-  task_key: string
-  kind: AsyncTaskKind
-  trigger: string
-  max_attempts: number
-  singleton: boolean
-  persist_history: boolean
-}
-
-export interface AsyncTaskItem {
-  id: string
-  task_key?: string
-  kind?: AsyncTaskKind
-  trigger?: string
-  task_type?: AsyncTaskType
-  external_task_id?: string
-  user_id?: string
-  username?: string
-  model?: string
-  prompt?: string
-  status: AsyncTaskStatus
-  attempt?: number
-  max_attempts?: number
-  owner_instance?: string | null
-  progress_percent: number
-  progress_message: string | null
-  payload?: unknown
-  result?: unknown
-  error_message: string | null
-  cancel_requested?: boolean
-  created_by?: string | null
-  provider_id?: string
-  provider_name?: string
-  duration_seconds?: number
-  error_code?: string | null
-  poll_count?: number
-  max_poll_count?: number
-  created_at: string
-  started_at?: string | null
-  updated_at?: string | null
-  finished_at?: string | null
-  completed_at?: string | null
-  submitted_at?: string | null
-}
-
-export interface CandidateKeyInfo {
-  index: number
-  provider_id: string
-  provider_name: string
-  endpoint_id: string
-  key_id: string
-  key_name: string | null
-  auth_type: string
-  has_billing_rule: boolean
-  priority: number
-  selected?: boolean
-}
-
-export interface AsyncTaskRequestMetadata {
-  candidate_keys: CandidateKeyInfo[]
-  selected_key_id: string
-  selected_endpoint_id: string
-  client_ip: string
-  user_agent: string
-  request_id: string
-  request_headers?: Record<string, string>
-  poll_raw_response?: unknown
-  billing_snapshot?: unknown
-}
-
-export interface AsyncTaskDetail extends AsyncTaskItem {
-  api_key_id?: string
-  endpoint_id?: string
-  key_id?: string
-  client_api_format?: string
-  provider_api_format?: string
-  original_request_body?: unknown
-  retry_count?: number
-  max_retries?: number
-  poll_interval_seconds?: number
-  next_poll_at?: string | null
-  endpoint?: {
-    id: string
-    base_url: string
-    api_format: string
-  } | null
-  request_metadata?: AsyncTaskRequestMetadata | null
-}
-
-export interface AsyncTaskListResponse {
-  items: AsyncTaskItem[]
-  total: number
-  page: number
-  page_size: number
-  pages: number
-  definitions?: AsyncTaskDefinition[]
-}
-
-export interface AsyncTaskStatsResponse {
-  total: number
-  running_count?: number
-  registered_tasks?: number
-  by_status: Partial<Record<AsyncTaskStatus, number>>
-  by_kind?: Partial<Record<AsyncTaskKind, number>>
-  by_model?: Record<string, number>
-  today_count?: number
-  active_users?: number
-  processing_count?: number
-}
-
-export interface AsyncTaskQueryParams {
-  status?: AsyncTaskStatus
-  kind?: AsyncTaskKind
-  task_type?: AsyncTaskType
+export interface TaskRunFilter {
+  status?: BackgroundTaskStatus
+  kind?: BackgroundTaskKind
   task_key?: string
   trigger?: string
-  user_id?: string
-  model?: string
-  page?: number
-  page_size?: number
+  limit?: number
+  offset?: number
 }
 
-function normalizeStatus(status: AsyncTaskStatus): AsyncTaskStatus {
-  if (status === 'processing') return 'running'
-  if (status === 'submitted' || status === 'pending') return 'queued'
-  if (status === 'completed') return 'succeeded'
-  return status
-}
-
-export const asyncTasksApi = {
-  async list(params: AsyncTaskQueryParams = {}): Promise<AsyncTaskListResponse> {
-    const searchParams = new URLSearchParams()
-    if (params.status) searchParams.append('status', normalizeStatus(params.status))
-    if (params.kind) searchParams.append('kind', params.kind)
-    if (params.task_type) searchParams.append('kind', params.task_type)
-    if (params.task_key) searchParams.append('task_key', params.task_key)
-    if (params.trigger) searchParams.append('trigger', params.trigger)
-    if (params.page) searchParams.append('page', params.page.toString())
-    if (params.page_size) searchParams.append('page_size', params.page_size.toString())
-
-    const query = searchParams.toString()
-    const url = query ? `/api/admin/tasks?${query}` : '/api/admin/tasks'
-    const response = await apiClient.get<AsyncTaskListResponse>(url)
+export const tasksApi = {
+  async list(params: TaskRunFilter = {}): Promise<TaskRunPage> {
+    const response = await apiClient.get<TaskRunPage>('/api/admin/tasks', { params })
     return response.data
   },
 
-  async getStats(): Promise<AsyncTaskStatsResponse> {
-    const response = await apiClient.get<AsyncTaskStatsResponse>('/api/admin/tasks/stats')
+  async stats(): Promise<TaskStats> {
+    const response = await apiClient.get<TaskStats>('/api/admin/tasks/stats')
     return response.data
   },
 
-  async getDetail(taskId: string): Promise<AsyncTaskDetail> {
-    const response = await apiClient.get<AsyncTaskDetail>(`/api/admin/tasks/${taskId}`)
+  async get(runId: string): Promise<TaskRunDetail> {
+    const response = await apiClient.get<TaskRunDetail>(`/api/admin/tasks/${runId}`)
     return response.data
   },
 
-  async cancel(taskId: string): Promise<{ id: string; status: string; message: string }> {
-    const response = await apiClient.post<{ id: string; status: string; message: string }>(`/api/admin/tasks/${taskId}/cancel`)
-    return response.data
-  },
-
-
-
-  async trigger(taskKey: string, payload: Record<string, unknown> = {}): Promise<{ run_id: string; status: string }> {
-    const response = await apiClient.post<{ run_id: string; status: string }>(`/api/admin/tasks/${taskKey}/trigger`, payload)
-    return response.data
+  async cancel(runId: string): Promise<void> {
+    await apiClient.post(`/api/admin/tasks/${runId}/cancel`)
   },
 }
-
-export default asyncTasksApi

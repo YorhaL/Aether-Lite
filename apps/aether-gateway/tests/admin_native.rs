@@ -6,15 +6,11 @@
 
 mod common;
 
-use std::net::SocketAddr;
-
 use aether_gateway::build_router;
-use axum::body::Body;
-use axum::extract::ConnectInfo;
 use common::{send, AdminFixture};
-use http::{Method, Request, StatusCode};
+use http::{Method, StatusCode};
 use serde_json::{json, Value};
-use tower::ServiceExt;
+use sqlx::Connection;
 
 #[tokio::test]
 async fn native_admin_routes_require_authentication() {
@@ -224,63 +220,90 @@ async fn background_tasks_routes_and_escalated_permissions() {
         return;
     };
 
+    let mut db = sqlx::PgConnection::connect(fixture.db.database_url())
+        .await
+        .expect("test database should accept connections");
+    sqlx::query(
+        "INSERT INTO background_task_runs
+           (id, task_key, kind, \"trigger\", status, attempt, max_attempts, progress_percent,
+            payload_json, created_by, created_at_unix_secs, started_at_unix_secs,
+            updated_at_unix_secs)
+         VALUES ('run-1', 'admin.provider.delete', 'on_demand', 'manual', 'running', 1, 3, 40,
+                 '{\"total_keys\": 2}', 'admin', 1, 2, 2)",
+    )
+    .execute(&mut db)
+    .await
+    .expect("seed task run");
+
     let list = fixture
-        .admin(Method::GET, "/api/admin/tasks?page=1&page_size=5", None)
+        .admin(Method::GET, "/api/admin/tasks?status=running&limit=5", None)
         .await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
-    assert_eq!(list.body["page_size"], 5);
-    assert!(list.body["definitions"]
-        .as_array()
-        .is_some_and(|d| !d.is_empty()));
+    assert_eq!(list.body["total"], 1);
+    let item = &list.body["items"][0];
+    assert_eq!(
+        (item["id"].as_str(), item["has_payload"].as_bool()),
+        (Some("run-1"), Some(true))
+    );
+    assert!(item.get("payload").is_none() && list.body.get("definitions").is_none());
+
+    let bad_status = fixture
+        .admin(Method::GET, "/api/admin/tasks?status=bogus", None)
+        .await;
+    assert_eq!(
+        bad_status.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_status.body
+    );
 
     let stats = fixture
         .admin(Method::GET, "/api/admin/tasks/stats", None)
         .await;
     assert_eq!(stats.status, StatusCode::OK, "{}", stats.body);
     assert!(stats.body["registered_tasks"].as_u64().unwrap_or(0) > 0);
-
-    let detail = fixture
-        .admin(Method::GET, "/api/admin/tasks/missing-run", None)
-        .await;
-    assert_eq!(detail.status, StatusCode::NOT_FOUND);
-    assert_eq!(detail.body["detail"], "Task not found");
-
-    let cancel = fixture
-        .admin(Method::POST, "/api/admin/tasks/missing-run/cancel", None)
-        .await;
-    assert_eq!(cancel.status, StatusCode::NOT_FOUND);
-
-    let unsupported = fixture
-        .admin(
-            Method::POST,
-            "/api/admin/tasks/unknown.task/trigger",
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(unsupported.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        unsupported.body["detail"],
-        "Unsupported task_key: unknown.task"
+        (
+            stats.body["running_count"].as_i64(),
+            stats.body["by_status"]["running"].as_i64()
+        ),
+        (Some(1), Some(1))
     );
 
-    // Task detail/events expose raw payloads, so they require `admin:tasks:admin`.
+    let cancel = fixture
+        .admin(Method::POST, "/api/admin/tasks/run-1/cancel", None)
+        .await;
+    assert_eq!(cancel.status, StatusCode::NO_CONTENT, "{}", cancel.body);
+    let detail = fixture
+        .admin(Method::GET, "/api/admin/tasks/run-1", None)
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["cancel_requested"], true);
+    assert_eq!(detail.body["payload"], json!({ "total_keys": 2 }));
+    assert_eq!(detail.body["events"][0]["event_type"], "cancel_requested");
+    assert!(detail.body.get("owner_instance").is_none());
+
+    let missing = fixture
+        .admin(Method::GET, "/api/admin/tasks/missing-run", None)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["detail"], "Task not found");
+    let cancel_missing = fixture
+        .admin(Method::POST, "/api/admin/tasks/missing-run/cancel", None)
+        .await;
+    assert_eq!(cancel_missing.status, StatusCode::NOT_FOUND);
+
+    // Task detail exposes payloads, so it requires `admin:tasks:admin`.
     let read_token = fixture.management_token(&["admin:tasks:read"]).await;
     let listed = fixture
         .with_token(&read_token, Method::GET, "/api/admin/tasks", None)
         .await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    for path in ["/api/admin/tasks/run-1", "/api/admin/tasks/run-1/events"] {
-        let denied = fixture
-            .with_token(&read_token, Method::GET, path, None)
-            .await;
-        assert_eq!(
-            denied.status,
-            StatusCode::FORBIDDEN,
-            "{path}: {}",
-            denied.body
-        );
-        assert_eq!(denied.body["required_permission"], "admin:tasks:admin");
-    }
+    let denied = fixture
+        .with_token(&read_token, Method::GET, "/api/admin/tasks/run-1", None)
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
+    assert_eq!(denied.body["required_permission"], "admin:tasks:admin");
 
     fixture.cleanup().await;
 }
@@ -765,6 +788,14 @@ async fn native_routes_keep_legacy_matching_edges() {
         (Method::HEAD, "/api/admin/wallets"),
         // Rewritten domains follow the no-trailing-slash convention.
         (Method::GET, "/api/admin/wallets/"),
+        (Method::GET, "/api/admin/tasks/"),
+        (Method::GET, "/api/admin/tasks/stats/"),
+        // Removed: events are part of the detail, providers are deleted directly.
+        (Method::GET, "/api/admin/tasks/run-1/events"),
+        (
+            Method::POST,
+            "/api/admin/tasks/admin.provider.delete/trigger",
+        ),
     ] {
         let reply = fixture.admin(method.clone(), path, None).await;
         assert_eq!(
@@ -777,8 +808,6 @@ async fn native_routes_keep_legacy_matching_edges() {
 
     // Legacy trailing-slash forms stay accepted where the classifier allowed them.
     for path in [
-        "/api/admin/tasks/",
-        "/api/admin/tasks/stats/",
         "/api/admin/adaptive/summary/",
         "/api/admin/security/ip/blacklist/",
         "/api/admin/system/configs/",
@@ -788,25 +817,6 @@ async fn native_routes_keep_legacy_matching_edges() {
         let reply = fixture.admin(Method::GET, path, None).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
     }
-
-    // Unsupported task keys are rejected before the body is parsed.
-    let mut request = Request::builder()
-        .method(Method::POST)
-        .uri("/api/admin/tasks/unknown.task/trigger")
-        .header("authorization", fixture.bearer.as_str())
-        .header("x-client-device-id", "native-device-1")
-        .body(Body::from("not-json"))
-        .expect("request should build");
-    request
-        .extensions_mut()
-        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 42_000))));
-    let response = fixture
-        .router
-        .clone()
-        .oneshot(request)
-        .await
-        .expect("router should respond");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
     fixture.cleanup().await;
 }
@@ -1327,14 +1337,14 @@ async fn rewritten_domains_keep_their_json_contracts() {
     let bad_limit = fixture
         .admin(Method::GET, "/api/admin/announcements?limit=0", None)
         .await;
-    assert_eq!(bad_limit.body["detail"], "limit must be between 1 and 100");
+    assert_eq!(
+        bad_limit.body["detail"],
+        "limit must be an integer between 1 and 200"
+    );
 
     // Tasks: list items carry presence flags, never payloads.
-    let tasks = fixture
-        .admin(Method::GET, "/api/admin/tasks?page_size=abc", None)
-        .await;
+    let tasks = fixture.admin(Method::GET, "/api/admin/tasks", None).await;
     assert_eq!(tasks.status, StatusCode::OK, "{}", tasks.body);
-    assert_eq!(tasks.body["page_size"], 20);
     for item in tasks.body["items"].as_array().unwrap() {
         assert!(item["has_payload"].is_boolean() && item.get("payload").is_none());
     }

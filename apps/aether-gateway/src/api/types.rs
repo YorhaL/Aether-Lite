@@ -11,6 +11,7 @@ pub(crate) type Export = fn(&ts_rs::Config) -> Result<(), ts_rs::ExportError>;
 fn all() -> Vec<Export> {
     [
         super::announcements::API_TYPES,
+        super::admin::tasks::API_TYPES,
         super::admin::wallets::API_TYPES,
         super::wallet::API_TYPES,
     ]
@@ -22,19 +23,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    fn read_dir(dir: &Path) -> BTreeMap<String, String> {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "ts"))
-                    .map(|entry| {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        (name, std::fs::read_to_string(entry.path()).unwrap())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// Every `.ts` file under `dir`, keyed by its path relative to `dir`.
+    fn read_dir(dir: &Path) -> BTreeMap<PathBuf, String> {
+        fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, files);
+                } else if path.extension().is_some_and(|ext| ext == "ts") {
+                    let name = path.strip_prefix(root).unwrap().to_path_buf();
+                    files.insert(name, std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(dir, dir, &mut files);
+        files
     }
 
     #[test]
@@ -59,7 +63,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&committed);
             std::fs::create_dir_all(&committed).unwrap();
             for (name, content) in &generated {
-                std::fs::write(committed.join(name), content).unwrap();
+                let path = committed.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
             }
             return;
         }
