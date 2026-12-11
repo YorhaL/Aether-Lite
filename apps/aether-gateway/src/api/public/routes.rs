@@ -29,6 +29,7 @@ const PUBLIC_HEALTH: Spec = Spec::new("public_catalog", "health_v2", CATALOG);
 
 pub(super) fn routes(routes: PublicRoutes) -> PublicRoutes {
     let routes = crate::api::announcements::user_routes(routes);
+    let routes = crate::api::wallet::user_routes(routes);
     let routes = health(routes);
     let routes = super::catalog::routes(routes);
     let routes = auth_routes(routes);
@@ -79,10 +80,6 @@ fn auth_routes(routes: PublicRoutes) -> PublicRoutes {
         .get(
             "/api/monitoring/rate-limit-status",
             Spec::new("monitoring_user", "rate_limit_status", "user:monitoring"),
-        )
-        .get(
-            "/api/wallet/balance",
-            Spec::new("wallet", "balance", "user:wallet"),
         )
         .get(
             "/api/ccswitch/usage/",

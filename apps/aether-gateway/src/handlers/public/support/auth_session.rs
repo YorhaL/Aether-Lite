@@ -36,37 +36,12 @@ pub(super) fn auth_token_identity_matches_user(
     crate::local_auth_token::local_auth_token_identity_matches_user(payload, user)
 }
 
-pub(crate) fn build_auth_wallet_summary_payload(
-    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
-) -> serde_json::Value {
-    let balance = wallet.map(|value| value.balance).unwrap_or(0.0);
-    let limit_mode = wallet
-        .map(|value| value.limit_mode.clone())
-        .unwrap_or_else(|| "finite".to_string());
-    json!({
-        "id": wallet.map(|value| value.id.clone()),
-        "balance": balance,
-        "currency": wallet.map(|value| value.currency.clone()).unwrap_or_else(|| "USD".to_string()),
-        "status": wallet.map(|value| value.status.clone()).unwrap_or_else(|| "active".to_string()),
-        "limit_mode": limit_mode,
-        "unlimited": wallet
-            .map(|value| value.limit_mode.eq_ignore_ascii_case("unlimited"))
-            .unwrap_or(false),
-        "total_consumed": wallet.map(|value| value.total_consumed).unwrap_or(0.0),
-        "updated_at": wallet
-            .and_then(|value| {
-                chrono::DateTime::<chrono::Utc>::from_timestamp(value.updated_at_unix_secs as i64, 0)
-            })
-            .map(|value| value.to_rfc3339()),
-    })
-}
-
 fn build_auth_me_payload(
     user: &aether_db::repository::users::StoredUserAuthRecord,
     wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
     feature_settings: Option<serde_json::Value>,
 ) -> serde_json::Value {
-    let billing = build_auth_wallet_summary_payload(wallet);
+    let billing = crate::api::wallet::WalletSummary::from(wallet);
     let has_password = user
         .password_hash
         .as_deref()

@@ -9,7 +9,12 @@ pub(crate) type Export = fn(&ts_rs::Config) -> Result<(), ts_rs::ExportError>;
 
 #[cfg(test)]
 fn all() -> Vec<Export> {
-    [super::announcements::API_TYPES].concat()
+    [
+        super::announcements::API_TYPES,
+        super::admin::wallets::API_TYPES,
+        super::wallet::API_TYPES,
+    ]
+    .concat()
 }
 
 #[cfg(test)]

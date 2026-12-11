@@ -205,7 +205,7 @@ const selectedWallet = ref<AdminWallet | null>(null)
 async function loadWallets() {
   loading.value = true
   try {
-    const response = await adminWalletApi.listWallets({
+    const response = await adminWalletApi.list({
       owner_type: ownerTypeFilter.value === 'all' ? undefined : ownerTypeFilter.value,
       status: statusFilter.value === 'all' ? undefined : statusFilter.value,
       limit: pageSize.value,
@@ -223,7 +223,7 @@ async function loadWallets() {
 async function openWallet(wallet: AdminWallet) {
   loadingDetailId.value = wallet.id
   try {
-    selectedWallet.value = await adminWalletApi.getWalletDetail(wallet.id)
+    selectedWallet.value = await adminWalletApi.get(wallet.id)
   } catch (error: unknown) {
     showError(parseApiError(error, '加载额度详情失败'))
   } finally {
@@ -245,7 +245,7 @@ function handlePageSizeChange(size: number) {
 async function handleWalletChanged() {
   await loadWallets()
   if (selectedWallet.value) {
-    selectedWallet.value = await adminWalletApi.getWalletDetail(selectedWallet.value.id)
+    selectedWallet.value = await adminWalletApi.get(selectedWallet.value.id)
   }
 }
 

@@ -28,12 +28,12 @@
           {{ t('lite.text42ee6819') }}
         </div>
         <div class="mt-3 text-4xl font-bold tabular-nums">
-          {{ balance?.unlimited ? t('lite.text7258118a') : formatCurrency(availableBalance) }}
+          {{ wallet?.unlimited ? t('lite.text7258118a') : formatCurrency(wallet?.balance ?? 0) }}
         </div>
         <div class="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
           <span>{{ t('lite.text62e951a6') }}</span>
-          <Badge :variant="walletStatusBadge(balance?.wallet?.status)">
-            {{ walletStatusLabel(balance?.wallet?.status) }}
+          <Badge :variant="walletStatusBadge(wallet?.status)">
+            {{ walletStatusLabel(wallet?.status) }}
           </Badge>
         </div>
         <p
@@ -48,27 +48,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { Badge, Card, RefreshButton } from '@/components/ui'
 import { LoadingState } from '@/components/common'
-import { walletApi, type WalletBalanceResponse } from '@/api/wallet'
+import { walletApi, type WalletSummary } from '@/api/wallet'
 import { useI18n } from '@/i18n'
 import { parseApiError } from '@/utils/errorParser'
 import { formatWalletCurrency as formatCurrency, walletStatusBadge, walletStatusLabel } from '@/features/wallet/utils/walletDisplay'
 
 const { t } = useI18n()
-const balance = ref<WalletBalanceResponse | null>(null)
+const wallet = ref<WalletSummary | null>(null)
 const loading = ref(true)
 const loadError = ref('')
-
-const availableBalance = computed(() => balance.value?.wallet?.balance ?? balance.value?.balance ?? 0)
-
 
 async function loadBalance() {
   loading.value = true
   loadError.value = ''
   try {
-    balance.value = await walletApi.getBalance()
+    wallet.value = await walletApi.mine()
   } catch (error: unknown) {
     loadError.value = parseApiError(error, '加载额度失败')
   } finally {

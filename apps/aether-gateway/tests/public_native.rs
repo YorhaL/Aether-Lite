@@ -184,6 +184,28 @@ async fn public_catalog_and_announcements_are_anonymous() {
 }
 
 #[tokio::test]
+async fn my_wallet_matches_the_auth_me_billing_summary() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+    let anonymous = send(&fixture.router, Method::GET, "/api/me/wallet", &[], None).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let wallet = fixture.admin(Method::GET, "/api/me/wallet", None).await;
+    assert_eq!(wallet.status, StatusCode::OK, "{}", wallet.body);
+    assert!(wallet.body["id"].is_string() && wallet.body["balance"].is_number());
+    assert!(wallet.body["unlimited"].is_boolean());
+    let me = fixture.admin(Method::GET, "/api/auth/me", None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    assert_eq!(me.body["billing"], wallet.body);
+
+    let legacy = fixture
+        .admin(Method::GET, "/api/wallet/balance", None)
+        .await;
+    assert_eq!(legacy.status, StatusCode::NOT_FOUND, "{}", legacy.body);
+}
+
+#[tokio::test]
 async fn user_announcement_read_state_and_own_management_tokens() {
     let Some(fixture) = AdminFixture::start().await else {
         return;

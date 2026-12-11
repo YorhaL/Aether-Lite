@@ -26,9 +26,9 @@ use crate::handlers::shared::sample_interval_timeline;
 use crate::GatewayError;
 
 use super::{
-    admin_stats_bad_request_response, build_auth_error_response, build_auth_wallet_summary_payload,
-    parse_bounded_u32, query_param_value, resolve_authenticated_local_user, round_to,
-    unix_secs_to_rfc3339, AdminStatsTimeRange, AppState, GatewayPublicRequestContext,
+    admin_stats_bad_request_response, build_auth_error_response, parse_bounded_u32,
+    query_param_value, resolve_authenticated_local_user, round_to, unix_secs_to_rfc3339,
+    AdminStatsTimeRange, AppState, GatewayPublicRequestContext,
 };
 
 const USERS_ME_USAGE_DATA_UNAVAILABLE_DETAIL: &str = "用户用量数据暂不可用";
@@ -1362,7 +1362,7 @@ pub(super) async fn handle_users_me_usage_get(
         "total_tokens": total_tokens,
         "total_cost": total_cost,
         "avg_response_time": avg_response_time,
-        "billing": build_auth_wallet_summary_payload(wallet.as_ref()),
+        "billing": crate::api::wallet::WalletSummary::from(wallet.as_ref()),
         "summary_by_model": build_users_me_usage_summary_by_model(&summary_by_model, include_actual_cost),
         "summary_by_api_format": build_users_me_usage_summary_by_api_format(&summary_by_api_format),
         "pagination": {

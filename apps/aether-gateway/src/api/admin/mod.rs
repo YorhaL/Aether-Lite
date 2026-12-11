@@ -27,7 +27,7 @@ pub(crate) mod system;
 mod tasks;
 mod user_groups;
 pub(crate) mod users;
-mod wallets;
+pub(crate) mod wallets;
 
 use axum::handler::Handler;
 use axum::routing::MethodFilter;

@@ -102,8 +102,6 @@ export const liteEntries = {
   "lite.text88295a20": ["正数增加额度，负数扣减额度。", "Positive amounts add credit; negative amounts deduct credit."],
   "lite.text256d5db2": ["额度 (USD)", "Credit (USD)"],
   "lite.texte264c90f": ["例如 10 或 -5", "For example, 10 or -5"],
-  "lite.text26670dda": ["说明", "Description"],
-  "lite.textb5f03f92": ["可选的内部备注", "Optional internal note"],
   "lite.text3be5a57c": ["总任务数", "Total tasks"],
   "lite.textfcb979ef": ["处理中", "Processing"],
   "lite.texte99b48a2": ["已完成", "Completed"],

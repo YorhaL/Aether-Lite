@@ -1,8 +1,5 @@
-use super::{
-    build_auth_json_response, build_auth_wallet_summary_payload, http,
-    resolve_authenticated_local_user, unix_secs_to_rfc3339, AppState, Body,
-    GatewayPublicRequestContext, Response,
-};
+use super::{unix_secs_to_rfc3339, AppState};
+use crate::api::wallet::WalletSummary;
 use crate::handlers::shared::round_to;
 use aether_db::repository::usage::UsageSettledCostSummaryQuery;
 use aether_db::repository::wallet::stored_timestamp_unix_secs;
@@ -11,36 +8,19 @@ use serde_json::json;
 
 const WALLET_USAGE_TIMEZONE: &str = "Asia/Shanghai";
 
+/// The balance block shared by the dashboard and CC Switch.
 fn build_wallet_balance_payload(
     wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
 ) -> serde_json::Value {
-    let wallet_payload = build_auth_wallet_summary_payload(wallet);
-    let balance = wallet_payload
-        .get("balance")
-        .cloned()
-        .unwrap_or_else(|| json!(0.0));
-    let unlimited = wallet_payload
-        .get("unlimited")
-        .cloned()
-        .unwrap_or_else(|| json!(false));
+    let summary = WalletSummary::from(wallet);
     json!({
-        "wallet": wallet_payload.clone(),
-        "unlimited": unlimited,
-        "limit_mode": wallet_payload
-            .get("limit_mode")
-            .cloned()
-            .unwrap_or_else(|| json!("finite")),
-        "balance": balance.clone(),
-        "wallet_balance": balance.clone(),
-        "total_available_balance": if unlimited.as_bool().unwrap_or(false) {
-            serde_json::Value::Null
-        } else {
-            balance
-        },
-        "currency": wallet_payload
-            .get("currency")
-            .cloned()
-            .unwrap_or_else(|| json!("USD")),
+        "unlimited": summary.unlimited,
+        "limit_mode": summary.limit_mode,
+        "balance": summary.balance,
+        "wallet_balance": summary.balance,
+        "total_available_balance": (!summary.unlimited).then_some(summary.balance),
+        "currency": summary.currency,
+        "wallet": summary,
     })
 }
 
@@ -127,25 +107,4 @@ pub(in crate::handlers::public::support) async fn build_wallet_live_today_usage_
     api_key_id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
     build_wallet_live_today_usage_payload_for_auth_scope(state, None, Some(api_key_id)).await
-}
-
-pub(super) async fn handle_wallet_balance(
-    state: &AppState,
-    request_context: &GatewayPublicRequestContext,
-    headers: &http::HeaderMap,
-) -> Response<Body> {
-    let auth = match resolve_authenticated_local_user(state, request_context, headers).await {
-        Ok(value) => value,
-        Err(response) => return response,
-    };
-    let wallet = state
-        .read_wallet_snapshot_for_auth(&auth.user.id, "", false)
-        .await
-        .ok()
-        .flatten();
-    build_auth_json_response(
-        http::StatusCode::OK,
-        build_wallet_balance_payload_for_user(state, &auth.user.id, wallet.as_ref()).await,
-        None,
-    )
 }

@@ -42,9 +42,7 @@ pub(crate) use self::support_auth::auth_registration::routes as auth_registratio
 pub(crate) use self::support_auth::auth_session::resolve_authenticated_local_user;
 pub(crate) use self::support_models::matches_model_mapping_for_models;
 
-use self::support_auth::auth_session::{
-    build_auth_wallet_summary_payload, handle_auth_me, AuthenticatedLocalUserContext,
-};
+use self::support_auth::auth_session::{handle_auth_me, AuthenticatedLocalUserContext};
 pub(crate) use self::support_auth::{
     auth_email_is_verified, build_auth_json_response, build_auth_refresh_cookie_clear_header,
     consume_auth_email_registration_proof,
@@ -75,7 +73,7 @@ use self::support_user_me::maybe_build_local_users_me_response;
 use self::support_wallet::{
     build_wallet_balance_payload_for_auth_scope, build_wallet_balance_payload_for_user,
     build_wallet_live_today_usage_payload_for_api_key,
-    build_wallet_live_today_usage_payload_for_user, maybe_build_local_wallet_response,
+    build_wallet_live_today_usage_payload_for_user,
 };
 
 pub(crate) fn build_public_support_route_not_found_response(
@@ -182,23 +180,13 @@ async fn build_local_public_support_response(
         return maybe_build_local_user_monitoring_response(state, request_context, headers).await;
     }
 
-    // Announcement routes are native (`api::announcements`); anything else in
+    // Announcement and wallet routes are native (`api::announcements`,
+    // `api::wallet`); anything else in
     // these families that reaches the legacy classifier is unknown.
     if matches!(
         decision.route_family.as_deref(),
-        Some("announcements" | "announcement_user")
+        Some("announcements" | "announcement_user" | "wallet")
     ) {
-        return Some(build_public_support_route_not_found_response(
-            request_context,
-        ));
-    }
-
-    if decision.route_family.as_deref() == Some("wallet") {
-        if let Some(response) =
-            maybe_build_local_wallet_response(state, request_context, headers).await
-        {
-            return Some(response);
-        }
         return Some(build_public_support_route_not_found_response(
             request_context,
         ));

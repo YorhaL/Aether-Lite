@@ -21,7 +21,6 @@ async fn native_admin_routes_require_authentication() {
     let router = build_router().expect("gateway router should build");
     for (method, path) in [
         (Method::GET, "/api/admin/wallets"),
-        (Method::GET, "/api/admin/wallets/"),
         (Method::GET, "/api/admin/wallets/wallet-1"),
         (Method::POST, "/api/admin/wallets/wallet-1/adjust"),
     ] {
@@ -47,9 +46,8 @@ async fn wallets_crud_permissions_and_errors() {
         .admin(Method::GET, "/api/admin/wallets?limit=10", None)
         .await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
-    assert_eq!(list.body["limit"], 10);
-    assert_eq!(list.body["offset"], 0);
-    assert!(list.body["items"].is_array());
+    assert!(list.body["items"].is_array() && list.body["total"].is_number());
+    assert_eq!(list.body.get("limit"), None);
     assert_eq!(list.headers["cache-control"], "no-store");
     assert_eq!(
         list.headers["x-aether-control-route-family"],
@@ -79,7 +77,10 @@ async fn wallets_crud_permissions_and_errors() {
         )
         .await;
     assert_eq!(invalid_body.status, StatusCode::BAD_REQUEST);
-    assert_eq!(invalid_body.body["detail"], "请求体格式无效");
+    assert_eq!(
+        invalid_body.body["detail"],
+        "request body must be {\"amount_usd\": number}"
+    );
 
     let zero = fixture
         .admin(
@@ -762,6 +763,8 @@ async fn native_routes_keep_legacy_matching_edges() {
         // HEAD never ran admin handlers.
         (Method::HEAD, "/api/admin/system/data/export"),
         (Method::HEAD, "/api/admin/wallets"),
+        // Rewritten domains follow the no-trailing-slash convention.
+        (Method::GET, "/api/admin/wallets/"),
     ] {
         let reply = fixture.admin(method.clone(), path, None).await;
         assert_eq!(
@@ -774,7 +777,6 @@ async fn native_routes_keep_legacy_matching_edges() {
 
     // Legacy trailing-slash forms stay accepted where the classifier allowed them.
     for path in [
-        "/api/admin/wallets/",
         "/api/admin/tasks/",
         "/api/admin/tasks/stats/",
         "/api/admin/adaptive/summary/",
@@ -1294,7 +1296,7 @@ async fn rewritten_domains_keep_their_json_contracts() {
     let path = format!("/api/admin/wallets/{}", wallet["id"].as_str().unwrap());
     let detail = fixture.admin(Method::GET, &path, None).await;
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
-    assert_eq!(detail.body["created_at"], Value::Null);
+    assert_eq!(detail.body["created_at"], wallet["created_at"]);
     assert_eq!(detail.body["owner_name"], "native_admin");
     let adjusted = fixture
         .admin(
@@ -1304,8 +1306,9 @@ async fn rewritten_domains_keep_their_json_contracts() {
         )
         .await;
     assert_eq!(adjusted.status, StatusCode::OK, "{}", adjusted.body);
+    assert_eq!(adjusted.body["id"], wallet["id"]);
     assert_eq!(
-        adjusted.body["wallet"]["balance"].as_f64(),
+        adjusted.body["balance"].as_f64(),
         wallet["balance"].as_f64().map(|balance| balance + 2.5)
     );
 

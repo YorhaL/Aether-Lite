@@ -1,12 +1,10 @@
 //! `/api/admin/wallets`: wallet listing, detail and manual balance adjustment.
 
-use aether_db::repository::wallet::{
-    AdjustWalletBalanceInput, AdminWallet, AdminWalletFilter, SqlxWalletRepository,
-};
+use aether_db::repository::wallet::{AdjustWalletBalanceInput, AdminWallet, AdminWalletFilter};
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
+use ts_rs::TS;
 
 use super::{AdminRouteSpec, AdminRoutes};
 use crate::api::http::{de, ApiError, ApiResult, Json, JsonBody, Path, Query};
@@ -19,7 +17,7 @@ const fn spec(kind: &'static str) -> AdminRouteSpec {
 
 pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
     routes
-        .get("/api/admin/wallets/", spec("list_wallets"), list_wallets)
+        .get("/api/admin/wallets", spec("list_wallets"), list_wallets)
         .get(
             "/api/admin/wallets/{wallet_id}",
             spec("wallet_detail"),
@@ -70,18 +68,30 @@ fn owner_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Strin
     Ok(matches!(value.as_str(), "user" | "api_key").then_some(value))
 }
 
-#[derive(Serialize)]
-struct WalletPage {
+#[derive(Serialize, TS)]
+struct AdminWalletPage {
     items: Vec<AdminWallet>,
     total: i64,
-    limit: i64,
-    offset: i64,
 }
+
+/// A manual balance change; negative amounts deduct.
+#[derive(Deserialize, TS)]
+struct WalletAdjustment {
+    amount_usd: f64,
+}
+
+impl JsonBody for WalletAdjustment {
+    const INVALID: &'static str = "request body must be {\"amount_usd\": number}";
+}
+
+/// Contract types exported to `frontend/src/api/types`.
+pub(crate) const API_TYPES: &[crate::api::types::Export] =
+    &[AdminWalletPage::export_all, WalletAdjustment::export_all];
 
 async fn list_wallets(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
-) -> ApiResult<Json<WalletPage>> {
+) -> ApiResult<Json<AdminWalletPage>> {
     let filter = AdminWalletFilter {
         user_id: query.user_id,
         status: query.status,
@@ -92,52 +102,38 @@ async fn list_wallets(
         .wallets()
         .list_admin(&filter, query.limit, query.offset)
         .await?;
-    Ok(Json(WalletPage {
-        items,
-        total,
-        limit: query.limit,
-        offset: query.offset,
-    }))
+    Ok(Json(AdminWalletPage { items, total }))
 }
 
-/// Single-wallet views have always reported `created_at: null`.
-async fn find_wallet(wallets: &SqlxWalletRepository, id: &str) -> ApiResult<AdminWallet> {
-    let wallet = wallets.find_admin(id).await?;
-    let wallet = wallet.ok_or_else(|| ApiError::not_found("Wallet not found"))?;
-    Ok(AdminWallet {
-        created_at: None,
-        ..wallet
-    })
+async fn find_wallet(state: &AppState, id: &str) -> ApiResult<AdminWallet> {
+    state
+        .db()?
+        .wallets()
+        .find_admin(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Wallet not found"))
 }
 
 async fn wallet_detail(
     State(state): State<AppState>,
     Path(wallet_id): Path<String>,
 ) -> ApiResult<Json<AdminWallet>> {
-    Ok(Json(find_wallet(&state.db()?.wallets(), &wallet_id).await?))
-}
-
-#[derive(Deserialize)]
-struct AdjustBalance {
-    amount_usd: f64,
-}
-
-impl JsonBody for AdjustBalance {
-    const INVALID: &'static str = "请求体格式无效";
+    Ok(Json(find_wallet(&state, &wallet_id).await?))
 }
 
 async fn adjust_balance(
     State(state): State<AppState>,
     Path(wallet_id): Path<String>,
-    Json(body): Json<AdjustBalance>,
+    Json(body): Json<WalletAdjustment>,
 ) -> ApiResult<Response> {
     if !body.amount_usd.is_finite() || body.amount_usd == 0.0 {
         return Err(ApiError::bad_request(
             "amount_usd 不能为 0，且必须为有限数字",
         ));
     }
-    let wallets = state.db()?.wallets();
-    let adjusted = wallets
+    let adjusted = state
+        .db()?
+        .wallets()
         .adjust_wallet_balance(AdjustWalletBalanceInput {
             wallet_id: wallet_id.clone(),
             amount_usd: body.amount_usd,
@@ -149,9 +145,9 @@ async fn adjust_balance(
         return Err(ApiError::not_found("Wallet not found"));
     }
     state.invalidate_auth_context_cache();
-    let wallet = find_wallet(&wallets, &wallet_id).await?;
+    let wallet = find_wallet(&state, &wallet_id).await?;
     Ok(attach_admin_audit_response(
-        Json(json!({ "wallet": wallet })).into_response(),
+        Json(wallet).into_response(),
         "admin_wallet_balance_adjusted",
         "adjust_wallet_balance",
         "wallet",

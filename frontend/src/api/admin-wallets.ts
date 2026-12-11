@@ -1,73 +1,48 @@
 import apiClient from './client'
 import { buildCacheKey, cachedRequest } from '@/utils/cache'
-import type { WalletSummary } from './wallet'
+import type { AdminWallet } from './types/AdminWallet'
+import type { AdminWalletPage } from './types/AdminWalletPage'
+import type { WalletAdjustment } from './types/WalletAdjustment'
 
-export interface AdminWallet extends WalletSummary {
-  user_id: string | null
-  api_key_id: string | null
-  owner_type: 'user' | 'api_key'
-  owner_name: string | null
-  created_at: string
-}
+export type { AdminWallet } from './types/AdminWallet'
 
-export interface AdminWalletListResponse {
-  items: AdminWallet[]
-  total: number
-  limit: number
-  offset: number
-}
-
-export type AdminWalletDetailResponse = AdminWallet
-
-export interface WalletAdjustRequest {
-  amount_usd: number
-  description?: string
+interface WalletFilter {
+  status?: string
+  owner_type?: AdminWallet['owner_type']
 }
 
 export const adminWalletApi = {
-  async listWallets(params?: {
-    user_id?: string
-    status?: string
-    owner_type?: 'user' | 'api_key'
-    limit?: number
-    offset?: number
-  }, signal?: AbortSignal): Promise<AdminWalletListResponse> {
-    const response = await apiClient.get<AdminWalletListResponse>('/api/admin/wallets', { params, signal })
+  async list(
+    params: WalletFilter & { limit?: number, offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<AdminWalletPage> {
+    const response = await apiClient.get<AdminWalletPage>('/api/admin/wallets', { params, signal })
     return response.data
   },
 
-  async listAllWallets(params?: {
-    status?: string
-    owner_type?: 'user' | 'api_key'
-  }, options: { cacheTtlMs?: number } = {}): Promise<AdminWallet[]> {
-    const cacheKey = buildCacheKey('admin:wallets:list-all', params as Record<string, unknown> | undefined)
+  async listAll(params: WalletFilter = {}, options: { cacheTtlMs?: number } = {}): Promise<AdminWallet[]> {
+    const cacheKey = buildCacheKey('admin:wallets:list-all', { ...params })
     return cachedRequest(cacheKey, async () => {
       const items: AdminWallet[] = []
       const limit = 200
-      let offset = 0
 
       for (let page = 0; page < 200; page += 1) {
-        const data = await this.listWallets({ ...params, limit, offset })
+        const data = await this.list({ ...params, limit, offset: items.length })
         items.push(...data.items)
         if (items.length >= data.total || data.items.length < limit) return items
-        offset += data.items.length
       }
 
       throw new Error('钱包列表分页超过安全上限，已中止请求')
     }, options.cacheTtlMs ?? 0)
   },
 
-  async getWalletDetail(walletId: string, signal?: AbortSignal): Promise<AdminWalletDetailResponse> {
-    const response = await apiClient.get<AdminWalletDetailResponse>(`/api/admin/wallets/${walletId}`, { signal })
+  async get(walletId: string, signal?: AbortSignal): Promise<AdminWallet> {
+    const response = await apiClient.get<AdminWallet>(`/api/admin/wallets/${walletId}`, { signal })
     return response.data
   },
 
-
-
-  async adjustWallet(walletId: string, payload: WalletAdjustRequest): Promise<{ wallet: AdminWallet }> {
-    const response = await apiClient.post<{ wallet: AdminWallet }>(`/api/admin/wallets/${walletId}/adjust`, {
-      ...payload,
-    })
+  async adjust(walletId: string, adjustment: WalletAdjustment): Promise<AdminWallet> {
+    const response = await apiClient.post<AdminWallet>(`/api/admin/wallets/${walletId}/adjust`, adjustment)
     return response.data
   },
 }

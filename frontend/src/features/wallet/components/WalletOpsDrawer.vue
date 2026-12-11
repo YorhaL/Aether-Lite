@@ -68,15 +68,6 @@
                 />
               </div>
 
-              <div class="space-y-2">
-                <Label for="wallet-adjust-description"> {{ t('lite.text26670dda') }} </Label>
-                <Input
-                  id="wallet-adjust-description"
-                  v-model="description"
-                  :placeholder="t('lite.textb5f03f92')"
-                />
-              </div>
-
               <div class="flex justify-end gap-2">
                 <Button
                   variant="outline"
@@ -132,7 +123,6 @@ import { formatWalletCurrency, walletStatusBadge, walletStatusLabel } from '@/fe
 const { success, error: showError } = useToast()
 const localWallet = ref<AdminWallet | null>(null)
 const amount = ref<number | undefined>()
-const description = ref('')
 const submitting = ref(false)
 
 watch(
@@ -141,7 +131,6 @@ watch(
     if (!open || !wallet) return
     localWallet.value = { ...wallet }
     amount.value = undefined
-    description.value = ''
   },
   { immediate: true },
 )
@@ -154,13 +143,8 @@ async function submitAdjustment() {
   if (!localWallet.value || !amount.value) return
   submitting.value = true
   try {
-    const response = await adminWalletApi.adjustWallet(localWallet.value.id, {
-      amount_usd: amount.value,
-      description: description.value || undefined,
-    })
-    localWallet.value = response.wallet
+    localWallet.value = await adminWalletApi.adjust(localWallet.value.id, { amount_usd: amount.value })
     amount.value = undefined
-    description.value = ''
     success(t('ui.quotaAdjusted'))
     emit('changed')
   } catch (error: unknown) {

@@ -512,7 +512,7 @@ function formatDate(dateString: string) {
 async function loadUserWallets(options: { cacheTtlMs?: number } = {}) {
   const requestId = ++userWalletsRequestId
   try {
-    const wallets = await adminWalletApi.listAllWallets(
+    const wallets = await adminWalletApi.listAll(
       { owner_type: 'user' },
       { cacheTtlMs: options.cacheTtlMs ?? 0 },
     )

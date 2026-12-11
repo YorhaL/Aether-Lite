@@ -77,17 +77,18 @@ impl StoredWalletSnapshot {
 }
 
 /// A wallet as the admin console shows it, with its owner resolved.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, serde::Serialize, ts_rs::TS)]
 pub struct AdminWallet {
     pub id: String,
     pub user_id: Option<String>,
     pub api_key_id: Option<String>,
-    /// `user`, `api_key` or `orphaned`.
+    #[ts(type = "'user' | 'api_key' | 'orphaned'")]
     pub owner_type: String,
     pub owner_name: Option<String>,
     pub balance: f64,
     pub currency: String,
     pub status: String,
+    #[ts(type = "'finite' | 'unlimited'")]
     pub limit_mode: String,
     pub unlimited: bool,
     pub total_consumed: f64,
