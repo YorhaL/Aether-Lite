@@ -2120,8 +2120,8 @@ fn usage_runtime_metric_samples(
         Gauge "usage_runtime_queue_terminal_events_enabled" => u64::from(snapshot.queue_terminal_events), "Whether terminal usage events are queued before settlement.";
         Gauge "usage_runtime_queue_lifecycle_events_enabled" => u64::from(snapshot.queue_lifecycle_events), "Whether lifecycle usage events are queued.";
         Gauge "usage_runtime_queue_worker_count" => snapshot.worker_count as u64, "Minimum configured number of usage queue worker consumers.";
-        Gauge "usage_runtime_queue_worker_autoscale_enabled" => u64::from(snapshot.worker_autoscale_enabled), "Whether usage queue worker autoscaling is enabled.";
-        Gauge "usage_runtime_queue_worker_max_count" => snapshot.worker_max_count as u64, "Maximum configured number of elastic usage queue worker consumers.";
+        Gauge "usage_runtime_queue_worker_autoscale_enabled" => u64::from(snapshot.worker_autoscale_enabled), "Always 0; the usage queue worker pool is fixed-size.";
+        Gauge "usage_runtime_queue_worker_max_count" => snapshot.worker_max_count as u64, "Configured size of the fixed usage queue worker pool.";
         Gauge "usage_runtime_queue_worker_record_concurrency_limit" => snapshot.worker_record_concurrency_limit.unwrap_or_default() as u64, "Maximum concurrent usage queue worker record writes; zero means unlimited.";
         Gauge "usage_runtime_queue_worker_record_concurrency_in_flight" => snapshot.worker_record_concurrency_in_flight as u64, "Current usage queue worker record writes in flight.";
         Gauge "usage_runtime_queue_worker_record_concurrency_max_in_flight" => snapshot.worker_record_concurrency_max_in_flight as u64, "Maximum observed usage queue worker record writes in flight.";

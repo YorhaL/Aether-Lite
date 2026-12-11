@@ -830,6 +830,8 @@ struct GatewayUsageArgs {
     #[arg(long, env = "AETHER_GATEWAY_USAGE_QUEUE_WORKERS", value_name = "COUNT")]
     queue_workers: Option<usize>,
 
+    /// When false the consumer pool is sized by `queue_workers`; otherwise it is
+    /// sized to the database-capped worker ceiling.
     #[arg(
         long,
         env = "AETHER_GATEWAY_USAGE_QUEUE_WORKER_AUTOSCALE_ENABLED",
@@ -853,19 +855,21 @@ struct GatewayUsageArgs {
     )]
     worker_record_concurrency_limit: Option<usize>,
 
+    /// Deprecated: accepted for compatibility and ignored.
     #[arg(
         long,
         env = "AETHER_GATEWAY_USAGE_QUEUE_WORKER_SCALE_INTERVAL_MS",
-        default_value_t = 1_000
+        hide = true
     )]
-    queue_worker_scale_interval_ms: u64,
+    queue_worker_scale_interval_ms: Option<u64>,
 
+    /// Deprecated: accepted for compatibility and ignored.
     #[arg(
         long,
         env = "AETHER_GATEWAY_USAGE_QUEUE_WORKER_IDLE_SCALE_DOWN_TICKS",
-        default_value_t = 30
+        hide = true
     )]
-    queue_worker_idle_scale_down_ticks: u64,
+    queue_worker_idle_scale_down_ticks: Option<u64>,
 
     #[arg(
         long,
@@ -958,12 +962,13 @@ struct GatewayUsageArgs {
     )]
     lifecycle_enqueue_max_in_flight: u64,
 
+    /// Deprecated: accepted for compatibility and ignored.
     #[arg(
         long,
         env = "AETHER_GATEWAY_USAGE_LIFECYCLE_ENQUEUE_DELAY_MS",
-        default_value_t = 1_000
+        hide = true
     )]
-    lifecycle_enqueue_delay_ms: u64,
+    lifecycle_enqueue_delay_ms: Option<u64>,
 
     #[arg(
         long,
@@ -1025,7 +1030,8 @@ impl GatewayUsageArgs {
         )
     }
 
-    fn effective_queue_worker_max_count(
+    /// Size of the fixed usage queue consumer pool.
+    fn effective_queue_worker_pool_size(
         &self,
         node_role: NodeRoleArg,
         database: Option<&SqlDatabaseConfig>,
@@ -1052,7 +1058,7 @@ impl GatewayUsageArgs {
         &self,
         node_role: NodeRoleArg,
         database: Option<&SqlDatabaseConfig>,
-        worker_max_count: usize,
+        worker_pool_size: usize,
     ) -> Option<usize> {
         if !node_role.spawns_background_tasks()
             || (!self.queue_terminal_events && !self.queue_lifecycle_events)
@@ -1060,7 +1066,27 @@ impl GatewayUsageArgs {
         {
             return None;
         }
-        Some(worker_max_count.clamp(1, MAX_USAGE_QUEUE_WORKERS))
+        Some(worker_pool_size.clamp(1, MAX_USAGE_QUEUE_WORKERS))
+    }
+
+    fn ignored_deprecated_settings(&self) -> Vec<&'static str> {
+        [
+            (
+                "AETHER_GATEWAY_USAGE_QUEUE_WORKER_SCALE_INTERVAL_MS",
+                self.queue_worker_scale_interval_ms.is_some(),
+            ),
+            (
+                "AETHER_GATEWAY_USAGE_QUEUE_WORKER_IDLE_SCALE_DOWN_TICKS",
+                self.queue_worker_idle_scale_down_ticks.is_some(),
+            ),
+            (
+                "AETHER_GATEWAY_USAGE_LIFECYCLE_ENQUEUE_DELAY_MS",
+                self.lifecycle_enqueue_delay_ms.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, set)| set.then_some(name))
+        .collect()
     }
 
     fn effective_worker_record_concurrency_limit(
@@ -1097,20 +1123,15 @@ impl GatewayUsageArgs {
 
     fn to_config(
         &self,
-        worker_count: usize,
-        worker_max_count: usize,
+        worker_pool_size: usize,
         worker_record_concurrency_limit: Option<usize>,
     ) -> UsageRuntimeConfig {
         UsageRuntimeConfig {
             enabled: true,
             queue_terminal_events: self.queue_terminal_events,
             queue_lifecycle_events: self.queue_lifecycle_events,
-            worker_count: worker_count.clamp(1, MAX_USAGE_QUEUE_WORKERS),
-            worker_autoscale_enabled: self.queue_worker_autoscale_enabled,
-            worker_max_count: worker_max_count.clamp(worker_count.max(1), MAX_USAGE_QUEUE_WORKERS),
+            worker_count: worker_pool_size.clamp(1, MAX_USAGE_QUEUE_WORKERS),
             worker_record_concurrency_limit,
-            worker_scale_interval_ms: self.queue_worker_scale_interval_ms.max(1),
-            worker_idle_scale_down_ticks: self.queue_worker_idle_scale_down_ticks.max(1),
             stream_key: self.queue_stream_key.trim().to_string(),
             consumer_group: self.queue_group.trim().to_string(),
             dlq_stream_key: self.queue_dlq_stream_key.trim().to_string(),
@@ -1124,7 +1145,6 @@ impl GatewayUsageArgs {
             terminal_submission_max_in_flight: self.terminal_submission_max_in_flight.max(1),
             terminal_enqueue_max_in_flight: self.terminal_enqueue_max_in_flight.max(1),
             lifecycle_enqueue_max_in_flight: self.lifecycle_enqueue_max_in_flight.max(1),
-            lifecycle_enqueue_delay_ms: self.lifecycle_enqueue_delay_ms,
             retry_deferred_lifecycle_events: self.retry_deferred_lifecycle_events,
             enqueue_retry_buffer_capacity: self.enqueue_retry_buffer_capacity.max(1),
             enqueue_retry_workers: self.enqueue_retry_workers.clamp(1, 64),
@@ -2076,7 +2096,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         usage_database_config,
         usage_database_is_isolated,
     );
-    let usage_queue_worker_max_count = args.usage.effective_queue_worker_max_count(
+    let usage_queue_worker_pool_size = args.usage.effective_queue_worker_pool_size(
         args.node_role,
         usage_database_config,
         usage_queue_workers,
@@ -2089,14 +2109,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             usage_database_is_isolated,
         );
     let usage_config = args.usage.to_config(
-        usage_queue_workers,
-        usage_queue_worker_max_count,
+        usage_queue_worker_pool_size,
         usage_worker_record_concurrency_limit,
     );
+    for setting in args.usage.ignored_deprecated_settings() {
+        warn!(
+            event_name = "gateway_deprecated_setting_ignored",
+            log_type = "ops",
+            setting,
+            "usage worker autoscaling and lifecycle enqueue delay were removed; this setting is ignored"
+        );
+    }
     let usage_blocking_stream_lanes = args.usage.runtime_state_blocking_stream_lanes(
         args.node_role,
         usage_database_config,
-        usage_config.worker_max_count,
+        usage_config.worker_count,
     );
     let runtime_state = Arc::new(
         RuntimeState::from_config(args.runtime_state_config(
@@ -2128,8 +2155,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         node_role = args.node_role.as_str(),
         runtime_backend = runtime_backend.as_str(),
         usage_queue_workers = usage_config.worker_count,
-        usage_queue_worker_autoscale_enabled = usage_config.worker_autoscale_enabled,
-        usage_queue_worker_max_count = usage_config.worker_max_count,
         usage_worker_record_concurrency_limit = usage_config
             .worker_record_concurrency_limit
             .unwrap_or_default(),
@@ -2160,8 +2185,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "auto"
         },
-        usage_queue_worker_autoscale_enabled = usage_config.worker_autoscale_enabled,
-        usage_queue_worker_max_count = usage_config.worker_max_count,
         usage_worker_record_concurrency_limit = usage_config
             .worker_record_concurrency_limit
             .unwrap_or_default(),
@@ -3561,8 +3584,8 @@ mod tests {
                 queue_worker_autoscale_enabled: true,
                 queue_worker_max_count: Some(32),
                 worker_record_concurrency_limit: Some(32),
-                queue_worker_scale_interval_ms: 1_000,
-                queue_worker_idle_scale_down_ticks: 30,
+                queue_worker_scale_interval_ms: None,
+                queue_worker_idle_scale_down_ticks: None,
                 queue_stream_key: "usage:events".to_string(),
                 queue_group: "usage_consumers".to_string(),
                 queue_dlq_stream_key: "usage:events:dlq".to_string(),
@@ -3576,7 +3599,7 @@ mod tests {
                 terminal_submission_max_in_flight: 1_024,
                 terminal_enqueue_max_in_flight: 1_024,
                 lifecycle_enqueue_max_in_flight: 512,
-                lifecycle_enqueue_delay_ms: 1_000,
+                lifecycle_enqueue_delay_ms: None,
                 retry_deferred_lifecycle_events: true,
                 enqueue_retry_buffer_capacity: 131_072,
                 enqueue_retry_workers: 8,
@@ -3909,19 +3932,39 @@ mod tests {
         assert_eq!(argument.get_default_values()[0].to_str(), Some("1048576"));
         let args = Args::try_parse_from(["aether-gateway", "--queue-payload-max-bytes", "32768"])
             .expect("explicit usage payload limit should parse");
-        let config = args.usage.to_config(4, 8, Some(4));
+        let config = args.usage.to_config(8, Some(4));
         assert_eq!(config.queue_payload_max_bytes, 32_768);
         assert!(config.validate().is_ok());
 
         let mut args = test_args();
         assert_eq!(
-            args.usage.to_config(4, 8, Some(4)).queue_payload_max_bytes,
+            args.usage.to_config(8, Some(4)).queue_payload_max_bytes,
             1024 * 1024
         );
         args.usage.queue_payload_max_bytes = 0;
-        let config = args.usage.to_config(4, 8, Some(4));
+        let config = args.usage.to_config(8, Some(4));
         assert_eq!(config.queue_payload_max_bytes, 0);
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn gateway_usage_removed_autoscale_settings_are_accepted_and_reported() {
+        let args = Args::try_parse_from([
+            "aether-gateway",
+            "--queue-worker-scale-interval-ms",
+            "250",
+            "--lifecycle-enqueue-delay-ms",
+            "0",
+        ])
+        .expect("removed usage settings should still parse");
+        assert_eq!(
+            args.usage.ignored_deprecated_settings(),
+            [
+                "AETHER_GATEWAY_USAGE_QUEUE_WORKER_SCALE_INTERVAL_MS",
+                "AETHER_GATEWAY_USAGE_LIFECYCLE_ENQUEUE_DELAY_MS",
+            ]
+        );
+        assert!(test_args().usage.ignored_deprecated_settings().is_empty());
     }
 
     #[test]
@@ -3939,7 +3982,7 @@ mod tests {
         );
 
         assert_eq!(workers, 64);
-        assert_eq!(args.usage.to_config(workers, 64, Some(8)).worker_count, 64);
+        assert_eq!(args.usage.to_config(workers, Some(8)).worker_count, 64);
     }
 
     #[test]
@@ -3959,7 +4002,7 @@ mod tests {
     }
 
     #[test]
-    fn gateway_usage_queue_worker_autoscale_max_uses_database_cap() {
+    fn gateway_usage_queue_worker_pool_uses_database_cap() {
         let mut args = test_args();
         args.usage.queue_workers = None;
         let database = test_database(DatabaseDriver::Postgres, 40);
@@ -3971,7 +4014,7 @@ mod tests {
             Some(&database),
             false,
         );
-        let max_workers = args.usage.effective_queue_worker_max_count(
+        let max_workers = args.usage.effective_queue_worker_pool_size(
             args.node_role,
             Some(&database),
             workers,
@@ -3983,7 +4026,7 @@ mod tests {
     }
 
     #[test]
-    fn gateway_usage_queue_worker_autoscale_max_respects_explicit_override() {
+    fn gateway_usage_queue_worker_pool_respects_explicit_override() {
         let mut args = test_args();
         args.usage.queue_workers = None;
         args.usage.queue_worker_max_count = Some(32);
@@ -3996,7 +4039,7 @@ mod tests {
             Some(&database),
             false,
         );
-        let max_workers = args.usage.effective_queue_worker_max_count(
+        let max_workers = args.usage.effective_queue_worker_pool_size(
             args.node_role,
             Some(&database),
             workers,
@@ -4050,7 +4093,7 @@ mod tests {
             Some(usage_database),
             true,
         );
-        let max_workers = args.usage.effective_queue_worker_max_count(
+        let max_workers = args.usage.effective_queue_worker_pool_size(
             NodeRoleArg::All,
             Some(usage_database),
             workers,

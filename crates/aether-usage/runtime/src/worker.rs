@@ -249,11 +249,6 @@ impl UsageQueueWorker {
         spawn_on_usage_background_runtime(async move { self.run_forever().await })
     }
 
-    pub(crate) fn with_shutdown(mut self, control: UsageWorkerControl) -> Self {
-        self.control = Some(control);
-        self
-    }
-
     pub(crate) async fn run(self) {
         self.run_forever().await;
     }

@@ -99,7 +99,7 @@ fn finite_cost(value: f64) -> Result<f64, DataLayerError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -169,7 +169,7 @@ mod tests {
         }
     }
 
-    fn sample_usage() -> StoredRequestUsageAudit {
+    pub(crate) fn sample_usage() -> StoredRequestUsageAudit {
         StoredRequestUsageAudit::new(
             "usage-1".to_string(),
             "req-1".to_string(),
