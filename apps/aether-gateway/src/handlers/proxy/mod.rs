@@ -1,12 +1,14 @@
+mod admission;
 mod body_buffer;
 mod local;
 mod websocket;
 
-use self::body_buffer::{
-    buffer_and_normalize_request_body, build_request_body_buffer_error_response,
-    RequestBodyBufferError, RequestBodyBufferPolicy,
-};
-use self::local::{maybe_build_local_admin_proxy_response, resolve_local_proxy_execution_path};
+pub(crate) use self::admission::{admit_request, Admission, AdmissionOutcome};
+pub(crate) use self::body_buffer::{buffer_and_normalize_request_body, RequestBodyBufferPolicy};
+use self::body_buffer::{build_request_body_buffer_error_response, RequestBodyBufferError};
+use self::local::maybe_build_local_admin_proxy_response;
+pub(crate) use self::local::maybe_build_management_token_permission_denied_response;
+pub(crate) use self::local::resolve_local_proxy_execution_path;
 pub(crate) use self::websocket::realtime::realtime_websocket;
 pub(crate) use self::websocket::responses::responses_websocket;
 pub(crate) use super::public::matches_model_mapping_for_models;
@@ -17,8 +19,7 @@ use crate::api::response::{
     insert_request_id_header_if_present,
 };
 use crate::constants::{
-    CONTROL_CANDIDATE_ID_HEADER, DEPENDENCY_REASON_HEADER, EXECUTION_PATH_CONTROL_EXECUTE_STREAM,
-    EXECUTION_PATH_CONTROL_EXECUTE_SYNC, EXECUTION_PATH_DISTRIBUTED_OVERLOADED,
+    CONTROL_CANDIDATE_ID_HEADER, DEPENDENCY_REASON_HEADER, EXECUTION_PATH_DISTRIBUTED_OVERLOADED,
     EXECUTION_PATH_EXECUTION_RUNTIME_STREAM, EXECUTION_PATH_EXECUTION_RUNTIME_SYNC,
     EXECUTION_PATH_LOCAL_AI_PUBLIC, EXECUTION_PATH_LOCAL_API_KEY_CONCURRENCY_LIMITED,
     EXECUTION_PATH_LOCAL_AUTH_DENIED, EXECUTION_PATH_LOCAL_EXECUTION_LOOP_DETECTED,
@@ -29,9 +30,8 @@ use crate::constants::{
     LOCAL_EXECUTION_RUNTIME_MISS_REASON_HEADER,
 };
 use crate::control::{
-    allows_control_execute_emergency, maybe_execute_via_control, request_model_local_rejection,
-    should_buffer_request_for_local_auth, trusted_auth_local_rejection, GatewayControlDecision,
-    GatewayPublicRequestContext,
+    request_model_local_rejection, should_buffer_request_for_local_auth,
+    trusted_auth_local_rejection, GatewayControlDecision, GatewayPublicRequestContext,
 };
 use crate::executor::{
     beautify_local_execution_client_error_message, build_local_execution_runtime_miss_context,
@@ -44,7 +44,7 @@ use crate::frontdoor_loop_guard::{
 };
 use crate::handlers::shared::{
     build_admin_proxy_auth_required_response, build_admin_route_not_found_response, ip_rules_allow,
-    json_ip_rules_allow, local_proxy_route_requires_buffered_body, request_enables_control_execute,
+    json_ip_rules_allow, local_proxy_route_requires_buffered_body,
 };
 use crate::headers::{
     effective_client_ip, extract_or_generate_trace_id, request_origin_from_headers_and_remote_addr,
@@ -93,7 +93,7 @@ const PROVIDER_KEY_CAPACITY_LIMIT_SKIP_REASONS: &[&str] = &[
 const LOCAL_EXECUTION_PLANNING_TIMEOUT_DETAIL: &str =
     "当前 AI 请求在本地执行规划阶段超时，请稍后重试";
 
-fn finalize_request_body_buffer_rejection(
+pub(crate) fn finalize_request_body_buffer_rejection(
     state: &AppState,
     request_context: &GatewayPublicRequestContext,
     remote_addr: &std::net::SocketAddr,
@@ -212,16 +212,11 @@ fn local_execution_response_path(
     }
 }
 
-fn request_hits_execution_loop_guard(parts: &http::request::Parts) -> bool {
-    request_has_execution_runtime_loop_guard(&parts.headers)
-        && frontdoor_self_loop_public_ai_path(parts.uri.path())
-}
-
 fn api_key_remote_ip_allowed(ip_rules: Option<&[String]>, remote_ip: std::net::IpAddr) -> bool {
     ip_rules_allow(ip_rules, remote_ip)
 }
 
-async fn maybe_promote_management_token_admin_principal(
+pub(crate) async fn maybe_promote_management_token_admin_principal(
     state: &AppState,
     client_ip: std::net::IpAddr,
     headers: &http::HeaderMap,
@@ -440,219 +435,23 @@ async fn proxy_request_inner(
     remote_addr: std::net::SocketAddr,
     request: Request,
 ) -> Result<Response<Body>, GatewayError> {
-    let started_at = Instant::now();
-    let direct_client_ip = effective_client_ip(request.headers(), &remote_addr);
-    let trace_id = extract_or_generate_trace_id(request.headers());
-    let accepted_at = request
-        .extensions()
-        .get::<crate::frontdoor::GatewayRequestAcceptedAt>()
-        .map(|accepted_at| accepted_at.0)
-        .unwrap_or(started_at);
-    crate::request_diagnostics::record_request_accepted_at(accepted_at);
-    if request
-        .extensions()
-        .get::<crate::frontdoor::GatewayRequestAcceptedAt>()
-        .is_some()
-    {
-        observe_gateway_stage_ms(
-            "frontdoor_handler_queue",
-            started_at.duration_since(accepted_at).as_millis() as u64,
-        );
-    }
-    let mut request_permit = match state.try_acquire_request_permit().await {
-        Ok(permit) => permit,
-        Err(RequestAdmissionError::Local(
-            aether_common::runtime::ConcurrencyError::Saturated { gate, limit },
-        )) => {
-            let trace_id = extract_or_generate_trace_id(request.headers());
-            let response = build_local_overloaded_response(
-                &trace_id,
-                None,
-                Some(request.uri().path()),
-                gate,
-                limit,
-            )?;
-            return Ok(finalize_gateway_response(
-                &state,
-                response,
-                &trace_id,
-                &remote_addr,
-                direct_client_ip,
-                request.method(),
-                request
-                    .uri()
-                    .path_and_query()
-                    .map(|value| value.as_str())
-                    .unwrap_or("/"),
-                None,
-                EXECUTION_PATH_LOCAL_OVERLOADED,
-                &started_at,
-                None,
-            ));
-        }
-        Err(RequestAdmissionError::Local(aether_common::runtime::ConcurrencyError::Closed {
-            gate,
-        })) => {
-            return Err(GatewayError::Internal(format!(
-                "gateway request concurrency gate {gate} is closed"
-            )));
-        }
-        Err(RequestAdmissionError::Distributed(
-            aether_runtime_state::RuntimeSemaphoreError::Saturated { gate, limit },
-        ))
-        | Err(RequestAdmissionError::Distributed(
-            aether_runtime_state::RuntimeSemaphoreError::Unavailable { gate, limit, .. },
-        )) => {
-            let trace_id = extract_or_generate_trace_id(request.headers());
-            let response = build_local_overloaded_response(
-                &trace_id,
-                None,
-                Some(request.uri().path()),
-                gate,
-                limit,
-            )?;
-            return Ok(finalize_gateway_response(
-                &state,
-                response,
-                &trace_id,
-                &remote_addr,
-                direct_client_ip,
-                request.method(),
-                request
-                    .uri()
-                    .path_and_query()
-                    .map(|value| value.as_str())
-                    .unwrap_or("/"),
-                None,
-                EXECUTION_PATH_DISTRIBUTED_OVERLOADED,
-                &started_at,
-                None,
-            ));
-        }
-        Err(RequestAdmissionError::Distributed(
-            aether_runtime_state::RuntimeSemaphoreError::InvalidConfiguration(message),
-        )) => return Err(GatewayError::Internal(message)),
-    };
-    let request_admission_ms = started_at.elapsed().as_millis() as u64;
-    observe_gateway_stage_ms("frontdoor_admission", request_admission_ms);
     let (mut parts, body) = request.into_parts();
     let mut request_body = Some(body);
-    let client_ip = direct_client_ip;
-    match state.admin_security_ip_blacklisted(client_ip).await {
-        Ok(true) => {
-            warn!(
-                event_name = "frontdoor_ip_blacklist_rejected",
-                log_type = "event",
-                trace_id = %trace_id,
-                client_ip = %client_ip,
-                path = %parts.uri.path(),
-                "gateway rejected blacklisted client IP"
-            );
-            let response = build_local_http_error_response_with_request_path(
-                &trace_id,
-                None,
-                Some(parts.uri.path()),
-                http::StatusCode::FORBIDDEN,
-                "当前 IP 已被禁止访问",
-            )?;
-            return Ok(finalize_gateway_response(
-                &state,
-                response,
-                &trace_id,
-                &remote_addr,
-                client_ip,
-                &parts.method,
-                parts
-                    .uri
-                    .path_and_query()
-                    .map(|value| value.as_str())
-                    .unwrap_or("/"),
-                None,
-                EXECUTION_PATH_LOCAL_AUTH_DENIED,
-                &started_at,
-                request_permit.take(),
-            ));
-        }
-        Ok(false) => {}
-        Err(err) => {
-            warn!(
-                event_name = "frontdoor_ip_blacklist_check_failed",
-                log_type = "ops",
-                trace_id = %trace_id,
-                client_ip = %client_ip,
-                error = ?err,
-                "gateway rejected request because IP blacklist state is unavailable"
-            );
-            let response = build_local_http_error_response_with_request_path(
-                &trace_id,
-                None,
-                Some(parts.uri.path()),
-                http::StatusCode::SERVICE_UNAVAILABLE,
-                "IP 访问控制暂时不可用",
-            )?;
-            return Ok(finalize_gateway_response(
-                &state,
-                response,
-                &trace_id,
-                &remote_addr,
-                client_ip,
-                &parts.method,
-                parts
-                    .uri
-                    .path_and_query()
-                    .map(|value| value.as_str())
-                    .unwrap_or("/"),
-                None,
-                EXECUTION_PATH_LOCAL_AUTH_DENIED,
-                &started_at,
-                request_permit.take(),
-            ));
-        }
-    }
-    let redaction_slot = crate::privacy::RedactionSessionSlot::default();
-    parts.extensions.insert(redaction_slot.clone());
-    let mut request_origin =
-        request_origin_from_headers_and_remote_addr(&parts.headers, &remote_addr);
-    request_origin.client_ip = Some(client_ip.to_string());
-    parts.extensions.insert(request_origin);
-    parts
+    let Admission {
+        started_at,
+        trace_id,
+        client_ip,
+        request_admission_ms,
+        permit: mut request_permit,
+    } = match admit_request(&state, &remote_addr, &mut parts).await? {
+        AdmissionOutcome::Admitted(admission) => admission,
+        AdmissionOutcome::Rejected(response) => return Ok(response),
+    };
+    let redaction_slot = parts
         .extensions
-        .insert(crate::ai_serving::ResolvedGatewayTraceId(trace_id.clone()));
-    if request_hits_execution_loop_guard(&parts) {
-        warn!(
-            event_name = "frontdoor_execution_loop_detected",
-            log_type = "ops",
-            trace_id = %trace_id,
-            method = %parts.method,
-            path = %parts.uri.path(),
-            loop_guard_header = EXECUTION_RUNTIME_LOOP_GUARD_HEADER,
-            "gateway rejected execution runtime request loop into frontdoor"
-        );
-        let response = build_local_http_error_response_with_request_path(
-            &trace_id,
-            None,
-            Some(parts.uri.path()),
-            http::StatusCode::LOOP_DETECTED,
-            LOCAL_EXECUTION_LOOP_DETECTED_DETAIL,
-        )?;
-        return Ok(finalize_gateway_response(
-            &state,
-            response,
-            &trace_id,
-            &remote_addr,
-            client_ip,
-            &parts.method,
-            parts
-                .uri
-                .path_and_query()
-                .map(|value| value.as_str())
-                .unwrap_or("/"),
-            None,
-            EXECUTION_PATH_LOCAL_EXECUTION_LOOP_DETECTED,
-            &started_at,
-            request_permit.take(),
-        ));
-    }
+        .get::<crate::privacy::RedactionSessionSlot>()
+        .cloned()
+        .unwrap_or_default();
     let request_context_started_at = Instant::now();
     let mut request_context = crate::control::resolve_public_request_context_without_trusted_auth(
         &state,
@@ -886,10 +685,6 @@ async fn proxy_request_inner(
     let should_buffer_body = should_try_control_execute
         || should_buffer_for_local_auth
         || should_buffer_for_local_ai_public;
-
-    let allow_control_execute_fallback = should_try_control_execute
-        && control_decision.is_some_and(allows_control_execute_emergency)
-        && request_enables_control_execute(&parts.headers);
 
     let buffered_body = if should_buffer_body {
         {
@@ -1337,75 +1132,6 @@ async fn proxy_request_inner(
                         &remote_addr,
                         &request_context,
                         execution_path,
-                        &started_at,
-                        request_permit.take(),
-                    ));
-                }
-                LocalExecutionRequestOutcome::Exhausted(outcome) => {
-                    local_execution_exhaustion = Some(outcome);
-                }
-                LocalExecutionRequestOutcome::NoPath => {}
-            }
-        }
-        if allow_control_execute_fallback {
-            match maybe_execute_via_control(
-                &state,
-                &parts,
-                buffered_body.clone(),
-                &trace_id,
-                &execution_request_id,
-                control_decision,
-                stream_request,
-            )
-            .await?
-            {
-                LocalExecutionRequestOutcome::Responded(control_response) => {
-                    crate::executor::record_failed_usage_for_deferred_response(
-                        &state,
-                        &control_response,
-                    )
-                    .await;
-                    let reason = GatewayFallbackReason::ControlExecuteEmergency;
-                    let control_execution_path = if stream_request {
-                        EXECUTION_PATH_CONTROL_EXECUTE_STREAM
-                    } else {
-                        EXECUTION_PATH_CONTROL_EXECUTE_SYNC
-                    };
-                    state.record_fallback_metric(
-                        GatewayFallbackMetricKind::ControlExecuteFallback,
-                        control_decision,
-                        None,
-                        Some(control_execution_path),
-                        reason,
-                    );
-                    state.record_fallback_metric(
-                        GatewayFallbackMetricKind::RemoteExecuteEmergency,
-                        control_decision,
-                        None,
-                        Some(control_execution_path),
-                        reason,
-                    );
-                    let control_response = if stream_request {
-                        restore_redacted_stream_execution_response(
-                            control_response,
-                            &redaction_slot,
-                        )?
-                    } else {
-                        restore_redacted_sync_execution_response(control_response, &redaction_slot)
-                            .await?
-                    };
-                    let mut control_response = control_response;
-                    state.clear_local_execution_runtime_miss_diagnostic(&execution_request_id);
-                    control_response.headers_mut().insert(
-                        HeaderName::from_static(DEPENDENCY_REASON_HEADER),
-                        HeaderValue::from_static(reason.as_label_value()),
-                    );
-                    return Ok(finalize_gateway_response_with_context(
-                        &state,
-                        control_response,
-                        &remote_addr,
-                        &request_context,
-                        control_execution_path,
                         &started_at,
                         request_permit.take(),
                     ));
@@ -1932,9 +1658,8 @@ fn local_execution_runtime_miss_route_detail(
 #[path = "finalize.rs"]
 mod finalize;
 
-use self::finalize::{
-    finalize_gateway_response, finalize_gateway_response_with_context, request_wants_stream,
-};
+pub(crate) use self::finalize::finalize_gateway_response_with_context;
+use self::finalize::{finalize_gateway_response, request_wants_stream};
 
 #[cfg(test)]
 mod tests {

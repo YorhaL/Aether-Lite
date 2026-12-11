@@ -1,6 +1,6 @@
 use aether_ai::serving::{
     run_ai_sync_execution_path, AiPlanFallbackReason, AiServingExecutionOutcome,
-    AiSyncExecutionPathPort, AiSyncExecutionStep, OriginalRequestPayload,
+    AiSyncExecutionPathPort, OriginalRequestPayload,
 };
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -16,8 +16,8 @@ use crate::{AppState, GatewayError, GatewayFallbackReason};
 
 use super::{
     maybe_execute_sync_via_local_same_format_provider_decision,
-    maybe_execute_sync_via_plan_fallback, maybe_execute_sync_via_remote_decision,
-    parse_local_request_body, CandidateExecutionContext, LocalExecutionRequestOutcome,
+    maybe_execute_sync_via_plan_fallback, parse_local_request_body, CandidateExecutionContext,
+    LocalExecutionRequestOutcome,
 };
 
 pub(crate) async fn maybe_execute_via_sync_decision_path(
@@ -98,41 +98,20 @@ impl AiSyncExecutionPathPort for GatewaySyncExecutionPathPort<'_> {
         self.scheduler_supported
     }
 
-    async fn execute_sync_step(
+    async fn execute_sync_local(
         &self,
-        step: AiSyncExecutionStep,
     ) -> Result<AiServingExecutionOutcome<Self::Response, Self::Exhaustion>, Self::Error> {
-        let outcome = match step {
-            AiSyncExecutionStep::LocalSameFormatProvider => {
-                maybe_execute_sync_via_local_same_format_provider_decision(
-                    self.state,
-                    self.parts,
-                    self.trace_id,
-                    self.request_id,
-                    self.decision,
-                    self.body_json,
-                    self.plan_kind,
-                    &self.execution_context,
-                )
-                .await?
-            }
-            AiSyncExecutionStep::RemoteDecision => {
-                if let Some(response) = maybe_execute_sync_via_remote_decision(
-                    self.state,
-                    self.parts,
-                    self.trace_id,
-                    self.decision,
-                    self.body_json,
-                    self.plan_kind,
-                )
-                .await?
-                {
-                    LocalExecutionRequestOutcome::Responded(response)
-                } else {
-                    LocalExecutionRequestOutcome::NoPath
-                }
-            }
-        };
+        let outcome = maybe_execute_sync_via_local_same_format_provider_decision(
+            self.state,
+            self.parts,
+            self.trace_id,
+            self.request_id,
+            self.decision,
+            self.body_json,
+            self.plan_kind,
+            &self.execution_context,
+        )
+        .await?;
         Ok(to_ai_serving_outcome(outcome))
     }
 

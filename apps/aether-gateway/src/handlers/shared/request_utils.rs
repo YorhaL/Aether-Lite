@@ -1,6 +1,6 @@
 use crate::constants::{
-    CONTROL_EXECUTE_FALLBACK_HEADER, TRUSTED_ADMIN_MANAGEMENT_TOKEN_ID_HEADER,
-    TRUSTED_ADMIN_SESSION_ID_HEADER, TRUSTED_ADMIN_USER_ID_HEADER, TRUSTED_ADMIN_USER_ROLE_HEADER,
+    TRUSTED_ADMIN_MANAGEMENT_TOKEN_ID_HEADER, TRUSTED_ADMIN_SESSION_ID_HEADER,
+    TRUSTED_ADMIN_USER_ID_HEADER, TRUSTED_ADMIN_USER_ROLE_HEADER,
 };
 use crate::control::GatewayControlDecision;
 use crate::control::GatewayPublicRequestContext;
@@ -97,15 +97,6 @@ pub(crate) fn query_param_value(query: Option<&str>, key: &str) -> Option<String
     None
 }
 
-pub(crate) fn request_enables_control_execute(headers: &http::HeaderMap) -> bool {
-    header_value_str(headers, CONTROL_EXECUTE_FALLBACK_HEADER).is_some_and(|value| {
-        matches!(
-            value.to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
 pub(crate) fn unix_secs_to_rfc3339(unix_secs: u64) -> Option<String> {
     let timestamp = i64::try_from(unix_secs).ok()?;
     Some(
@@ -150,7 +141,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 decision.route_kind.as_deref(),
             ) {
                 (Some("endpoints_manage"), http::Method::POST, Some("create_provider_key"))
-                | (Some("endpoints_health"), http::Method::PUT, Some("health_v2_publication"))
                 | (Some("endpoints_manage"), http::Method::POST, Some("create_endpoint"))
                 | (Some("endpoints_manage"), http::Method::POST, Some("batch_delete_keys"))
                 | (Some("endpoints_manage"), http::Method::PUT, Some("update_key"))
@@ -159,15 +149,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 | (Some("management_tokens_manage"), http::Method::PUT, Some("update_token"))
                 | (Some("oauth_manage"), http::Method::PUT, Some("upsert_provider"))
                 | (Some("oauth_manage"), http::Method::POST, Some("test_provider"))
-                | (Some("system_manage"), http::Method::POST, Some("config_import"))
-                | (Some("system_manage"), http::Method::POST, Some("users_import"))
-                | (Some("system_manage"), http::Method::POST, Some("data_import"))
-                | (Some("system_manage"), http::Method::POST, Some("cleanup_usage_manual"))
-                | (Some("system_manage"), http::Method::POST, Some("smtp_test"))
-                | (Some("system_manage"), http::Method::PUT, Some("settings_set"))
-                | (Some("system_manage"), http::Method::PUT, Some("config_set"))
-                | (Some("system_manage"), http::Method::PUT, Some("email_template_set"))
-                | (Some("system_manage"), http::Method::POST, Some("email_template_preview"))
                 | (
                     Some("provider_models_manage"),
                     http::Method::POST,
@@ -193,14 +174,7 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                     http::Method::POST,
                     Some("import_from_upstream"),
                 )
-                | (Some("announcements_manage"), http::Method::POST, Some("create_announcement"))
-                | (Some("announcements_manage"), http::Method::PUT, Some("update_announcement"))
                 | (Some("provider_query_manage"), http::Method::POST, Some("query_models"))
-                | (Some("routing_profiles_manage"), http::Method::POST, Some("create_group"))
-                | (Some("routing_profiles_manage"), http::Method::PATCH, Some("update_group"))
-                | (Some("routing_profiles_manage"), http::Method::POST, Some("dry_run_group"))
-                | (Some("routing_profiles_manage"), http::Method::POST, Some("create_binding"))
-                | (Some("routing_profiles_manage"), http::Method::PATCH, Some("update_binding"))
                 | (
                     Some("api_keys_manage"),
                     http::Method::POST,
@@ -208,9 +182,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 )
                 | (Some("api_keys_manage"), http::Method::PUT, Some("update_api_key"))
                 | (Some("api_keys_manage"), http::Method::PATCH, Some("toggle_api_key"))
-                | (Some("adaptive_manage"), http::Method::PATCH, Some("toggle_mode"))
-                | (Some("security_manage"), http::Method::POST, Some("blacklist_add"))
-                | (Some("security_manage"), http::Method::POST, Some("whitelist_add"))
                 | (Some("users_manage"), http::Method::POST, Some("create_user"))
                 | (Some("users_manage"), http::Method::POST, Some("resolve_user_selection"))
                 | (Some("users_manage"), http::Method::POST, Some("batch_action_users"))
@@ -226,7 +197,6 @@ pub(crate) fn admin_proxy_local_requires_buffered_body(
                 | (Some("users_manage"), http::Method::PUT, Some("update_user_api_key"))
                 | (Some("users_manage"), http::Method::PATCH, Some("lock_user_api_key"))
                 | (Some("usage_manage"), http::Method::POST, Some("replay"))
-                | (Some("wallets_manage"), http::Method::POST, Some("adjust_balance"))
                 | (Some("global_models_manage"), http::Method::POST, Some("create_global_model"))
                 | (
                     Some("global_models_manage"),
@@ -307,32 +277,4 @@ pub(crate) fn local_proxy_route_requires_buffered_body(
 ) -> bool {
     admin_proxy_local_requires_buffered_body(request_context)
         || public_support_local_requires_buffered_body(request_context)
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::control::GatewayControlDecision;
-
-    #[test]
-    fn manual_cleanup_route_requires_buffered_body() {
-        use crate::control::GatewayPublicRequestContext;
-        let mut decision = GatewayControlDecision::synthetic(
-            "/api/admin/system/cleanup/usage/manual",
-            Some("admin_proxy".to_string()),
-            Some("system_manage".to_string()),
-            Some("cleanup_usage_manual".to_string()),
-            Some("system_manage:cleanup_usage_manual".to_string()),
-        );
-        decision.route_class = Some("admin_proxy".to_string());
-        let uri: http::Uri = "/api/admin/system/cleanup/usage/manual".parse().unwrap();
-        let headers = http::HeaderMap::new();
-        let context = GatewayPublicRequestContext::from_request_parts(
-            "trace-manual-cleanup",
-            &http::Method::POST,
-            &uri,
-            &headers,
-            Some(decision),
-        );
-        assert!(super::admin_proxy_local_requires_buffered_body(&context));
-    }
 }

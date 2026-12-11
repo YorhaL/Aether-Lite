@@ -15,7 +15,7 @@ const REQUEST_BODY_READ_TIMEOUT_DETAIL: &str =
 const REQUEST_BODY_READ_FAILED_DETAIL: &str = "Failed to read request body";
 
 #[derive(Debug, Clone)]
-pub(super) struct RequestBodyBufferPolicy {
+pub(crate) struct RequestBodyBufferPolicy {
     inner: FrontdoorBodyBufferPolicy,
 }
 
@@ -24,7 +24,7 @@ impl RequestBodyBufferPolicy {
         Self::from_state_with_max_bytes(state, crate::headers::max_request_body_bytes())
     }
 
-    pub(super) fn for_request_context(
+    pub(crate) fn for_request_context(
         state: &AppState,
         _request_context: &GatewayPublicRequestContext,
     ) -> Self {
@@ -131,7 +131,7 @@ impl RequestBodyBufferPolicy {
 }
 
 #[derive(Debug)]
-pub(super) enum RequestBodyBufferError {
+pub(crate) enum RequestBodyBufferError {
     InvalidHeaders {
         message: String,
     },
@@ -227,7 +227,7 @@ impl From<BodyBufferError> for RequestBodyBufferError {
     }
 }
 
-pub(super) async fn buffer_and_normalize_request_body(
+pub(crate) async fn buffer_and_normalize_request_body(
     request_body: &mut Option<Body>,
     headers: &mut http::HeaderMap,
     body_owner_expectation: &'static str,

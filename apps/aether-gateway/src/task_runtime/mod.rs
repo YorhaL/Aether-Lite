@@ -383,7 +383,7 @@ pub(crate) async fn set_cancel_signal(app: &AppState, run_id: &str) -> Result<()
 }
 
 pub(crate) async fn submit_provider_delete_task(
-    state: &crate::admin_api::AdminAppState<'_>,
+    state: &AppState,
     provider_id: &str,
     created_by: Option<&str>,
 ) -> Result<Option<String>, GatewayError> {
@@ -397,25 +397,22 @@ pub(crate) async fn submit_provider_delete_task(
     };
 
     let task_id = Uuid::new_v4().simple().to_string()[..16].to_string();
-    let reserved =
-        state
-            .as_ref()
-            .reserve_provider_delete_task(crate::LocalProviderDeleteTaskState {
-                task_id: task_id.clone(),
-                provider_id: provider.id.clone(),
-                status: "pending".to_string(),
-                stage: "queued".to_string(),
-                total_keys: 0,
-                deleted_keys: 0,
-                total_endpoints: 0,
-                deleted_endpoints: 0,
-                message: "delete task submitted".to_string(),
-            });
+    let reserved = state.reserve_provider_delete_task(crate::LocalProviderDeleteTaskState {
+        task_id: task_id.clone(),
+        provider_id: provider.id.clone(),
+        status: "pending".to_string(),
+        stage: "queued".to_string(),
+        total_keys: 0,
+        deleted_keys: 0,
+        total_endpoints: 0,
+        deleted_endpoints: 0,
+        message: "delete task submitted".to_string(),
+    });
     if reserved.task_id != task_id {
         return Ok(Some(reserved.task_id));
     }
 
-    let app = state.cloned_app();
+    let app = state.clone();
     let provider_id = provider.id.clone();
     let run_id = task_id.clone();
     let created_at = now_unix_secs();

@@ -4,8 +4,8 @@ use crate::admin_core::system::{
     AdminSystemConfigGlobalModel, AdminSystemConfigOAuthProvider,
     ADMIN_SYSTEM_CONFIG_EXPORT_VERSION, ADMIN_SYSTEM_USERS_EXPORT_VERSION,
 };
+use crate::api::admin::system::settings::configs::is_sensitive_admin_system_config_key;
 use crate::handlers::admin::request::AdminAppState;
-use crate::handlers::admin::system::shared::configs::is_sensitive_admin_system_config_key;
 use crate::handlers::admin::system::shared::export::{
     build_admin_system_export_providers_payload, project_admin_system_export_json,
     project_admin_system_export_optional_url, project_admin_system_export_url,
@@ -266,7 +266,7 @@ impl<'a> AdminAppState<'a> {
 
         let system_configs = self.list_system_config_entries().await?;
         let system_configs =
-            crate::handlers::admin::system::shared::configs::merge_admission_system_config_entries(
+            crate::api::admin::system::settings::configs::merge_admission_system_config_entries(
                 self,
                 &system_configs,
             )

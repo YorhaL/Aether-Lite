@@ -7,36 +7,20 @@ use crate::control::GatewayControlDecision;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GatewayFallbackMetricKind {
-    DecisionRemote,
-    PlanFallback,
-    ControlExecuteFallback,
     LocalExecutionRuntimeMiss,
-    RemoteExecuteEmergency,
 }
 
 impl GatewayFallbackMetricKind {
     fn metric_name(self) -> &'static str {
         match self {
-            Self::DecisionRemote => "decision_remote_total",
-            Self::PlanFallback => "plan_fallback_total",
-            Self::ControlExecuteFallback => "control_execute_fallback_total",
             Self::LocalExecutionRuntimeMiss => "local_execution_runtime_miss_total",
-            Self::RemoteExecuteEmergency => "remote_execute_emergency_total",
         }
     }
 
     fn help(self) -> &'static str {
         match self {
-            Self::DecisionRemote => "Number of requests that used remote decision fallback.",
-            Self::PlanFallback => "Number of requests that used fallback execution plans.",
-            Self::ControlExecuteFallback => {
-                "Number of requests that used control execution fallback."
-            }
             Self::LocalExecutionRuntimeMiss => {
                 "Number of requests that were terminated locally after execution runtime miss because no proxy fallback exists."
-            }
-            Self::RemoteExecuteEmergency => {
-                "Number of requests that used remote emergency execution fallback."
             }
         }
     }
@@ -50,7 +34,6 @@ pub(crate) enum GatewayFallbackReason {
     ExecutionRuntimeMiss,
     ProxyPassthrough,
     LocalExecutionPathRequired,
-    ControlExecuteEmergency,
     ExecutionRuntimeMissing,
 }
 
@@ -63,7 +46,6 @@ impl GatewayFallbackReason {
             Self::ExecutionRuntimeMiss => "execution_runtime_miss",
             Self::ProxyPassthrough => "proxy_passthrough",
             Self::LocalExecutionPathRequired => "local_execution_path_required",
-            Self::ControlExecuteEmergency => "control_execute_emergency",
             Self::ExecutionRuntimeMissing => "execution_runtime_missing",
         }
     }
@@ -190,14 +172,14 @@ mod tests {
         let decision = sample_decision();
 
         metrics.record(
-            GatewayFallbackMetricKind::DecisionRemote,
+            GatewayFallbackMetricKind::LocalExecutionRuntimeMiss,
             Some(&decision),
             Some("openai_chat_sync"),
             None,
             GatewayFallbackReason::LocalDecisionMiss,
         );
         metrics.record(
-            GatewayFallbackMetricKind::DecisionRemote,
+            GatewayFallbackMetricKind::LocalExecutionRuntimeMiss,
             Some(&decision),
             Some("openai_chat_sync"),
             None,
@@ -207,7 +189,7 @@ mod tests {
         let samples = metrics.metric_samples();
         assert_eq!(samples.len(), 1);
         let sample = &samples[0];
-        assert_eq!(sample.name, "decision_remote_total");
+        assert_eq!(sample.name, "local_execution_runtime_miss_total");
         assert_eq!(sample.value, 2);
         assert!(sample
             .labels

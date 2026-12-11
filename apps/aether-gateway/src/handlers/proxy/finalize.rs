@@ -292,7 +292,7 @@ fn attach_control_decision_headers(
     }
 }
 
-pub(super) fn finalize_gateway_response_with_context(
+pub(crate) fn finalize_gateway_response_with_context(
     state: &AppState,
     response: Response<Body>,
     remote_addr: &std::net::SocketAddr,

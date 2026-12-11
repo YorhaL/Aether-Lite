@@ -1,11 +1,27 @@
 use super::system_config_string;
-use crate::admin_core::system::{
-    admin_email_template_html_is_valid, admin_email_template_subject_is_valid,
-    ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES, ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES,
-};
 use crate::{AppState, GatewayError};
 use regex::Regex;
 use serde_json::json;
+
+/// Email templates are administrator-configured, but they are rendered on
+/// authentication and notification paths. Keep their resource and protocol
+/// surface bounded before values reach storage or an SMTP header/body.
+pub(crate) const ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES: usize = 512;
+pub(crate) const ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES: usize = 256 * 1024;
+pub(crate) const ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES: usize = 512 * 1024;
+pub(crate) const ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES: usize = 64 * 1024;
+
+pub(crate) fn admin_email_template_subject_is_valid(value: &str) -> bool {
+    value.len() <= ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES
+        && !value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+}
+
+pub(crate) fn admin_email_template_html_is_valid(value: &str) -> bool {
+    value.len() <= ADMIN_EMAIL_TEMPLATE_MAX_HTML_BYTES
+        && !value.bytes().any(|byte| {
+            byte == 0 || byte == 0x7f || (byte < 0x20 && !matches!(byte, b'\r' | b'\n' | b'\t'))
+        })
+}
 
 const MAX_RENDERED_EMAIL_HTML_BYTES: usize = 512 * 1024;
 

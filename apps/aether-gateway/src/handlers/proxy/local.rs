@@ -1,7 +1,6 @@
 use crate::admin_api;
 use crate::audit::attach_admin_audit_event;
 use crate::constants::{
-    EXECUTION_PATH_CONTROL_EXECUTE_STREAM, EXECUTION_PATH_CONTROL_EXECUTE_SYNC,
     EXECUTION_PATH_DISTRIBUTED_OVERLOADED, EXECUTION_PATH_EXECUTION_RUNTIME_STREAM,
     EXECUTION_PATH_EXECUTION_RUNTIME_SYNC, EXECUTION_PATH_HEADER, EXECUTION_PATH_LOCAL_AUTH_DENIED,
     EXECUTION_PATH_LOCAL_OVERLOADED, EXECUTION_PATH_LOCAL_RATE_LIMITED,
@@ -19,7 +18,7 @@ use axum::Json;
 use serde_json::json;
 use tracing::warn;
 
-pub(super) fn resolve_local_proxy_execution_path(
+pub(crate) fn resolve_local_proxy_execution_path(
     response: &Response<Body>,
     default_execution_path: &'static str,
 ) -> &'static str {
@@ -30,8 +29,6 @@ pub(super) fn resolve_local_proxy_execution_path(
     {
         Some(EXECUTION_PATH_EXECUTION_RUNTIME_SYNC) => EXECUTION_PATH_EXECUTION_RUNTIME_SYNC,
         Some(EXECUTION_PATH_EXECUTION_RUNTIME_STREAM) => EXECUTION_PATH_EXECUTION_RUNTIME_STREAM,
-        Some(EXECUTION_PATH_CONTROL_EXECUTE_SYNC) => EXECUTION_PATH_CONTROL_EXECUTE_SYNC,
-        Some(EXECUTION_PATH_CONTROL_EXECUTE_STREAM) => EXECUTION_PATH_CONTROL_EXECUTE_STREAM,
         Some(EXECUTION_PATH_LOCAL_AUTH_DENIED) => EXECUTION_PATH_LOCAL_AUTH_DENIED,
         Some(EXECUTION_PATH_LOCAL_RATE_LIMITED) => EXECUTION_PATH_LOCAL_RATE_LIMITED,
         Some(EXECUTION_PATH_LOCAL_OVERLOADED) => EXECUTION_PATH_LOCAL_OVERLOADED,
@@ -72,7 +69,7 @@ pub(super) async fn maybe_build_local_admin_proxy_response(
     .await
 }
 
-fn maybe_build_management_token_permission_denied_response(
+pub(crate) fn maybe_build_management_token_permission_denied_response(
     request_context: &GatewayPublicRequestContext,
 ) -> Option<Response<Body>> {
     let decision = request_context.control_decision.as_ref()?;

@@ -1,12 +1,9 @@
 mod payloads;
-mod proxy_errors;
-mod usage_counter;
 
 pub(crate) use self::payloads::*;
-pub(crate) use self::proxy_errors::build_proxy_error_response;
-pub(crate) use self::usage_counter::build_admin_usage_counter_health_payload;
 pub(crate) use crate::handlers::shared::{
     attach_admin_audit_response, build_admin_provider_key_response,
+    build_admin_usage_counter_health_payload, build_proxy_error_response,
     decrypt_catalog_secret_with_fallbacks, default_provider_key_status_snapshot,
     effective_catalog_encryption_key, encrypt_catalog_secret_with_fallbacks, json_string_list,
     masked_catalog_api_key, masked_catalog_api_key_for_provider, normalize_json_array,

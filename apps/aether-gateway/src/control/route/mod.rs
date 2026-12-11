@@ -204,6 +204,43 @@ pub(crate) async fn resolve_control_route_with_trusted_auth(
     }
 }
 
+/// Builds the control decision for a natively routed admin endpoint (its
+/// family/kind/signature are declared next to the Axum route instead of being
+/// classified from the path) and resolves the admin principal.
+pub(crate) async fn resolve_native_admin_decision(
+    state: &AppState,
+    uri: &Uri,
+    headers: &http::HeaderMap,
+    trace_id: &str,
+    route_family: &'static str,
+    route_kind: &'static str,
+    auth_endpoint_signature: &'static str,
+) -> Result<GatewayControlDecision, GatewayError> {
+    let public_path = if uri.path().starts_with('/') {
+        uri.path().to_string()
+    } else {
+        format!("/{}", uri.path())
+    };
+    let mut decision = classified(
+        "admin_proxy",
+        route_family,
+        route_kind,
+        auth_endpoint_signature,
+        false,
+    )
+    .into_decision(public_path);
+    decision.public_query_string = uri.query().map(ToOwned::to_owned);
+    decision.gateway_credential_carrier =
+        resolve_gateway_credential_carrier(headers, uri, auth_endpoint_signature);
+    match resolve_control_decision_auth_with_trusted_auth(
+        state, headers, uri, trace_id, decision, false,
+    )
+    .await?
+    {
+        ControlDecisionAuthResolution::Resolved(decision) => Ok(decision),
+    }
+}
+
 pub(crate) fn classify_control_route(
     method: &http::Method,
     uri: &Uri,

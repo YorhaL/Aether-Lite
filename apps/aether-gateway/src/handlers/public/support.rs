@@ -44,7 +44,9 @@ mod support_user_me;
 #[path = "support/wallet.rs"]
 mod support_wallet;
 
-pub(crate) use self::support_announcements::maybe_build_local_admin_announcements_response;
+pub(crate) use self::support_announcements::{
+    build_public_announcement_payload, parse_optional_rfc3339_unix_secs,
+};
 pub(crate) use self::support_models::matches_model_mapping_for_models;
 
 use self::support_announcements::{

@@ -553,7 +553,7 @@ fn permission_key(scope: &str, access: &str) -> &'static str {
     }
 }
 
-fn is_known_management_token_permission_scope(scope: &str) -> bool {
+pub(crate) fn is_known_management_token_permission_scope(scope: &str) -> bool {
     PERMISSION_GROUPS.iter().any(|group| group.scope == scope)
 }
 
@@ -637,14 +637,6 @@ mod tests {
             (
                 "route/admin/operations_families.rs",
                 include_str!("route/admin/operations_families.rs"),
-            ),
-            (
-                "route/admin/routing_families.rs",
-                include_str!("route/admin/routing_families.rs"),
-            ),
-            (
-                "route/admin/system_families.rs",
-                include_str!("route/admin/system_families.rs"),
             ),
         ];
         let mut route_scopes = BTreeSet::new();

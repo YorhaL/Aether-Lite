@@ -18,6 +18,9 @@ use crate::admin_core::system::{
     AdminSystemConfigProviderKey as ImportedProviderKey,
     AdminSystemConfigProviderModel as ImportedProviderModel, ADMIN_SYSTEM_USERS_SUPPORTED_VERSIONS,
 };
+use crate::api::admin::system::settings::configs::{
+    apply_admin_system_config_update, is_sensitive_admin_system_config_key,
+};
 use crate::api::ai::admin_endpoint_signature_parts;
 use crate::handlers::admin::provider::endpoints_admin::payloads::AdminProviderEndpointUpdatePatch;
 use crate::handlers::admin::provider::shared::payloads::{
@@ -28,9 +31,6 @@ use crate::handlers::admin::provider::write::keys::build_admin_update_provider_k
 use crate::handlers::admin::provider::write::normalize::retain_supported_provider_config;
 use crate::handlers::admin::shared::{
     normalize_json_array, normalize_json_object, normalize_string_list,
-};
-use crate::handlers::admin::system::shared::configs::{
-    apply_admin_system_config_update, is_sensitive_admin_system_config_key,
 };
 use crate::handlers::admin::users::{
     hash_admin_user_api_key, normalize_admin_feature_settings, normalize_admin_list_policy_mode,
@@ -4211,7 +4211,7 @@ impl<'a> AdminAppState<'a> {
 
         let existing_system_configs = self.list_system_config_entries().await?;
         let mut existing_system_config_keys =
-            crate::handlers::admin::system::shared::configs::merge_admission_system_config_entries(
+            crate::api::admin::system::settings::configs::merge_admission_system_config_entries(
                 self,
                 &existing_system_configs,
             )

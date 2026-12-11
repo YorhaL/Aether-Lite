@@ -73,47 +73,6 @@ pub(super) fn classify_public_support_route(
             public_models_auth_signature,
             false,
         ))
-    } else if method == http::Method::POST
-        && matches!(
-            normalized_path,
-            "/api/announcements" | "/api/announcements/"
-        )
-    {
-        Some(classified(
-            "admin_proxy",
-            "announcements_manage",
-            "create_announcement",
-            "admin:announcements",
-            false,
-        ))
-    } else if method == http::Method::PUT
-        && normalized_path.starts_with("/api/announcements/")
-        && normalized_path != "/api/announcements/active"
-        && normalized_path != "/api/announcements/users/me/unread-count"
-        && normalized_path != "/api/announcements/users/me/unread-count/"
-        && !normalized_path.ends_with("/read-status")
-    {
-        Some(classified(
-            "admin_proxy",
-            "announcements_manage",
-            "update_announcement",
-            "admin:announcements",
-            false,
-        ))
-    } else if method == http::Method::DELETE
-        && normalized_path.starts_with("/api/announcements/")
-        && normalized_path != "/api/announcements/active"
-        && normalized_path != "/api/announcements/users/me/unread-count"
-        && normalized_path != "/api/announcements/users/me/unread-count/"
-        && !normalized_path.ends_with("/read-status")
-    {
-        Some(classified(
-            "admin_proxy",
-            "announcements_manage",
-            "delete_announcement",
-            "admin:announcements",
-            false,
-        ))
     } else if method == http::Method::GET
         && matches!(
             normalized_path,

@@ -1,19 +1,9 @@
-use super::{api_keys, oauth_routes, security};
+use super::{api_keys, oauth_routes};
 use crate::handlers::admin::request::{AdminRouteRequest, AdminRouteResult};
 
 pub(crate) async fn maybe_build_local_admin_auth_response(
     request: AdminRouteRequest<'_>,
 ) -> AdminRouteResult {
-    if let Some(response) = security::maybe_build_local_admin_security_response(
-        &request.state(),
-        &request.request_context(),
-        request.request_body(),
-    )
-    .await?
-    {
-        return Ok(Some(response));
-    }
-
     if let Some(response) = api_keys::maybe_build_local_admin_api_keys_response(
         &request.state(),
         &request.request_context(),

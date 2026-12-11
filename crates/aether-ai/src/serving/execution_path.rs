@@ -14,23 +14,6 @@ pub enum AiPlanFallbackReason {
     SchedulerDecisionUnsupported,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AiSyncExecutionStep {
-    LocalSameFormatProvider,
-    RemoteDecision,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AiStreamExecutionStep {
-    LocalSameFormatProvider,
-    RemoteDecision,
-}
-
-pub const DEFAULT_STREAM_EXECUTION_STEPS: &[AiStreamExecutionStep] = &[
-    AiStreamExecutionStep::LocalSameFormatProvider,
-    AiStreamExecutionStep::RemoteDecision,
-];
-
 #[async_trait]
 pub trait AiSyncExecutionPathPort: Send + Sync {
     type Response: Send;
@@ -39,9 +22,9 @@ pub trait AiSyncExecutionPathPort: Send + Sync {
 
     fn scheduler_decision_supported(&self) -> bool;
 
-    async fn execute_sync_step(
+    /// Executes the request against locally scheduled same-format providers.
+    async fn execute_sync_local(
         &self,
-        step: AiSyncExecutionStep,
     ) -> Result<AiServingExecutionOutcome<Self::Response, Self::Exhaustion>, Self::Error>;
 
     async fn execute_sync_plan_fallback(
@@ -58,13 +41,9 @@ pub trait AiStreamExecutionPathPort: Send + Sync {
 
     fn scheduler_decision_supported(&self) -> bool;
 
-    fn stream_execution_steps(&self) -> &'static [AiStreamExecutionStep] {
-        DEFAULT_STREAM_EXECUTION_STEPS
-    }
-
-    async fn execute_stream_step(
+    /// Executes the request against locally scheduled same-format providers.
+    async fn execute_stream_local(
         &self,
-        step: AiStreamExecutionStep,
     ) -> Result<AiServingExecutionOutcome<Self::Response, Self::Exhaustion>, Self::Error>;
 
     async fn execute_stream_plan_fallback(
@@ -83,15 +62,9 @@ where
     let mut deferred = None;
 
     if port.scheduler_decision_supported() {
-        for step in [
-            AiSyncExecutionStep::LocalSameFormatProvider,
-            AiSyncExecutionStep::RemoteDecision,
-        ] {
-            if let Some(response) =
-                absorb_sync_step(port, step, &mut deferred, &mut exhausted).await?
-            {
-                return Ok(response);
-            }
+        let outcome = port.execute_sync_local().await?;
+        if let Some(response) = absorb_outcome(outcome, &mut deferred, &mut exhausted) {
+            return Ok(response);
         }
     }
 
@@ -108,12 +81,9 @@ where
     let mut deferred = None;
 
     if port.scheduler_decision_supported() {
-        for step in port.stream_execution_steps() {
-            if let Some(response) =
-                absorb_stream_step(port, *step, &mut deferred, &mut exhausted).await?
-            {
-                return Ok(response);
-            }
+        let outcome = port.execute_stream_local().await?;
+        if let Some(response) = absorb_outcome(outcome, &mut deferred, &mut exhausted) {
+            return Ok(response);
         }
     }
 
@@ -162,38 +132,6 @@ fn fallback_reason(scheduler_supported: bool) -> AiPlanFallbackReason {
     } else {
         AiPlanFallbackReason::SchedulerDecisionUnsupported
     }
-}
-
-async fn absorb_sync_step<Port>(
-    port: &Port,
-    step: AiSyncExecutionStep,
-    deferred: &mut Option<Port::Response>,
-    exhausted: &mut Option<Port::Exhaustion>,
-) -> Result<Option<AiServingExecutionOutcome<Port::Response, Port::Exhaustion>>, Port::Error>
-where
-    Port: AiSyncExecutionPathPort,
-{
-    Ok(absorb_outcome(
-        port.execute_sync_step(step).await?,
-        deferred,
-        exhausted,
-    ))
-}
-
-async fn absorb_stream_step<Port>(
-    port: &Port,
-    step: AiStreamExecutionStep,
-    deferred: &mut Option<Port::Response>,
-    exhausted: &mut Option<Port::Exhaustion>,
-) -> Result<Option<AiServingExecutionOutcome<Port::Response, Port::Exhaustion>>, Port::Error>
-where
-    Port: AiStreamExecutionPathPort,
-{
-    Ok(absorb_outcome(
-        port.execute_stream_step(step).await?,
-        deferred,
-        exhausted,
-    ))
 }
 
 fn absorb_outcome<Response, Exhaustion>(

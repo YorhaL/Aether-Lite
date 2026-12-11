@@ -1,6 +1,5 @@
 mod capabilities;
 mod context;
-mod endpoint;
 mod models;
 mod observability;
 mod provider;

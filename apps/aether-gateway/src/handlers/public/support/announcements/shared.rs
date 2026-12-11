@@ -80,7 +80,7 @@ pub(super) fn build_public_announcement_list_payload(
     })
 }
 
-pub(super) fn build_public_announcement_payload(
+pub(crate) fn build_public_announcement_payload(
     announcement: &StoredAnnouncement,
 ) -> serde_json::Value {
     json!({
@@ -153,7 +153,7 @@ pub(super) fn announcements_internal_detail(err: impl Into<GatewayError>) -> Str
     err.into().into_message()
 }
 
-pub(super) fn parse_optional_rfc3339_unix_secs(
+pub(crate) fn parse_optional_rfc3339_unix_secs(
     value: Option<&str>,
     field_name: &str,
 ) -> Result<Option<u64>, String> {

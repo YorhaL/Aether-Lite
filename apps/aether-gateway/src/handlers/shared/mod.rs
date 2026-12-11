@@ -9,9 +9,11 @@ mod identity_oauth_provider_secret;
 mod management_tokens;
 mod multipart;
 mod normalize;
+mod proxy_errors;
 mod request_utils;
 mod runtime_secret;
 mod system_config_values;
+mod usage_counter;
 mod usage_stats;
 
 pub(crate) use self::admin_proxy::{
@@ -34,9 +36,12 @@ pub(crate) use self::catalog::{
     provider_key_health_summary_at, provider_key_status_snapshot_payload,
 };
 pub(crate) use self::email_templates::{
-    admin_email_template_definition, admin_email_template_html_key,
+    admin_email_template_definition, admin_email_template_html_is_valid,
+    admin_email_template_html_key, admin_email_template_subject_is_valid,
     admin_email_template_subject_key, escape_admin_email_template_html,
     read_admin_email_template_payload, render_admin_email_template_html,
+    AdminEmailTemplateDefinition, ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES,
+    ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES, ADMIN_EMAIL_TEMPLATE_MAX_SUBJECT_BYTES,
 };
 pub(crate) use self::external_models::OFFICIAL_EXTERNAL_MODEL_PROVIDERS;
 pub(crate) use self::identity_oauth_provider_secret::{
@@ -58,13 +63,14 @@ pub(crate) use self::provider_catalog_credential::{
     open_provider_catalog_credential, seal_provider_catalog_credential,
     ProviderCatalogCredentialField, ProviderCatalogCredentialProjection,
 };
+pub(crate) use self::proxy_errors::build_proxy_error_response;
+pub(crate) use self::usage_counter::build_admin_usage_counter_health_payload;
 
 pub(crate) use self::request_utils::{
     admin_proxy_local_requires_buffered_body, json_string_list,
     local_proxy_route_requires_buffered_body, mark_external_models_official_providers,
     public_support_local_requires_buffered_body, query_param_bool, query_param_optional_bool,
-    query_param_value, request_enables_control_execute, security_log_url_origin,
-    unix_ms_to_rfc3339, unix_secs_to_rfc3339,
+    query_param_value, security_log_url_origin, unix_ms_to_rfc3339, unix_secs_to_rfc3339,
 };
 pub(crate) use self::runtime_secret::{
     open_runtime_secret_payload, open_runtime_secret_payload_with_encryption_key,

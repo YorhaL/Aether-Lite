@@ -1,9 +1,9 @@
-use super::super::configs::is_sensitive_admin_system_config_key;
 use crate::admin_core::provider::redaction::{
     admin_secret_safe_body_rules, admin_secret_safe_header_rules, admin_secret_safe_json,
     admin_secret_safe_url,
 };
 pub(crate) use crate::admin_core::system::ADMIN_SYSTEM_CONFIG_EXPORT_VERSION;
+use crate::api::admin::system::settings::configs::is_sensitive_admin_system_config_key;
 use crate::api::ai::admin_endpoint_signature_parts;
 use crate::handlers::admin::request::{AdminAppState, SystemExportMode};
 use crate::handlers::shared::decrypt_catalog_secret_with_fallbacks;

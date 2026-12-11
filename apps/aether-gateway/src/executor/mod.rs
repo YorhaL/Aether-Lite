@@ -2,7 +2,6 @@ pub(crate) mod candidate_loop;
 mod orchestration;
 mod outcome;
 mod plan_fallback;
-mod remote;
 mod stream_path;
 mod sync_path;
 
@@ -22,9 +21,6 @@ pub(crate) use outcome::{
 };
 pub(crate) use plan_fallback::{
     maybe_execute_stream_via_plan_fallback, maybe_execute_sync_via_plan_fallback,
-};
-pub(crate) use remote::{
-    maybe_execute_stream_via_remote_decision, maybe_execute_sync_via_remote_decision,
 };
 pub(crate) use stream_path::maybe_execute_via_stream_decision_path;
 pub(crate) use sync_path::maybe_execute_via_sync_decision_path;

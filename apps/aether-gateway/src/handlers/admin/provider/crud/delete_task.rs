@@ -57,9 +57,12 @@ pub(crate) async fn maybe_build_local_admin_provider_delete_task_response(
                 "Provider 不存在",
             )));
         };
-        let Some(task_id) =
-            crate::task_runtime::submit_provider_delete_task(state, &provider_id, Some("admin"))
-                .await?
+        let Some(task_id) = crate::task_runtime::submit_provider_delete_task(
+            state.app(),
+            &provider_id,
+            Some("admin"),
+        )
+        .await?
         else {
             return Ok(Some(build_admin_provider_not_found_response(
                 "提供商不存在",
