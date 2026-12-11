@@ -3,6 +3,7 @@ use crate::api::admin::core::observability::usage::{
     ADMIN_USAGE_DATA_UNAVAILABLE_DETAIL,
 };
 use crate::api::admin::AdminContext;
+use crate::provider_transport::url;
 use crate::AppState;
 use crate::GatewayError;
 use aether_db::repository::{
@@ -371,25 +372,23 @@ pub(super) fn admin_usage_curl_url(
         .as_deref()
         .filter(|value| !value.is_empty())
     {
-        return state
-            .build_passthrough_path_url(&endpoint.base_url, custom_path, None, &[])
+        return url::build_passthrough_path_url(&endpoint.base_url, custom_path, None, &[])
             .unwrap_or_else(|| endpoint.base_url.clone());
     }
 
     match api_format {
         value if value.starts_with("claude:") => {
-            state.build_claude_messages_url(&endpoint.base_url, None)
+            url::build_claude_messages_url(&endpoint.base_url, None)
         }
-        value if value.starts_with("gemini:") => state
-            .build_gemini_content_url(
-                &endpoint.base_url,
-                item.target_model.as_deref().unwrap_or(item.model.as_str()),
-                item.is_stream,
-                None,
-            )
-            .unwrap_or_else(|| endpoint.base_url.clone()),
+        value if value.starts_with("gemini:") => url::build_gemini_content_url(
+            &endpoint.base_url,
+            item.target_model.as_deref().unwrap_or(item.model.as_str()),
+            item.is_stream,
+            None,
+        )
+        .unwrap_or_else(|| endpoint.base_url.clone()),
         value if value.starts_with("openai:") => {
-            state.build_openai_chat_url(&endpoint.base_url, None)
+            url::build_openai_chat_url(&endpoint.base_url, None)
         }
         _ => endpoint.base_url.clone(),
     }

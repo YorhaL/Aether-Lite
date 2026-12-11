@@ -44,14 +44,6 @@ describe('failure diagnostic paths', () => {
     })
   })
 
-  it('uses the reverse format direction for response conversion', () => {
-    const result = buildFailureDiagnosticBundle(payload, candidate({ error_message: 'invalid enum value "future" for claude:messages.stop_reason' }))
-    expect(result.diagnostic).toMatchObject({
-      stage: 'response', path_source: 'message_inference', actual: 'future',
-      source_format: 'claude:messages', target_format: 'openai:chat',
-    })
-  })
-
   it.each([
     ['claude:messages', '$.delta.stop_reason'],
     ['openai:chat', '$.choices[*].finish_reason'],
@@ -67,24 +59,23 @@ describe('failure diagnostic paths', () => {
     })
   })
 
-  it('does not replace a structured finish reason path with a protocol guess', () => {
-    const result = buildFailureDiagnosticBundle(payload, candidate({
-      error_type: 'stream_terminal_error', error_message: 'unsupported provider stream finish reason: future_reason',
-      extra_data: { failure_diagnostic: { stage: 'stream', path: '$.message.stop_reason' } },
-    }))
-    expect(result.diagnostic).toMatchObject({ path: '$.message.stop_reason', path_source: 'structured' })
-  })
-
-  it('keeps generic parse failures explicitly incomplete instead of inventing a path', () => {
-    const result = buildFailureDiagnosticBundle(payload, candidate({ error_message: 'failed to parse claude:messages response' }))
-    expect(result.diagnostic).toMatchObject({ code: 'response_parse_failed', path: '$', path_source: 'unavailable', missing_context: ['field_path'] })
+  it.each([
+    ['uses the reverse format direction for response conversion',
+      { error_message: 'invalid enum value "future" for claude:messages.stop_reason' }, '',
+      { stage: 'response', path_source: 'message_inference', actual: 'future', source_format: 'claude:messages', target_format: 'openai:chat' }],
+    ['does not replace a structured finish reason path with a protocol guess',
+      { error_type: 'stream_terminal_error', error_message: 'unsupported provider stream finish reason: future_reason', extra_data: { failure_diagnostic: { stage: 'stream', path: '$.message.stop_reason' } } }, '',
+      { path: '$.message.stop_reason', path_source: 'structured' }],
+    ['keeps generic parse failures explicitly incomplete instead of inventing a path',
+      { error_message: 'failed to parse claude:messages response' }, '',
+      { code: 'response_parse_failed', path: '$', path_source: 'unavailable', missing_context: ['field_path'] }],
+    ['uses the selected error-flow message rather than a generic fallback',
+      { error_message: 'execution runtime returned non-success status 500' }, 'unaudited field metadata.private in claude:messages cannot be converted to openai:chat: no mapping',
+      { code: 'unaudited_field', path: '$.metadata.private' }],
+  ] as const)('%s', (_name, overrides, rawMessage, expected) => {
+    const result = buildFailureDiagnosticBundle(payload, candidate(overrides as Partial<CandidateRecord>), null, rawMessage)
+    expect(result.diagnostic).toMatchObject(expected)
     expect(result.reproduction).toMatchObject({ status: 'not_loaded' })
-  })
-
-  it('uses the selected error-flow message rather than a generic fallback', () => {
-    const result = buildFailureDiagnosticBundle(payload, candidate({ error_message: 'execution runtime returned non-success status 500' }), null,
-      'unaudited field metadata.private in claude:messages cannot be converted to openai:chat: no mapping')
-    expect(result.diagnostic).toMatchObject({ code: 'unaudited_field', path: '$.metadata.private' })
   })
 
   it('does not expose hidden diagnostics through compatibility aliases', () => {

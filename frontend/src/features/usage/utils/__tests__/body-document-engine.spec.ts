@@ -55,7 +55,7 @@ describe('worker-owned body previews', () => {
     expect(page.lines).toHaveLength(JSON_PAGE_SIZE)
     expect(page.hasNext).toBe(true)
     expect(page.lines.some(line => line.continuation)).toBe(true)
-    expect(page.lines.every(line => (line.tokens ?? []).reduce((length, token) => length + token.text.length, 0) <= JSON_TEXT_CHUNK_SIZE)).toBe(true)
+    expect(page.lines.every(line => (line.tokens).reduce((length, token) => length + token.text.length, 0) <= JSON_TEXT_CHUNK_SIZE)).toBe(true)
     const next = document.json({ page: 1, expandDepth: 999 })
     expect(new Set([...page.lines, ...next.lines].map(line => line.id)).size).toBe(JSON_PAGE_SIZE * 2)
     expect(JSON.parse(document.copy())).toEqual(value)
@@ -70,7 +70,7 @@ describe('worker-owned body previews', () => {
     const giant = new BodyDocumentEngine({ [key]: value })
     const lines = giant.json().lines
     expect(lines.every(line => line.id.length < 40)).toBe(true)
-    expect(lines.filter(line => line.lineNumber === 2).flatMap(line => line.tokens ?? []).map(token => token.text).join('')).toBe(`${JSON.stringify(key)}: ${JSON.stringify(value)}`)
+    expect(lines.filter(line => line.lineNumber === 2).flatMap(line => line.tokens).map(token => token.text).join('')).toBe(`${JSON.stringify(key)}: ${JSON.stringify(value)}`)
     expect(JSON.parse(giant.copy())).toEqual({ [key]: value })
   })
 
@@ -110,12 +110,12 @@ describe('worker-owned body previews', () => {
     expect(preview.truncated).toBe(true)
     expect(JSON.stringify(preview).length).toBeLessThan(70_000)
     expect(document.copy(options)).toContain(content)
-    expect(document.conversationPage({ ...options, page: 1 }).result.blocks.length).toBeGreaterThan(0)
+    expect(document.conversationPage({ ...options, page: 1 }).result.messages.length).toBeGreaterThan(0)
   })
 
   it.each([null, false, 0])('keeps the primitive %s as a valid document', value => {
     const document = new BodyDocumentEngine(value)
-    expect(document.json().lines[0].value).toBe(value)
+    expect(document.json().lines[0].tokens[0].text).toBe(String(value))
     expect(document.copy()).toBe(JSON.stringify(value))
   })
 })

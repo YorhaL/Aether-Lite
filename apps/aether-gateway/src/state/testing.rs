@@ -10,27 +10,6 @@ use sha2::{Digest, Sha256};
 use super::{AppState, FrontdoorRuntimeGuardConfig, GatewayDataState};
 use crate::usage;
 
-fn auth_email_storage_key_digest_for_tests(domain: &str, parts: &[&str]) -> String {
-    let secret = std::env::var("JWT_SECRET_KEY")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "aether-rust-test-jwt-secret-32-bytes-minimum".to_string());
-    let mut mac = hmac::Hmac::<Sha256>::new_from_slice(secret.as_bytes())
-        .expect("HMAC should accept the test auth key");
-    mac.update(b"aether-auth-email-storage-v1\0");
-    mac.update(domain.as_bytes());
-    for part in parts {
-        mac.update(b"\0");
-        mac.update(part.as_bytes());
-    }
-    mac.finalize()
-        .into_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 #[cfg(test)]
 impl AppState {
     pub(crate) fn with_data_state_for_tests(mut self, data_state: GatewayDataState) -> Self {
@@ -74,73 +53,6 @@ impl AppState {
         self.execution_runtime_sync_override = Some(super::app::TestExecutionRuntimeSyncOverride(
             Arc::new(override_fn),
         ));
-        self
-    }
-
-    pub(crate) fn with_auth_session_for_tests(
-        self,
-        session: crate::data::state::StoredUserSessionRecord,
-    ) -> Self {
-        self.with_auth_sessions_for_tests([session])
-    }
-
-    pub(crate) fn with_auth_sessions_for_tests<I>(mut self, sessions: I) -> Self
-    where
-        I: IntoIterator<Item = crate::data::state::StoredUserSessionRecord>,
-    {
-        let store = self
-            .auth_session_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        let mut guard = store.lock().expect("auth session store should lock");
-        for session in sessions {
-            guard.insert(format!("{}:{}", session.user_id, session.id), session);
-        }
-        drop(guard);
-        self
-    }
-
-    pub(crate) fn with_auth_users_for_tests<I>(mut self, users: I) -> Self
-    where
-        I: IntoIterator<Item = aether_db::repository::users::StoredUserAuthRecord>,
-    {
-        let store = self
-            .auth_user_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        let mut guard = store.lock().expect("auth user store should lock");
-        for user in users {
-            guard.insert(user.id.clone(), user);
-        }
-        drop(guard);
-        self
-    }
-
-    pub(crate) fn without_auth_user_store_for_tests(mut self) -> Self {
-        self.auth_user_store = None;
-        self
-    }
-
-    pub(crate) fn without_auth_session_store_for_tests(mut self) -> Self {
-        self.auth_session_store = None;
-        self
-    }
-
-    pub(crate) fn without_auth_user_model_capability_store_for_tests(mut self) -> Self {
-        self.auth_user_model_capability_store = None;
-        self
-    }
-
-    pub(crate) fn with_auth_wallets_for_tests<I>(mut self, wallets: I) -> Self
-    where
-        I: IntoIterator<Item = aether_db::repository::wallet::StoredWalletSnapshot>,
-    {
-        let store = self
-            .auth_wallet_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        let mut guard = store.lock().expect("auth wallet store should lock");
-        for wallet in wallets {
-            guard.insert(wallet.id.clone(), wallet);
-        }
-        drop(guard);
         self
     }
 
@@ -275,91 +187,5 @@ impl AppState {
             .iter()
             .filter(|raw_key| guard.remove(raw_key.as_str()).is_some())
             .count()
-    }
-
-    pub(crate) fn with_auth_email_verification_pending_for_tests(
-        mut self,
-        email: &str,
-        code: &str,
-        verification_token: &str,
-        created_at: chrono::DateTime<chrono::Utc>,
-    ) -> Self {
-        let code_hash = format!(
-            "{:x}",
-            Sha256::digest(
-                format!(
-                    "aether-email-verification\0{}\0{}",
-                    verification_token.trim(),
-                    code.trim()
-                )
-                .as_bytes()
-            )
-        );
-        let verification_token_hash =
-            format!("{:x}", Sha256::digest(verification_token.trim().as_bytes()));
-        let normalized_email = email.trim().to_ascii_lowercase();
-        let key = format!(
-            "email:verification:{}",
-            auth_email_storage_key_digest_for_tests("pending", &[normalized_email.as_str()])
-        );
-        let value = json!({
-            "code_hash": code_hash,
-            "created_at": created_at.to_rfc3339(),
-            "verification_token_hash": verification_token_hash,
-        })
-        .to_string();
-        let store = self
-            .auth_email_verification_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        store
-            .lock()
-            .expect("auth email verification store should lock")
-            .insert(key.clone(), value.clone());
-        self.runtime_state
-            .kv_set_local_nowait(&key, value, Some(Duration::from_secs(600)));
-        self
-    }
-
-    pub(crate) fn with_auth_email_verified_for_tests(
-        mut self,
-        email: &str,
-        verification_token: &str,
-    ) -> Self {
-        let normalized_email = email.trim().to_ascii_lowercase();
-        let key = format!(
-            "email:verified:{}",
-            auth_email_storage_key_digest_for_tests(
-                "registration-proof",
-                &[normalized_email.as_str(), verification_token.trim()]
-            )
-        );
-        let store = self
-            .auth_email_verification_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        store
-            .lock()
-            .expect("auth email verification store should lock")
-            .insert(key.clone(), "verified".to_string());
-        self.runtime_state.kv_set_local_nowait(
-            &key,
-            "verified".to_string(),
-            Some(Duration::from_secs(3600)),
-        );
-        self
-    }
-
-    pub(crate) fn with_auth_user_model_capability_settings_for_tests(
-        mut self,
-        user_id: &str,
-        settings: serde_json::Value,
-    ) -> Self {
-        let store = self
-            .auth_user_model_capability_store
-            .get_or_insert_with(|| Arc::new(StdMutex::new(HashMap::new())));
-        store
-            .lock()
-            .expect("auth user model capability store should lock")
-            .insert(user_id.to_string(), settings);
-        self
     }
 }

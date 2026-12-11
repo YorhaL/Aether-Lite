@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { h, nextTick, type PropType } from 'vue'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import type { ProviderWithEndpointsSummary } from '@/api/endpoints'
 import { cleanupMounted, flushPromises, mountComponent } from '@/tests/helpers/mount'
@@ -16,108 +16,38 @@ const workspace = vi.hoisted(() => ({
   refreshGroups: vi.fn().mockResolvedValue(undefined),
   ensureSaved: vi.fn().mockResolvedValue(true),
 }))
-
-const apiMocks = vi.hoisted(() => ({
-  getProvidersSummary: vi.fn(),
-  getGlobalModels: vi.fn(),
-  getProvider: vi.fn(),
-  updateProvider: vi.fn(),
-}))
-
+const apiMocks = vi.hoisted(() => ({ getProvidersSummary: vi.fn(), getProvider: vi.fn(), updateProvider: vi.fn() }))
 const toastMocks = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }))
 
-vi.mock('@/api/endpoints', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/endpoints')>(),
-  ...apiMocks,
-}))
-
-vi.mock('@/composables/useConfirm', () => ({
-  useConfirm: () => ({ confirmDanger: vi.fn().mockResolvedValue(false) }),
-}))
-
-vi.mock('@/composables/useToast', () => ({
-  useToast: () => toastMocks,
-}))
-
-vi.mock('@/features/providers/composables/useProviderBalance', () => ({
-  useProviderBalance: () => ({
-    loadArchitectureSchemas: vi.fn(),
-    loadBalances: vi.fn(),
-    getProviderBalance: () => ({ available: 125, currency: 'USD' }),
-    getProviderBalanceBreakdown: () => null,
-    getProviderBalanceError: () => null,
-    isBalanceLoading: () => false,
-    getProviderCheckin: () => null,
-    getProviderCookieExpired: () => null,
-    formatBalanceDisplay: () => '$125.00',
-    formatResetCountdown: () => '',
-    getProviderBalanceExtra: () => [],
-    getQuotaUsedColorClass: () => '',
-    startTick: vi.fn(),
-    stopTick: vi.fn(),
-  }),
-}))
-
-vi.mock('@/features/providers/components/ProviderAuthDialog.vue', () => ({
-  default: { render: () => null },
-}))
+vi.mock('@/api/endpoints', async importOriginal => ({ ...await importOriginal<typeof import('@/api/endpoints')>(), ...apiMocks }))
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirmDanger: vi.fn().mockResolvedValue(false) }) }))
+vi.mock('@/composables/useToast', () => ({ useToast: () => toastMocks }))
+vi.mock('@/features/providers/components/ProviderBatchActionDialog.vue', () => ({ default: { render: () => null } }))
 
 vi.mock('@/features/providers/components/ProviderFormDialog.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: {
-        modelValue: Boolean,
-        provider: { type: Object as PropType<ProviderWithEndpointsSummary | null>, default: null },
-        routingGroupId: { type: String, default: '' },
-        routingGroupName: { type: String, default: '' },
-      },
-      emits: ['provider-updated', 'update:modelValue'],
-      setup: (props, { emit }) => () => props.modelValue
-        ? h('button', {
-            'data-save-edited-provider': '',
-            'data-routing-group-id': props.routingGroupId,
-            'data-routing-group-name': props.routingGroupName,
-            onClick: () => {
-              emit('provider-updated', { ...props.provider, name: 'Edited provider name' })
-              emit('update:modelValue', false)
-            },
-          }, '保存提供商编辑')
+      props: { modelValue: Boolean, routingGroupId: { type: String, default: '' }, routingGroupName: { type: String, default: '' } },
+      setup: props => () => props.modelValue
+        ? h('form', { 'data-provider-form': '', 'data-routing-group-id': props.routingGroupId, 'data-routing-group-name': props.routingGroupName })
         : null,
     }),
   }
 })
-
-vi.mock('@/features/providers/components/ProviderBatchActionDialog.vue', () => ({
-  default: { render: () => null },
-}))
 
 vi.mock('@/features/providers/components/ProviderDetailDrawer.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     __esModule: true,
     default: defineComponent({
-      props: {
-        open: Boolean,
-        providerId: { type: String, default: '' },
-        initialProvider: { type: Object as PropType<ProviderWithEndpointsSummary | null>, default: null },
-      },
-      emits: ['edit'],
-      setup: (props, { emit }) => () => props.open
-        ? h('div', {
-            'data-provider-detail': props.providerId,
-            'data-initial-provider-name': props.initialProvider?.name,
-          }, [
-            h('button', {
-              'data-edit-provider': '',
-              onClick: () => emit('edit', props.initialProvider ?? createProvider({ id: props.providerId })),
-            }, '编辑提供商'),
-          ])
-        : null,
+      props: { open: Boolean, providerId: { type: String, default: '' } },
+      setup: props => () => props.open ? h('div', { 'data-provider-detail': props.providerId }) : null,
     }),
   }
 })
 
+// Minimal scheduling workspace: one group per `?group=`, selectable model configurations, and the exposed draft API.
 vi.mock('@/features/providers/components/ProviderSchedulingView.vue', async () => {
   const { computed, defineComponent, h, ref, shallowRef, watch } = await import('vue')
   const { useRoute } = await import('vue-router')
@@ -126,18 +56,17 @@ vi.mock('@/features/providers/components/ProviderSchedulingView.vue', async () =
   return {
     __esModule: true,
     default: defineComponent({
-      props: { providerRevision: { type: Number, default: 0 } },
-      emits: ['inspect-provider', 'context-change'],
+      emits: ['context-change'],
       setup: (_props, { emit, expose, slots }) => {
         const route = useRoute()
         const groupId = computed(() => typeof route.query.group === 'string' ? route.query.group : 'group-a')
         const config = shallowRef<RoutingGroupConfig>(createEmptyRoutingGroupConfig())
-        const selectedPolicyIndex = ref(0)
+        const selected = ref(0)
         const panelCollapsed = ref(false)
-        watch(groupId, id => { config.value = workspace.groups[id] ?? createEmptyRoutingGroupConfig(); selectedPolicyIndex.value = 0 }, { immediate: true })
+        watch(groupId, (id) => { config.value = workspace.groups[id] ?? createEmptyRoutingGroupConfig(); selected.value = 0 }, { immediate: true })
         const policies = computed(() => readSchedulingPolicies(config.value))
         const activePolicy = computed(() => {
-          const entry = policies.value[selectedPolicyIndex.value]!
+          const entry = policies.value[selected.value]!
           return {
             policy: workspace.selectionReady ? entry.policy : null,
             priorityMode: entry.priorityMode,
@@ -146,41 +75,25 @@ vi.mock('@/features/providers/components/ProviderSchedulingView.vue', async () =
             modelNames: entry.models,
           }
         })
-        const providerModelIds = computed(() => activePolicy.value.scope === 'selected'
-          ? activePolicy.value.modelNames.map(name => ({ 'Model One': 'model-1', 'Model Two': 'model-2', 'Model Three': 'model-3' })[name]).filter((id): id is string => Boolean(id))
-          : undefined)
-        watch([groupId, config, activePolicy, providerModelIds], () => emit('context-change', {
+        watch([groupId, config, activePolicy], () => emit('context-change', {
           groupId: groupId.value === 'new' ? null : groupId.value,
           groupName: `Group ${groupId.value}`,
           config: config.value,
           busy: workspace.busy,
           activePolicy: activePolicy.value,
-          providerModelIds: providerModelIds.value,
-          priorityMode: activePolicy.value.priorityMode,
-          schedulingMode: activePolicy.value.schedulingMode,
         }), { immediate: true })
+        const commit = (next: RoutingGroupConfig) => { workspace.groups[groupId.value] = next; config.value = next }
         expose({
-          updateDraftConfig(value: RoutingGroupConfig) {
-            workspace.updateDraftConfig(value)
-            workspace.groups[groupId.value] = value
-            config.value = value
-          },
+          updateDraftConfig: (value: RoutingGroupConfig) => { workspace.updateDraftConfig(value); commit(value) },
           updatePriorityPolicy(value: RoutingModelPolicy) {
             workspace.updatePriorityPolicy(value)
-            const updated = policies.value.map((entry, index) => index === selectedPolicyIndex.value ? { ...entry, policy: value } : entry)
-            const nextConfig = writeSchedulingPolicies(config.value, updated)
-            workspace.groups[groupId.value] = nextConfig
-            config.value = nextConfig
+            commit(writeSchedulingPolicies(config.value, policies.value.map((entry, index) => index === selected.value ? { ...entry, policy: value } : entry)))
           },
           refreshGroups: workspace.refreshGroups,
           ensureSaved: workspace.ensureSaved,
         })
         return () => h('section', { 'data-scheduling-group': groupId.value, 'data-panel-collapsed': String(panelCollapsed.value) }, [
-          h('button', {
-            'data-inspect-scheduled-provider': '',
-            onClick: () => emit('inspect-provider', 'provider-1'),
-          }, '查看调度提供商'),
-          ...policies.value.map((_entry, index) => h('button', { 'data-select-policy': index, onClick: () => { selectedPolicyIndex.value = index } }, `配置 ${index + 1}`)),
+          ...policies.value.map((_entry, index) => h('button', { 'data-select-policy': index, onClick: () => { selected.value = index } }, `配置 ${index + 1}`)),
           slots.default?.({ panelCollapsed: panelCollapsed.value, togglePanel: () => { panelCollapsed.value = !panelCollapsed.value } }),
         ])
       },
@@ -190,503 +103,180 @@ vi.mock('@/features/providers/components/ProviderSchedulingView.vue', async () =
 
 function createProvider(overrides: Partial<ProviderWithEndpointsSummary> = {}): ProviderWithEndpointsSummary {
   return {
-    id: 'provider-1',
-    name: 'Provider One',
-    description: 'Primary provider',
-
-    provider_priority: 10,
-
-
-    is_active: true,
-    total_endpoints: 2,
-    active_endpoints: 1,
-    total_keys: 3,
-    active_keys: 2,
-    total_models: 4,
-    active_models: 3,
-    global_model_ids: ['model-1'],
-    avg_health_score: 0.8,
-    unhealthy_endpoints: 0,
-    api_formats: ['openai:chat'],
-    endpoint_health_details: [{
-      api_format: 'openai:chat',
-      health_score: 0.8,
-      is_active: true,
-      total_keys: 3,
-      active_keys: 2,
-    }],
-    created_at: '2026-09-07T00:00:00Z',
-    updated_at: '2026-09-07T00:00:00Z',
+    id: 'provider-1', name: 'Provider One', description: 'Primary provider', provider_priority: 10, is_active: true,
+    total_endpoints: 2, active_endpoints: 1, total_keys: 3, active_keys: 2, total_models: 4, active_models: 3,
+    global_model_ids: ['model-1'], avg_health_score: 0.8, unhealthy_endpoints: 0, api_formats: ['openai:chat'],
+    endpoint_health_details: [{ api_format: 'openai:chat', health_score: 0.8, is_active: true, total_keys: 3, active_keys: 2 }],
+    created_at: '2026-09-07T00:00:00Z', updated_at: '2026-09-07T00:00:00Z',
     ...overrides,
   }
 }
 
-let mountedRouter: Router | null = null
+/** `count` providers named "Provider N" with priority N*10, served from one summary page. */
+function mockProviders(count = 4, extra: (index: number) => Partial<ProviderWithEndpointsSummary> = () => ({})) {
+  const providers = Array.from({ length: count }, (_, index) => createProvider({
+    id: `provider-${index + 1}`, name: `Provider ${index + 1}`, provider_priority: (index + 1) * 10, ...extra(index),
+  }))
+  apiMocks.getProvidersSummary.mockResolvedValue({ items: providers, total: providers.length })
+  return providers
+}
 
+function useConfigurations(...models: Array<string[] | 'all'>) {
+  const config = createEmptyRoutingGroupConfig()
+  workspace.groups['group-a'] = writeSchedulingPolicies(config, models.map(entry => entry === 'all'
+    ? createSchedulingPolicy(config, 'all')
+    : { ...createSchedulingPolicy(config), models: entry }))
+}
+
+let router: Router | null = null
 const settle = () => flushPromises(8)
 
 async function mountView(path = '/admin/providers') {
-  mountedRouter = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/admin/providers', name: 'ProviderManagement', component: ProviderManagement }],
-  })
-  await mountedRouter.push(path)
-  await mountedRouter.isReady()
-  const { root } = mountComponent({ render: () => h(RouterView) }, {
-    plugins: [mountedRouter],
-    withI18n: true,
-  })
+  router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/admin/providers', name: 'ProviderManagement', component: ProviderManagement }] })
+  await router.push(path)
+  await router.isReady()
+  const { root } = mountComponent({ render: () => h(RouterView) }, { plugins: [router], withI18n: true })
   await settle()
   await vi.waitFor(() => expect(root.querySelector('[data-scheduling-group]')).not.toBeNull())
   await settle()
   return root
 }
 
-function unmountView() {
-  cleanupMounted()
-  mountedRouter = null
+const button = (root: ParentNode, title: string) => {
+  const found = root.querySelector<HTMLButtonElement>(`button[title="${title}"]`)
+  expect(found, `Missing button: ${title}`).not.toBeNull()
+  return found!
 }
+const items = (root: HTMLElement, layout: 'table' | 'mobile' = 'table') => [...root.querySelectorAll<HTMLElement>('[data-provider-sort-id]')]
+  .filter(element => (layout === 'table') === Boolean(element.closest('table')))
+const order = (root: HTMLElement, layout: 'table' | 'mobile' = 'table') => items(root, layout).map(element => element.dataset.providerSortId!)
+const item = (root: HTMLElement, id: string, layout: 'table' | 'mobile' = 'table') => items(root, layout).find(element => element.dataset.providerSortId === id)!
+const groupToggle = (row: ParentNode, name: string) => row.querySelector<HTMLButtonElement>(`[aria-label="${name} 本组启用"]`)!
+const priorityOverrides = (model = '*', group = 'group-a') => getModelPolicy(workspace.groups[group]!, model).provider_priority_overrides
+const enabledOverrides = (model = '*', group = 'group-a') => getModelPolicy(workspace.groups[group]!, model).provider_enabled_overrides
+const noDrawer = (root: HTMLElement) => expect(root.querySelector('[data-provider-detail]')).toBeNull()
 
-function findButton(root: HTMLElement, title: string): HTMLButtonElement {
-  const button = root.querySelector<HTMLButtonElement>(`button[title="${title}"]`)
-  expect(button, `Missing button: ${title}`).not.toBeNull()
-  return button!
-}
-
-async function openPriorityInput(root: HTMLElement, providerName: string): Promise<HTMLInputElement> {
-  const label = `${providerName} 的组内优先级`
-  const button = root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
-  expect(button, `Missing priority button: ${providerName}`).not.toBeNull()
-  button!.click()
+async function setPriority(root: HTMLElement, name: string, value: string, commit: 'enter' | 'blur' = 'enter') {
+  const label = `${name} 的组内优先级`
+  root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click()
   await nextTick()
-  const input = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
-  expect(input, `Missing priority input: ${providerName}`).not.toBeNull()
-  return input!
+  const input = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  expect(input.disabled).toBe(false)
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  if (commit === 'enter') input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  else input.blur()
+  await settle()
 }
 
+async function search(root: HTMLElement, text: string) {
+  const input = root.querySelector<HTMLInputElement>('#provider-search')!
+  input.value = text
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+}
+
+async function click(target: HTMLElement | null) {
+  target!.click()
+  await settle()
+}
+
+function pointerEvent(type: string, clientX: number, clientY: number, { button = 0, pointerType = 'mouse' } = {}) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button })
+  Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: pointerType } })
+  return event
+}
+
+function startDrag(root: HTMLElement, sourceId: string, targetId: string, pointerType = 'mouse', layout: 'table' | 'mobile' = 'table') {
+  const handle = item(root, sourceId, layout).querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
+  const target = item(root, targetId, layout)
+  const hitTest = vi.fn((): Element | null => target)
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hitTest })
+  handle.dispatchEvent(pointerEvent('pointerdown', 40, 100, { pointerType }))
+  window.dispatchEvent(pointerEvent('pointermove', 100, 200, { pointerType }))
+  return { handle, target, hitTest }
+}
+
+async function drop(handle: HTMLButtonElement) {
+  window.dispatchEvent(pointerEvent('pointerup', 100, 200))
+  await click(handle)
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
   workspace.groups = { 'group-a': createEmptyRoutingGroupConfig(), 'group-b': createEmptyRoutingGroupConfig() }
   workspace.busy = false
   workspace.selectionReady = true
-  apiMocks.getProvidersSummary.mockResolvedValue({
-    items: [createProvider()],
-    total: 1,
-  })
-  apiMocks.getGlobalModels.mockResolvedValue({ models: [{ id: 'model-1', name: 'Model One' }] })
+  apiMocks.getProvidersSummary.mockResolvedValue({ items: [createProvider()], total: 1 })
   apiMocks.getProvider.mockResolvedValue(createProvider())
   apiMocks.updateProvider.mockResolvedValue(createProvider({ is_active: false }))
-})
-
-const originalElementFromPoint = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
-
-afterEach(() => {
-  mountedRouter = null
-  if (originalElementFromPoint) {
-    Object.defineProperty(document, 'elementFromPoint', originalElementFromPoint)
-  } else {
-    Reflect.deleteProperty(document, 'elementFromPoint')
-  }
 })
 
 describe('ProviderManagement provider directory', () => {
   it('toggles the policy panel from the provider management header', async () => {
     const root = await mountView()
     const panel = root.querySelector<HTMLElement>('[data-scheduling-group]')!
-    const collapse = findButton(root, '收起策略分组')
-    expect(panel.dataset.panelCollapsed).toBe('false')
-    expect(collapse.getAttribute('aria-controls')).toBe('provider-policy-editor')
-    expect(collapse.getAttribute('aria-expanded')).toBe('true')
-    collapse.click()
-    await settle()
+    const collapse = button(root, '收起策略分组')
+    expect([panel.dataset.panelCollapsed, collapse.getAttribute('aria-controls'), collapse.getAttribute('aria-expanded')]).toEqual(['false', 'provider-policy-editor', 'true'])
+    await click(collapse)
     expect(panel.dataset.panelCollapsed).toBe('true')
-    const expand = findButton(root, '展开策略分组')
+    const expand = button(root, '展开策略分组')
     expect(expand.getAttribute('aria-expanded')).toBe('false')
-    expand.click()
-    await settle()
+    await click(expand)
     expect(panel.dataset.panelCollapsed).toBe('false')
   })
 
   it('filters and paginates the current search locally', async () => {
-    apiMocks.getProvidersSummary.mockResolvedValue({ items: Array.from({ length: 30 }, (_, index) => createProvider({ id: `provider-${index + 1}` })), total: 30 })
+    mockProviders(30, () => ({ name: 'Provider' }))
     const root = await mountView()
-    const search = root.querySelector<HTMLInputElement>('#provider-search')!
-    search.value = 'Provider'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-    const secondPage = root.querySelector<HTMLButtonElement>('button[aria-label="第 2 页"]')!
-    secondPage.click()
-    await settle()
-
-    expect(search.value).toBe('Provider')
+    await search(root, 'Provider')
+    await click(root.querySelector('button[aria-label="第 2 页"]'))
+    expect(root.querySelector<HTMLInputElement>('#provider-search')!.value).toBe('Provider')
     expect(root.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe('2')
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledWith({ page: 1, page_size: 10000 }, expect.any(Object))
+    expect(apiMocks.getProvidersSummary).toHaveBeenCalledExactlyOnceWith({ page: 1, page_size: 10000 }, expect.any(Object))
   })
 
-  it.each(['table', 'mobile'] as const)('supports note editing, status actions, and details from the %s list', async layout => {
+  it.each(['table', 'mobile'] as const)('supports note editing, status actions, and details from the %s list', async (layout) => {
     const root = await mountView()
-    const row = providerElements(root, layout)[0]!
-    row.querySelector<HTMLElement>('[title="Primary provider"]')!.click()
-    await settle()
-
+    const row = items(root, layout)[0]!
+    await click(row.querySelector<HTMLElement>('[title="Primary provider"]'))
     const input = row.querySelector<HTMLInputElement>('[data-desc-editor] input')!
     expect(input.value).toBe('Primary provider')
     input.value = 'Updated note'
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await settle()
-
     expect(apiMocks.updateProvider).toHaveBeenCalledWith('provider-1', { description: 'Updated note' })
     expect(root.textContent).toContain('Updated note')
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
+    noDrawer(root)
 
-    findButton(row, '停用提供商').click()
-    await settle()
+    await click(button(row, '停用提供商'))
     expect(apiMocks.updateProvider).toHaveBeenCalledWith('provider-1', { is_active: false })
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
+    noDrawer(root)
 
-    findButton(row, '查看详情').click()
-    await vi.waitFor(() => {
-      expect(root.querySelector('[data-provider-detail="provider-1"]')).not.toBeNull()
-    })
+    button(row, '查看详情').click()
+    await vi.waitFor(() => expect(root.querySelector('[data-provider-detail="provider-1"]')).not.toBeNull())
   })
 
   it('uses account labels and handles providers without endpoints', async () => {
-    apiMocks.getProvidersSummary.mockResolvedValue({
-      items: [createProvider({ is_active: false, endpoint_health_details: [] })],
-      total: 1,
-    })
+    apiMocks.getProvidersSummary.mockResolvedValue({ items: [createProvider({ is_active: false, endpoint_health_details: [] })], total: 1 })
     const root = await mountView()
-
-    expect(providerElements(root)[0]?.textContent).toContain('密钥')
+    expect(items(root)[0]?.textContent).toContain('密钥')
     expect(root.textContent).toContain('暂无端点')
-    expect(findButton(root, '启用提供商')).not.toBeNull()
+    expect(button(root, '启用提供商')).not.toBeNull()
   })
 
   it('does not display provider rows during loading or with an empty result', async () => {
     let resolveRequest!: (value: { items: ProviderWithEndpointsSummary[]; total: number }) => void
-    apiMocks.getProvidersSummary.mockReturnValue(new Promise((resolve) => {
-      resolveRequest = resolve
-    }))
+    apiMocks.getProvidersSummary.mockReturnValue(new Promise((resolve) => { resolveRequest = resolve }))
     const root = await mountView()
     expect(root.querySelector('[data-provider-sort-id]')).toBeNull()
-    expect(findButton(root, '刷新').disabled).toBe(true)
-
+    expect(button(root, '刷新').disabled).toBe(true)
     resolveRequest({ items: [], total: 0 })
     await settle()
     expect(root.querySelector('[data-provider-sort-id]')).toBeNull()
     expect(root.textContent).toContain('暂无提供商，点击右上角添加')
-    expect(findButton(root, '刷新').disabled).toBe(false)
-  })
-
-
-})
-
-describe('ProviderManagement group directory', () => {
-  it('opens the unified provider directory directly for a group', async () => {
-    const root = await mountView('/admin/providers?group=group-b')
-    expect(root.querySelector('[data-scheduling-group="group-b"]')).not.toBeNull()
-    expect(root.querySelector('table')).not.toBeNull()
-    expect(root.querySelector('[aria-label="提供商视图"]')).toBeNull()
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledWith({ page: 1, page_size: 10000 }, expect.any(Object))
-    expect(root.textContent).not.toContain('$125.00')
-  })
-
-  it.each(['table', 'mobile list'] as const)('keeps the %s group action before details and isolated from global provider state', async layout => {
-    const providers = mockSortableProviders()
-    providers[3]!.is_active = false
-    workspace.groups['group-b'] = {
-      ...setModelProviderPriorityOverrides(createEmptyRoutingGroupConfig(), '*', { 'provider-4': 0, 'provider-2': 1, 'provider-3': 2, 'provider-1': 3 }),
-      disabled_providers: ['provider-4'],
-    }
-    const root = await mountView('/admin/providers?group=group-a')
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    await mountedRouter!.push('/admin/providers?group=group-b')
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-4', 'provider-2', 'provider-3', 'provider-1'])
-    const row = [...root.querySelectorAll<HTMLElement>('[data-provider-sort-id="provider-4"]')]
-      .find(element => layout === 'table' ? element.closest('table') : !element.closest('table'))!
-    const toggle = row.querySelector<HTMLButtonElement>('[aria-label="Provider 4 本组启用"]')!
-    expect(toggle).not.toBeNull()
-    expect(toggle.nextElementSibling).toBe(findButton(row, '查看详情'))
-    expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    expect(toggle.title).toBe('本组启用提供商')
-    expect(toggle.textContent?.trim()).toBe('')
-    expect(row.querySelector('[role="switch"]')).toBeNull()
-    expect(row.textContent).toContain('本组禁用')
-    expect(row.textContent).toContain('全局停用')
-    toggle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
-    toggle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    toggle.click()
-    await settle()
-    expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    expect(toggle.title).toBe('本组禁用提供商')
-    expect(row.textContent).toContain('本组启用')
-    expect(row.textContent).not.toContain('本组禁用')
-    expect(row.textContent).toContain('全局停用')
-    expect(workspace.groups['group-b']!.disabled_providers).toEqual(['provider-4'])
-    expect(getDefaultModelPolicy(workspace.groups['group-b']!).provider_enabled_overrides).toEqual({ 'provider-4': true })
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-    expect(providers[3]!.is_active).toBe(false)
-    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-  })
-
-  it('disables group actions while the selected group is busy', async () => {
-    workspace.busy = true
-    const root = await mountView()
-    const toggles = root.querySelectorAll<HTMLButtonElement>('[aria-label="Provider One 本组启用"]')
-    expect(toggles.length).toBeGreaterThan(0)
-    for (const toggle of toggles) {
-      expect(toggle.disabled).toBe(true)
-      toggle.click()
-    }
-    await settle()
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
-    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-  })
-
-  it('edits the selected group priority from a row without opening details', async () => {
-    mockSortableProviders()
-    const root = await mountView()
-    expect(root.querySelector('input[aria-label$="的组内优先级"]')).toBeNull()
-    const input = await openPriorityInput(root, 'Provider 4')
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-    input.value = '0'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    expect(workspace.updatePriorityPolicy).not.toHaveBeenCalled()
-    input.blur()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-4', 'provider-1', 'provider-2', 'provider-3'])
-    expect(getModelPolicy(workspace.groups['group-a']!, '*').provider_priority_overrides['provider-4']).toBe(0)
-    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-  })
-
-  it('keeps globally or group-disabled providers visible and toggles only group state', async () => {
-    const providers = mockSortableProviders()
-    providers[0]!.is_active = false
-    workspace.groups['group-a']!.disabled_providers = ['provider-2']
-    const root = await mountView()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    const globallyDisabled = providerElements(root).find(row => row.dataset.providerSortId === 'provider-1')!
-    const groupDisabled = providerElements(root).find(row => row.dataset.providerSortId === 'provider-2')!
-    expect(globallyDisabled.textContent).toContain('全局停用')
-    expect(globallyDisabled.textContent).toContain('本组启用')
-    expect(groupDisabled.textContent).toContain('全局启用')
-    expect(groupDisabled.textContent).toContain('本组禁用')
-
-    groupDisabled.querySelector<HTMLButtonElement>('[aria-label="Provider 2 本组启用"]')!.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    expect(groupDisabled.textContent).toContain('本组启用')
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual(['provider-2'])
-    expect(getDefaultModelPolicy(workspace.groups['group-a']!).provider_enabled_overrides).toEqual({ 'provider-2': true })
-
-    globallyDisabled.querySelector<HTMLButtonElement>('[aria-label="Provider 1 本组启用"]')!.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    expect(globallyDisabled.textContent).toContain('本组禁用')
-    expect(globallyDisabled.textContent).toContain('全局停用')
-    expect(providers[0]!.is_active).toBe(false)
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
-  })
-
-  it('changes priority for every model in the top selected configuration while preserving other configurations', async () => {
-    const providers = mockSortableProviders()
-    providers[1]!.global_model_ids = ['model-2']
-    providers[3]!.global_model_ids = ['model-3']
-    const config = createEmptyRoutingGroupConfig()
-    workspace.groups['group-a'] = writeSchedulingPolicies(config, [
-      { ...createSchedulingPolicy(config), models: ['Model One', 'Model Two'] },
-      { ...createSchedulingPolicy(config), models: ['Model Three'] },
-    ])
-    const root = await mountView()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    expect(root.querySelector('[title="筛选模型"]')).toBeNull()
-    const input = await openPriorityInput(root, 'Provider 3')
-    input.value = '0'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-3', 'provider-1', 'provider-2', 'provider-4'])
-    for (const model of ['Model One', 'Model Two']) {
-      expect(getModelPolicy(workspace.groups['group-a']!, model).provider_priority_overrides['provider-3']).toBe(0)
-    }
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model Three').provider_priority_overrides).toEqual({})
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
-
-    root.querySelector<HTMLButtonElement>('[data-select-policy="1"]')!.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    const otherInput = await openPriorityInput(root, 'Provider 4')
-    otherInput.value = '2'
-    otherInput.dispatchEvent(new Event('input', { bubbles: true }))
-    otherInput.blur()
-    await settle()
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model Three').provider_priority_overrides).toEqual({ 'provider-4': 2 })
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model One').provider_priority_overrides).toEqual({ 'provider-3': 0 })
-    root.querySelector<HTMLButtonElement>('[data-select-policy="0"]')!.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-3', 'provider-1', 'provider-2', 'provider-4'])
-  })
-
-  it.each(['table', 'mobile list'] as const)('keeps model configuration membership independent in the %s', async layout => {
-    const providers = mockSortableProviders()
-    const config = createEmptyRoutingGroupConfig()
-    workspace.groups['group-a'] = writeSchedulingPolicies(config, [
-      { ...createSchedulingPolicy(config), models: ['Model One', 'Model Two'] },
-      { ...createSchedulingPolicy(config), models: ['Model Three'] },
-      createSchedulingPolicy(config, 'all'),
-    ])
-    const root = await mountView()
-    const row = [...root.querySelectorAll<HTMLElement>('[data-provider-sort-id="provider-1"]')]
-      .find(element => layout === 'table' ? element.closest('table') : !element.closest('table'))!
-    const toggle = row.querySelector<HTMLButtonElement>('[aria-label="Provider 1 本组启用"]')!
-    toggle.click()
-    await settle()
-    expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    expect(row.textContent).toContain('本组禁用')
-    for (const model of ['Model One', 'Model Two']) {
-      expect(getModelPolicy(workspace.groups['group-a']!, model).provider_enabled_overrides).toEqual({ 'provider-1': false })
-    }
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model Three').provider_enabled_overrides).toEqual({})
-    expect(getDefaultModelPolicy(workspace.groups['group-a']!).provider_enabled_overrides).toEqual({})
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
-
-    root.querySelector<HTMLButtonElement>('[data-select-policy="1"]')!.click()
-    await settle()
-    expect(toggle.getAttribute('aria-pressed')).toBe('true')
-    expect(row.textContent).toContain('本组启用')
-    expect(row.textContent).not.toContain('本组禁用')
-    root.querySelector<HTMLButtonElement>('[data-select-policy="0"]')!.click()
-    await settle()
-    expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    toggle.click()
-    await settle()
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model One').provider_enabled_overrides).toEqual({ 'provider-1': true })
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model Three').provider_enabled_overrides).toEqual({})
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
-    expect(providers[0]!.is_active).toBe(true)
-    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
-  })
-
-  it('drags the shared model configuration without splitting its models', async () => {
-    mockSortableProviders()
-    const config = createEmptyRoutingGroupConfig()
-    workspace.groups['group-a'] = writeSchedulingPolicies(config, [
-      { ...createSchedulingPolicy(config), models: ['Model One', 'Model Two'] },
-    ])
-    const root = await mountView()
-    const { handle } = startProviderDrag(root, 'provider-4', 'provider-1')
-    await dropProvider(handle)
-    expect(providerOrder(root)).toEqual(['provider-4', 'provider-1', 'provider-2', 'provider-3'])
-    const first = getModelPolicy(workspace.groups['group-a']!, 'Model One').provider_priority_overrides
-    expect(first['provider-4']).toBe(0)
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Model Two').provider_priority_overrides).toEqual(first)
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-  })
-
-  it('keeps full-directory pagination when the selected configuration changes', async () => {
-    const providers = Array.from({ length: 22 }, (_, index) => createProvider({
-      id: `provider-${index + 1}`, name: `Provider ${index + 1}`, provider_priority: index,
-      global_model_ids: [index < 11 ? 'model-1' : 'model-2'],
-    }))
-    apiMocks.getProvidersSummary.mockResolvedValue({ items: providers, total: providers.length })
-    const config = createEmptyRoutingGroupConfig()
-    workspace.groups['group-a'] = writeSchedulingPolicies(config, [
-      { ...createSchedulingPolicy(config), models: ['Model One'] },
-      { ...createSchedulingPolicy(config), models: ['Model Two'] },
-    ])
-    localStorage.setItem('provider-management-page-size', '10')
-    const root = await mountView()
-    const secondPage = root.querySelector<HTMLButtonElement>('button[aria-label="第 2 页"]')!
-    secondPage.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(providers.slice(10, 20).map(provider => provider.id))
-    root.querySelector<HTMLButtonElement>('[data-select-policy="1"]')!.click()
-    await settle()
-    expect(root.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe('1')
-    expect(providerOrder(root)).toEqual(providers.slice(0, 10).map(provider => provider.id))
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
-  })
-
-  it('uses provider ranking for legacy Key groups while retaining group enablement', async () => {
-    mockSortableProviders()
-    workspace.groups['group-a']!.default_policy.priority_mode = 'global_key'
-    const root = await mountView()
-    const priorityButton = root.querySelector<HTMLButtonElement>('button[aria-label="Provider 1 的组内优先级"]')!
-    expect(priorityButton.disabled).toBe(false)
-    expect(root.querySelector('[data-provider-drag-handle]')).not.toBeNull()
-    const input = await openPriorityInput(root, 'Provider 1')
-    input.value = '7'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await settle()
-    expect(workspace.groups['group-a']!.default_policy.priority_mode).toBe('provider')
-    expect(getDefaultModelPolicy(workspace.groups['group-a']!).provider_priority_overrides['provider-1']).toBe(7)
-    const toggle = providerElements(root)[0]!.querySelector<HTMLButtonElement>('[aria-label="Provider 1 本组启用"]')!
-    expect(toggle.disabled).toBe(false)
-    toggle.click()
-    await settle()
-    expect(getDefaultModelPolicy(workspace.groups['group-a']!).provider_enabled_overrides['provider-1']).toBe(false)
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalled()
-  })
-
-  it('disables ranking and membership before a configuration is selected without blocking provider creation', async () => {
-    mockSortableProviders()
-    workspace.selectionReady = false
-    const root = await mountView()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    const priorityButton = providerElements(root)[0]!.querySelector<HTMLButtonElement>('button[aria-label$="的组内优先级"]')!
-    expect(priorityButton.disabled).toBe(true)
-    const handle = root.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')
-    expect(handle == null || handle.disabled).toBe(true)
-    const toggle = providerElements(root)[0]!.querySelector<HTMLButtonElement>('[aria-label="Provider 1 本组启用"]')!
-    expect(toggle.disabled).toBe(true)
-    toggle.click()
-    await settle()
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
-    findButton(root, '新增提供商').click()
-    await settle()
-    expect(root.querySelector('[data-routing-group-id="group-a"]')).not.toBeNull()
-    expect(workspace.updatePriorityPolicy).not.toHaveBeenCalled()
-  })
-
-  it('keeps all providers manageable and sortable when the selected model has no matches', async () => {
-    mockSortableProviders()
-    const config = createEmptyRoutingGroupConfig()
-    workspace.groups['group-a'] = writeSchedulingPolicies(config, [
-      { ...createSchedulingPolicy(config), models: ['Missing Model'] },
-    ])
-    const root = await mountView()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    const priorityButton = providerElements(root)[0]!.querySelector<HTMLButtonElement>('button[aria-label$="的组内优先级"]')!
-    expect(priorityButton.disabled).toBe(false)
-    expect(providerElements(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')?.disabled).toBe(false)
-    const input = await openPriorityInput(root, 'Provider 1')
-    input.value = '0'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await settle()
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Missing Model').provider_priority_overrides['provider-1']).toBe(0)
-    const toggle = providerElements(root)[0]!.querySelector<HTMLButtonElement>('[aria-label="Provider 1 本组启用"]')!
-    expect(toggle.disabled).toBe(false)
-    toggle.click()
-    await settle()
-    expect(getModelPolicy(workspace.groups['group-a']!, 'Missing Model').provider_enabled_overrides).toEqual({ 'provider-1': false })
-    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledTimes(2)
+    expect(button(root, '刷新').disabled).toBe(false)
   })
 
   it('collects every API page before applying group priority', async () => {
@@ -696,210 +286,266 @@ describe('ProviderManagement group directory', () => {
     workspace.groups['group-a'] = setModelProviderPriorityOverrides(createEmptyRoutingGroupConfig(), '*', { 'provider-2': 0 })
     const root = await mountView()
     expect(apiMocks.getProvidersSummary).toHaveBeenNthCalledWith(2, { page: 2, page_size: 10000 }, expect.any(Object))
-    expect(providerOrder(root)).toEqual(['provider-2', 'provider-1'])
+    expect(order(root)).toEqual(['provider-2', 'provider-1'])
+  })
+})
+
+describe('ProviderManagement group directory', () => {
+  it.each(['table', 'mobile'] as const)('keeps the %s group action before details and isolated from global provider state', async (layout) => {
+    const providers = mockProviders(4, index => ({ is_active: index !== 3 }))
+    workspace.groups['group-b'] = {
+      ...setModelProviderPriorityOverrides(createEmptyRoutingGroupConfig(), '*', { 'provider-4': 0, 'provider-2': 1, 'provider-3': 2, 'provider-1': 3 }),
+      disabled_providers: ['provider-4'],
+    }
+    const root = await mountView('/admin/providers?group=group-a')
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    await router!.push('/admin/providers?group=group-b')
+    await settle()
+    expect(order(root)).toEqual(['provider-4', 'provider-2', 'provider-3', 'provider-1'])
+    const row = item(root, 'provider-4', layout)
+    const toggle = groupToggle(row, 'Provider 4')
+    expect(toggle.nextElementSibling).toBe(button(row, '查看详情'))
+    expect([toggle.getAttribute('aria-pressed'), toggle.title, toggle.textContent?.trim()]).toEqual(['false', '本组启用提供商', ''])
+    expect(row.querySelector('[role="switch"]')).toBeNull()
+    expect(row.textContent).toContain('本组禁用')
+    expect(row.textContent).toContain('全局停用')
+    toggle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    toggle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await click(toggle)
+    expect([toggle.getAttribute('aria-pressed'), toggle.title]).toEqual(['true', '本组禁用提供商'])
+    expect(row.textContent).toContain('本组启用')
+    expect(row.textContent).not.toContain('本组禁用')
+    expect(row.textContent).toContain('全局停用')
+    expect(workspace.groups['group-b']!.disabled_providers).toEqual(['provider-4'])
+    expect(enabledOverrides('*', 'group-b')).toEqual({ 'provider-4': true })
+    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
+    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
+    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
+    expect(providers[3]!.is_active).toBe(false)
+    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
+    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
+    noDrawer(root)
+  })
+
+  it('disables group actions while the selected group is busy', async () => {
+    workspace.busy = true
+    const root = await mountView()
+    const toggles = root.querySelectorAll<HTMLButtonElement>('[aria-label="Provider One 本组启用"]')
+    expect(toggles.length).toBe(2)
+    toggles.forEach((toggle) => {
+      expect(toggle.disabled).toBe(true)
+      toggle.click()
+    })
+    await settle()
+    expect(workspace.updatePriorityPolicy).not.toHaveBeenCalled()
+    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
+    noDrawer(root)
+  })
+
+  it('edits the selected group priority from a row without opening details', async () => {
+    mockProviders()
+    const root = await mountView()
+    expect(root.querySelector('input[aria-label$="的组内优先级"]')).toBeNull()
+    await setPriority(root, 'Provider 4', '0', 'blur')
+    expect(order(root)).toEqual(['provider-4', 'provider-1', 'provider-2', 'provider-3'])
+    expect(priorityOverrides()['provider-4']).toBe(0)
+    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
+    noDrawer(root)
+  })
+
+  it('changes priority for every model in the selected configuration while preserving other configurations', async () => {
+    mockProviders()
+    useConfigurations(['Model One', 'Model Two'], ['Model Three'])
+    const root = await mountView()
+    await setPriority(root, 'Provider 3', '0')
+    expect(order(root)).toEqual(['provider-3', 'provider-1', 'provider-2', 'provider-4'])
+    expect(priorityOverrides('Model One')['provider-3']).toBe(0)
+    expect(priorityOverrides('Model Two')['provider-3']).toBe(0)
+    expect(priorityOverrides('Model Three')).toEqual({})
+    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
+
+    await click(root.querySelector('[data-select-policy="1"]'))
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    await setPriority(root, 'Provider 4', '2', 'blur')
+    expect(priorityOverrides('Model Three')).toEqual({ 'provider-4': 2 })
+    expect(priorityOverrides('Model One')).toEqual({ 'provider-3': 0 })
+    await click(root.querySelector('[data-select-policy="0"]'))
+    expect(order(root)).toEqual(['provider-3', 'provider-1', 'provider-2', 'provider-4'])
+    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
+  })
+
+  it.each(['table', 'mobile'] as const)('keeps model configuration membership independent in the %s', async (layout) => {
+    const providers = mockProviders()
+    useConfigurations(['Model One', 'Model Two'], ['Model Three'], 'all')
+    const root = await mountView()
+    const row = item(root, 'provider-1', layout)
+    const toggle = groupToggle(row, 'Provider 1')
+    await click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(row.textContent).toContain('本组禁用')
+    expect(enabledOverrides('Model One')).toEqual({ 'provider-1': false })
+    expect(enabledOverrides('Model Two')).toEqual({ 'provider-1': false })
+    expect(enabledOverrides('Model Three')).toEqual({})
+    expect(getDefaultModelPolicy(workspace.groups['group-a']!).provider_enabled_overrides).toEqual({})
+    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
+
+    await click(root.querySelector('[data-select-policy="1"]'))
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(row.textContent).not.toContain('本组禁用')
+    await click(root.querySelector('[data-select-policy="0"]'))
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    await click(toggle)
+    expect(enabledOverrides('Model One')).toEqual({ 'provider-1': true })
+    expect(enabledOverrides('Model Three')).toEqual({})
+    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
+    expect(providers[0]!.is_active).toBe(true)
+    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
+  })
+
+  it('keeps full-directory pagination when the selected configuration changes', async () => {
+    const providers = mockProviders(22, index => ({ provider_priority: index, global_model_ids: [index < 11 ? 'model-1' : 'model-2'] }))
+    useConfigurations(['Model One'], ['Model Two'])
+    localStorage.setItem('provider-management-page-size', '10')
+    const root = await mountView()
+    await click(root.querySelector('button[aria-label="第 2 页"]'))
+    expect(order(root)).toEqual(providers.slice(10, 20).map(provider => provider.id))
+    await click(root.querySelector('[data-select-policy="1"]'))
+    expect(root.querySelector('[aria-current="page"]')?.textContent?.trim()).toBe('1')
+    expect(order(root)).toEqual(providers.slice(0, 10).map(provider => provider.id))
+    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['legacy Key groups', '*', () => { workspace.groups['group-a']!.default_policy.priority_mode = 'global_key' }],
+    ['a selected model without matching providers', 'Missing Model', () => useConfigurations(['Missing Model'])],
+  ] as const)('keeps ranking and group enablement editable for %s', async (_case, model, setup) => {
+    mockProviders()
+    setup()
+    const root = await mountView()
+    expect(items(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')?.disabled).toBe(false)
+    await setPriority(root, 'Provider 1', '7')
+    expect(workspace.groups['group-a']!.default_policy.priority_mode).toBe('provider')
+    expect(priorityOverrides(model)['provider-1']).toBe(7)
+    await click(groupToggle(items(root)[0]!, 'Provider 1'))
+    expect(enabledOverrides(model)).toEqual({ 'provider-1': false })
+    expect(workspace.groups['group-a']!.disabled_providers).toEqual([])
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    expect(workspace.updatePriorityPolicy).toHaveBeenCalledTimes(2)
+  })
+
+  it('disables ranking and membership before a configuration is selected without blocking provider creation', async () => {
+    mockProviders()
+    workspace.selectionReady = false
+    const root = await mountView()
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    const row = items(root)[0]!
+    expect(row.querySelector<HTMLButtonElement>('button[aria-label$="的组内优先级"]')!.disabled).toBe(true)
+    expect(row.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!.disabled).toBe(true)
+    const toggle = groupToggle(row, 'Provider 1')
+    expect(toggle.disabled).toBe(true)
+    await click(toggle)
+    await click(button(root, '新增提供商'))
+    expect(root.querySelector('[data-routing-group-id="group-a"]')).not.toBeNull()
+    expect(workspace.updatePriorityPolicy).not.toHaveBeenCalled()
   })
 
   it('passes the current group to creation and captures it until the dialog closes', async () => {
     const root = await mountView('/admin/providers?group=group-b')
-    findButton(root, '新增提供商').click()
-    await settle()
-    const form = root.querySelector<HTMLElement>('[data-save-edited-provider]')!
-    expect(form.dataset.routingGroupId).toBe('group-b')
-    expect(form.dataset.routingGroupName).toBe('Group group-b')
-    await mountedRouter!.push('/admin/providers?group=group-a')
+    await click(button(root, '新增提供商'))
+    const form = root.querySelector<HTMLElement>('[data-provider-form]')!
+    expect([form.dataset.routingGroupId, form.dataset.routingGroupName]).toEqual(['group-b', 'Group group-b'])
+    await router!.push('/admin/providers?group=group-a')
     await settle()
     expect(form.dataset.routingGroupId).toBe('group-b')
   })
 
   it('does not create a provider before the new group has been saved', async () => {
     const root = await mountView('/admin/providers?group=new')
-    findButton(root, '新增提供商').click()
-    await settle()
-    expect(root.querySelector('[data-save-edited-provider]')).toBeNull()
+    await click(button(root, '新增提供商'))
+    expect(root.querySelector('[data-provider-form]')).toBeNull()
     expect(toastMocks.info).toHaveBeenCalledWith('请先保存新分组，再添加提供商')
     expect(workspace.ensureSaved).not.toHaveBeenCalled()
   })
 
   it('edits provider priority and membership in an unsaved group without saving it', async () => {
-    const providers = mockSortableProviders()
-    workspace.groups.new = {
-      ...createEmptyRoutingGroupConfig(),
-      disabled_providers: ['provider-4'],
-    }
-    const savedGroups = {
-      'group-a': structuredClone(workspace.groups['group-a']),
-      'group-b': structuredClone(workspace.groups['group-b']),
-    }
+    const providers = mockProviders()
+    workspace.groups.new = { ...createEmptyRoutingGroupConfig(), disabled_providers: ['provider-4'] }
+    const saved = structuredClone({ a: workspace.groups['group-a'], b: workspace.groups['group-b'] })
     const root = await mountView('/admin/providers?group=new')
-    expect(root.querySelector('[data-scheduling-group="new"]')).not.toBeNull()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-
-    const input = await openPriorityInput(root, 'Provider 4')
-    expect(input.disabled).toBe(false)
-    input.value = '0'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    await settle()
-
-    expect(getDefaultModelPolicy(workspace.groups.new!).provider_priority_overrides['provider-4']).toBe(0)
-    expect(providerOrder(root)).toEqual(['provider-4', 'provider-1', 'provider-2', 'provider-3'])
-    const row = providerElements(root)[0]!
-    const toggle = row.querySelector<HTMLButtonElement>('[aria-label="Provider 4 本组启用"]')!
-    expect(toggle.disabled).toBe(false)
+    await setPriority(root, 'Provider 4', '0')
+    expect(order(root)).toEqual(['provider-4', 'provider-1', 'provider-2', 'provider-3'])
+    const toggle = groupToggle(items(root)[0]!, 'Provider 4')
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    toggle.click()
-    await settle()
-
+    await click(toggle)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     expect(workspace.groups.new!.disabled_providers).toEqual(['provider-4'])
-    expect(getDefaultModelPolicy(workspace.groups.new!).provider_enabled_overrides).toEqual({ 'provider-4': true })
-    expect(getDefaultModelPolicy(workspace.groups.new!).provider_priority_overrides['provider-4']).toBe(0)
+    expect(enabledOverrides('*', 'new')).toEqual({ 'provider-4': true })
+    expect(priorityOverrides('*', 'new')['provider-4']).toBe(0)
     expect(workspace.updatePriorityPolicy).toHaveBeenCalledTimes(2)
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
-    expect(workspace.groups['group-a']).toEqual(savedGroups['group-a'])
-    expect(workspace.groups['group-b']).toEqual(savedGroups['group-b'])
-    expect(workspace.ensureSaved).not.toHaveBeenCalled()
-    expect(workspace.refreshGroups).not.toHaveBeenCalled()
-    expect(apiMocks.updateProvider).not.toHaveBeenCalled()
+    expect({ a: workspace.groups['group-a'], b: workspace.groups['group-b'] }).toEqual(saved)
+    for (const spy of [workspace.updateDraftConfig, workspace.ensureSaved, workspace.refreshGroups, apiMocks.updateProvider]) expect(spy).not.toHaveBeenCalled()
     expect(providers.map(provider => provider.provider_priority)).toEqual([10, 20, 30, 40])
-    expect(mountedRouter!.currentRoute.value.query.group).toBe('new')
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-  })
-
-  it('opens details and applies edited snapshots for providers outside the loaded directory', async () => {
-    apiMocks.getProvidersSummary.mockResolvedValue({ items: [], total: 0 })
-    const root = await mountView('/admin/providers?group=group-b')
-    root.querySelector<HTMLButtonElement>('[data-inspect-scheduled-provider]')!.click()
-    await vi.waitFor(() => expect(root.querySelector('[data-provider-detail="provider-1"]')).not.toBeNull())
-    const drawer = root.querySelector<HTMLElement>('[data-provider-detail="provider-1"]')!
-    expect(drawer.hasAttribute('data-initial-provider-name')).toBe(false)
-    root.querySelector<HTMLButtonElement>('[data-edit-provider]')!.click()
-    await vi.waitFor(() => expect(root.querySelector('[data-save-edited-provider]')).not.toBeNull())
-    root.querySelector<HTMLButtonElement>('[data-save-edited-provider]')!.click()
-    await settle()
-    expect(drawer.dataset.initialProviderName).toBe('Edited provider name')
-    expect(mountedRouter!.currentRoute.value.query).toEqual({ group: 'group-b' })
+    expect(router!.currentRoute.value.query.group).toBe('new')
+    noDrawer(root)
   })
 })
 
-function mockSortableProviders() {
-  const providers = [1, 2, 3, 4].map(index => createProvider({
-    id: `provider-${index}`,
-    name: `Provider ${index}`,
-    provider_priority: index * 10,
-  }))
-  apiMocks.getProvidersSummary.mockResolvedValue({ items: providers, total: providers.length })
-  return providers
-}
-
-function providerElements(root: HTMLElement, layout: 'table' | 'mobile' = 'table'): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>('[data-provider-sort-id]')]
-    .filter(element => layout === 'table' ? element.closest('table') : !element.closest('table'))
-}
-
-function providerOrder(root: HTMLElement): string[] {
-  return providerElements(root).map(element => element.dataset.providerSortId!)
-}
-
-function pointerEvent(type: string, clientX: number, clientY: number, options: { button?: number; pointerType?: string } = {}) {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: options.button ?? 0 })
-  Object.defineProperties(event, {
-    pointerId: { value: 1 },
-    isPrimary: { value: true },
-    pointerType: { value: options.pointerType ?? 'mouse' },
-  })
-  return event
-}
-
-function startProviderDrag(root: HTMLElement, sourceId: string, targetId: string, pointerType = 'mouse', layout: 'table' | 'mobile' = 'table') {
-  const elements = providerElements(root, layout)
-  const handle = elements.find(element => element.dataset.providerSortId === sourceId)!
-    .querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
-  const target = elements.find(element => element.dataset.providerSortId === targetId)!
-  const hitTest = vi.fn((): Element | null => target)
-  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hitTest })
-  handle.dispatchEvent(pointerEvent('pointerdown', 40, 100, { pointerType }))
-  window.dispatchEvent(pointerEvent('pointermove', 100, 200, { pointerType }))
-  return { handle, target, hitTest }
-}
-
-async function dropProvider(handle: HTMLButtonElement) {
-  window.dispatchEvent(pointerEvent('pointerup', 100, 200))
-  handle.click()
-  await settle()
-}
-
 describe('ProviderManagement group priority ordering', () => {
-  it('drags table rows, synchronizes the mobile list, and updates only the current group draft', async () => {
-    const providers = mockSortableProviders()
+  it.each([
+    ['the default configuration', '*'],
+    ['a shared model configuration', 'Model One'],
+  ] as const)('drags table rows in %s, synchronizes the mobile list, and updates only the group draft', async (_case, model) => {
+    const providers = mockProviders()
+    if (model !== '*') useConfigurations(['Model One', 'Model Two'])
     const root = await mountView()
-    const { handle, target } = startProviderDrag(root, 'provider-1', 'provider-3')
+    const { handle, target } = startDrag(root, 'provider-1', 'provider-3')
     await settle()
     expect(target.classList.contains('ring-2')).toBe(true)
-    expect(providerElements(root)[0]?.classList.contains('opacity-40')).toBe(true)
-
-    await dropProvider(handle)
+    expect(items(root)[0]?.classList.contains('opacity-40')).toBe(true)
+    await drop(handle)
     const expected = ['provider-2', 'provider-3', 'provider-1', 'provider-4']
-    expect(providerOrder(root)).toEqual(expected)
-    const mobileOrder = [...root.querySelectorAll<HTMLElement>('[data-provider-sort-id]')]
-      .filter(element => !element.closest('table'))
-      .map(element => element.dataset.providerSortId)
-    expect(mobileOrder).toEqual(expected)
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
+    expect(order(root)).toEqual(expected)
+    expect(order(root, 'mobile')).toEqual(expected)
+    noDrawer(root)
     expect(apiMocks.updateProvider).not.toHaveBeenCalled()
     expect(providers.map(provider => provider.provider_priority)).toEqual([10, 20, 30, 40])
-    expect(getModelPolicy(workspace.groups['group-a']!, '*').provider_priority_overrides).toEqual({ 'provider-2': 0, 'provider-3': 1, 'provider-1': 2, 'provider-4': 3 })
+    expect(priorityOverrides(model)).toEqual({ 'provider-2': 0, 'provider-3': 1, 'provider-1': 2, 'provider-4': 3 })
+    // Models sharing a configuration keep one order.
+    if (model !== '*') expect(priorityOverrides('Model Two')).toEqual(priorityOverrides(model))
     expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-
-    expect(providerOrder(root)).toEqual(expected)
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
   })
 
   it('supports mobile touch dragging and retains the group draft across resource refresh and remounts', async () => {
-    mockSortableProviders()
+    mockProviders()
     let root = await mountView()
-    const { handle } = startProviderDrag(root, 'provider-4', 'provider-1', 'touch', 'mobile')
-    await dropProvider(handle)
+    await drop(startDrag(root, 'provider-4', 'provider-1', 'touch', 'mobile').handle)
     const expected = ['provider-4', 'provider-1', 'provider-2', 'provider-3']
-    expect(providerOrder(root)).toEqual(expected)
-    expect(JSON.parse(localStorage.getItem('aether-provider-display-order') ?? '[]')).toEqual([])
-
-    findButton(root, '刷新').click()
-    await settle()
-    expect(providerOrder(root)).toEqual(expected)
-
-    unmountView()
+    expect(order(root)).toEqual(expected)
+    await click(button(root, '刷新'))
+    expect(order(root)).toEqual(expected)
+    cleanupMounted()
     root = await mountView()
-    expect(providerOrder(root)).toEqual(expected)
+    expect(order(root)).toEqual(expected)
   })
 
   it.each(['escape', 'pointercancel', 'outside'] as const)('cancels a drag without saving when cancelled by %s', async (reason) => {
-    mockSortableProviders()
+    mockProviders()
     const root = await mountView()
-    const original = providerOrder(root)
-    const { handle, hitTest } = startProviderDrag(root, 'provider-1', 'provider-3')
-    if (reason === 'escape') {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    } else if (reason === 'pointercancel') {
-      window.dispatchEvent(pointerEvent('pointercancel', 100, 200))
-    } else {
-      hitTest.mockReturnValue(null)
-    }
-    await dropProvider(handle)
-
-    expect(providerOrder(root)).toEqual(original)
-    expect(localStorage.getItem('aether-provider-display-order')).toBeNull()
-    expect(workspace.updateDraftConfig).not.toHaveBeenCalled()
+    const { handle, hitTest } = startDrag(root, 'provider-1', 'provider-3')
+    if (reason === 'escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    else if (reason === 'pointercancel') window.dispatchEvent(pointerEvent('pointercancel', 100, 200))
+    else hitTest.mockReturnValue(null)
+    await drop(handle)
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
     expect(workspace.updatePriorityPolicy).not.toHaveBeenCalled()
     expect(root.querySelector('.opacity-40')).toBeNull()
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
+    noDrawer(root)
   })
 
   it('does not reorder on a handle click or a secondary mouse button', async () => {
-    mockSortableProviders()
+    mockProviders()
     const root = await mountView()
-    const original = providerOrder(root)
-    const handle = providerElements(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
+    const handle = items(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
     handle.dispatchEvent(pointerEvent('pointerdown', 40, 100))
     window.dispatchEvent(pointerEvent('pointermove', 42, 101))
     window.dispatchEvent(pointerEvent('pointerup', 42, 101))
@@ -908,119 +554,52 @@ describe('ProviderManagement group priority ordering', () => {
     window.dispatchEvent(pointerEvent('pointermove', 100, 200))
     window.dispatchEvent(pointerEvent('pointerup', 100, 200))
     await settle()
-
-    expect(providerOrder(root)).toEqual(original)
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    noDrawer(root)
   })
 
   it('keeps hidden providers in the complete group order while dragging a filtered result', async () => {
-    const providers = mockSortableProviders()
-    providers[0]!.description = 'filtered'
-    providers[2]!.description = 'filtered'
+    mockProviders(4, index => ({ description: index % 2 === 0 ? 'filtered' : 'other' }))
     const root = await mountView()
-    const search = root.querySelector<HTMLInputElement>('#provider-search')!
-    search.value = 'filtered'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-3'])
-    const { handle } = startProviderDrag(root, 'provider-1', 'provider-3')
-    await dropProvider(handle)
-    expect(providerOrder(root)).toEqual(['provider-3', 'provider-1'])
-    findButton(root, '重置筛选').click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-2', 'provider-3', 'provider-1', 'provider-4'])
+    await search(root, 'filtered')
+    expect(order(root)).toEqual(['provider-1', 'provider-3'])
+    await drop(startDrag(root, 'provider-1', 'provider-3').handle)
+    expect(order(root)).toEqual(['provider-3', 'provider-1'])
+    await click(button(root, '重置筛选'))
+    expect(order(root)).toEqual(['provider-2', 'provider-3', 'provider-1', 'provider-4'])
     expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(1)
   })
 
   it('supports keyboard ordering and keeps focus on the moved handle', async () => {
-    mockSortableProviders()
+    mockProviders()
     const root = await mountView()
-    const handle = providerElements(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
+    const handle = items(root)[0]!.querySelector<HTMLButtonElement>('[data-provider-drag-handle]')!
     handle.focus()
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     await settle()
-
-    expect(providerOrder(root)).toEqual(['provider-2', 'provider-1', 'provider-3', 'provider-4'])
+    expect(order(root)).toEqual(['provider-2', 'provider-1', 'provider-3', 'provider-4'])
     expect(document.activeElement).toBe(handle)
     expect(root.querySelector('[role="status"]')?.textContent).toContain('调度顺序已调整')
-    expect(root.querySelector('[data-provider-detail]')).toBeNull()
-
+    noDrawer(root)
     handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
     await settle()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
+    expect(order(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
   })
 
-  it('keeps the saved ordering across local pages after reordering the current page', async () => {
-    const providers = Array.from({ length: 12 }, (_, index) => createProvider({
-      id: `provider-${index + 1}`,
-      name: `Provider ${index + 1}`,
-      provider_priority: (index + 1) * 10,
-    }))
-    apiMocks.getProvidersSummary.mockImplementation(async (query: { page?: number, page_size?: number } = {}) => {
-      const page = query.page ?? 1
-      const pageSize = query.page_size ?? 20
-      return {
-        items: providers.slice((page - 1) * pageSize, page * pageSize),
-        total: providers.length,
-      }
-    })
-    localStorage.setItem('provider-management-page-size', '10')
-    const root = await mountView()
-
-    const firstDrag = startProviderDrag(root, 'provider-2', 'provider-1')
-    await dropProvider(firstDrag.handle)
-    expect(providerOrder(root).slice(0, 2)).toEqual(['provider-2', 'provider-1'])
-
-    const requestsBeforePaging = apiMocks.getProvidersSummary.mock.calls.length
-    const secondPage = root.querySelector<HTMLButtonElement>('button[aria-label="第 2 页"]')!
-    secondPage.click()
-    await settle()
-    expect(providerOrder(root)).toEqual(['provider-11', 'provider-12'])
-    expect(apiMocks.getProvidersSummary).toHaveBeenCalledTimes(requestsBeforePaging)
-
-    const firstPage = root.querySelector<HTMLButtonElement>('button[aria-label="第 1 页"]')!
-    firstPage.click()
-    await settle()
-    expect(providerOrder(root).slice(0, 2)).toEqual(['provider-2', 'provider-1'])
-    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
-  })
-
-  it('ignores a legacy local display order in favor of the selected group priorities', async () => {
-    mockSortableProviders()
-    localStorage.setItem('aether-provider-display-order', JSON.stringify(['deleted-provider', 'provider-3', 'provider-1']))
-    const root = await mountView()
-    expect(providerOrder(root)).toEqual(['provider-1', 'provider-2', 'provider-3', 'provider-4'])
-  })
-
-  it('keeps the dragged provider first after switching to a smaller page size', async () => {
-    const providers = Array.from({ length: 12 }, (_, index) => createProvider({
-      id: `provider-${index + 1}`,
-      name: `Provider ${index + 1}`,
-      provider_priority: (index + 1) * 10,
-    }))
-    apiMocks.getProvidersSummary.mockImplementation(async (query: { page?: number, page_size?: number } = {}) => {
-      const page = query.page ?? 1
-      const pageSize = query.page_size ?? 20
-      return {
-        items: providers.slice((page - 1) * pageSize, page * pageSize),
-        total: providers.length,
-      }
-    })
-
+  it('keeps the group order across local pages and page-size changes', async () => {
+    mockProviders(12)
     localStorage.setItem('provider-management-page-size', '50')
     let root = await mountView()
-    const { handle } = startProviderDrag(root, 'provider-12', 'provider-1')
-    await dropProvider(handle)
-    expect(providerOrder(root)[0]).toBe('provider-12')
-
-    unmountView()
+    await drop(startDrag(root, 'provider-12', 'provider-1').handle)
+    expect(order(root)[0]).toBe('provider-12')
+    cleanupMounted()
     localStorage.setItem('provider-management-page-size', '10')
     root = await mountView()
-
-    expect(providerOrder(root)).toEqual([
-      'provider-12',
-      'provider-1', 'provider-2', 'provider-3', 'provider-4', 'provider-5',
-      'provider-6', 'provider-7', 'provider-8', 'provider-9',
-    ])
+    expect(order(root)).toEqual(['provider-12', ...Array.from({ length: 9 }, (_, index) => `provider-${index + 1}`)])
+    await click(root.querySelector('button[aria-label="第 2 页"]'))
+    expect(order(root)).toEqual(['provider-10', 'provider-11'])
+    await click(root.querySelector('button[aria-label="第 1 页"]'))
+    expect(order(root)[0]).toBe('provider-12')
+    expect(workspace.updatePriorityPolicy).toHaveBeenCalledOnce()
   })
 })

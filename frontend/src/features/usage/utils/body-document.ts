@@ -1,12 +1,12 @@
+import type { BodyJsonPage, JsonPageOptions } from './json-viewer'
 import {
   BODY_WORKER_TIMEOUT, BodyDocumentError,
-  type BodyConversationOptions, type BodyConversationPage, type BodyDocumentSummary,
-  type BodyEncoding, type BodyJsonOptions, type BodyJsonPage,
+  type BodyConversationOptions, type BodyConversationPage, type BodyEncoding,
   type BodyWorkerCommand, type BodyWorkerResponse, type BodyWorkerResult,
 } from './body-document-protocol'
 
+/** Main-thread handle to a body decoded and held by a dedicated worker; large bodies never block the UI. */
 export class BodyDocument {
-  readonly kind = 'usage-body-document'
   private sequence = 0
   private disposed = false
   private pending = new Map<number, { resolve: (result: BodyWorkerResult) => void, reject: (error: Error) => void, timer: ReturnType<typeof setTimeout> }>()
@@ -37,7 +37,7 @@ export class BodyDocument {
     const abort = () => document.dispose()
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      const result = await document.request<BodyDocumentSummary>({ action: 'load', bytes, encoding }, [bytes])
+      const result = await document.request<{ byteLength: number }>({ action: 'load', bytes, encoding }, [bytes])
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
       document.byteLength = result.byteLength
       return document
@@ -63,7 +63,7 @@ export class BodyDocument {
     })
   }
 
-  json(options: BodyJsonOptions): Promise<BodyJsonPage> {
+  json(options: JsonPageOptions): Promise<BodyJsonPage> {
     return this.request({ action: 'json', options })
   }
 

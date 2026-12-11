@@ -27,9 +27,7 @@ use auth_rate_limit::*;
 #[path = "auth_email.rs"]
 mod auth_email;
 use auth_email::*;
-pub(in crate::handlers::public::support) use auth_email::{
-    auth_email_is_verified, consume_auth_email_registration_proof,
-};
+pub(crate) use auth_email::{auth_email_is_verified, consume_auth_email_registration_proof};
 
 #[path = "auth_session.rs"]
 pub(super) mod auth_session;
@@ -231,24 +229,8 @@ pub(super) async fn maybe_build_local_auth_response(
     }
 
     match decision.route_kind.as_deref() {
-        Some("send_verification_code")
-            if request_context.request_path == "/api/auth/send-verification-code" =>
-        {
-            Some(handle_auth_send_verification_code(state, headers, client_ip, request_body).await)
-        }
         Some("login") if request_context.request_path == "/api/auth/login" => {
             Some(handle_auth_login(state, request_context, headers, client_ip, request_body).await)
-        }
-        Some("register") if request_context.request_path == "/api/auth/register" => {
-            Some(handle_auth_register(state, headers, client_ip, request_body).await)
-        }
-        Some("verify_email") if request_context.request_path == "/api/auth/verify-email" => {
-            Some(handle_auth_verify_email(state, client_ip, request_body).await)
-        }
-        Some("verification_status")
-            if request_context.request_path == "/api/auth/verification-status" =>
-        {
-            Some(handle_auth_verification_status(state, client_ip, request_body).await)
         }
         Some("me") if request_context.request_path == "/api/auth/me" => {
             Some(handle_auth_me(state, request_context, headers).await)

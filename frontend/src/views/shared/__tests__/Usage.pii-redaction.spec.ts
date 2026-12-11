@@ -32,9 +32,7 @@ vi.mock('@/api/users', () => ({ usersApi: { getAllUsers: vi.fn().mockResolvedVal
 vi.mock('@/features/usage/composables/useUsageData', () => ({ useUsageData: mocks.useUsageData }))
 vi.mock('@/features/usage/composables/useDateRange', () => ({ getDateRangeFromPeriod: () => ({ preset: 'today' }) }))
 const emptyComponent = vi.hoisted(() => async () => ({ default: (await import('@/tests/helpers/uiStubs')).EmptyStub }))
-vi.mock('@/features/usage/components/UsageModelTable.vue', emptyComponent)
-vi.mock('@/features/usage/components/UsageProviderTable.vue', emptyComponent)
-vi.mock('@/features/usage/components/UsageApiFormatTable.vue', emptyComponent)
+vi.mock('@/features/usage/components/UsageStatsTable.vue', emptyComponent)
 vi.mock('@/features/usage/components/ActivityHeatmapCard.vue', emptyComponent)
 vi.mock('@/features/usage/components/IntervalTimelineCard.vue', emptyComponent)
 vi.mock('@/features/usage/components/UsageRecordsTable.vue', async () => {
@@ -87,7 +85,7 @@ beforeEach(() => {
     apiFormatStats: ref([]),
     currentRecords: records,
     totalRecords: ref(1),
-    enhancedModelStats: ref([]),
+    modelStats: ref([]),
     availableModels: ref([]),
     availableProviders: ref([]),
     loadStats: vi.fn().mockResolvedValue(false),

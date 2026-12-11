@@ -1,7 +1,6 @@
 use super::data::GatewayDataState;
 use super::error::GatewayError;
 
-mod admin_types;
 mod app;
 mod bootstrap_admin;
 mod cache;
@@ -12,13 +11,11 @@ mod core;
 mod cors;
 mod integrations;
 mod oauth;
-mod routing_profiles;
-mod runtime;
+pub(crate) mod runtime;
 
 mod transport_snapshots;
 mod types;
 
-pub(crate) use self::admin_types::AdminSecurityBlacklistEntry;
 pub use self::app::AppState;
 pub(crate) use self::app::{
     upstream_target_gate_auto_limit, upstream_target_gate_limit_from_env,
@@ -31,9 +28,10 @@ pub(crate) use self::cache::{
     PROVIDER_TRANSPORT_SNAPSHOT_CACHE_STALE_TTL, PROVIDER_TRANSPORT_SNAPSHOT_CACHE_TTL,
 };
 pub use self::cors::FrontdoorCorsConfig;
+pub(crate) use self::runtime::trimmed_unique;
 pub(crate) use self::types::{
     GatewayUserPreferenceView, GatewayUserSessionView, LocalExecutionRuntimeMissDiagnostic,
-    LocalMutationOutcome, LocalProviderDeleteTaskState,
+    LocalProviderDeleteTaskState,
 };
 pub(crate) use super::provider_transport::ProviderTransportSnapshotCacheKey;
 

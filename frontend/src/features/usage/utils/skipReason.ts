@@ -1,16 +1,10 @@
 import { translate } from '@/i18n'
+
 /**
- * 候选"被跳过"原因的中文标签。
- *
- * 这些字符串来自后端 `StoredRequestCandidate.skip_reason`，取值受
- * `crates/aether-data/contracts/src/repository/candidates/types.rs` 里的
- * `REQUEST_CANDIDATE_SKIP_REASONS` 白名单约束（未知原因会被后端统一清洗成
- * `unclassified_candidate_skip_reason`）。
- *
- * 维护约定：后端新增白名单项时，这里补一条中文说明；缺失时前端会原样显示英文，
- * 不会丢信息，所以可以安全地"先上线原因、后补翻译"。
+ * 候选跳过原因（后端 REQUEST_CANDIDATE_SKIP_REASONS 白名单）的中文标签。
+ * 未收录的原因原样显示，因此后端可以先上线原因、后补翻译。
  */
-export const CANDIDATE_SKIP_REASON_LABELS: Record<string, string> = {
+const LABELS: Record<string, string> = {
   // —— 调度期运行时可选择性（不满足条件，从未真正发起请求）——
   account_quota_exhausted: '账号额度已耗尽',
   oauth_invalid: 'OAuth 凭证已失效',
@@ -73,27 +67,7 @@ export const CANDIDATE_SKIP_REASON_LABELS: Record<string, string> = {
   pool_score_member_missing: '号池评分成员缺失',
 }
 
-/** 后端无法归类时使用的占位原因。 */
-export const UNCLASSIFIED_CANDIDATE_SKIP_REASON = 'unclassified_candidate_skip_reason'
-
-/**
- * 把候选跳过原因转成中文展示文案。
- *
- * 命中已知标签时返回中文；否则原样返回后端字符串（便于排查新原因），
- * 空值返回空字符串，调用方据此判断是否展示。
- */
 export function formatCandidateSkipReason(reason?: string | null): string {
-  const normalized = typeof reason === 'string' ? reason.trim() : ''
-  if (!normalized) return ''
-  return CANDIDATE_SKIP_REASON_LABELS[normalized] ?? normalized
-}
-
-/** 是否为"根本没有向上游发起请求"的跳过状态。 */
-export function isSkippedCandidateStatus(status?: string | null): boolean {
-  return status === 'skipped'
-}
-
-/** 是否为"被枚举出来但从未尝试"的候选状态（含跳过与未使用）。 */
-export function isNonAttemptedCandidateStatus(status?: string | null): boolean {
-  return status === 'skipped' || status === 'available' || status === 'unused'
+  const normalized = reason?.trim() ?? ''
+  return LABELS[normalized] ?? normalized
 }

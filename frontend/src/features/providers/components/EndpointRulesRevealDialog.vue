@@ -10,7 +10,7 @@
         {{ t('ui.showsSavedRulesOnlyWhichMayContainSecretsUnsavedEdits') }}
       </p>
       <div
-        v-if="loading"
+        v-if="status === 'loading'"
         role="status"
         class="flex items-center gap-2 py-6 text-sm text-muted-foreground"
       >
@@ -18,7 +18,7 @@
         {{ t('common.loading') }}
       </div>
       <p
-        v-else-if="failed"
+        v-else-if="status === 'failed'"
         role="alert"
         class="text-sm text-destructive"
       >
@@ -51,41 +51,30 @@ import { Button, Dialog, Textarea } from '@/components/ui'
 import { revealEndpointRules } from '@/api/endpoints'
 import { useI18n } from '@/i18n'
 
-const props = defineProps<{
-  modelValue: boolean
-  endpointId: string | null
-}>()
-const emit = defineEmits<{
-  'update:modelValue': [value: boolean]
-}>()
-
+const props = defineProps<{ modelValue: boolean; endpointId: string | null }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const { t } = useI18n()
 
+// Plaintext rules are never cached: cleared on close or endpoint switch and fetched again on open.
 const rulesJson = ref('')
-const loading = ref(false)
-const failed = ref(false)
+const status = ref<'idle' | 'loading' | 'failed'>('idle')
 
 watch(() => [props.modelValue, props.endpointId] as const, async ([open, endpointId], _previous, onCleanup) => {
   rulesJson.value = ''
-  failed.value = false
-  loading.value = false
+  status.value = open && endpointId ? 'loading' : 'idle'
   if (!open || !endpointId) return
-
   const controller = new AbortController()
   onCleanup(() => {
     controller.abort()
     rulesJson.value = ''
   })
-  loading.value = true
   try {
     const rules = await revealEndpointRules(endpointId, controller.signal)
-    if (!controller.signal.aborted) {
-      rulesJson.value = JSON.stringify(rules, null, 2)
-    }
+    if (controller.signal.aborted) return
+    rulesJson.value = JSON.stringify(rules, null, 2)
+    status.value = 'idle'
   } catch {
-    if (!controller.signal.aborted) failed.value = true
-  } finally {
-    if (!controller.signal.aborted) loading.value = false
+    if (!controller.signal.aborted) status.value = 'failed'
   }
 }, { immediate: true })
 </script>

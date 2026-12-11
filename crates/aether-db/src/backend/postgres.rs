@@ -1,9 +1,13 @@
+use crate::postgres::announcements::Announcements;
+use crate::postgres::background_tasks::BackgroundTasks;
+use crate::postgres::management_tokens::ManagementTokens;
+use crate::postgres::routing_groups::RoutingGroups;
+use crate::postgres::system::SystemStore;
+use crate::postgres::usage_aggregates::UsageAggregateStore;
 use crate::postgres::{
     PostgresAdmissionPolicyRepository, PostgresLeaseRunner, PostgresLeaseRunnerConfig,
-    PostgresPool, PostgresPoolConfig, PostgresPoolFactory, PostgresRoutingGroupRepository,
-    PostgresTransactionRunner, SqlxAnnouncementReadRepository,
-    SqlxAuthApiKeySnapshotReadRepository, SqlxBackgroundTaskRepository, SqlxBillingReadRepository,
-    SqlxGlobalModelReadRepository, SqlxManagementTokenRepository,
+    PostgresPool, PostgresPoolConfig, PostgresPoolFactory, PostgresTransactionRunner,
+    SqlxAuthApiKeySnapshotReadRepository, SqlxBillingReadRepository, SqlxGlobalModelReadRepository,
     SqlxMinimalCandidateSelectionReadRepository, SqlxOAuthProviderRepository,
     SqlxProviderCatalogReadRepository, SqlxRequestCandidateReadRepository,
     SqlxSettlementRepository, SqlxUsageReadRepository, SqlxUserReadRepository,
@@ -41,16 +45,16 @@ impl PostgresBackend {
         PostgresAdmissionPolicyRepository::new(self.pool_clone())
     }
 
-    pub fn announcements(&self) -> SqlxAnnouncementReadRepository {
-        SqlxAnnouncementReadRepository::new(self.pool_clone())
+    pub fn announcements(&self) -> Announcements {
+        Announcements::new(self.pool_clone())
     }
 
     pub fn auth_api_keys(&self) -> SqlxAuthApiKeySnapshotReadRepository {
         SqlxAuthApiKeySnapshotReadRepository::new(self.pool_clone())
     }
 
-    pub fn background_tasks(&self) -> SqlxBackgroundTaskRepository {
-        SqlxBackgroundTaskRepository::new(self.pool_clone())
+    pub fn background_tasks(&self) -> BackgroundTasks {
+        BackgroundTasks::new(self.pool_clone())
     }
 
     pub fn billing(&self) -> SqlxBillingReadRepository {
@@ -69,8 +73,8 @@ impl PostgresBackend {
         SqlxGlobalModelReadRepository::new(self.pool_clone())
     }
 
-    pub fn management_tokens(&self) -> SqlxManagementTokenRepository {
-        SqlxManagementTokenRepository::new(self.pool_clone())
+    pub fn management_tokens(&self) -> ManagementTokens {
+        ManagementTokens::new(self.pool_clone())
     }
 
     pub fn oauth_providers(&self) -> SqlxOAuthProviderRepository {
@@ -81,8 +85,8 @@ impl PostgresBackend {
         SqlxProviderCatalogReadRepository::new(self.pool_clone())
     }
 
-    pub fn routing_groups(&self) -> PostgresRoutingGroupRepository {
-        PostgresRoutingGroupRepository::new(self.pool_clone())
+    pub fn routing_groups(&self) -> RoutingGroups {
+        RoutingGroups::new(self.pool_clone())
     }
 
     pub fn settlement(&self) -> SqlxSettlementRepository {
@@ -99,6 +103,14 @@ impl PostgresBackend {
 
     pub fn wallets(&self) -> SqlxWalletRepository {
         SqlxWalletRepository::new(self.pool_clone())
+    }
+
+    pub fn system(&self) -> SystemStore {
+        SystemStore::new(self.pool_clone())
+    }
+
+    pub fn usage_aggregates(&self) -> UsageAggregateStore {
+        UsageAggregateStore::new(self.pool_clone())
     }
 
     pub fn transaction_runner(&self) -> PostgresTransactionRunner {

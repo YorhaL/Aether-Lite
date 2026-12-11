@@ -5,29 +5,6 @@ impl AppState {
         &self,
         lookup: aether_db::repository::wallet::WalletLookupKey<'_>,
     ) -> Result<Option<aether_db::repository::wallet::StoredWalletSnapshot>, GatewayError> {
-        #[cfg(test)]
-        if let Some(store) = self.auth_wallet_store.as_ref() {
-            let wallet = {
-                let wallets = store.lock().expect("auth wallet store should lock");
-                match lookup {
-                    aether_db::repository::wallet::WalletLookupKey::WalletId(wallet_id) => {
-                        wallets.get(wallet_id).cloned()
-                    }
-                    aether_db::repository::wallet::WalletLookupKey::UserId(user_id) => wallets
-                        .values()
-                        .find(|wallet| wallet.user_id.as_deref() == Some(user_id))
-                        .cloned(),
-                    aether_db::repository::wallet::WalletLookupKey::ApiKeyId(api_key_id) => wallets
-                        .values()
-                        .find(|wallet| wallet.api_key_id.as_deref() == Some(api_key_id))
-                        .cloned(),
-                }
-            };
-            if wallet.is_some() {
-                return Ok(wallet);
-            }
-        }
-
         self.data
             .find_wallet(lookup)
             .await

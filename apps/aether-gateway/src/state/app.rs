@@ -16,7 +16,7 @@ use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock, Semaphore};
 use super::super::cache::{
     AuthApiKeyFeatureCacheKey, AuthApiKeyIdentityCacheKey, AuthApiKeyLastUsedCache,
     AuthContextCache, AuthSnapshotCache, DashboardResponseCache, JsonValueCache,
-    SchedulerAffinityCache, SystemConfigCache, ValueCache,
+    SchedulerAffinityCache, ValueCache,
 };
 use super::super::daily_usage_limit::FrontdoorDailyUsageLimiter;
 use super::super::data::GatewayDataState;
@@ -423,7 +423,6 @@ pub struct AppState {
     pub(crate) scheduler_affinity_epoch: Arc<AtomicU64>,
     pub(crate) dashboard_response_cache: Arc<DashboardResponseCache>,
     pub(crate) overview_total_cache: Arc<OverviewTotalCache>,
-    pub(crate) system_config_cache: Arc<SystemConfigCache>,
     pub(crate) endpoint_response_header_rules_cache: Arc<JsonValueCache<String>>,
     pub(crate) chat_pii_redaction_runtime_config_cache:
         crate::privacy::ChatPiiRedactionRuntimeConfigCacheHandle,
@@ -452,22 +451,6 @@ pub struct AppState {
     pub(crate) admin_monitoring_error_stats_reset_at: Arc<StdMutex<Option<u64>>>,
     pub(crate) provider_delete_tasks: Arc<StdMutex<HashMap<String, LocalProviderDeleteTaskState>>>,
 
-    #[cfg(test)]
-    pub(crate) auth_session_store:
-        Option<Arc<StdMutex<HashMap<String, crate::data::state::StoredUserSessionRecord>>>>,
-    #[cfg(test)]
-    pub(crate) auth_email_verification_store: Option<Arc<StdMutex<HashMap<String, String>>>>,
-    #[cfg(test)]
-    pub(crate) auth_email_delivery_store: Option<Arc<StdMutex<Vec<serde_json::Value>>>>,
-    #[cfg(test)]
-    pub(crate) auth_user_store:
-        Option<Arc<StdMutex<HashMap<String, aether_db::repository::users::StoredUserAuthRecord>>>>,
-    #[cfg(test)]
-    pub(crate) auth_user_model_capability_store:
-        Option<Arc<StdMutex<HashMap<String, serde_json::Value>>>>,
-    #[cfg(test)]
-    pub(crate) auth_wallet_store:
-        Option<Arc<StdMutex<HashMap<String, aether_db::repository::wallet::StoredWalletSnapshot>>>>,
     #[cfg(test)]
     pub(crate) admin_security_blacklist_store: Option<Arc<StdMutex<HashMap<String, String>>>>,
     #[cfg(test)]

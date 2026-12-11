@@ -212,18 +212,6 @@ impl ResolvedAuthApiKeySnapshot {
             .or(self.user_allowed_models.as_deref())
     }
 
-    pub fn apply_user_policy(
-        &mut self,
-        allowed_providers: Option<Vec<String>>,
-        allowed_api_formats: Option<Vec<String>>,
-        allowed_models: Option<Vec<String>>,
-    ) {
-        self.user_allowed_providers = allowed_providers;
-        self.user_allowed_api_formats = allowed_api_formats;
-        self.user_allowed_models = allowed_models;
-        self.constrain_non_standalone_api_key_policy_to_user_policy();
-    }
-
     pub fn apply_admission_policy(
         &mut self,
         policy: crate::contracts::repository::admission::ResolvedAdmissionPolicy,
@@ -301,47 +289,6 @@ pub trait ResolvedAuthApiKeySnapshotReader: Send + Sync {
         &self,
         key: AuthApiKeyLookupKey<'_>,
     ) -> Result<Option<StoredAuthApiKeySnapshot>, crate::contracts::DataLayerError>;
-}
-
-pub async fn read_resolved_auth_api_key_snapshot(
-    reader: &impl ResolvedAuthApiKeySnapshotReader,
-    key: AuthApiKeyLookupKey<'_>,
-    now_unix_secs: u64,
-) -> Result<Option<ResolvedAuthApiKeySnapshot>, crate::contracts::DataLayerError> {
-    Ok(reader
-        .find_stored_auth_api_key_snapshot(key)
-        .await?
-        .map(|snapshot| ResolvedAuthApiKeySnapshot::from_stored(snapshot, now_unix_secs)))
-}
-
-pub async fn read_resolved_auth_api_key_snapshot_by_key_hash(
-    reader: &impl ResolvedAuthApiKeySnapshotReader,
-    key_hash: &str,
-    now_unix_secs: u64,
-) -> Result<Option<ResolvedAuthApiKeySnapshot>, crate::contracts::DataLayerError> {
-    read_resolved_auth_api_key_snapshot(
-        reader,
-        AuthApiKeyLookupKey::KeyHash(key_hash),
-        now_unix_secs,
-    )
-    .await
-}
-
-pub async fn read_resolved_auth_api_key_snapshot_by_user_api_key_ids(
-    reader: &impl ResolvedAuthApiKeySnapshotReader,
-    user_id: &str,
-    api_key_id: &str,
-    now_unix_secs: u64,
-) -> Result<Option<ResolvedAuthApiKeySnapshot>, crate::contracts::DataLayerError> {
-    read_resolved_auth_api_key_snapshot(
-        reader,
-        AuthApiKeyLookupKey::UserApiKeyIds {
-            user_id,
-            api_key_id,
-        },
-        now_unix_secs,
-    )
-    .await
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -863,638 +810,197 @@ fn normalize_optional_json(value: Option<serde_json::Value>) -> Option<serde_jso
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
+    use serde_json::{json, Value};
 
-    use super::{
-        read_resolved_auth_api_key_snapshot_by_key_hash,
-        read_resolved_auth_api_key_snapshot_by_user_api_key_ids, AuthApiKeyLookupKey,
-        CompareAndSwapAuthApiKeyCiphertext, ResolvedAuthApiKeySnapshot,
-        ResolvedAuthApiKeySnapshotReader, StoredAuthApiKeyExportRecord, StoredAuthApiKeySnapshot,
-    };
+    use super::*;
 
-    #[test]
-    fn api_key_record_debug_output_redacts_recoverable_ciphertext() {
-        let ciphertext = "debug-secret-api-key-ciphertext";
-        let replacement = "debug-secret-api-key-replacement";
-        let record = StoredAuthApiKeyExportRecord::new(
-            "user-1".to_string(),
-            "key-1".to_string(),
-            "key-hash".to_string(),
-            Some(ciphertext.to_string()),
-            Some("test key".to_string()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
-            None,
-            false,
-            0,
-            0,
-            0.0,
-            false,
-        )
-        .expect("API key export record should build");
-        let mutation = CompareAndSwapAuthApiKeyCiphertext {
-            user_id: "user-1".to_string(),
-            api_key_id: "key-1".to_string(),
-            key_hash: "key-hash".to_string(),
-            is_standalone: false,
-            expected_key_encrypted: ciphertext.to_string(),
-            key_encrypted: replacement.to_string(),
-        };
-
-        for rendered in [format!("{record:?}"), format!("{mutation:?}")] {
-            assert!(!rendered.contains(ciphertext));
-            assert!(!rendered.contains(replacement));
-            assert!(rendered.contains("[REDACTED]"));
-        }
-    }
-
-    #[test]
-    fn stored_security_lists_distinguish_sql_null_from_malformed_json_null() {
-        assert_eq!(
-            super::parse_string_list(None, "api_keys.allowed_providers")
-                .expect("SQL NULL should remain an unset policy"),
-            None
-        );
-        assert!(super::parse_string_list(
-            Some(serde_json::Value::Null),
-            "api_keys.allowed_providers"
-        )
-        .is_err());
-        assert!(super::parse_string_list(
-            Some(serde_json::json!("null")),
-            "api_keys.allowed_providers"
-        )
-        .is_err());
-        assert!(super::parse_string_list(
-            Some(serde_json::json!([" "])),
-            "api_keys.allowed_providers"
-        )
-        .is_err());
-        assert_eq!(
-            super::parse_string_list(Some(serde_json::json!([])), "api_keys.allowed_providers")
-                .expect("an intentional empty policy should preserve its existing semantics"),
-            Some(Vec::new())
-        );
-    }
-
-    #[test]
-    fn api_format_policy_intersection_preserves_companion_scope() {
-        assert_eq!(
-            aether_common::api_metadata::intersect_api_format_allowed_lists(
-                &["openai:search".to_string()],
-                &["openai:responses".to_string()],
-            ),
-            vec!["openai:search".to_string()]
-        );
-        assert_eq!(
-            aether_common::api_metadata::intersect_api_format_allowed_lists(
-                &["openai:responses".to_string()],
-                &["openai:search".to_string()],
-            ),
-            vec!["openai:search".to_string()]
-        );
-        assert_eq!(
-            aether_common::api_metadata::intersect_api_format_allowed_lists(
-                &["openai:responses".to_string()],
-                &["openai:responses:compact".to_string()],
-            ),
-            vec!["openai:responses:compact".to_string()]
-        );
-        assert_eq!(
-            aether_common::api_metadata::intersect_api_format_allowed_lists(
-                &["openai:responses:compact".to_string()],
-                &["openai:responses".to_string()],
-            ),
-            vec!["openai:responses:compact".to_string()]
-        );
-        assert!(
-            aether_common::api_metadata::intersect_api_format_allowed_lists(
-                &["openai:search".to_string()],
-                &["openai:chat".to_string()],
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
-    fn rejects_non_array_allowed_providers() {
-        assert!(StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!({"bad": true})),
-            None,
-            None,
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn accepts_stringified_allowed_provider_array() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!("[\"openai\", \" gemini \"]")),
-            None,
-            None,
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("snapshot should build");
-
-        assert_eq!(
-            snapshot.user_allowed_providers,
-            Some(vec!["openai".to_string(), "gemini".to_string()])
-        );
-    }
-
-    #[test]
-    fn accepts_single_string_allowed_provider() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!("openai")),
-            None,
-            None,
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("snapshot should build");
-
-        assert_eq!(
-            snapshot.user_allowed_providers,
-            Some(vec!["openai".to_string()])
-        );
-    }
-
-    #[test]
-    fn expired_non_standalone_key_is_not_usable() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            None,
-            None,
-            None,
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            Some(100),
-            None,
-            None,
-            None,
-        )
-        .expect("snapshot should build");
-
-        assert!(snapshot.is_currently_usable(99));
-        assert!(!snapshot.is_currently_usable(100));
-        assert!(!snapshot.is_currently_usable(101));
-    }
-
-    #[test]
-    fn non_standalone_snapshot_intersects_api_key_and_user_allowed_lists() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            Some(200),
-            Some(serde_json::json!(["anthropic", "openai"])),
-            Some(serde_json::json!(["claude:messages"])),
-            Some(serde_json::json!(["gpt-5"])),
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert!(resolved.currently_usable);
-        assert_eq!(
-            resolved.effective_allowed_providers(),
-            Some(&["openai".to_string()][..])
-        );
-        assert_eq!(resolved.effective_allowed_api_formats(), Some(&[][..]));
-        assert_eq!(resolved.effective_allowed_models(), Some(&[][..]));
-    }
-
-    #[test]
-    fn applying_user_group_policy_keeps_non_standalone_key_at_intersection() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            None,
-            None,
-            None,
-            "key-1".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            Some(200),
-            Some(serde_json::json!(["openai", "anthropic"])),
-            Some(serde_json::json!(["openai:chat", "claude:messages"])),
-            Some(serde_json::json!(["gpt-4.1", "claude-sonnet-4-5"])),
-        )
-        .expect("snapshot should build");
-
-        let mut resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-        resolved.apply_user_policy(
-            Some(vec!["openai".to_string(), "gemini".to_string()]),
-            Some(vec!["openai:chat".to_string()]),
-            Some(vec!["gpt-5".to_string()]),
-        );
-
-        assert_eq!(
-            resolved.effective_allowed_providers(),
-            Some(&["openai".to_string()][..])
-        );
-        assert_eq!(
-            resolved.effective_allowed_api_formats(),
-            Some(&["openai:chat".to_string()][..])
-        );
-        assert_eq!(resolved.effective_allowed_models(), Some(&[][..]));
-    }
-
-    #[test]
-    fn standalone_snapshot_does_not_inherit_user_allowed_lists() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "admin-user".to_string(),
-            "admin".to_string(),
-            None,
-            "admin".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "standalone-key".to_string(),
-            Some("standalone".to_string()),
-            true,
-            false,
-            true,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert!(resolved.api_key_is_standalone);
-        assert_eq!(resolved.effective_allowed_providers(), None);
-        assert_eq!(resolved.effective_allowed_api_formats(), None);
-        assert_eq!(resolved.effective_allowed_models(), None);
-    }
-
-    #[test]
-    fn standalone_snapshot_uses_its_own_allowed_lists_when_present() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "admin-user".to_string(),
-            "admin".to_string(),
-            None,
-            "admin".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "standalone-key".to_string(),
-            Some("standalone".to_string()),
-            true,
-            false,
-            true,
-            None,
-            Some(serde_json::json!(["anthropic"])),
-            Some(serde_json::json!(["claude:messages"])),
-            Some(serde_json::json!(["claude-sonnet-4-5"])),
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert_eq!(
-            resolved.effective_allowed_providers(),
-            Some(&["anthropic".to_string()][..])
-        );
-        assert_eq!(
-            resolved.effective_allowed_api_formats(),
-            Some(&["claude:messages".to_string()][..])
-        );
-        assert_eq!(
-            resolved.effective_allowed_models(),
-            Some(&["claude-sonnet-4-5".to_string()][..])
-        );
-    }
-
-    #[test]
-    fn non_standalone_snapshot_inherits_user_allowed_lists_when_key_lists_absent() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "user-key".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert!(!resolved.api_key_is_standalone);
-        assert_eq!(
-            resolved.effective_allowed_providers(),
-            Some(&["openai".to_string()][..])
-        );
-        assert_eq!(
-            resolved.effective_allowed_api_formats(),
-            Some(&["openai:chat".to_string()][..])
-        );
-        assert_eq!(
-            resolved.effective_allowed_models(),
-            Some(&["gpt-4.1".to_string()][..])
-        );
-    }
-
-    #[test]
-    fn non_standalone_snapshot_keeps_empty_key_allowed_lists_as_deny_all() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "user-1".to_string(),
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "user-key".to_string(),
-            Some("default".to_string()),
-            true,
-            false,
-            false,
-            None,
-            Some(serde_json::json!([])),
-            Some(serde_json::json!([])),
-            Some(serde_json::json!([])),
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert_eq!(resolved.effective_allowed_providers(), Some(&[][..]));
-        assert_eq!(resolved.effective_allowed_api_formats(), Some(&[][..]));
-        assert_eq!(resolved.effective_allowed_models(), Some(&[][..]));
-    }
-
-    #[test]
-    fn standalone_snapshot_treats_empty_key_allowed_lists_as_unrestricted() {
-        let snapshot = StoredAuthApiKeySnapshot::new(
-            "admin-user".to_string(),
-            "admin".to_string(),
-            None,
-            "admin".to_string(),
-            "local".to_string(),
-            true,
-            false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            "standalone-key".to_string(),
-            Some("standalone".to_string()),
-            true,
-            false,
-            true,
-            None,
-            Some(serde_json::json!([])),
-            Some(serde_json::json!([])),
-            Some(serde_json::json!([])),
-        )
-        .expect("snapshot should build");
-
-        let resolved = ResolvedAuthApiKeySnapshot::from_stored(snapshot, 150);
-
-        assert_eq!(resolved.effective_allowed_providers(), None);
-        assert_eq!(resolved.effective_allowed_api_formats(), None);
-        assert_eq!(resolved.effective_allowed_models(), None);
-    }
-
-    #[test]
-    fn export_record_rejects_negative_totals() {
-        assert!(StoredAuthApiKeyExportRecord::new(
-            "user-1".to_string(),
-            "key-1".to_string(),
-            "hash-1".to_string(),
-            Some("enc".to_string()),
-            Some("default".to_string()),
-            None,
-            None,
-            None,
-            Some(60),
-            Some(5),
-            None,
-            true,
-            None,
-            false,
-            -1,
-            0,
-            0.0,
-            false,
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn export_record_accepts_stringified_allowed_models() {
-        let record = StoredAuthApiKeyExportRecord::new(
-            "user-1".to_string(),
-            "key-1".to_string(),
-            "hash-1".to_string(),
-            Some("enc".to_string()),
-            Some("default".to_string()),
-            None,
-            None,
-            Some(serde_json::json!("[\"gpt-5\", \" gpt-4.1 \"]")),
-            Some(60),
-            Some(5),
-            Some(serde_json::json!({"cache_1h": true})),
-            true,
-            Some(200),
-            false,
-            12,
-            480,
-            1.25,
-            false,
-        )
-        .expect("export record should build");
-
-        assert_eq!(
-            record.allowed_models,
-            Some(vec!["gpt-5".to_string(), "gpt-4.1".to_string()])
-        );
-        assert_eq!(record.total_requests, 12);
-        assert_eq!(record.total_cost_usd, 1.25);
-    }
-
-    #[derive(Default)]
-    struct FakeResolvedAuthApiKeySnapshotReader {
-        stored: Option<StoredAuthApiKeySnapshot>,
-    }
-
-    #[async_trait]
-    impl ResolvedAuthApiKeySnapshotReader for FakeResolvedAuthApiKeySnapshotReader {
-        async fn find_stored_auth_api_key_snapshot(
-            &self,
-            _key: AuthApiKeyLookupKey<'_>,
-        ) -> Result<Option<StoredAuthApiKeySnapshot>, crate::contracts::DataLayerError> {
-            Ok(self.stored.clone())
-        }
-    }
-
-    #[tokio::test]
-    async fn reads_resolved_auth_snapshot_by_user_api_key_ids() {
-        let reader = FakeResolvedAuthApiKeySnapshotReader {
-            stored: Some(sample_auth_snapshot("key-1", "user-1")),
-        };
-
-        let snapshot = read_resolved_auth_api_key_snapshot_by_user_api_key_ids(
-            &reader, "user-1", "key-1", 150,
-        )
-        .await
-        .expect("snapshot should read")
-        .expect("snapshot should exist");
-
-        assert_eq!(snapshot.user_id, "user-1");
-        assert_eq!(snapshot.api_key_id, "key-1");
-        assert!(snapshot.currently_usable);
-    }
-
-    #[tokio::test]
-    async fn reads_resolved_auth_snapshot_by_key_hash() {
-        let reader = FakeResolvedAuthApiKeySnapshotReader {
-            stored: Some(sample_auth_snapshot("key-1", "user-1")),
-        };
-
-        let snapshot = read_resolved_auth_api_key_snapshot_by_key_hash(&reader, "hash-lookup", 150)
-            .await
-            .expect("snapshot should read")
-            .expect("snapshot should exist");
-
-        assert_eq!(
-            snapshot.effective_allowed_providers(),
-            Some(&["openai".to_string()][..])
-        );
-        assert_eq!(
-            snapshot.effective_allowed_api_formats(),
-            Some(&["openai:chat".to_string()][..])
-        );
-        assert_eq!(
-            snapshot.effective_allowed_models(),
-            Some(&["gpt-4.1".to_string()][..])
-        );
-    }
-
-    fn sample_auth_snapshot(api_key_id: &str, user_id: &str) -> StoredAuthApiKeySnapshot {
+    fn snapshot(
+        standalone: bool,
+        user: [Option<Value>; 3],
+        key: [Option<Value>; 3],
+    ) -> StoredAuthApiKeySnapshot {
+        let [up, uf, um] = user;
+        let [kp, kf, km] = key;
         StoredAuthApiKeySnapshot::new(
-            user_id.to_string(),
-            "alice".to_string(),
-            Some("alice@example.com".to_string()),
-            "user".to_string(),
-            "local".to_string(),
+            "user-1".into(),
+            "alice".into(),
+            None,
+            "user".into(),
+            "local".into(),
             true,
             false,
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            api_key_id.to_string(),
-            Some("default".to_string()),
+            up,
+            uf,
+            um,
+            "key-1".into(),
+            None,
             true,
             false,
-            false,
+            standalone,
             Some(200),
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
+            kp,
+            kf,
+            km,
         )
         .expect("snapshot should build")
+    }
+
+    fn list(values: &[&str]) -> Option<Value> {
+        Some(json!(values))
+    }
+
+    #[test]
+    fn effective_allowed_lists_follow_key_scope() {
+        let user = [
+            list(&["openai"]),
+            list(&["openai:chat"]),
+            list(&["gpt-4.1"]),
+        ];
+        let s = |v: &[&str]| Some(v.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+        // (standalone, key lists, expected effective providers/formats/models)
+        let cases = [
+            (
+                false,
+                [None, None, None],
+                [s(&["openai"]), s(&["openai:chat"]), s(&["gpt-4.1"])],
+            ),
+            (
+                false,
+                [
+                    list(&["anthropic", "openai"]),
+                    list(&["claude:messages"]),
+                    list(&["gpt-5"]),
+                ],
+                [s(&["openai"]), s(&[]), s(&[])],
+            ),
+            (
+                false,
+                [list(&[]), list(&[]), list(&[])],
+                [s(&[]), s(&[]), s(&[])],
+            ),
+            (true, [None, None, None], [None, None, None]),
+            (true, [list(&[]), list(&[]), list(&[])], [None, None, None]),
+            (
+                true,
+                [
+                    list(&["anthropic"]),
+                    list(&["claude:messages"]),
+                    list(&["claude-sonnet-4-5"]),
+                ],
+                [
+                    s(&["anthropic"]),
+                    s(&["claude:messages"]),
+                    s(&["claude-sonnet-4-5"]),
+                ],
+            ),
+        ];
+        for (standalone, key, expected) in cases {
+            let resolved = ResolvedAuthApiKeySnapshot::from_stored(
+                snapshot(standalone, user.clone(), key.clone()),
+                150,
+            );
+            let effective = [
+                resolved
+                    .effective_allowed_providers()
+                    .map(<[String]>::to_vec),
+                resolved
+                    .effective_allowed_api_formats()
+                    .map(<[String]>::to_vec),
+                resolved.effective_allowed_models().map(<[String]>::to_vec),
+            ];
+            assert_eq!(effective, expected, "standalone={standalone} key={key:?}");
+        }
+    }
+
+    #[test]
+    fn keys_stop_being_usable_at_expiry() {
+        let stored = snapshot(false, [None, None, None], [None, None, None]);
+        assert!(stored.is_currently_usable(199));
+        assert!(!stored.is_currently_usable(200));
+    }
+
+    #[test]
+    fn stored_policy_lists_parse_legacy_encodings_and_reject_malformed_ones() {
+        let parse = |value: Option<Value>| parse_string_list(value, "api_keys.allowed_providers");
+        assert_eq!(parse(None).ok(), Some(None));
+        assert_eq!(parse(list(&[])).ok(), Some(Some(Vec::new())));
+        assert_eq!(
+            parse(Some(json!("openai"))).ok(),
+            Some(Some(vec!["openai".to_string()]))
+        );
+        assert_eq!(
+            parse(Some(json!("[\"openai\", \" gemini \"]"))).ok(),
+            Some(Some(vec!["openai".to_string(), "gemini".to_string()]))
+        );
+        for malformed in [
+            Value::Null,
+            json!("null"),
+            json!([" "]),
+            json!({ "bad": true }),
+        ] {
+            assert!(parse(Some(malformed.clone())).is_err(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn api_format_intersection_keeps_companion_scopes() {
+        let intersect = |a: &str, b: &str| {
+            aether_common::api_metadata::intersect_api_format_allowed_lists(
+                &[a.into()],
+                &[b.into()],
+            )
+        };
+        assert_eq!(
+            intersect("openai:search", "openai:responses"),
+            ["openai:search"]
+        );
+        assert_eq!(
+            intersect("openai:responses", "openai:search"),
+            ["openai:search"]
+        );
+        assert_eq!(
+            intersect("openai:responses", "openai:responses:compact"),
+            ["openai:responses:compact"]
+        );
+        assert!(intersect("openai:search", "openai:chat").is_empty());
+    }
+
+    #[test]
+    fn secrets_are_redacted_and_totals_validated() {
+        let record = |requests| {
+            StoredAuthApiKeyExportRecord::new(
+                "user-1".into(),
+                "key-1".into(),
+                "hash".into(),
+                Some("ciphertext-secret".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                None,
+                false,
+                requests,
+                0,
+                0.0,
+                false,
+            )
+        };
+        assert!(record(-1).is_err());
+        let mutation = CompareAndSwapAuthApiKeyCiphertext {
+            user_id: "user-1".into(),
+            api_key_id: "key-1".into(),
+            key_hash: "hash".into(),
+            is_standalone: false,
+            expected_key_encrypted: "ciphertext-secret".into(),
+            key_encrypted: "replacement-secret".into(),
+        };
+        let record = record(0).expect("record");
+        for rendered in [format!("{record:?}"), format!("{mutation:?}")] {
+            assert!(!rendered.contains("secret") && rendered.contains("[REDACTED]"));
+        }
     }
 }

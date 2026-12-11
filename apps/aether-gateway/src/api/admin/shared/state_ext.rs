@@ -1,10 +1,6 @@
 use crate::AppState;
 
 impl AppState {
-    pub(crate) fn encrypt_catalog_secret_with_fallbacks(&self, secret: &str) -> Option<String> {
-        crate::api::admin::shared::encrypt_catalog_secret_with_fallbacks(self, secret)
-    }
-
     pub(crate) fn encrypt_system_config_secret(&self, key: &str, secret: &str) -> Option<String> {
         crate::handlers::shared::encrypt_system_config_secret(self, key, secret)
     }

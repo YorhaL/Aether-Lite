@@ -13,19 +13,10 @@ use crate::provider_transport::{
     read_provider_transport_snapshot, GatewayProviderTransportSnapshot,
 };
 use aether_common::cache::ExpiringMap;
-use aether_db::repository::announcements::{
-    AnnouncementListQuery, CreateAnnouncementRecord, StoredAnnouncement, StoredAnnouncementPage,
-    UpdateAnnouncementRecord,
-};
 use aether_db::repository::audit::RequestAuditBundle;
 use aether_db::repository::auth::{
     AuthApiKeyLookupKey, AuthApiKeyReadRepository, StoredAuthApiKeyExportRecord,
     StoredAuthApiKeySnapshot,
-};
-use aether_db::repository::background_tasks::{
-    BackgroundTaskListQuery, BackgroundTaskSummary, StoredBackgroundTaskEvent,
-    StoredBackgroundTaskRun, StoredBackgroundTaskRunPage, UpsertBackgroundTaskEvent,
-    UpsertBackgroundTaskRun,
 };
 use aether_db::repository::billing::StoredBillingModelContext;
 use aether_db::repository::candidate_selection::{
@@ -44,11 +35,6 @@ use aether_db::repository::global_models::{
     StoredPublicGlobalModel, StoredPublicGlobalModelPage, UpdateAdminGlobalModelRecord,
     UpsertAdminProviderModelRecord,
 };
-use aether_db::repository::management_tokens::{
-    CreateManagementTokenRecord, ManagementTokenListQuery, RegenerateManagementTokenSecret,
-    StoredManagementToken, StoredManagementTokenListPage, StoredManagementTokenWithUser,
-    UpdateManagementTokenRecord,
-};
 use aether_db::repository::oauth_providers::{
     StoredOAuthProviderConfig, UpsertOAuthProviderConfigRecord,
 };
@@ -59,9 +45,7 @@ use aether_db::repository::provider_catalog::{
     StoredProviderCatalogKeyMaintenanceSummary, StoredProviderCatalogKeyPage,
     StoredProviderCatalogKeyStats, StoredProviderCatalogProvider,
 };
-use aether_db::repository::routing_profiles::RoutingGroupReadRepository;
 use aether_db::repository::settlement::{StoredUsageSettlement, UsageSettlementInput};
-pub(crate) use aether_db::repository::system::{AdminSystemStats, StoredSystemConfigEntry};
 use aether_db::repository::usage::{
     ApiKeyLastUsedDelta, ManagementTokenCounterDelta, PendingUsageCleanupSummary,
     StoredRequestUsageAudit, StoredUsageDailyActualCostRollup, UpsertUsageRecord,
@@ -74,9 +58,9 @@ pub(crate) use aether_db::repository::users::{
     StoredUserPreferenceRecord, StoredUserSessionRecord,
 };
 use aether_db::repository::wallet::{
-    AdjustWalletBalanceInput, AdminWalletListQuery, StoredAdminWalletListPage,
-    StoredWalletSnapshot, WalletLookupKey,
+    AdjustWalletBalanceInput, StoredWalletSnapshot, WalletLookupKey,
 };
+pub(crate) use aether_db::system::SystemConfigEntry;
 use aether_db::{DataLayerError, DatabaseMaintenanceSummary, PostgresBackend};
 use aether_runtime_state::{RuntimeQueueStore, RuntimeState};
 
@@ -99,32 +83,12 @@ pub struct GatewayDataState {
     minimal_candidate_selection_reader: Option<Arc<dyn MinimalCandidateSelectionReadRepository>>,
     request_candidate_reader: Option<Arc<dyn RequestCandidateReadRepository>>,
     provider_catalog_reader: Option<Arc<dyn ProviderCatalogReadRepository>>,
-    routing_group_reader: Option<Arc<dyn RoutingGroupReadRepository>>,
+    routing_groups: Option<Arc<routing_group_cache::RoutingGroupCache>>,
     usage_worker_queue: Option<Arc<dyn RuntimeQueueStore>>,
     daily_usage_runtime_state: Option<Arc<RuntimeState>>,
-    system_config_values: Option<Arc<RwLock<BTreeMap<String, StoredSystemConfigEntry>>>>,
-    system_config_value_cache: Arc<SystemConfigValueCacheState>,
+    system_config_values: Option<Arc<RwLock<BTreeMap<String, SystemConfigEntry>>>>,
+    system_config_cache: Arc<system_config::SystemConfigCache>,
     billing_model_context_cache: Arc<BillingModelContextCacheState>,
-}
-
-pub(super) struct SystemConfigValueCacheState {
-    pub(super) entries: ExpiringMap<String, Option<serde_json::Value>>,
-    pub(super) inflight: std::sync::Mutex<HashMap<String, Arc<SystemConfigValueInflightState>>>,
-    pub(super) mutation: std::sync::Mutex<()>,
-    pub(super) admission: Arc<tokio::sync::Semaphore>,
-}
-
-pub(super) struct SystemConfigValueInflightState {
-    pub(super) notify: Arc<tokio::sync::Notify>,
-    pub(super) completion: OnceLock<SystemConfigValueInflightCompletion>,
-}
-
-#[derive(Clone)]
-pub(super) enum SystemConfigValueInflightCompletion {
-    Loaded,
-    Failed(DataLayerError),
-    Cancelled,
-    Invalidated,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -193,7 +157,6 @@ macro_rules! pg_delegate {
 
 mod auth;
 pub(crate) use admission::{GatewayAuthApiKeyExportRecord, GatewayUserGroup};
-pub(crate) use auth::GatewayUserGroupPolicySets;
 mod admission;
 mod auth_api_key_cache;
 mod candidate_cache;
@@ -203,9 +166,9 @@ mod integrations;
 mod models;
 mod provider_catalog_cache;
 mod request_candidate_cache;
-mod routing_group_cache;
-mod routing_profiles;
+pub(crate) mod routing_group_cache;
 mod runtime;
+mod system_config;
 
 #[cfg(test)]
 mod testing;

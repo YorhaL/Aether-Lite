@@ -572,10 +572,10 @@ pub(crate) async fn build_auth_login_success_response(
     let created_result = match expected_password_hash {
         Some(expected_password_hash) => {
             state
-                .create_user_session_if_password_matches(session, expected_password_hash)
+                .create_user_session_if_password_matches(&session, expected_password_hash)
                 .await
         }
-        None => state.create_user_session(session).await,
+        None => state.create_user_session(&session).await,
     };
     let created = match created_result {
         Ok(Some(session)) => session,

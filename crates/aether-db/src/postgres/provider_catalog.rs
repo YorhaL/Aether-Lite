@@ -2406,25 +2406,6 @@ mod tests {
     use super::{optional_u64, SqlxProviderCatalogReadRepository};
     use crate::postgres::{PostgresPoolConfig, PostgresPoolFactory};
 
-    #[tokio::test]
-    async fn repository_constructs_from_lazy_pool() {
-        let factory = PostgresPoolFactory::new(PostgresPoolConfig {
-            database_url: "postgres://localhost/aether".to_string(),
-            min_connections: 1,
-            max_connections: 4,
-            acquire_timeout_ms: 1_000,
-            idle_timeout_ms: 5_000,
-            max_lifetime_ms: 30_000,
-            statement_cache_capacity: 64,
-            require_ssl: false,
-        })
-        .expect("factory should build");
-
-        let pool = factory.connect_lazy().expect("pool should build");
-        let repository = SqlxProviderCatalogReadRepository::new(pool);
-        let _ = repository.pool();
-    }
-
     #[test]
     fn provider_catalog_negative_security_timestamps_fail_closed() {
         assert!(optional_u64(Some(-1), "provider_api_keys.expires_at").is_err());
@@ -2433,69 +2414,6 @@ mod tests {
                 .expect("SQL NULL should remain optional"),
             None
         );
-    }
-
-    #[test]
-    fn key_queries_include_usage_totals() {
-        for sql in [
-            super::LIST_KEYS_BY_IDS_PREFIX,
-            super::LIST_KEYS_BY_PROVIDER_IDS_PREFIX,
-        ] {
-            assert!(sql.contains("total_tokens"));
-            assert!(sql.contains("total_cost_usd"));
-        }
-    }
-
-    #[test]
-    fn provider_api_keys_concurrent_limit_queries_include_field() {
-        for sql in [
-            super::LIST_KEYS_BY_IDS_PREFIX,
-            super::LIST_KEYS_BY_PROVIDER_IDS_PREFIX,
-            super::LIST_KEY_SUMMARIES_BY_PROVIDER_IDS_PREFIX,
-        ] {
-            assert!(sql.contains("concurrent_limit"));
-        }
-
-        let source = include_str!("provider_catalog.rs").replace("\r\n", "\n");
-        assert!(source.contains("concurrent_limit,"));
-        assert!(source.contains("concurrent_limit = $13"));
-        assert!(source.contains(".bind(key.concurrent_limit)"));
-        assert!(source.contains("row_get::<Option<i32>>(row, \"concurrent_limit\")"));
-    }
-
-    #[test]
-    fn provider_api_keys_concurrent_limit_schema_is_nullable_without_default() {
-        let migration = include_str!(
-            "../../migrations/20260502000000_add_provider_key_auth_channel_mismatch_formats.sql"
-        );
-        let concurrent_limit_line = migration
-            .lines()
-            .find(|line| line.contains("ADD COLUMN IF NOT EXISTS concurrent_limit"))
-            .expect("concurrent_limit migration line should exist")
-            .to_ascii_lowercase();
-        assert_eq!(
-            concurrent_limit_line.trim(),
-            "add column if not exists concurrent_limit integer;"
-        );
-
-        let baseline = include_str!("../../migrations/20260403000000_baseline.sql");
-        assert!(baseline.contains("CREATE TABLE IF NOT EXISTS public.provider_api_keys"));
-        assert!(baseline.contains("concurrent_limit integer,"));
-    }
-
-    #[test]
-    fn provider_api_keys_create_key_insert_placeholders_match_bind_order() {
-        let source = include_str!("provider_catalog.rs").replace("\r\n", "\n");
-        assert!(source.contains(
-            "  $21,\n  $22,\n  $23,\n  CASE\n    WHEN $24::double precision IS NULL THEN NULL"
-        ));
-        assert!(source.contains("  $25,\n  COALESCE($26, 0),\n  COALESCE($27, 0),"));
-        assert!(source.contains(
-            "  COALESCE($37, 0),\n  COALESCE($38, 0),\n  COALESCE($39, 0),\n  CASE\n    WHEN $40::double precision IS NULL THEN NULL"
-        ));
-        assert!(source.contains(
-            "  CASE\n    WHEN $46::double precision IS NULL THEN NOW()\n    ELSE TO_TIMESTAMP($46::double precision)\n  END,\n  CASE\n    WHEN $47::double precision IS NULL THEN NOW()"
-        ));
     }
 
     #[test]

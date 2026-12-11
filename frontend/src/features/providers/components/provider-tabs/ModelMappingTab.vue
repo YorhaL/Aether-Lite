@@ -1,296 +1,168 @@
 <template>
-  <Card class="overflow-hidden">
-    <!-- 标题头部 -->
-    <div class="p-4 border-b border-border/60">
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold flex items-center gap-2">
-          {{ t('guide.nav.concepts.modelMapping') }}
-        </h3>
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-8"
-          @click="openAddDialog"
-        >
-          <Plus class="w-3.5 h-3.5 mr-1.5" /> {{ t('ui.addMapping') }}
-        </Button>
-      </div>
-    </div>
-
-    <!-- 加载状态 -->
-    <div
-      v-if="isLoading"
-      class="flex items-center justify-center py-12"
-    >
-      <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-    </div>
-
-    <!-- 映射列表 -->
-    <div
-      v-else-if="combinedMappings.length > 0"
-      ref="mappingsListRef"
-      class="divide-y divide-border/40"
-    >
-      <div
-        v-for="item in paginatedMappings"
-        :key="item.key"
-        class="transition-colors"
-      >
-        <!-- 行头部（可点击展开） -->
+  <TabCard
+    :title="t('guide.nav.concepts.modelMapping')"
+    :action-label="t('ui.addMapping')"
+    :action-icon="Plus"
+    :items="rows"
+    :loading="loading"
+    :unit="t('ui.mappings4d33911')"
+    :empty-icon="Tag"
+    :empty-text="t('ui.noModelMappings')"
+    :empty-hint="t('ui.addAMappingToConfigureModelNameAliases')"
+    @action="openDialog(null)"
+  >
+    <template #default="{ items }">
+      <div class="divide-y divide-border/40">
         <div
-          class="flex items-start justify-between px-4 py-3 hover:bg-muted/20 cursor-pointer"
-          @click="toggleExpand(item.key)"
+          v-for="row in items"
+          :key="row.key"
         >
-          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
-            <!-- 展开/收起图标 -->
-            <ChevronRight
-              class="w-4 h-4 text-muted-foreground shrink-0 transition-transform self-start mt-0.5"
-              :class="{ 'rotate-90': expandedItems.has(item.key) }"
-            />
-            <!-- 精确映射 -->
-            <template v-if="item.type === 'exact'">
+          <div
+            class="flex items-start justify-between px-4 py-3 hover:bg-muted/20 cursor-pointer"
+            @click="expanded = toggleIn(expanded, row.key)"
+          >
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
+              <ChevronRight
+                class="w-4 h-4 text-muted-foreground shrink-0 transition-transform self-start mt-0.5"
+                :class="{ 'rotate-90': expanded.includes(row.key) }"
+              />
               <div class="flex min-w-0 flex-[1_1_12rem] flex-col">
-                <span class="font-semibold text-sm truncate">
-                  {{ item.targetModelName }}
-                </span>
+                <span class="font-semibold text-sm truncate">{{ row.title }}</span>
                 <span
-                  v-if="item.group?.model.provider_model_name"
+                  v-if="row.subtitle"
                   class="text-xs text-muted-foreground truncate"
-                >
-                  {{ item.group.model.provider_model_name }}
-                </span>
+                >{{ row.subtitle }}</span>
               </div>
-              <!-- 类型标签 -->
               <Badge
-                variant="default"
+                :variant="row.group ? 'default' : 'secondary'"
                 class="text-xs shrink-0"
               >
-                {{ t('ui.exact') }}
+                {{ row.group ? t('ui.exact') : t('ui.regex') }}
               </Badge>
-              <!-- 分隔符 + 映射数量 -->
-              <span class="text-xs text-muted-foreground shrink-0">
-                | {{ item.mappings.length }} {{ t('ui.mappings4d33911') }} </span>
-              <Badge
-                v-if="item.group"
-                variant="outline"
-                class="min-w-0 max-w-full text-xs"
-                :title="getGroupEndpointScopeTitle(item.group)"
-              >
-                <span class="truncate">{{ getGroupEndpointScopeLabel(item.group) }}</span>
-              </Badge>
-              <Badge
-                v-if="item.group"
-                variant="outline"
-                class="min-w-0 max-w-full text-xs"
-                :title="getGroupOperationScopeLabel(item.group)"
-              >
-                <span class="truncate">{{ getGroupOperationScopeLabel(item.group) }}</span>
-              </Badge>
-            </template>
-            <!-- 正则映射 -->
-            <template v-else>
-              <div class="flex min-w-0 flex-[1_1_12rem] flex-col">
-                <span class="font-semibold text-sm truncate">
-                  {{ item.targetModelName }}
-                </span>
-                <span
-                  v-if="item.globalModelName"
-                  class="text-xs text-muted-foreground truncate"
+              <span class="text-xs text-muted-foreground shrink-0">| {{ row.names.length }} {{ t('ui.mappings4d33911') }}</span>
+              <template v-if="row.group">
+                <Badge
+                  v-for="scope in groupScopes(row.group)"
+                  :key="scope.label"
+                  variant="outline"
+                  class="min-w-0 max-w-full text-xs"
+                  :title="scope.title"
                 >
-                  {{ item.globalModelName }}
-                </span>
-              </div>
-              <!-- 类型标签 -->
-              <Badge
-                variant="secondary"
-                class="text-xs shrink-0"
-              >
-                {{ t('ui.regex') }}
-              </Badge>
-              <!-- 分隔符 + 映射数量 -->
-              <span class="text-xs text-muted-foreground shrink-0">
-                | {{ item.mappings.length }} {{ t('ui.mappings4d33911') }} </span>
-              <!-- Key 数量 -->
+                  <span class="truncate">{{ scope.label }}</span>
+                </Badge>
+              </template>
               <span
-                v-if="item.matchedKeys && item.matchedKeys.length > 0"
+                v-else-if="row.keys.length > 0"
                 class="text-xs text-muted-foreground shrink-0"
+              >· {{ row.keys.length }} Key</span>
+            </div>
+            <div
+              v-if="row.group"
+              class="flex items-center gap-1.5 ml-4 shrink-0"
+              @click.stop
+            >
+              <Button
+                v-for="action in groupActions(row.group)"
+                :key="action.title"
+                variant="ghost"
+                size="icon"
+                class="h-8 w-8"
+                :class="action.class"
+                :title="action.title"
+                @click="action.run"
               >
-                · {{ item.matchedKeys.length }} Key
-              </span>
-            </template>
-          </div>
-          <!-- 操作按钮（仅精确映射可编辑/删除） -->
-          <div
-            v-if="item.type === 'exact'"
-            class="flex items-center gap-1.5 ml-4 shrink-0"
-            @click.stop
-          >
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8"
-              :title="t('ui.editMapping')"
-              @click="item.group && editGroup(item.group)"
-            >
-              <Edit class="w-3.5 h-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-8 w-8 hover:text-destructive"
-              :title="t('ui.deleteMapping')"
-              @click="item.group && deleteGroup(item.group)"
-            >
-              <Trash2 class="w-3.5 h-3.5" />
-            </Button>
-          </div>
-        </div>
-
-        <!-- 展开的映射详情 -->
-        <div
-          v-show="expandedItems.has(item.key)"
-          class="bg-muted/30 border-t border-border/30"
-        >
-          <!-- 精确映射详情 -->
-          <div
-            v-if="item.type === 'exact'"
-            class="px-4 py-2 space-y-1"
-          >
-            <div
-              v-for="mapping in item.mappings"
-              :key="mapping.name"
-              class="flex items-center justify-between gap-2 py-1"
-            >
-              <span class="font-mono text-sm truncate">
-                {{ mapping.name }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 正则映射详情（按 Key 分组显示） -->
-          <div
-            v-else
-            class="px-4 py-3 space-y-3"
-          >
-            <div
-              v-for="keyItem in item.matchedKeys"
-              :key="keyItem.keyId"
-              class="bg-background rounded-md border p-3"
-            >
-              <!-- Key 信息和正则表达式（两列布局） -->
-              <div class="flex items-center gap-3">
-                <!-- 第一列：Key 名称 + sk -->
-                <div class="flex flex-col shrink-0">
-                  <span class="font-medium text-sm">{{ keyItem.keyName || t('ui.unnamedKey') }}</span>
-                  <span class="text-xs text-muted-foreground font-mono">
-                    {{ keyItem.maskedKey }}
-                  </span>
-                </div>
-                <!-- 分隔线 -->
-                <div
-                  v-if="getKeyPatterns(keyItem).length > 0"
-                  class="w-px h-8 bg-border shrink-0"
+                <component
+                  :is="action.icon"
+                  class="w-3.5 h-3.5"
                 />
-                <!-- 第二列：正则表达式（限制2行） -->
+              </Button>
+            </div>
+          </div>
+
+          <div
+            v-show="expanded.includes(row.key)"
+            class="bg-muted/30 border-t border-border/30"
+          >
+            <div class="px-4 py-3 space-y-3">
+              <div
+                v-for="key in row.keys"
+                :key="key.key_id"
+                :class="{ 'bg-background rounded-md border p-3': key.key_id }"
+              >
                 <div
-                  v-if="getKeyPatterns(keyItem).length > 0"
-                  class="flex-1 min-w-0"
+                  v-if="key.key_id"
+                  class="flex items-center gap-3 mb-2"
                 >
-                  <div
-                    class="font-mono text-[11px] text-muted-foreground line-clamp-2"
-                    :title="getKeyPatterns(keyItem).join(', ')"
-                  >
-                    {{ getKeyPatterns(keyItem).join(', ') }}
+                  <div class="flex flex-col shrink-0">
+                    <span class="font-medium text-sm">{{ key.key_name || t('ui.unnamedKey') }}</span>
+                    <span class="text-xs text-muted-foreground font-mono">{{ key.masked_key }}</span>
                   </div>
+                  <template v-if="key.patterns">
+                    <div class="w-px h-8 bg-border shrink-0" />
+                    <div
+                      class="flex-1 min-w-0 font-mono text-[11px] text-muted-foreground line-clamp-2"
+                      :title="key.patterns"
+                    >
+                      {{ key.patterns }}
+                    </div>
+                  </template>
                 </div>
-              </div>
-              <!-- 匹配的模型列表 -->
-              <div class="mt-2 space-y-1">
                 <div
-                  v-for="match in keyItem.matches"
-                  :key="match.name"
-                  class="flex items-center justify-between gap-2 py-1"
+                  v-for="name in key.names"
+                  :key="name"
+                  class="font-mono text-sm truncate py-1"
                 >
-                  <span class="font-mono text-sm truncate">{{ match.name }}</span>
+                  {{ name }}
                 </div>
               </div>
             </div>
           </div>
         </div>
       </div>
-      <!-- 分页控制 -->
-      <div
-        v-if="shouldPaginateMappings"
-        class="px-4 py-2 flex items-center justify-between text-xs text-muted-foreground"
-      >
-        <span>{{ t('ui.total76e547a') }} {{ combinedMappings.length }} {{ t('ui.mappings4d33911') }}</span>
-        <div class="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-6 px-2 text-xs"
-            :disabled="currentMappingPage <= 1"
-            @click="currentMappingPage--"
-          >
-            ‹
-          </Button>
-          <span class="tabular-nums">{{ currentMappingPage }} / {{ totalMappingPages }}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-6 px-2 text-xs"
-            :disabled="currentMappingPage >= totalMappingPages"
-            @click="currentMappingPage++"
-          >
-            ›
-          </Button>
-        </div>
-      </div>
-    </div>
+    </template>
+  </TabCard>
 
-    <!-- 空状态 -->
-    <div
-      v-else
-      class="p-8 text-center text-muted-foreground"
-    >
-      <Tag class="w-12 h-12 mx-auto mb-3 opacity-50" />
-      <p class="text-sm">
-        {{ t('ui.noModelMappings') }}
-      </p>
-      <p class="text-xs mt-1">
-        {{ t('ui.addAMappingToConfigureModelNameAliases') }}
-      </p>
-    </div>
-  </Card>
-
-  <!-- 添加/编辑映射对话框 -->
   <ModelMappingDialog
     v-if="dialogOpen"
     v-model:open="dialogOpen"
     :provider-id="provider.id"
-    :models="models"
+    :models="models ?? []"
     :endpoints="endpoints"
     :editing-group="editingGroup"
-    :preselected-model-id="preselectedModelId"
-    :has-auto-fetch-key="hasAutoFetchKey"
-    @saved="onDialogSaved"
+    :has-auto-fetch-key="(providerKeys ?? []).some(key => key.auto_fetch_models) || provider.active_keys > 0"
+    @saved="$emit('refresh')"
   />
 
-  <!-- 删除确认对话框 -->
   <AlertDialog
-    v-model="deleteConfirmOpen"
+    :model-value="!!deletingGroup"
     :title="t('ui.deleteMapping')"
-    :description="deleteConfirmDescription"
+    :description="deleteDescription"
     :confirm-text="t('ui.delete')"
     :cancel-text="t('common.cancel')"
     type="danger"
+    @update:model-value="!$event && (deletingGroup = null)"
     @confirm="confirmDelete"
-    @cancel="deleteConfirmOpen = false"
+    @cancel="deletingGroup = null"
   />
 </template>
 
 <script setup lang="ts">
-import { useToast } from "@/composables/useToast"
+import { computed, ref } from 'vue'
+import { ChevronRight, Edit, Plus, Tag, Trash2 } from 'lucide-vue-next'
+import { Badge, Button } from '@/components/ui'
+import AlertDialog from '@/components/common/AlertDialog.vue'
+import { useToast } from '@/composables/useToast'
+import { useI18n } from '@/i18n'
+import { parseApiError } from '@/utils/errorParser'
+import type { Model, ProviderEndpoint, ProviderMappingPreviewResponse, ProviderWithEndpointsSummary } from '@/api/endpoints'
+import type { EndpointAPIKey } from '@/api/endpoints/keys'
+import { updateModel } from '@/api/endpoints/models'
+import ModelMappingDialog from '../ModelMappingDialog.vue'
+import TabCard from './TabCard.vue'
+import {
+  type AliasGroup, endpointLabels, formatEndpointScope, formatRequestScope, groupAliases, toggleIn, withoutAliasGroup,
+} from '../../utils/modelMappingScope'
+
 const props = defineProps<{
   provider: ProviderWithEndpointsSummary
   endpoints?: ProviderEndpoint[]
@@ -299,331 +171,91 @@ const props = defineProps<{
   mappingPreview?: ProviderMappingPreviewResponse | null
   loading?: boolean
 }>()
-const emit = defineEmits<{
-  'refresh': []
-}>()
-const { success: showSuccess, error: showError } = useToast()
-import { ref, computed,  } from 'vue'
-import { useSmartPagination } from '@/composables/useSmartPagination'
-import { Tag, Plus, Edit, Trash2, ChevronRight } from 'lucide-vue-next'
-import {
-  Card, Button, Badge,
-} from '@/components/ui'
-import AlertDialog from '@/components/common/AlertDialog.vue'
-import ModelMappingDialog, { type AliasGroup } from '../ModelMappingDialog.vue'
-import {
-  type Model,
-  type ProviderEndpoint,
-  type ProviderMappingPreviewResponse,
-} from '@/api/endpoints'
-import { type EndpointAPIKey } from '@/api/endpoints/keys'
-import { updateModel } from '@/api/endpoints/models'
-import { useI18n } from '@/i18n'
-import { parseApiError } from '@/utils/errorParser'
-import type { ProviderWithEndpointsSummary } from '@/api/endpoints'
-import {
-  formatModelMappingEndpointLabel,
-  formatModelMappingRequestScope,
-  modelMappingOperationsKey,
-  normalizeModelMappingOperations,
-} from '../../utils/modelMappingScope'
-import {
-  createRequestScopeLabels,
-  filterOutAliasGroup,
-  getScopeKey,
-  normalizeStringList,
-} from '../model-picker-helpers'
-
-interface MappingItem {
-  name: string
-  priority?: number
-  pattern?: string
-}
-
-interface MatchedKeyInfo {
-  keyId: string
-  keyName: string
-  maskedKey: string
-  matches: MappingItem[]
-}
-
-interface CombinedMapping {
-  key: string
-  type: 'exact' | 'regex'
-  targetModelName: string
-  targetModelId?: string
-  globalModelName?: string  // 正则映射的全局模型名称
-  mappings: MappingItem[]
-  matchedKeys?: MatchedKeyInfo[]  // 正则映射的 Key 信息
-  group?: AliasGroup
-}
+const emit = defineEmits<{ refresh: [] }>()
 
 const { t } = useI18n()
+const { success: showSuccess, error: showError } = useToast()
 
-// 状态
-const localLoading = ref(false)
 const dialogOpen = ref(false)
-const deleteConfirmOpen = ref(false)
 const editingGroup = ref<AliasGroup | null>(null)
 const deletingGroup = ref<AliasGroup | null>(null)
-const preselectedModelId = ref<string | null>(null)
-const providerKeysState = computed(() => props.providerKeys ?? [])
-const isLoading = computed(() => Boolean(props.loading) || localLoading.value)
+const expanded = ref<string[]>([])
 
-// 使用 props 传入的数据
-const models = computed(() => props.models ?? [])
-const aliasMappingPreview = computed(() => props.mappingPreview ?? null)
+interface RegexKey { key_id: string; key_name: string; masked_key: string; names: string[]; patterns: string }
+interface Row { key: string; title: string; subtitle?: string; names: string[]; group?: AliasGroup; keys: RegexKey[] }
 
-// 后端分页下当前页不一定包含 auto_fetch key；有活跃 key 时允许弹窗尝试拉取上游模型。
-const hasAutoFetchKey = computed(() => {
-  return providerKeysState.value.some(k => k.auto_fetch_models) || props.provider.active_keys > 0
-})
-
-// 展开状态
-const expandedItems = ref<Set<string>>(new Set())
-
-const requestScopeLabels = computed(() => createRequestScopeLabels(t))
-
-function getGroupEndpointScopeLabel(group: AliasGroup): string {
-  if (!group.endpointIds || group.endpointIds.length === 0) {
-    return t('providers.modelMapping.scope.allEndpoints')
-  }
-  const labels = getGroupEndpointScopeLabels(group)
-  return labels.length === 1
-    ? labels[0]
-    : t('providers.modelMapping.scope.endpointCount', { count: labels.length })
-}
-
-function getGroupEndpointScopeTitle(group: AliasGroup): string {
-  if (!group.endpointIds || group.endpointIds.length === 0) {
-    return t('providers.modelMapping.scope.allEndpoints')
-  }
-  return getGroupEndpointScopeLabels(group).join('、')
-}
-
-function getGroupEndpointScopeLabels(group: AliasGroup): string[] {
+const groupScopes = (group: AliasGroup) => {
   const endpoints = props.endpoints ?? []
-  return group.endpointIds.map((endpointId) => {
-    const endpoint = endpoints.find(item => item.id === endpointId)
-    if (!endpoint) return endpointId
-    return formatModelMappingEndpointLabel(endpoint, endpoints)
-  })
+  const endpointScope = formatEndpointScope(group.endpointIds, endpoints)
+  const requestScope = formatRequestScope(group.operations)
+  return [
+    { label: endpointScope, title: group.endpointIds.length ? endpointLabels(group.endpointIds, endpoints).join('、') : endpointScope },
+    { label: requestScope, title: requestScope },
+  ]
 }
 
-function getGroupOperationScopeLabel(group: AliasGroup): string {
-  return formatModelMappingRequestScope(group.operations, requestScopeLabels.value)
-}
-
-// 精确映射分组（来自 provider_model_mappings）
-const exactMappingGroups = computed<AliasGroup[]>(() => {
-  const groups: AliasGroup[] = []
-  const groupMap = new Map<string, AliasGroup>()
-
-  for (const model of models.value) {
-    if (!model.provider_model_mappings || !Array.isArray(model.provider_model_mappings)) continue
-
-    for (const alias of model.provider_model_mappings) {
-      const apiFormatsKey = getScopeKey(alias.api_formats)
-      const endpointIdsKey = getScopeKey(alias.endpoint_ids)
-      const operationsKey = modelMappingOperationsKey(alias.operations)
-      const groupKey = `${model.id}|${apiFormatsKey}|${endpointIdsKey}|${operationsKey}`
-
-      if (!groupMap.has(groupKey)) {
-        const group: AliasGroup = {
-          model,
-          apiFormatsKey,
-          apiFormats: alias.api_formats || [],
-          endpointIdsKey,
-          endpointIds: normalizeStringList(alias.endpoint_ids),
-          operationsKey,
-          operations: normalizeModelMappingOperations(alias.operations),
-          aliases: []
-        }
-        groupMap.set(groupKey, group)
-        groups.push(group)
+const rows = computed<Row[]>(() => {
+  const exact: Row[] = groupAliases(props.models ?? []).map(group => ({
+    key: `exact-${group.model.id}-${group.key}`,
+    title: group.model.global_model_display_name || group.model.provider_model_name,
+    subtitle: group.model.provider_model_name,
+    names: group.aliases.map(alias => alias.name),
+    group,
+    keys: [{ key_id: '', key_name: '', masked_key: '', names: group.aliases.map(alias => alias.name), patterns: '' }],
+  }))
+  // Regex mappings come from the preview, grouped by GlobalModel with per-key matches; tolerate malformed previews.
+  const regex = new Map<string, Row>()
+  const previewKeys = props.mappingPreview?.keys
+  for (const key of Array.isArray(previewKeys) ? previewKeys : []) {
+    for (const gm of Array.isArray(key.matching_global_models) ? key.matching_global_models : []) {
+      const matches = Array.isArray(gm.matched_models) ? gm.matched_models : []
+      const row = regex.get(gm.global_model_id) ?? {
+        key: `regex-${gm.global_model_id}`,
+        title: gm.display_name || gm.global_model_name || gm.global_model_id,
+        subtitle: gm.global_model_name,
+        names: [],
+        keys: [],
       }
-      groupMap.get(groupKey)?.aliases.push(alias)
+      regex.set(gm.global_model_id, row)
+      const names = matches.map(match => match.allowed_model)
+      row.keys.push({ ...key, names, patterns: [...new Set(matches.map(match => match.mapping_pattern).filter(Boolean))].join(', ') })
+      row.names = [...new Set([...row.names, ...names])]
     }
   }
-
-  for (const group of groups) {
-    group.aliases.sort((a, b) => a.priority - b.priority)
-  }
-
-  return groups
+  const byTitle = (a: Row, b: Row) => a.title.localeCompare(b.title)
+  return [...exact.sort(byTitle), ...[...regex.values()].sort(byTitle)]
 })
 
-// 正则映射（来自 aliasMappingPreview，按 GlobalModel 分组并保留 Key 信息）
-const regexMappings = computed<CombinedMapping[]>(() => {
-  if (!aliasMappingPreview.value) return []
-
-  const result: CombinedMapping[] = []
-  const modelMap = new Map<string, CombinedMapping>()
-
-  const previewKeys = Array.isArray(aliasMappingPreview.value.keys)
-    ? aliasMappingPreview.value.keys
-    : []
-  for (const keyInfo of previewKeys) {
-    const matchingGlobalModels = Array.isArray(keyInfo.matching_global_models)
-      ? keyInfo.matching_global_models
-      : []
-    for (const gm of matchingGlobalModels) {
-      const matchedModels = Array.isArray(gm.matched_models) ? gm.matched_models : []
-      if (!modelMap.has(gm.global_model_id)) {
-        modelMap.set(gm.global_model_id, {
-          key: `regex-${gm.global_model_id}`,
-          type: 'regex',
-          targetModelName: gm.display_name || gm.global_model_name || gm.global_model_id,
-          targetModelId: gm.global_model_id,
-          globalModelName: gm.global_model_name,
-          mappings: [],
-          matchedKeys: []
-        })
-        result.push(modelMap.get(gm.global_model_id) as CombinedMapping)
-      }
-
-      const mapping = modelMap.get(gm.global_model_id)
-      if (!mapping) continue
-
-      // 添加 Key 信息
-      const keyMatches: MappingItem[] = matchedModels.map(m => ({
-        name: m.allowed_model,
-        pattern: m.mapping_pattern
-      }))
-
-      mapping.matchedKeys?.push({
-        keyId: keyInfo.key_id,
-        keyName: keyInfo.key_name,
-        maskedKey: keyInfo.masked_key,
-        matches: keyMatches
-      })
-
-      // 收集所有映射（去重）
-      for (const match of matchedModels) {
-        if (!mapping.mappings.some(m => m.name === match.allowed_model)) {
-          mapping.mappings.push({
-            name: match.allowed_model,
-            pattern: match.mapping_pattern
-          })
-        }
-      }
-    }
-  }
-
-  return result
-})
-
-// 合并后的映射列表
-const combinedMappings = computed<CombinedMapping[]>(() => {
-  const result: CombinedMapping[] = []
-
-  // 添加精确映射
-  for (const group of exactMappingGroups.value) {
-    result.push({
-      key: `exact-${group.model.id}-${group.apiFormatsKey}-${group.endpointIdsKey}-${group.operationsKey}`,
-      type: 'exact',
-      targetModelName: group.model.global_model_display_name || group.model.provider_model_name,
-      targetModelId: group.model.id,
-      mappings: group.aliases.map(a => ({
-        name: a.name,
-        priority: a.priority
-      })),
-      group
-    })
-  }
-
-  // 添加正则映射
-  for (const mapping of regexMappings.value) {
-    result.push(mapping)
-  }
-
-  return result.sort((a, b) => {
-    // 精确映射排在前面
-    if (a.type !== b.type) return a.type === 'exact' ? -1 : 1
-    return a.targetModelName.localeCompare(b.targetModelName)
+const deleteDescription = computed(() => {
+  const group = deletingGroup.value
+  if (!group) return ''
+  const [endpointScope, requestScope] = groupScopes(group)
+  return t('providers.migration.deleteMappingsForModelUnder7e3e4a', {
+    value: group.model.global_model_display_name || group.model.provider_model_name,
+    value_2: endpointScope.label,
+    value_3: requestScope.label,
+    value_4: String(group.aliases.length),
+    value_5: group.aliases.map(alias => alias.name).join(', '),
   })
 })
 
-// ===== 模型映射智能分页 =====
-const mappingsListRef = ref<HTMLElement | null>(null)
-const {
-  currentPage: currentMappingPage,
-  totalPages: totalMappingPages,
-  shouldPaginate: shouldPaginateMappings,
-  paginatedItems: paginatedMappings,
-} = useSmartPagination(combinedMappings, mappingsListRef)
+const groupActions = (group: AliasGroup) => [
+  { title: t('ui.editMapping'), icon: Edit, class: '', run: () => openDialog(group) },
+  { title: t('ui.deleteMapping'), icon: Trash2, class: 'hover:text-destructive', run: () => { deletingGroup.value = group } },
+]
 
-// 刷新数据（通知父组件刷新）
-function refresh() {
-  emit('refresh')
-}
-
-// 删除确认描述
-const deleteConfirmDescription = computed(() => {
-  if (!deletingGroup.value) return ''
-  const { model, aliases } = deletingGroup.value
-  const modelName = model.global_model_display_name || model.provider_model_name
-  const aliasNames = aliases.map(a => a.name).join(', ')
-  const endpointScope = getGroupEndpointScopeLabel(deletingGroup.value)
-  const operationScope = getGroupOperationScopeLabel(deletingGroup.value)
-  return t('providers.migration.deleteMappingsForModelUnder7e3e4a', { value: String(modelName), value_2: String(endpointScope), value_3: String(operationScope), value_4: String(aliases.length), value_5: String(aliasNames) })
-})
-
-// 切换展开状态
-function toggleExpand(key: string) {
-  if (expandedItems.value.has(key)) {
-    expandedItems.value.delete(key)
-  } else {
-    expandedItems.value.add(key)
-  }
-}
-
-// 获取单个 Key 的去重正则模式列表
-function getKeyPatterns(keyItem: MatchedKeyInfo): string[] {
-  const patterns = new Set<string>()
-  for (const match of keyItem.matches) {
-    if (match.pattern) {
-      patterns.add(match.pattern)
-    }
-  }
-  return Array.from(patterns)
-}
-
-// 打开添加对话框
-function openAddDialog() {
-  editingGroup.value = null
-  preselectedModelId.value = null
-  dialogOpen.value = true
-}
-
-// 编辑分组
-function editGroup(group: AliasGroup) {
+function openDialog(group: AliasGroup | null) {
   editingGroup.value = group
-  preselectedModelId.value = null
   dialogOpen.value = true
 }
 
-// 删除分组
-function deleteGroup(group: AliasGroup) {
-  deletingGroup.value = group
-  deleteConfirmOpen.value = true
-}
-
-// 确认删除
 async function confirmDelete() {
-  if (!deletingGroup.value) return
-
-  const { model } = deletingGroup.value
-
+  const group = deletingGroup.value
+  if (!group) return
   try {
-    const newAliases = filterOutAliasGroup(model.provider_model_mappings || [], deletingGroup.value, true)
-
-    await updateModel(props.provider.id, model.id, {
-      provider_model_mappings: newAliases.length > 0 ? newAliases : null
-    })
-
+    const remaining = withoutAliasGroup(group.model.provider_model_mappings ?? [], group)
+    await updateModel(props.provider.id, group.model.id, { provider_model_mappings: remaining.length ? remaining : null })
     showSuccess(t('ui.mappingDeleted'))
-    deleteConfirmOpen.value = false
     deletingGroup.value = null
     emit('refresh')
   } catch (err: unknown) {
@@ -631,14 +263,5 @@ async function confirmDelete() {
   }
 }
 
-// 对话框保存后回调
-async function onDialogSaved() {
-  emit('refresh')
-}
-
-// 暴露给父组件
-defineExpose({
-  dialogOpen: computed(() => dialogOpen.value || deleteConfirmOpen.value),
-  reload: refresh
-})
+defineExpose({ dialogOpen: computed(() => dialogOpen.value || !!deletingGroup.value) })
 </script>

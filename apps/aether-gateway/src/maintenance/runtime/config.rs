@@ -11,15 +11,22 @@ pub(super) async fn system_config_bool(
     key: &str,
     default: bool,
 ) -> Result<bool, DataLayerError> {
+    let value = data.find_system_config_value(key).await?;
+    Ok(crate::handlers::shared::system_config_bool(
+        value.as_ref(),
+        default,
+    ))
+}
+
+/// A non-negative integer stored as a number or numeric string.
+async fn system_config_unsigned(
+    data: &GatewayDataState,
+    key: &str,
+) -> Result<Option<u64>, DataLayerError> {
     Ok(match data.find_system_config_value(key).await? {
-        Some(Value::Bool(value)) => value,
-        Some(Value::Number(value)) => value.as_i64().map(|raw| raw != 0).unwrap_or(default),
-        Some(Value::String(value)) => match value.trim().to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => true,
-            "false" | "0" | "no" | "off" => false,
-            _ => default,
-        },
-        _ => default,
+        Some(Value::Number(value)) => value.as_u64(),
+        Some(Value::String(value)) => value.trim().parse().ok(),
+        _ => None,
     })
 }
 
@@ -28,14 +35,7 @@ pub(super) async fn system_config_u64(
     key: &str,
     default: u64,
 ) -> Result<u64, DataLayerError> {
-    Ok(match data.find_system_config_value(key).await? {
-        Some(Value::Number(value)) => value
-            .as_u64()
-            .or_else(|| value.as_i64().and_then(|raw| u64::try_from(raw).ok()))
-            .unwrap_or(default),
-        Some(Value::String(value)) => value.trim().parse::<u64>().unwrap_or(default),
-        _ => default,
-    })
+    Ok(system_config_unsigned(data, key).await?.unwrap_or(default))
 }
 
 pub(super) async fn system_config_usize(
@@ -43,20 +43,10 @@ pub(super) async fn system_config_usize(
     key: &str,
     default: usize,
 ) -> Result<usize, DataLayerError> {
-    Ok(match data.find_system_config_value(key).await? {
-        Some(Value::Number(value)) => value
-            .as_u64()
-            .and_then(|raw| usize::try_from(raw).ok())
-            .or_else(|| {
-                value
-                    .as_i64()
-                    .and_then(|raw| u64::try_from(raw).ok())
-                    .and_then(|raw| usize::try_from(raw).ok())
-            })
-            .unwrap_or(default),
-        Some(Value::String(value)) => value.trim().parse::<usize>().unwrap_or(default),
-        _ => default,
-    })
+    let value = system_config_unsigned(data, key).await?;
+    Ok(value
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(default))
 }
 
 pub(super) async fn pending_cleanup_timeout_minutes(

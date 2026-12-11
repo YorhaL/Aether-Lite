@@ -1,770 +1,295 @@
-use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row};
+//! Management tokens: scoped bearer credentials for admin automation.
+//!
+//! Every mutation takes an optional `owner`; when present the row must belong
+//! to that user, so self-service routes can never touch another user's token.
 
-use crate::contracts::repository::management_tokens::{
-    CreateManagementTokenRecord, ManagementTokenListQuery, RegenerateManagementTokenSecret,
-    StoredManagementToken, StoredManagementTokenListPage, StoredManagementTokenUserSummary,
-    StoredManagementTokenWithUser, UpdateManagementTokenRecord,
-};
-use crate::contracts::DataLayerError;
-use crate::postgres::query::{
-    push_eq, push_limit, push_limit_offset, push_optional_eq, WhereClause,
-};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::types::Json;
+use sqlx::PgPool;
 
-use crate::postgres::error::SqlxResultExt;
+use crate::serde_time::{rfc3339, rfc3339_opt};
+use crate::DataLayerError;
 
-const MANAGEMENT_TOKEN_WITH_USER_COLUMNS: &str = r#"
-SELECT
-  mt.id,
-  mt.user_id,
-  mt.name,
-  mt.description,
-  mt.token_prefix,
-  mt.allowed_ips,
-  mt.permissions,
-  EXTRACT(EPOCH FROM mt.expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM mt.last_used_at)::bigint AS last_used_at_unix_secs,
-  mt.last_used_ip,
-  COALESCE(mt.usage_count, 0) AS usage_count,
-  mt.is_active,
-  EXTRACT(EPOCH FROM mt.created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM mt.updated_at)::bigint AS updated_at_unix_secs,
-  u.id AS user_row_id,
-  u.email AS user_email,
-  u.username AS user_username,
-  u.role::text AS user_role
-FROM management_tokens mt
-JOIN users u ON u.id = mt.user_id
-"#;
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+pub struct ManagementToken {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(skip)]
+    pub token_prefix: Option<String>,
+    pub allowed_ips: Option<Value>,
+    pub permissions: Option<Value>,
+    #[serde(serialize_with = "rfc3339_opt")]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "rfc3339_opt")]
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_ip: Option<String>,
+    pub usage_count: i64,
+    pub is_active: bool,
+    #[serde(serialize_with = "rfc3339")]
+    pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "rfc3339")]
+    pub updated_at: DateTime<Utc>,
+    #[sqlx(flatten)]
+    #[serde(skip)]
+    pub user: ManagementTokenUser,
+}
 
-const DELETE_MANAGEMENT_TOKEN_SQL: &str = r#"
-DELETE FROM management_tokens
-WHERE id = $1
-  AND ($2::text IS NULL OR user_id = $2)
-"#;
+impl ManagementToken {
+    pub fn token_display(&self) -> String {
+        match &self.token_prefix {
+            Some(prefix) => format!("{prefix}...****"),
+            None => "ae-****".to_string(),
+        }
+    }
+}
 
-const MANAGEMENT_TOKEN_JSON_COLUMN_TYPES_SQL: &str = r#"
-SELECT column_name, udt_name
-FROM information_schema.columns
-WHERE table_schema = 'public'
-  AND table_name = 'management_tokens'
-  AND column_name IN ('allowed_ips', 'permissions')
-"#;
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+pub struct ManagementTokenUser {
+    #[sqlx(rename = "user_row_id")]
+    pub id: String,
+    #[sqlx(rename = "user_email")]
+    pub email: Option<String>,
+    #[sqlx(rename = "user_username")]
+    pub username: String,
+    #[sqlx(rename = "user_role")]
+    pub role: String,
+}
 
-const CREATE_MANAGEMENT_TOKEN_SQL_PREFIX: &str = r#"
-INSERT INTO management_tokens (
-  id,
-  user_id,
-  token_hash,
-  token_prefix,
-  name,
-  description,
-  allowed_ips,
-  permissions,
-  expires_at,
-  is_active
-)
-VALUES (
-  $1,
-  $2,
-  $3,
-  $4,
-  $5,
-  $6,
-"#;
+/// Writable fields. `None` keeps the stored value; the inner `None` of a
+/// nullable field clears it.
+#[derive(Debug, Clone, Default)]
+pub struct ManagementTokenFields {
+    pub name: Option<String>,
+    pub description: Option<Option<String>>,
+    pub allowed_ips: Option<Option<Value>>,
+    pub permissions: Option<Value>,
+    pub expires_at: Option<Option<DateTime<Utc>>>,
+}
 
-const CREATE_MANAGEMENT_TOKEN_SQL_SUFFIX: &str = r#",
-  CASE
-    WHEN $9::bigint IS NULL THEN NULL
-    ELSE to_timestamp($9::double precision)
-  END,
-  $10
-)
-RETURNING
-  id,
-  user_id,
-  name,
-  description,
-  token_prefix,
-  allowed_ips,
-  permissions,
-  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,
-  last_used_ip,
-  COALESCE(usage_count, 0) AS usage_count,
-  is_active,
-  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
-"#;
+/// A freshly generated secret: only its hash and display prefix are stored.
+#[derive(Clone)]
+pub struct ManagementTokenSecret {
+    pub hash: String,
+    pub prefix: Option<String>,
+}
 
-const UPDATE_MANAGEMENT_TOKEN_SQL_PREFIX: &str = r#"
-UPDATE management_tokens
-SET name = COALESCE($2, name),
-    description = CASE
-      WHEN $3 THEN NULL
-      ELSE COALESCE($4, description)
-    END,
-    allowed_ips = CASE
-      WHEN $5 THEN NULL
-      ELSE COALESCE(
-"#;
+impl std::fmt::Debug for ManagementTokenSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ManagementTokenSecret([REDACTED])")
+    }
+}
 
-const UPDATE_MANAGEMENT_TOKEN_SQL_MIDDLE: &str = r#",
-        allowed_ips)
-    END,
-    permissions = COALESCE(
-"#;
+const COLUMNS: &str = "mt.id, mt.user_id, mt.name, mt.description, mt.token_prefix, \
+     mt.allowed_ips, mt.permissions, mt.expires_at, mt.last_used_at, mt.last_used_ip, \
+     COALESCE(mt.usage_count, 0)::bigint AS usage_count, mt.is_active, mt.created_at, \
+     mt.updated_at, u.id AS user_row_id, u.email AS user_email, u.username AS user_username, \
+     u.role::text AS user_role";
 
-const UPDATE_MANAGEMENT_TOKEN_SQL_SUFFIX: &str = r#",
-        permissions),
-    expires_at = CASE
-      WHEN $8 THEN NULL
-      WHEN $9::bigint IS NOT NULL THEN to_timestamp($9::double precision)
-      ELSE expires_at
-    END,
-    is_active = COALESCE($10, is_active),
-    updated_at = NOW()
-WHERE id = $1
-  AND ($11::text IS NULL OR user_id = $11)
-RETURNING
-  id,
-  user_id,
-  name,
-  description,
-  token_prefix,
-  allowed_ips,
-  permissions,
-  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,
-  last_used_ip,
-  COALESCE(usage_count, 0) AS usage_count,
-  is_active,
-  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
-"#;
-
-const SET_MANAGEMENT_TOKEN_ACTIVE_SQL: &str = r#"
-UPDATE management_tokens
-SET is_active = $2,
-    updated_at = NOW()
-WHERE id = $1
-  AND ($3::text IS NULL OR user_id = $3)
-RETURNING
-  id,
-  user_id,
-  name,
-  description,
-  token_prefix,
-  allowed_ips,
-  permissions,
-  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,
-  last_used_ip,
-  COALESCE(usage_count, 0) AS usage_count,
-  is_active,
-  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
-"#;
-
-const REGENERATE_MANAGEMENT_TOKEN_SECRET_SQL: &str = r#"
-UPDATE management_tokens
-SET token_hash = $2,
-    token_prefix = $3,
-    updated_at = NOW()
-WHERE id = $1
-  AND ($4::text IS NULL OR user_id = $4)
-RETURNING
-  id,
-  user_id,
-  name,
-  description,
-  token_prefix,
-  allowed_ips,
-  permissions,
-  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,
-  last_used_ip,
-  COALESCE(usage_count, 0) AS usage_count,
-  is_active,
-  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
-"#;
-
-const RECORD_MANAGEMENT_TOKEN_USAGE_SQL: &str = r#"
-UPDATE management_tokens
-SET last_used_at = NOW(),
-    last_used_ip = $2,
-    usage_count = COALESCE(usage_count, 0) + 1,
-    updated_at = NOW()
-WHERE id = $1
-RETURNING
-  id,
-  user_id,
-  name,
-  description,
-  token_prefix,
-  allowed_ips,
-  permissions,
-  EXTRACT(EPOCH FROM expires_at)::bigint AS expires_at_unix_secs,
-  EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_at_unix_secs,
-  last_used_ip,
-  COALESCE(usage_count, 0) AS usage_count,
-  is_active,
-  EXTRACT(EPOCH FROM created_at)::bigint AS created_at_unix_ms,
-  EXTRACT(EPOCH FROM updated_at)::bigint AS updated_at_unix_secs
-"#;
+/// Wraps a mutation `RETURNING *` as `mt` and joins the owner for the response row.
+fn returning(mutation: &str) -> String {
+    format!("WITH mt AS ({mutation} RETURNING *) SELECT {COLUMNS} FROM mt JOIN users u ON u.id = mt.user_id")
+}
 
 #[derive(Debug, Clone)]
-pub struct SqlxManagementTokenRepository {
+pub struct ManagementTokens {
     pool: PgPool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JsonColumnType {
-    Json,
-    Jsonb,
-}
-
-impl JsonColumnType {
-    fn from_udt_name(value: &str) -> Option<Self> {
-        match value {
-            "json" => Some(Self::Json),
-            "jsonb" => Some(Self::Jsonb),
-            _ => None,
-        }
-    }
-
-    fn sql_type(self) -> &'static str {
-        match self {
-            Self::Json => "json",
-            Self::Jsonb => "jsonb",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ManagementTokenJsonColumnTypes {
-    allowed_ips: JsonColumnType,
-    permissions: JsonColumnType,
-}
-
-impl SqlxManagementTokenRepository {
+impl ManagementTokens {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
 
-    async fn json_column_types(&self) -> Result<ManagementTokenJsonColumnTypes, DataLayerError> {
-        let rows = sqlx::query(MANAGEMENT_TOKEN_JSON_COLUMN_TYPES_SQL)
-            .fetch_all(&self.pool)
-            .await
-            .map_postgres_err()?;
-        let mut allowed_ips = None;
-        let mut permissions = None;
-        for row in rows {
-            let column_name: String = row.try_get("column_name").map_postgres_err()?;
-            let udt_name: String = row.try_get("udt_name").map_postgres_err()?;
-            let Some(column_type) = JsonColumnType::from_udt_name(udt_name.as_str()) else {
-                return Err(DataLayerError::UnexpectedValue(format!(
-                    "unsupported management_tokens.{column_name} column type: {udt_name}"
-                )));
-            };
-            match column_name.as_str() {
-                "allowed_ips" => allowed_ips = Some(column_type),
-                "permissions" => permissions = Some(column_type),
-                _ => {}
-            }
-        }
-
-        match (allowed_ips, permissions) {
-            (Some(allowed_ips), Some(permissions)) => Ok(ManagementTokenJsonColumnTypes {
-                allowed_ips,
-                permissions,
-            }),
-            _ => Err(DataLayerError::UnexpectedValue(
-                "management_tokens JSON column metadata missing".to_string(),
-            )),
-        }
-    }
-
-    async fn update_management_token_scoped(
+    pub async fn list(
         &self,
-        record: &UpdateManagementTokenRecord,
-        expected_user_id: Option<&str>,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        record.validate()?;
-        let json_column_types = self.json_column_types().await?;
-        let sql = update_management_token_sql(json_column_types);
-        let allowed_ips = json_to_string(record.allowed_ips.as_ref())?;
-        let permissions = json_to_string(record.permissions.as_ref())?;
-        let row = sqlx::query(sql.as_str())
-            .bind(&record.token_id)
-            .bind(record.name.as_deref())
-            .bind(record.clear_description)
-            .bind(record.description.as_deref())
-            .bind(record.clear_allowed_ips)
-            .bind(allowed_ips)
-            .bind(permissions)
-            .bind(record.clear_expires_at)
-            .bind(
-                record
-                    .expires_at_unix_secs
-                    .and_then(|value| i64::try_from(value).ok()),
-            )
-            .bind(record.is_active)
-            .bind(expected_user_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|err| map_management_token_write_error(err, record.name.as_deref()))?;
-        row.as_ref().map(map_token_row).transpose()
-    }
-
-    async fn delete_management_token_scoped(
-        &self,
-        token_id: &str,
-        expected_user_id: Option<&str>,
-    ) -> Result<bool, DataLayerError> {
-        let result = sqlx::query(DELETE_MANAGEMENT_TOKEN_SQL)
-            .bind(token_id)
-            .bind(expected_user_id)
-            .execute(&self.pool)
-            .await
-            .map_postgres_err()?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    async fn set_management_token_active_scoped(
-        &self,
-        token_id: &str,
-        expected_user_id: Option<&str>,
-        is_active: bool,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        let row = sqlx::query(SET_MANAGEMENT_TOKEN_ACTIVE_SQL)
-            .bind(token_id)
-            .bind(is_active)
-            .bind(expected_user_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        row.as_ref().map(map_token_row).transpose()
-    }
-
-    async fn regenerate_management_token_secret_scoped(
-        &self,
-        mutation: &RegenerateManagementTokenSecret,
-        expected_user_id: Option<&str>,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        mutation.validate()?;
-        let row = sqlx::query(REGENERATE_MANAGEMENT_TOKEN_SECRET_SQL)
-            .bind(&mutation.token_id)
-            .bind(&mutation.token_hash)
-            .bind(mutation.token_prefix.as_deref())
-            .bind(expected_user_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        row.as_ref().map(map_token_row).transpose()
-    }
-}
-
-fn create_management_token_sql(types: ManagementTokenJsonColumnTypes) -> String {
-    format!(
-        "{}  $7::text::{},\n  $8::text::{}{}",
-        CREATE_MANAGEMENT_TOKEN_SQL_PREFIX,
-        types.allowed_ips.sql_type(),
-        types.permissions.sql_type(),
-        CREATE_MANAGEMENT_TOKEN_SQL_SUFFIX
-    )
-}
-
-fn update_management_token_sql(types: ManagementTokenJsonColumnTypes) -> String {
-    format!(
-        "{} $6::text::{}{} $7::text::{}{}",
-        UPDATE_MANAGEMENT_TOKEN_SQL_PREFIX,
-        types.allowed_ips.sql_type(),
-        UPDATE_MANAGEMENT_TOKEN_SQL_MIDDLE,
-        types.permissions.sql_type(),
-        UPDATE_MANAGEMENT_TOKEN_SQL_SUFFIX
-    )
-}
-
-impl SqlxManagementTokenRepository {
-    pub async fn list_management_tokens(
-        &self,
-        query: &ManagementTokenListQuery,
-    ) -> Result<StoredManagementTokenListPage, DataLayerError> {
-        let mut count_builder =
-            QueryBuilder::<Postgres>::new("SELECT COUNT(mt.id) AS total FROM management_tokens mt");
-        let mut count_where = WhereClause::new();
-        apply_management_token_filters(&mut count_builder, &mut count_where, query);
-        let total = count_builder
-            .build_query_scalar::<i64>()
-            .fetch_one(&self.pool)
-            .await
-            .map_postgres_err()?;
-
-        let mut list_builder = QueryBuilder::<Postgres>::new(MANAGEMENT_TOKEN_WITH_USER_COLUMNS);
-        let mut list_where = WhereClause::new();
-        apply_management_token_filters(&mut list_builder, &mut list_where, query);
-        list_builder.push(" ORDER BY mt.created_at DESC, mt.id DESC");
-        push_limit_offset(
-            &mut list_builder,
-            i64::try_from(query.limit).unwrap_or(i64::MAX),
-            i64::try_from(query.offset).unwrap_or(i64::MAX),
-        );
-        let rows = list_builder
-            .build()
-            .fetch_all(&self.pool)
-            .await
-            .map_postgres_err()?;
-        let items = rows
-            .iter()
-            .map(map_token_with_user_row)
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(StoredManagementTokenListPage {
-            items,
-            total: usize::try_from(total.max(0)).unwrap_or(usize::MAX),
-        })
-    }
-
-    pub async fn get_management_token_with_user(
-        &self,
-        token_id: &str,
-    ) -> Result<Option<StoredManagementTokenWithUser>, DataLayerError> {
-        let mut builder = QueryBuilder::<Postgres>::new(MANAGEMENT_TOKEN_WITH_USER_COLUMNS);
-        let mut where_clause = WhereClause::new();
-        push_eq(
-            &mut builder,
-            &mut where_clause,
-            "mt.id",
-            token_id.to_string(),
-        );
-        push_limit(&mut builder, 1);
-        let row = builder
-            .build()
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        row.as_ref().map(map_token_with_user_row).transpose()
-    }
-
-    pub async fn get_management_token_with_user_by_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<StoredManagementTokenWithUser>, DataLayerError> {
-        let mut builder = QueryBuilder::<Postgres>::new(MANAGEMENT_TOKEN_WITH_USER_COLUMNS);
-        let mut where_clause = WhereClause::new();
-        push_eq(
-            &mut builder,
-            &mut where_clause,
-            "mt.token_hash",
-            token_hash.to_string(),
-        );
-        push_limit(&mut builder, 1);
-        let row = builder
-            .build()
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        row.as_ref().map(map_token_with_user_row).transpose()
-    }
-}
-
-fn apply_management_token_filters<'a>(
-    builder: &mut QueryBuilder<'a, Postgres>,
-    where_clause: &mut WhereClause,
-    query: &'a ManagementTokenListQuery,
-) {
-    push_optional_eq(builder, where_clause, "mt.user_id", query.user_id.clone());
-    push_optional_eq(builder, where_clause, "mt.is_active", query.is_active);
-}
-
-impl SqlxManagementTokenRepository {
-    pub async fn create_management_token(
-        &self,
-        record: &CreateManagementTokenRecord,
-    ) -> Result<StoredManagementToken, DataLayerError> {
-        record.validate()?;
-        let json_column_types = self.json_column_types().await?;
-        let sql = create_management_token_sql(json_column_types);
-        let allowed_ips = json_to_string(record.allowed_ips.as_ref())?;
-        let permissions = json_to_string(record.permissions.as_ref())?;
-        let row = sqlx::query(sql.as_str())
-            .bind(&record.id)
-            .bind(&record.user_id)
-            .bind(&record.token_hash)
-            .bind(record.token_prefix.as_deref())
-            .bind(&record.name)
-            .bind(record.description.as_deref())
-            .bind(allowed_ips)
-            .bind(permissions)
-            .bind(
-                record
-                    .expires_at_unix_secs
-                    .and_then(|value| i64::try_from(value).ok()),
-            )
-            .bind(record.is_active)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|err| map_management_token_write_error(err, Some(record.name.as_str())))?;
-        map_token_row(&row)
-    }
-
-    pub async fn update_management_token(
-        &self,
-        record: &UpdateManagementTokenRecord,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.update_management_token_scoped(record, None).await
-    }
-
-    pub async fn update_management_token_for_user(
-        &self,
-        record: &UpdateManagementTokenRecord,
-        user_id: &str,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.update_management_token_scoped(record, Some(user_id))
-            .await
-    }
-
-    pub async fn delete_management_token(&self, token_id: &str) -> Result<bool, DataLayerError> {
-        self.delete_management_token_scoped(token_id, None).await
-    }
-
-    pub async fn delete_management_token_for_user(
-        &self,
-        token_id: &str,
-        user_id: &str,
-    ) -> Result<bool, DataLayerError> {
-        self.delete_management_token_scoped(token_id, Some(user_id))
-            .await
-    }
-
-    pub async fn set_management_token_active(
-        &self,
-        token_id: &str,
-        is_active: bool,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.set_management_token_active_scoped(token_id, None, is_active)
-            .await
-    }
-
-    pub async fn set_management_token_active_for_user(
-        &self,
-        token_id: &str,
-        user_id: &str,
-        is_active: bool,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.set_management_token_active_scoped(token_id, Some(user_id), is_active)
-            .await
-    }
-
-    pub async fn regenerate_management_token_secret(
-        &self,
-        mutation: &RegenerateManagementTokenSecret,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.regenerate_management_token_secret_scoped(mutation, None)
-            .await
-    }
-
-    pub async fn regenerate_management_token_secret_for_user(
-        &self,
-        mutation: &RegenerateManagementTokenSecret,
-        user_id: &str,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        self.regenerate_management_token_secret_scoped(mutation, Some(user_id))
-            .await
-    }
-
-    pub async fn record_management_token_usage(
-        &self,
-        token_id: &str,
-        last_used_ip: Option<&str>,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
-        let row = sqlx::query(RECORD_MANAGEMENT_TOKEN_USAGE_SQL)
-            .bind(token_id)
-            .bind(last_used_ip)
-            .fetch_optional(&self.pool)
-            .await
-            .map_postgres_err()?;
-        row.as_ref().map(map_token_row).transpose()
-    }
-}
-
-fn non_negative_u64(value: i64, field_name: &str) -> Result<u64, DataLayerError> {
-    u64::try_from(value).map_err(|_| {
-        DataLayerError::UnexpectedValue(format!(
-            "management_tokens.{field_name} must not be negative"
+        user_id: Option<&str>,
+        is_active: Option<bool>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<ManagementToken>, i64), DataLayerError> {
+        const FILTER: &str =
+            "($1::text IS NULL OR mt.user_id = $1) AND ($2::bool IS NULL OR mt.is_active = $2)";
+        let total = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM management_tokens mt WHERE {FILTER}"
         ))
-    })
-}
-
-fn optional_unix_secs(value: Option<i64>, field_name: &str) -> Result<Option<u64>, DataLayerError> {
-    value
-        .map(|value| non_negative_u64(value, field_name))
-        .transpose()
-}
-
-fn json_to_string(value: Option<&serde_json::Value>) -> Result<Option<String>, DataLayerError> {
-    value
-        .map(|value| {
-            serde_json::to_string(value).map_err(|err| {
-                DataLayerError::UnexpectedValue(format!(
-                    "invalid management token JSON field: {err}"
-                ))
-            })
-        })
-        .transpose()
-}
-
-fn map_management_token_write_error(
-    err: sqlx::Error,
-    requested_name: Option<&str>,
-) -> DataLayerError {
-    let conflict = err.as_database_error().and_then(|db_err| {
-        let code = db_err.code().map(|value| value.as_ref().to_string());
-        let constraint = db_err.constraint().map(|value| value.to_string());
-        match (code.as_deref(), constraint.as_deref()) {
-            (Some("23505"), Some("uq_management_tokens_user_name")) => Some(
-                requested_name
-                    .map(|name| format!("已存在名为 '{}' 的 Token", name))
-                    .unwrap_or_else(|| "Management Token 名称已存在".to_string()),
-            ),
-            (Some("23514"), Some("check_allowed_ips_not_empty")) => {
-                Some("IP 限制规则不能为空，如需取消限制请不提供此字段".to_string())
-            }
-            _ => None,
-        }
-    });
-
-    match conflict {
-        Some(detail) => DataLayerError::InvalidInput(detail),
-        None => DataLayerError::Postgres(err.to_string()),
-    }
-}
-
-fn map_token_row(row: &PgRow) -> Result<StoredManagementToken, DataLayerError> {
-    Ok(StoredManagementToken::new(
-        row.try_get("id").map_postgres_err()?,
-        row.try_get("user_id").map_postgres_err()?,
-        row.try_get("name").map_postgres_err()?,
-    )?
-    .with_display_fields(
-        row.try_get("description").map_postgres_err()?,
-        row.try_get("token_prefix").map_postgres_err()?,
-        row.try_get("allowed_ips").map_postgres_err()?,
-    )
-    .with_permissions(row.try_get("permissions").map_postgres_err()?)
-    .with_runtime_fields(
-        optional_unix_secs(
-            row.try_get("expires_at_unix_secs").map_postgres_err()?,
-            "expires_at",
-        )?,
-        optional_unix_secs(
-            row.try_get("last_used_at_unix_secs").map_postgres_err()?,
-            "last_used_at",
-        )?,
-        row.try_get("last_used_ip").map_postgres_err()?,
-        non_negative_u64(
-            row.try_get::<i64, _>("usage_count").map_postgres_err()?,
-            "usage_count",
-        )?,
-        row.try_get("is_active").map_postgres_err()?,
-    )
-    .with_timestamps(
-        optional_unix_secs(
-            row.try_get("created_at_unix_ms").map_postgres_err()?,
-            "created_at",
-        )?,
-        optional_unix_secs(
-            row.try_get("updated_at_unix_secs").map_postgres_err()?,
-            "updated_at",
-        )?,
-    ))
-}
-
-fn map_user_summary_row(row: &PgRow) -> Result<StoredManagementTokenUserSummary, DataLayerError> {
-    StoredManagementTokenUserSummary::new(
-        row.try_get("user_row_id").map_postgres_err()?,
-        row.try_get("user_email").map_postgres_err()?,
-        row.try_get("user_username").map_postgres_err()?,
-        row.try_get("user_role").map_postgres_err()?,
-    )
-}
-
-fn map_token_with_user_row(row: &PgRow) -> Result<StoredManagementTokenWithUser, DataLayerError> {
-    Ok(StoredManagementTokenWithUser::new(
-        map_token_row(row)?,
-        map_user_summary_row(row)?,
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        create_management_token_sql, non_negative_u64, optional_unix_secs,
-        update_management_token_sql, JsonColumnType, ManagementTokenJsonColumnTypes,
-        SqlxManagementTokenRepository,
-    };
-    use crate::postgres::{PostgresPoolConfig, PostgresPoolFactory};
-
-    #[tokio::test]
-    async fn repository_constructs_from_lazy_pool() {
-        let factory = PostgresPoolFactory::new(PostgresPoolConfig {
-            database_url: "postgres://localhost/aether".to_string(),
-            min_connections: 1,
-            max_connections: 4,
-            acquire_timeout_ms: 1_000,
-            idle_timeout_ms: 5_000,
-            max_lifetime_ms: 30_000,
-            statement_cache_capacity: 64,
-            require_ssl: false,
-        })
-        .expect("factory should build");
-
-        let pool = factory.connect_lazy().expect("pool should build");
-        let _repository = SqlxManagementTokenRepository::new(pool);
+        .bind(user_id)
+        .bind(is_active)
+        .fetch_one(&self.pool)
+        .await?;
+        let items = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM management_tokens mt JOIN users u ON u.id = mt.user_id \
+             WHERE {FILTER} ORDER BY mt.created_at DESC, mt.id DESC LIMIT $3 OFFSET $4"
+        ))
+        .bind(user_id)
+        .bind(is_active)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((items, total))
     }
 
-    #[test]
-    fn postgres_management_token_mapping_rejects_negative_integer_state() {
-        assert!(optional_unix_secs(Some(-1), "expires_at").is_err());
-        assert_eq!(
-            optional_unix_secs(None, "expires_at").expect("SQL NULL should remain optional"),
-            None
+    pub async fn find(&self, id: &str) -> Result<Option<ManagementToken>, DataLayerError> {
+        self.find_by("mt.id", id).await
+    }
+
+    pub async fn find_by_hash(
+        &self,
+        hash: &str,
+    ) -> Result<Option<ManagementToken>, DataLayerError> {
+        self.find_by("mt.token_hash", hash).await
+    }
+
+    async fn find_by(
+        &self,
+        column: &str,
+        value: &str,
+    ) -> Result<Option<ManagementToken>, DataLayerError> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM management_tokens mt JOIN users u ON u.id = mt.user_id \
+             WHERE {column} = $1 LIMIT 1"
         );
-        assert!(non_negative_u64(-1, "usage_count").is_err());
+        Ok(sqlx::query_as(&sql)
+            .bind(value)
+            .fetch_optional(&self.pool)
+            .await?)
     }
 
-    #[test]
-    fn repository_sql_casts_json_fields_and_applies_atomic_field_patches() {
-        let jsonb_types = ManagementTokenJsonColumnTypes {
-            allowed_ips: JsonColumnType::Jsonb,
-            permissions: JsonColumnType::Jsonb,
-        };
-        let json_types = ManagementTokenJsonColumnTypes {
-            allowed_ips: JsonColumnType::Json,
-            permissions: JsonColumnType::Json,
-        };
-        let jsonb_create_sql = create_management_token_sql(jsonb_types);
-        let jsonb_update_sql = update_management_token_sql(jsonb_types);
-        let json_create_sql = create_management_token_sql(json_types);
-        let json_update_sql = update_management_token_sql(json_types);
+    pub async fn create(
+        &self,
+        user_id: &str,
+        secret: &ManagementTokenSecret,
+        fields: &ManagementTokenFields,
+    ) -> Result<ManagementToken, DataLayerError> {
+        let name = fields.name.as_deref().unwrap_or_default();
+        sqlx::query_as(&returning(
+            "INSERT INTO management_tokens (id, user_id, token_hash, token_prefix, name, \
+               description, allowed_ips, permissions, expires_at, is_active) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)",
+        ))
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(user_id)
+        .bind(&secret.hash)
+        .bind(&secret.prefix)
+        .bind(name)
+        .bind(fields.description.clone().flatten())
+        .bind(fields.allowed_ips.clone().flatten().map(Json))
+        .bind(fields.permissions.clone().map(Json))
+        .bind(fields.expires_at.flatten())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| write_error(err, Some(name)))
+    }
 
-        assert!(jsonb_create_sql.contains("$7::text::jsonb"));
-        assert!(jsonb_create_sql.contains("$8::text::jsonb"));
-        assert!(jsonb_update_sql.contains("$6::text::jsonb"));
-        assert!(jsonb_update_sql.contains("$7::text::jsonb"));
+    pub async fn update(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        fields: &ManagementTokenFields,
+    ) -> Result<Option<ManagementToken>, DataLayerError> {
+        sqlx::query_as(&returning(
+            "UPDATE management_tokens SET name = COALESCE($3, name), \
+               description = CASE WHEN $4 THEN $5 ELSE description END, \
+               allowed_ips = CASE WHEN $6 THEN $7 ELSE allowed_ips END, \
+               permissions = COALESCE($8, permissions), \
+               expires_at = CASE WHEN $9 THEN $10 ELSE expires_at END, updated_at = NOW() \
+             WHERE id = $1 AND ($2::text IS NULL OR user_id = $2)",
+        ))
+        .bind(id)
+        .bind(owner)
+        .bind(&fields.name)
+        .bind(fields.description.is_some())
+        .bind(fields.description.clone().flatten())
+        .bind(fields.allowed_ips.is_some())
+        .bind(fields.allowed_ips.clone().flatten().map(Json))
+        .bind(fields.permissions.clone().map(Json))
+        .bind(fields.expires_at.is_some())
+        .bind(fields.expires_at.flatten())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| write_error(err, fields.name.as_deref()))
+    }
 
-        assert!(json_create_sql.contains("$7::text::json"));
-        assert!(json_create_sql.contains("$8::text::json"));
-        assert!(json_update_sql.contains("$6::text::json"));
-        assert!(json_update_sql.contains("$7::text::json"));
+    pub async fn set_active(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        is_active: bool,
+    ) -> Result<Option<ManagementToken>, DataLayerError> {
+        Ok(sqlx::query_as(&returning(
+            "UPDATE management_tokens SET is_active = $3, updated_at = NOW() \
+             WHERE id = $1 AND ($2::text IS NULL OR user_id = $2)",
+        ))
+        .bind(id)
+        .bind(owner)
+        .bind(is_active)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
 
-        for sql in [jsonb_update_sql.as_str(), json_update_sql.as_str()] {
-            assert!(sql.contains("name = COALESCE($2, name)"));
-            assert!(sql.contains("allowed_ips = CASE"));
-            assert!(sql.contains("permissions = COALESCE("));
-            assert!(sql.contains("is_active = COALESCE($10, is_active)"));
-            assert!(sql.contains("($11::text IS NULL OR user_id = $11)"));
+    pub async fn regenerate(
+        &self,
+        id: &str,
+        owner: Option<&str>,
+        secret: &ManagementTokenSecret,
+    ) -> Result<Option<ManagementToken>, DataLayerError> {
+        Ok(sqlx::query_as(&returning(
+            "UPDATE management_tokens SET token_hash = $3, token_prefix = $4, updated_at = NOW() \
+             WHERE id = $1 AND ($2::text IS NULL OR user_id = $2)",
+        ))
+        .bind(id)
+        .bind(owner)
+        .bind(&secret.hash)
+        .bind(&secret.prefix)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn delete(&self, id: &str, owner: Option<&str>) -> Result<bool, DataLayerError> {
+        let deleted = sqlx::query(
+            "DELETE FROM management_tokens WHERE id = $1 AND ($2::text IS NULL OR user_id = $2)",
+        )
+        .bind(id)
+        .bind(owner)
+        .execute(&self.pool)
+        .await?;
+        Ok(deleted.rows_affected() > 0)
+    }
+
+    pub async fn record_usage(&self, id: &str, ip: Option<&str>) -> Result<(), DataLayerError> {
+        sqlx::query(
+            "UPDATE management_tokens SET last_used_at = NOW(), last_used_ip = $2, \
+               usage_count = COALESCE(usage_count, 0) + 1, updated_at = NOW() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(ip)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+/// Constraint violations are caller errors (`InvalidInput`) with user-facing text.
+fn write_error(err: sqlx::Error, name: Option<&str>) -> DataLayerError {
+    let constraint = err
+        .as_database_error()
+        .map(|db| (db.code().map(|code| code.into_owned()), db.constraint()));
+    match constraint {
+        Some((Some(code), Some("uq_management_tokens_user_name"))) if code == "23505" => {
+            DataLayerError::InvalidInput(match name {
+                Some(name) => format!("已存在名为 '{name}' 的 Token"),
+                None => "Management Token 名称已存在".to_string(),
+            })
         }
+        Some((Some(code), Some("check_allowed_ips_not_empty"))) if code == "23514" => {
+            DataLayerError::InvalidInput(
+                "IP 限制规则不能为空，如需取消限制请不提供此字段".to_string(),
+            )
+        }
+        _ => err.into(),
     }
 }

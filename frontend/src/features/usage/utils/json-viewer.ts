@@ -5,6 +5,7 @@ export const RAW_TEXT_CHUNK_SIZE = 16_000
 
 export interface JsonDisplayToken {
   text: string
+  /** key | string | number | boolean | null | bracket | punctuation | ellipsis | info */
   type: string
 }
 
@@ -12,16 +13,10 @@ export interface JsonDisplayLine {
   id: string
   lineNumber: number
   indent: number
-  key?: string
-  value?: unknown
-  bracket?: string
-  closingBracket?: string
-  comma: string
+  tokens: JsonDisplayToken[]
   canFold: boolean
   collapsed: boolean
-  childCount?: number
-  isArray?: boolean
-  tokens?: JsonDisplayToken[]
+  /** Second and later fragments of a line split to bound DOM text size. */
   continuation?: boolean
 }
 
@@ -30,11 +25,17 @@ export interface JsonPageOptions {
   pageSize?: number
   expandDepth?: number
   foldOverrides?: ReadonlyMap<string, boolean>
-  indexPaths?: boolean
   stringChunkSize?: number
 }
 
-type JsonTreeLine = Omit<JsonDisplayLine, 'lineNumber'>
+export interface BodyJsonPage {
+  lines: JsonDisplayLine[]
+  hasNext: boolean
+  text?: string
+  parseError?: string
+}
+
+type TreeLine = Omit<JsonDisplayLine, 'lineNumber'>
 
 function splitsSurrogatePair(value: string, position: number) {
   const previous = value.charCodeAt(position - 1)
@@ -50,163 +51,135 @@ export function getRawTextChunk(value: string, index = 0) {
   return { text: value.slice(start, end), hasNext: end < value.length }
 }
 
-function* quotedTokens(value: string, type: string, chunkSize: number): Generator<JsonDisplayToken> {
-  yield { text: '"', type }
-  let offset = 0
-  while (offset < value.length) {
-    let end = Math.min(offset + chunkSize, value.length)
-    if (splitsSurrogatePair(value, end)) end -= 1
-    yield { text: JSON.stringify(value.slice(offset, end)).slice(1, -1), type }
-    offset = end
+/** Ids are index paths so they stay small even for giant keys; children are only read when their parent is open. */
+function* walk(value: unknown, options: JsonPageOptions, path = '$', indent = 0, comma = '', key?: string): Generator<TreeLine> {
+  const depth = options.expandDepth || 1
+  const tokens: JsonDisplayToken[] = key === undefined ? [] : [{ text: JSON.stringify(key), type: 'key' }, { text: ': ', type: 'punctuation' }]
+  if (value == null || typeof value !== 'object') {
+    tokens.push(
+      { text: typeof value === 'string' ? JSON.stringify(value) : String(value), type: value === null ? 'null' : typeof value },
+      { text: comma, type: 'punctuation' },
+    )
+    yield { id: path, indent, tokens, canFold: false, collapsed: false }
+    return
   }
-  yield { text: '"', type }
+  const isArray = Array.isArray(value)
+  const keys = isArray ? [] : Object.keys(value)
+  const count = isArray ? value.length : keys.length
+  const collapsed = count === 0 || (options.foldOverrides?.get(path) ?? indent >= depth)
+  const [open, close] = isArray ? ['[', ']'] : ['{', '}']
+  tokens.push({ text: open, type: 'bracket' })
+  if (collapsed) {
+    if (count) tokens.push({ text: '...', type: 'ellipsis' })
+    tokens.push({ text: close, type: 'bracket' }, { text: comma, type: 'punctuation' })
+    if (count) tokens.push({ text: `${count} ${isArray ? 'items' : 'keys'}`, type: 'info' })
+  }
+  yield { id: path, indent, tokens, canFold: count > 0, collapsed }
+  if (collapsed) return
+  for (let index = 0; index < count; index += 1) {
+    const child = isArray ? value[index] : (value as Record<string, unknown>)[keys[index]]
+    yield* walk(child, options, `${path}/${index}`, indent + 1, index === count - 1 ? '' : ',', isArray ? undefined : keys[index])
+  }
+  yield { id: `close:${path}`, indent, tokens: [{ text: close, type: 'bracket' }, { text: comma, type: 'punctuation' }], canFold: false, collapsed: false }
 }
 
-function* lineTokens(line: JsonTreeLine, chunkSize: number): Generator<JsonDisplayToken> {
-  if (line.key !== undefined) {
-    yield* quotedTokens(line.key, 'key', chunkSize)
-    yield { text: ': ', type: 'punctuation' }
-  }
-  if (line.bracket) {
-    yield { text: line.bracket, type: 'bracket' }
-    if (line.collapsed) {
-      if (line.childCount) yield { text: '...', type: 'ellipsis' }
-      yield { text: line.closingBracket ?? '', type: 'bracket' }
-      yield { text: line.comma, type: 'punctuation' }
-      if (line.childCount) yield { text: `${line.childCount} ${line.isArray ? 'items' : 'keys'}`, type: 'info' }
-    } else if (!line.canFold) {
-      yield { text: line.comma, type: 'punctuation' }
-    }
-  } else {
-    if (typeof line.value === 'string') yield* quotedTokens(line.value, 'string', chunkSize)
-    else yield { text: String(line.value), type: line.value === null ? 'null' : typeof line.value }
-    yield { text: line.comma, type: 'punctuation' }
-  }
-}
-
-function* splitJsonLine(line: JsonTreeLine, chunkSize: number): Generator<JsonTreeLine> {
-  if ((line.key?.length ?? 0) + (typeof line.value === 'string' ? line.value.length : 0) + 10 <= chunkSize) {
+/** Splits a line into fragments of at most `size` characters without breaking surrogate pairs. */
+function* fragments(line: TreeLine, size: number): Generator<TreeLine> {
+  if (line.tokens.reduce((length, token) => length + token.text.length, 0) <= size) {
     yield line
     return
   }
   let tokens: JsonDisplayToken[] = []
-  let length = 0
+  let used = 0
   let part = 0
-  const fragment = (): JsonTreeLine => ({
-    ...line,
-    id: part === 0 ? line.id : `fragment:${line.id}:${part}`,
-    key: undefined,
-    value: undefined,
-    tokens,
-    continuation: part > 0,
-    canFold: part === 0 && line.canFold,
-  })
-  for (const token of lineTokens(line, chunkSize)) {
+  const flush = (): TreeLine => {
+    const fragment = { ...line, id: part ? `fragment:${line.id}:${part}` : line.id, tokens, continuation: part > 0, canFold: part === 0 && line.canFold }
+    tokens = []
+    used = 0
+    part += 1
+    return fragment
+  }
+  for (const token of line.tokens) {
     let offset = 0
     while (offset < token.text.length) {
-      let end = Math.min(offset + chunkSize - length, token.text.length)
+      let end = Math.min(offset + size - used, token.text.length)
       if (splitsSurrogatePair(token.text, end)) end -= 1
       if (end === offset) {
-        yield fragment()
-        tokens = []
-        length = 0
-        part += 1
+        yield flush()
         continue
       }
       tokens.push({ type: token.type, text: token.text.slice(offset, end) })
-      length += end - offset
+      used += end - offset
       offset = end
-      if (length === chunkSize) {
-        yield fragment()
-        tokens = []
-        length = 0
-        part += 1
-      }
+      if (used === size) yield flush()
     }
   }
-  if (tokens.length) yield fragment()
+  if (tokens.length) yield flush()
 }
 
-function* walkJsonLines(data: unknown, options: JsonPageOptions): Generator<JsonDisplayLine> {
-  const depth = options.expandDepth === 0 || options.expandDepth == null ? 1 : options.expandDepth
-
-  function* walk(value: unknown, path: string, indent: number, comma: string, key?: string): Generator<JsonTreeLine> {
-    if (value == null || typeof value !== 'object') {
-      yield { id: path, indent, key, value, comma, canFold: false, collapsed: false }
-      return
-    }
-
-    const isArray = Array.isArray(value)
-    const keys = isArray ? [] : Object.keys(value)
-    const childCount = isArray ? value.length : keys.length
-    const override = options.foldOverrides?.get(path)
-    const collapsed = childCount === 0 || (override ?? (indent >= depth))
-    const bracket = isArray ? '[' : '{'
-    const closingBracket = isArray ? ']' : '}'
-    yield { id: path, indent, key, comma, bracket, closingBracket, childCount, isArray, collapsed, canFold: childCount > 0 }
-    if (collapsed) return
-
-    for (let index = 0; index < childCount; index += 1) {
-      const childKey = isArray ? String(index) : keys[index]
-      const childPath = `${path}/${options.indexPaths ? index : childKey.replace(/~/g, '~0').replace(/\//g, '~1')}`
-      const childValue = isArray ? value[index] : (value as Record<string, unknown>)[childKey]
-      yield* walk(childValue, childPath, indent + 1, index === childCount - 1 ? '' : ',', isArray ? undefined : childKey)
-    }
-    yield { id: `close:${path}`, indent, bracket: closingBracket, comma, canFold: false, collapsed: false }
-  }
-
+function* jsonLines(data: unknown, options: JsonPageOptions): Generator<JsonDisplayLine> {
+  const size = Math.max(2, options.stringChunkSize ?? JSON_TEXT_CHUNK_SIZE)
   let lineNumber = 0
-  for (const line of walk(data, '$', 0, '')) {
+  for (const line of walk(data, options)) {
     lineNumber += 1
-    if (options.stringChunkSize) {
-      for (const fragment of splitJsonLine(line, Math.max(2, options.stringChunkSize))) yield { ...fragment, lineNumber }
-    } else {
-      yield { ...line, lineNumber }
-    }
+    for (const fragment of fragments(line, size)) yield { ...fragment, lineNumber }
   }
 }
 
+/** Sequential page cursor over the lazily generated lines, with a small cache for revisited pages. */
 export class JsonPageReader {
   private readonly pageSize: number
-  private iterator: Generator<JsonDisplayLine>
-  private nextLine: IteratorResult<JsonDisplayLine>
+  private iterator!: Generator<JsonDisplayLine>
+  private nextLine!: IteratorResult<JsonDisplayLine>
   private nextPage = 0
   private readonly cache = new Map<number, { lines: JsonDisplayLine[], hasNext: boolean }>()
 
   constructor(private readonly data: unknown, private readonly options: JsonPageOptions = {}) {
     this.pageSize = Math.max(1, Math.trunc(options.pageSize ?? JSON_PAGE_SIZE))
-    this.iterator = walkJsonLines(data, options)
+    this.rewind()
+  }
+
+  private rewind() {
+    this.iterator = jsonLines(this.data, this.options)
     this.nextLine = this.iterator.next()
+    this.nextPage = 0
   }
 
   read(page = 0): { lines: JsonDisplayLine[], hasNext: boolean } {
     const requested = Math.max(0, Math.trunc(page))
     const cached = this.cache.get(requested)
     if (cached) return cached
-    if (requested < this.nextPage) {
-      this.iterator = walkJsonLines(this.data, this.options)
-      this.nextLine = this.iterator.next()
-      this.nextPage = 0
-    }
+    if (requested < this.nextPage) this.rewind()
+    let result = { lines: [] as JsonDisplayLine[], hasNext: false }
     while (this.nextPage <= requested) {
       const lines: JsonDisplayLine[] = []
       while (lines.length < this.pageSize && !this.nextLine.done) {
         lines.push(this.nextLine.value)
         this.nextLine = this.iterator.next()
       }
-      const result = { lines, hasNext: !this.nextLine.done }
-      this.cache.delete(this.nextPage)
+      result = { lines, hasNext: !this.nextLine.done }
       this.cache.set(this.nextPage, result)
-      const oldest = this.cache.keys().next().value
-      if (this.cache.size > 6 && oldest !== undefined) this.cache.delete(oldest)
+      if (this.cache.size > 6) this.cache.delete(this.cache.keys().next().value as number)
       this.nextPage += 1
-      if (this.nextPage > requested) return result
-      if (!result.hasNext) return { lines: [], hasNext: false }
+      if (!result.hasNext && this.nextPage <= requested) return { lines: [], hasNext: false }
     }
-    return { lines: [], hasNext: false }
+    return result
   }
 }
 
-export function getJsonPage(data: unknown, options: JsonPageOptions = {}) {
-  return new JsonPageReader(data, options).read(options.page)
+/** Page source for a body value: raw text (or an unparsable upstream response) is chunked, JSON is paged. */
+export function createJsonPager(value: unknown) {
+  const record = value && typeof value === 'object' ? value as Record<string, unknown> : undefined
+  const parseError = record?.raw_response && (record.metadata as Record<string, unknown> | undefined)?.parse_error
+  const text = typeof value === 'string' ? value : parseError ? String(record?.raw_response) : undefined
+  let cached: { key: string, reader: JsonPageReader } | undefined
+  return (options: JsonPageOptions = {}): BodyJsonPage => {
+    if (text !== undefined) {
+      return { lines: [], ...getRawTextChunk(text, options.page), parseError: parseError ? String(parseError).slice(0, 2000) : undefined }
+    }
+    const pageSize = Math.min(JSON_PAGE_SIZE, Math.max(1, Math.trunc(options.pageSize ?? JSON_PAGE_SIZE)))
+    const key = JSON.stringify([pageSize, options.expandDepth, [...(options.foldOverrides ?? [])]])
+    if (cached?.key !== key) cached = { key, reader: new JsonPageReader(value, { ...options, pageSize }) }
+    return cached.reader.read(options.page)
+  }
 }

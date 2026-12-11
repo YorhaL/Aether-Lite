@@ -1,15 +1,10 @@
 pub mod admission;
-pub mod announcements;
 pub mod auth;
-pub mod background_tasks;
 pub mod billing;
 pub mod candidate_selection;
 pub mod candidates;
-pub mod global_models;
-pub mod management_tokens;
 pub mod oauth_providers;
 pub mod provider_catalog;
-pub mod routing_profiles;
 pub mod settlement;
 pub mod usage;
 pub mod users;

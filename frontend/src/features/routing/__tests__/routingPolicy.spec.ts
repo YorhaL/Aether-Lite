@@ -1,88 +1,66 @@
-
-import { describe, expect, it } from 'vitest'
-
+import { describe, expect, it, vi } from 'vitest'
 import {
-  DEFAULT_ROUTING_POLICY_MODEL,
   createEmptyModelPolicy,
   createEmptyRoutingGroupConfig,
   getDefaultModelPolicy,
-  getModelScheduling,
+  getModelPolicy,
   isRoutingProviderEnabled,
-  modelSchedulingRuleId,
+  normalizeRoutingFailoverPolicy,
   normalizeRoutingGroupConfig,
-  normalizeStickyKeyAttempts,
-  resolveModelKeyPriorityOverride,
-  setDefaultProviderPriorityOverrides,
-  setModelKeyPriorityOverridesForFormat,
-  upsertModelSchedulingRule,
-  upsertModelPolicy,
+  parseStickyKeyAttempts,
+  setModelProviderPriorityOverrides,
+  validateRoutingFailoverPolicy,
+  type RoutingGroupConfig,
+  type RoutingRule,
 } from '../utils/routingPolicy'
-import { sortCandidateTraces, summarizeRoutingTrace, type RoutingDecisionTrace } from '../utils/routingTrace'
+import {
+  createSchedulingPolicy,
+  getModelScheduling,
+  normalizeProviderSchedulingConfig,
+  readSchedulingPolicies,
+  validateSchedulingPolicies,
+  writeSchedulingPolicies,
+} from '../utils/schedulingPolicies'
+
+type Mode = 'fixed_order' | 'load_balance' | 'cache_affinity'
+const entry = (config: RoutingGroupConfig, models: string[], schedulingMode?: Mode) => ({
+  ...createSchedulingPolicy(config), models, ...(schedulingMode && { schedulingMode }),
+})
+/** A rule as written by the retired per-model editor. */
+const legacyRule = (model: string, action: Record<string, unknown>): RoutingRule => ({
+  id: `ui_model_scheduling:${encodeURIComponent(model)}`, priority: 10_000, enabled: true, phase: 'client_request', stop_processing: false,
+  conditions: { field: 'model', op: model.endsWith('*') ? 'prefix' : 'eq', value: model.replace(/\*$/, '') },
+  actions: [{ type: 'set_scheduling', ...action }],
+})
 
 describe('routingPolicy', () => {
-  it('normalizes partial configs with stable defaults', () => {
-    const config = normalizeRoutingGroupConfig({})
-
-    expect(config.default_policy.priority_mode).toBe('provider')
-    expect(config.default_policy.scheduling_mode).toBe('cache_affinity')
-    expect(config.default_policy.cancel_on_client_disconnect).toBe(false)
-    expect(config.user_visible).toBe(false)
-  })
-
-  it('keeps new and legacy groups private unless user visibility is explicitly true', () => {
-    expect(createEmptyRoutingGroupConfig().user_visible).toBe(false)
+  it('normalizes partial and legacy configs with stable private defaults', () => {
+    const config = normalizeRoutingGroupConfig({ allowed_models: ['legacy'], default_policy: { enable_openai_image_sync_heartbeat: true } } as never)
+    expect(config).not.toHaveProperty('allowed_models')
+    expect(config.default_policy).toMatchObject({ priority_mode: 'provider', scheduling_mode: 'cache_affinity', cancel_on_client_disconnect: false, enable_cf_heartbeat: true, sticky_key_attempts: 2 })
+    expect(config.default_policy).not.toHaveProperty('enable_openai_image_sync_heartbeat')
     expect(normalizeRoutingGroupConfig({ user_visible: true }).user_visible).toBe(true)
     for (const user_visible of [undefined, null, false, 'true', 1]) {
-      expect(normalizeRoutingGroupConfig({ user_visible } as unknown as Parameters<typeof normalizeRoutingGroupConfig>[0]).user_visible).toBe(false)
+      expect(normalizeRoutingGroupConfig({ user_visible } as never).user_visible).toBe(false)
     }
   })
 
-
-
-  it('preserves cancellation policy across model scheduling edits', () => {
-    const config = createEmptyRoutingGroupConfig()
-    config.default_policy.cancel_on_client_disconnect = true
-    const updated = upsertModelSchedulingRule(config, 'gpt-5', {
-      priority_mode: 'global_key',
-      scheduling_mode: 'fixed_order',
-    })
-    expect(normalizeRoutingGroupConfig(updated).default_policy.cancel_on_client_disconnect).toBe(true)
-    expect(getModelScheduling(updated, 'gpt-5').cancel_on_client_disconnect).toBe(true)
-    expect(getModelScheduling(updated, 'other-model').cancel_on_client_disconnect).toBe(true)
-    expect(createEmptyRoutingGroupConfig().default_policy.cancel_on_client_disconnect).toBe(false)
+  it.each([['5', 5], [-1, null], ['abc', null], [4294967295, 4294967295], [4294967296, null], [1.5, null], ['', null]])('parses sticky key attempts %s', (value, expected) => {
+    expect(parseStickyKeyAttempts(value)).toBe(expected)
   })
 
-  it('drops the legacy group model allowlist while normalizing config', () => {
-    const config = normalizeRoutingGroupConfig({
-      allowed_models: ['legacy-model'],
-    } as unknown as Parameters<typeof normalizeRoutingGroupConfig>[0])
-
-    expect(config).not.toHaveProperty('allowed_models')
-  })
-
-  it('upserts model policies by model name', () => {
-    const config = createEmptyRoutingGroupConfig()
-    const next = upsertModelPolicy(config, {
-      ...createEmptyModelPolicy('gpt-5'),
-      allowed_providers: ['provider-a'],
-    })
-
-    expect(next.model_policies).toHaveLength(1)
-    expect(next.model_policies[0].allowed_providers).toEqual(['provider-a'])
-  })
-
-  it('normalizes model membership independently and preserves explicit false overrides', () => {
+  it('normalizes model membership and per-format key overrides', () => {
     const overrides = { enabled: true, disabled: false }
     const config = normalizeRoutingGroupConfig({ model_policies: [
-      { ...createEmptyModelPolicy('model-a'), provider_enabled_overrides: overrides },
-      { model: 'legacy-model' } as ReturnType<typeof createEmptyModelPolicy>,
-      { ...createEmptyModelPolicy('invalid-model'), provider_enabled_overrides: { '': true, valid: false, string: 'false' } as unknown as Record<string, boolean> },
+      { ...createEmptyModelPolicy('model-a'), provider_enabled_overrides: overrides, key_priority_overrides_by_format: { ' OpenAI:Chat ': { 'key-a': 1.7 }, empty: {} } },
+      { model: 'legacy-model' } as never,
+      { ...createEmptyModelPolicy('invalid'), provider_enabled_overrides: { '': true, valid: false, string: 'false' } as never },
     ] })
     expect(config.model_policies[0].provider_enabled_overrides).toEqual(overrides)
     expect(config.model_policies[0].provider_enabled_overrides).not.toBe(overrides)
-    expect(config.model_policies[1].provider_enabled_overrides).toEqual({})
+    expect(config.model_policies[0].key_priority_overrides_by_format).toEqual({ 'openai:chat': { 'key-a': 1 } })
+    expect(config.model_policies[1]).toEqual(createEmptyModelPolicy('legacy-model'))
     expect(config.model_policies[2].provider_enabled_overrides).toEqual({ valid: false })
-    expect(createEmptyModelPolicy().provider_enabled_overrides).toEqual({})
   })
 
   it('resolves model membership before default membership and legacy group exclusions', () => {
@@ -90,154 +68,144 @@ describe('routingPolicy', () => {
     config.disabled_providers = ['provider-a', 'provider-b']
     config.model_policies = [{ ...createEmptyModelPolicy('*'), provider_enabled_overrides: { 'provider-a': true, 'provider-c': false } }]
     const selected = { ...createEmptyModelPolicy('model-a'), provider_enabled_overrides: { 'provider-b': true, 'provider-c': true, 'provider-d': false } }
-    expect(isRoutingProviderEnabled(config, 'provider-a', selected)).toBe(true)
-    expect(isRoutingProviderEnabled(config, 'provider-b', selected)).toBe(true)
-    expect(isRoutingProviderEnabled(config, 'provider-c', selected)).toBe(true)
-    expect(isRoutingProviderEnabled(config, 'provider-d', selected)).toBe(false)
-    expect(isRoutingProviderEnabled(config, 'provider-b', createEmptyModelPolicy('model-b'))).toBe(false)
-    expect(isRoutingProviderEnabled(config, 'provider-c')).toBe(false)
-    expect(isRoutingProviderEnabled(config, 'provider-d')).toBe(true)
+    expect(['a', 'b', 'c', 'd'].map(id => isRoutingProviderEnabled(config, `provider-${id}`, selected))).toEqual([true, true, true, false])
+    expect(['a', 'b', 'c', 'd'].map(id => isRoutingProviderEnabled(config, `provider-${id}`))).toEqual([true, false, false, true])
   })
 
-  it('stores default priority overrides on the wildcard model policy', () => {
-    const config = upsertModelPolicy({ ...createEmptyRoutingGroupConfig(), user_visible: true }, createEmptyModelPolicy('gpt-5'))
-    const next = setDefaultProviderPriorityOverrides(config, {
-      'provider-a': 0,
-      'provider-b': 2,
-    })
-
-    const policy = getDefaultModelPolicy(next)
-    expect(next.user_visible).toBe(true)
-    expect(policy.model).toBe(DEFAULT_ROUTING_POLICY_MODEL)
-    expect(next.model_policies.map(item => item.model)).toEqual([DEFAULT_ROUTING_POLICY_MODEL, 'gpt-5'])
-    expect(policy.provider_priority_overrides).toEqual({
-      'provider-a': 0,
-      'provider-b': 2,
-    })
+  it('stores priority overrides per model and keeps the wildcard policy first', () => {
+    let config = setModelProviderPriorityOverrides({ ...createEmptyRoutingGroupConfig(), user_visible: true }, 'gpt-5', { ' provider-a ': 3.9 })
+    config = setModelProviderPriorityOverrides(config, '', { 'provider-a': 0, 'provider-b': -2, '': 1 })
+    expect(config.user_visible).toBe(true)
+    expect(config.model_policies.map(policy => policy.model)).toEqual(['*', 'gpt-5'])
+    expect(getDefaultModelPolicy(config).provider_priority_overrides).toEqual({ 'provider-a': 0, 'provider-b': 0 })
+    expect(getModelPolicy(config, 'gpt-5').provider_priority_overrides).toEqual({ 'provider-a': 3 })
+    expect(getModelPolicy(config, 'missing')).toEqual(createEmptyModelPolicy('missing'))
   })
 
-  it('defaults sticky key attempts to 2 and normalizes invalid values', () => {
-    expect(createEmptyRoutingGroupConfig().default_policy.sticky_key_attempts).toBe(2)
-    expect(normalizeRoutingGroupConfig({}).default_policy.sticky_key_attempts).toBe(2)
-    expect(normalizeRoutingGroupConfig({
-      default_policy: { ...createEmptyRoutingGroupConfig().default_policy, priority_mode: 'provider', scheduling_mode: 'cache_affinity', sticky_key_attempts: 3, enable_cf_heartbeat: false, cyber_continue_failover: false, cancel_on_client_disconnect: false },
-    }).default_policy.sticky_key_attempts).toBe(3)
-    expect(normalizeStickyKeyAttempts('5')).toBe(5)
-    expect(normalizeStickyKeyAttempts(-1)).toBe(2)
-    expect(normalizeStickyKeyAttempts('abc')).toBe(2)
-    expect(normalizeStickyKeyAttempts(500)).toBe(500)
-    expect(normalizeStickyKeyAttempts(4294967295)).toBe(4294967295)
-    expect(normalizeStickyKeyAttempts(4294967296)).toBe(2)
-    expect(normalizeStickyKeyAttempts(1.5)).toBe(2)
-    expect(getModelScheduling(createEmptyRoutingGroupConfig(), 'gpt-5').sticky_key_attempts).toBe(2)
-  })
-
-  it('keeps key priority overrides independent per api format', () => {
-    let config = setModelKeyPriorityOverridesForFormat(
-      createEmptyRoutingGroupConfig(),
-      DEFAULT_ROUTING_POLICY_MODEL,
-      'OpenAI:Chat',
-      { 'key-a': 0, 'key-b': 1 },
-    )
-    config = setModelKeyPriorityOverridesForFormat(
-      config,
-      DEFAULT_ROUTING_POLICY_MODEL,
-      'claude:messages',
-      { 'key-a': 3 },
-    )
-
-    const policy = getDefaultModelPolicy(config)
-    expect(policy.key_priority_overrides).toEqual({})
-    expect(policy.key_priority_overrides_by_format).toEqual({
-      'openai:chat': { 'key-a': 0, 'key-b': 1 },
-      'claude:messages': { 'key-a': 3 },
-    })
-    expect(resolveModelKeyPriorityOverride(config, DEFAULT_ROUTING_POLICY_MODEL, 'openai:chat', 'key-a')).toBe(0)
-    expect(resolveModelKeyPriorityOverride(config, DEFAULT_ROUTING_POLICY_MODEL, 'claude:messages', 'key-a')).toBe(3)
-    expect(resolveModelKeyPriorityOverride(config, DEFAULT_ROUTING_POLICY_MODEL, 'claude:messages', 'key-b')).toBeUndefined()
-
-    const cleared = setModelKeyPriorityOverridesForFormat(config, DEFAULT_ROUTING_POLICY_MODEL, 'claude:messages', {})
-    expect(getDefaultModelPolicy(cleared).key_priority_overrides_by_format).toEqual({
-      'openai:chat': { 'key-a': 0, 'key-b': 1 },
-    })
-  })
-
-  it('falls back to format-agnostic key overrides and normalizes legacy configs', () => {
-    const config = normalizeRoutingGroupConfig({
-      model_policies: [{
-        ...createEmptyModelPolicy('gpt-5'),
-        key_priority_overrides: { 'key-a': 7 },
-        key_priority_overrides_by_format: { ' OpenAI:Chat ': { 'key-a': 1 } },
-      }],
-    })
-
-    expect(config.model_policies[0].key_priority_overrides_by_format).toEqual({
-      'openai:chat': { 'key-a': 1 },
-    })
-    expect(resolveModelKeyPriorityOverride(config, 'gpt-5', 'openai:chat', 'key-a')).toBe(1)
-    expect(resolveModelKeyPriorityOverride(config, 'gpt-5', 'gemini:generate_content', 'key-a')).toBe(7)
-  })
-  it('stores per-model scheduling as generated routing rules', () => {
-    const next = upsertModelSchedulingRule(createEmptyRoutingGroupConfig(), 'gpt-5', {
-      priority_mode: 'global_key',
-      scheduling_mode: 'fixed_order',
-    })
-
-    expect(next.rules).toHaveLength(1)
-    expect(next.rules[0].id).toBe(modelSchedulingRuleId('gpt-5'))
-    expect(next.rules[0].conditions).toEqual({
-      field: 'model',
-      op: 'eq',
-      value: 'gpt-5',
-    })
-    expect(getModelScheduling(next, 'gpt-5')).toMatchObject({
-      priority_mode: 'global_key',
-      scheduling_mode: 'fixed_order',
-    })
+  it('validates failover budgets and rules', () => {
+    const policy = normalizeRoutingFailoverPolicy()
+    expect(validateRoutingFailoverPolicy(policy)).toBeNull()
+    policy.max_transfer_count = -1
+    expect(validateRoutingFailoverPolicy(policy)).toContain('非负整数')
+    policy.max_transfer_count = 0
+    policy.max_transfer_timeout_seconds = 0.5
+    expect(validateRoutingFailoverPolicy(policy)).toContain('非负整数')
+    policy.max_transfer_timeout_seconds = 0
+    policy.failover_rules.error_stop_patterns.push({ pattern: '', status_codes: [] })
+    expect(validateRoutingFailoverPolicy(policy)).toContain('状态码或正则')
+    policy.failover_rules.error_stop_patterns[0].status_codes = [200]
+    expect(validateRoutingFailoverPolicy(policy)).toContain('400–599')
+    policy.failover_rules.error_stop_patterns[0].status_codes = [400]
+    expect(validateRoutingFailoverPolicy(policy)).toBeNull()
+    policy.failover_rules.success_failover_patterns.push({ pattern: 'x'.repeat(4097), status_codes: [] })
+    expect(validateRoutingFailoverPolicy(policy)).not.toBeNull()
   })
 })
 
-describe('routingTrace', () => {
-  it('sorts candidate traces by selected order', () => {
-    const sorted = sortCandidateTraces([
-      candidate('provider-b', 2),
-      candidate('provider-a', 1),
-    ])
-
-    expect(sorted.map(item => item.provider_id)).toEqual(['provider-a', 'provider-b'])
-  })
-
-  it('summarizes trace metadata', () => {
-    const trace: RoutingDecisionTrace = {
-      group_id: 'group-a',
-      group_version: 3,
-      selection_source: 'explicit',
-      selected_rules: ['rule-a'],
-      original_model: 'gpt-5',
-      resolved_model: 'gpt-5',
-      client_api_format: 'openai:chat',
-      global_candidates: [candidate('provider-a', 0)],
-      runtime_facts: {},
+describe('scheduling policies', () => {
+  it('starts with one all-model strategy and generates ids without crypto.randomUUID', () => {
+    const config = createEmptyRoutingGroupConfig()
+    expect(readSchedulingPolicies(config)).toEqual([expect.objectContaining({ scope: 'all', priorityMode: 'provider', schedulingMode: 'cache_affinity' })])
+    vi.stubGlobal('crypto', {})
+    try {
+      expect(createSchedulingPolicy(config).id).not.toBe(createSchedulingPolicy(config).id)
+    } finally {
+      vi.unstubAllGlobals()
     }
+  })
 
-    expect(summarizeRoutingTrace(trace)).toContain('分组: group-a')
-    expect(summarizeRoutingTrace(trace)).toContain('候选: 1')
+  it('normalizes legacy Key scheduling without mutating unrelated rules or historical priorities', () => {
+    const config = createEmptyRoutingGroupConfig()
+    config.default_policy.priority_mode = 'global_key'
+    config.model_policies = [{ ...createEmptyModelPolicy('*'), key_priority_overrides: { key: 5 } }]
+    config.rules = [{
+      id: 'custom-rule', priority: 1, enabled: true, phase: 'client_request', stop_processing: true, conditions: null,
+      actions: [{ type: 'set_scheduling', priority_mode: 'global_key', scheduling_mode: 'load_balance' }, { type: 'set_scheduling', scheduling_mode: 'fixed_order' }, { type: 'set_header' }],
+    }]
+    const before = JSON.stringify(config)
+    const normalized = normalizeProviderSchedulingConfig(config)
+    expect(normalized.default_policy.priority_mode).toBe('provider')
+    expect(normalized.model_policies).toEqual(config.model_policies)
+    expect(normalized.rules[0].actions).toEqual([{ type: 'set_scheduling', priority_mode: 'provider', scheduling_mode: 'load_balance' }, ...config.rules[0].actions.slice(1)])
+    expect(JSON.stringify(config)).toBe(before)
+  })
+
+  it('persists all models as a wildcard rather than enumerating the catalog', () => {
+    const config = createEmptyRoutingGroupConfig()
+    const all = { ...createSchedulingPolicy(config, 'all'), models: ['model-a'], schedulingMode: 'load_balance' as const }
+    all.policy.provider_priority_overrides = { provider: 2 }
+    const saved = writeSchedulingPolicies(config, [all])
+    expect(saved.rules).toEqual([])
+    expect(saved.model_policies.map(policy => policy.model)).toEqual(['*'])
+    expect(readSchedulingPolicies(saved)[0]).toMatchObject({ scope: 'all', models: [] })
+    expect(getModelScheduling(saved, 'future-model').scheduling_mode).toBe('load_balance')
+  })
+
+  it('persists one shared strategy for several models and reloads it unchanged', () => {
+    const config = { ...createEmptyRoutingGroupConfig(), user_visible: true }
+    config.default_policy.cancel_on_client_disconnect = true
+    const custom: RoutingRule = { id: 'custom', priority: 3, enabled: true, phase: 'provider_request', conditions: null, actions: [{ type: 'set_header' }], stop_processing: false }
+    config.rules.push(custom)
+    const shared = entry(config, ['model-a', 'prefix-*'], 'fixed_order')
+    shared.policy = { ...shared.policy, provider_enabled_overrides: { 'provider-a': false }, provider_priority_overrides: { 'provider-a': 2 }, key_priority_overrides_by_format: { 'openai:chat': { key: 1 } } }
+    const saved = writeSchedulingPolicies(config, [shared])
+    expect(saved.user_visible).toBe(true)
+    expect(saved.default_policy).toEqual(config.default_policy)
+    expect(saved.rules[0]).toEqual(custom)
+    expect(saved.rules[1].conditions).toEqual({ any: [{ field: 'model', op: 'eq', value: 'model-a' }, { field: 'model', op: 'prefix', value: 'prefix-' }] })
+    expect(getModelPolicy(saved, 'model-a')).toEqual({ ...shared.policy, model: 'model-a' })
+    expect(getModelScheduling(saved, 'prefix-anything')).toMatchObject({ priority_mode: 'provider', scheduling_mode: 'fixed_order', cancel_on_client_disconnect: true })
+    expect(getModelScheduling(saved, 'other').scheduling_mode).toBe('cache_affinity')
+    const reloaded = readSchedulingPolicies(JSON.parse(JSON.stringify(saved)))
+    expect(reloaded).toEqual([expect.objectContaining({ id: shared.id, models: ['model-a', 'prefix-*'], policy: shared.policy })])
+    expect(config.model_policies).toEqual([])
+  })
+
+  it('keeps separate strategies, divergent rankings, and the fallback distinct', () => {
+    const config = createEmptyRoutingGroupConfig()
+    const fallback = createSchedulingPolicy(config, 'all')
+    fallback.policy.provider_priority_overrides = { provider: 4 }
+    const saved = writeSchedulingPolicies(config, [entry(config, ['model-a']), entry(config, ['model-b']), fallback])
+    expect(readSchedulingPolicies(saved).map(item => item.scope)).toEqual(['selected', 'selected', 'all'])
+    expect(saved.model_policies.map(policy => policy.model)).toEqual(['*', 'model-a', 'model-b'])
+    const diverged = setModelProviderPriorityOverrides(saved, 'model-a', { provider: 9 })
+    diverged.rules = [{ ...saved.rules[0], conditions: { any: [...(saved.rules[0].conditions as { any: unknown[] }).any, { field: 'model', op: 'eq', value: 'model-c' }] } }]
+    expect(readSchedulingPolicies(diverged).map(item => item.models)).toEqual([['model-a'], ['model-c'], ['model-b'], []])
+  })
+
+  it('loads legacy per-model rules, grouping identical ones and keeping their retry overrides', () => {
+    const config = createEmptyRoutingGroupConfig()
+    config.model_policies = ['model-a', 'model-b'].map(model => ({ ...createEmptyModelPolicy(model), provider_priority_overrides: { provider: 2 } }))
+    config.model_policies.push({ ...createEmptyModelPolicy('model-x'), provider_enabled_overrides: { provider: false } })
+    config.rules = [
+      legacyRule('model-a', { priority_mode: 'provider', scheduling_mode: 'load_balance' }),
+      legacyRule('model-b', { priority_mode: 'provider', scheduling_mode: 'load_balance' }),
+      legacyRule('legacy-*', { priority_mode: 'global_key', scheduling_mode: 'fixed_order', sticky_key_attempts: 4 }),
+    ]
+    const entries = readSchedulingPolicies(config)
+    expect(entries.map(item => item.models)).toEqual([['model-a', 'model-b'], ['model-x'], ['legacy-*']])
+    const saved = writeSchedulingPolicies(config, entries)
+    for (const model of ['model-a', 'model-b', 'model-x', 'legacy-model', 'other']) {
+      expect(getModelScheduling(saved, model)).toEqual({ ...getModelScheduling(config, model), priority_mode: 'provider' })
+    }
+    expect(getModelScheduling(saved, 'legacy-model').sticky_key_attempts).toBe(4)
+    expect(saved.rules.some(rule => rule.id.startsWith('ui_model_scheduling:'))).toBe(false)
+  })
+
+  it('removes obsolete model rules when a model leaves a strategy', () => {
+    const config = createEmptyRoutingGroupConfig()
+    const shared = entry(config, ['model-a', 'model-b'], 'load_balance')
+    const saved = writeSchedulingPolicies(writeSchedulingPolicies(config, [shared]), [{ ...shared, models: ['model-b', 'model-c'] }])
+    expect(saved.model_policies.map(policy => policy.model)).toEqual(['model-b', 'model-c'])
+    expect(saved.rules).toHaveLength(1)
+    expect(getModelScheduling(saved, 'model-a').scheduling_mode).toBe('cache_affinity')
+  })
+
+  it('rejects empty or overlapping scopes', () => {
+    const config = createEmptyRoutingGroupConfig()
+    expect(validateSchedulingPolicies([entry(config, [])])).toContain('选择至少一个')
+    expect(validateSchedulingPolicies([entry(config, ['model-a']), entry(config, ['model-a'])])).toContain('不能重复')
+    expect(validateSchedulingPolicies([createSchedulingPolicy(config, 'all'), createSchedulingPolicy(config, 'all')])).toContain('只能有一条')
+    expect(validateSchedulingPolicies([])).not.toBeNull()
   })
 })
-
-function candidate(providerId: string, selectedOrder: number) {
-  return {
-    candidate_kind: 'provider' as const,
-    provider_id: providerId,
-    endpoint_id: `${providerId}-endpoint`,
-    model_id: 'model-a',
-    key_id: `${providerId}-key`,
-    selected_order: selectedOrder,
-    ranking_vector: {
-      provider_priority_before: selectedOrder,
-      provider_priority_after: selectedOrder,
-      key_priority_before: selectedOrder,
-      key_priority_after: selectedOrder,
-    },
-  }
-}

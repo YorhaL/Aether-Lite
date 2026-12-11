@@ -36,7 +36,7 @@
               <Select
                 :model-value="selectedValue"
                 :disabled="busy"
-                @update:model-value="changeGroup"
+                @update:model-value="openGroup"
               >
                 <SelectTrigger
                   class="h-8 min-w-0 flex-1 px-3 text-sm"
@@ -64,85 +64,51 @@
                 </SelectContent>
               </Select>
               <div class="flex shrink-0 items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-8 w-8"
-                  :disabled="busy || isNewDraft"
-                  :title="t('ui.createGroup')"
-                  :aria-label="t('ui.createPolicy')"
-                  @click="openCreate"
+                <template
+                  v-for="action in headerActions"
+                  :key="action.label"
                 >
-                  <Plus class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  v-if="draft?.id"
-                  variant="ghost"
-                  size="icon"
-                  class="h-8 w-8 text-muted-foreground hover:text-destructive"
-                  :disabled="busy"
-                  :title="t('ui.deletePolicyGroup')"
-                  :aria-label="t('ui.deletePolicy')"
-                  @click="deleteDialogOpen = true"
-                >
-                  <Trash2 class="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  v-if="draft"
-                  variant="ghost"
-                  size="icon"
-                  class="h-8 w-8"
-                  :class="{ 'text-primary': draft.is_system_default }"
-                  :disabled="busy"
-                  :title="draft.is_system_default ? t('ui.removeAsSystemDefaultTakesEffectAfterSaving') : t('ui.setAsSystemDefaultTakesEffectAfterSaving')"
-                  :aria-label="t('ui.setAsSystemDefault')"
-                  :aria-pressed="draft.is_system_default"
-                  @click="draft.is_system_default = !draft.is_system_default"
-                >
-                  <Star
-                    class="h-3.5 w-3.5"
-                    :class="{ 'fill-current': draft.is_system_default }"
-                  />
-                </Button>
-                <Button
-                  v-if="draft"
-                  variant="ghost"
-                  size="icon"
-                  class="h-8 w-8"
-                  :class="{ 'text-primary': draftDirty }"
-                  :disabled="!canSaveDraft"
-                  :title="saving ? t('ui.saving6bdb443') : (!routingSchedulingValid ? t('ui.selectTheApplicableModelsFirst') : draftDirty ? t('ui.saveChanges') : t('ui.saved1bd91a7'))"
-                  :aria-label="t('ui.saveScheduling')"
-                  :aria-busy="saving"
-                  @click="saveDraft"
-                >
-                  <Save
-                    class="h-3.5 w-3.5"
-                    :class="{ 'animate-pulse': saving }"
-                  />
-                </Button>
+                  <Button
+                    v-if="action.visible"
+                    variant="ghost"
+                    size="icon"
+                    class="h-8 w-8"
+                    :class="action.class"
+                    :disabled="action.disabled"
+                    :title="action.title"
+                    :aria-label="action.label"
+                    :aria-pressed="action.pressed"
+                    :aria-busy="action.busy"
+                    @click="action.run"
+                  >
+                    <component
+                      :is="action.icon"
+                      class="h-3.5 w-3.5"
+                      :class="action.iconClass"
+                    />
+                  </Button>
+                </template>
               </div>
             </div>
-            <div class="flex-1">
+            <div
+              v-if="draft"
+              class="flex-1"
+            >
               <div
-                v-if="draft"
                 ref="groupMetadata"
                 class="min-w-0 space-y-2 border-b border-border/50 p-3"
                 :aria-label="t('ui.groupInformation')"
                 :inert="busy"
               >
                 <div class="flex min-w-0 items-center gap-2">
-                  <label class="block min-w-0 flex-1">
-                    <span class="sr-only">{{ t('ui.policyName') }}</span>
-                    <Input
-                      v-model="draft.name"
-                      size="sm"
-                      class="min-w-0"
-                      :aria-label="t('ui.policyName')"
-                      :placeholder="t('ui.groupName')"
-                      :disabled="busy"
-                    />
-                  </label>
+                  <Input
+                    v-model="draft.name"
+                    size="sm"
+                    class="min-w-0 flex-1"
+                    :aria-label="t('ui.policyName')"
+                    :placeholder="t('ui.groupName')"
+                    :disabled="busy"
+                  />
                   <label class="flex shrink-0 items-center gap-1 text-xs">
                     <span>{{ t('ui.enablef4f0ead') }}</span>
                     <Switch
@@ -152,24 +118,20 @@
                     />
                   </label>
                 </div>
-                <div class="flex min-w-0 items-center pt-0.5">
-                  <label class="flex w-full min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span>{{ t('ui.visibleToUsers') }}</span>
-                    <Switch
-                      v-model="draft.config_json.user_visible"
-                      :disabled="busy"
-                      :aria-label="t('ui.visibleToUsers')"
-                    />
-                  </label>
-                </div>
+                <label class="flex w-full min-w-0 items-center justify-between gap-2 pt-0.5 text-xs text-muted-foreground">
+                  <span>{{ t('ui.visibleToUsers') }}</span>
+                  <Switch
+                    v-model="draft.config_json.user_visible"
+                    :disabled="busy"
+                    :aria-label="t('ui.visibleToUsers')"
+                  />
+                </label>
               </div>
               <RoutingSchedulingPolicyEditor
-                v-if="draft"
                 :key="draftGeneration"
-                ref="routingSchedulingPolicyEditor"
+                ref="schedulingEditor"
                 :config="draft.config_json"
-                :initial-selection="initialSchedulingSelection ?? undefined"
-                :refresh-revision="providerRevision"
+                :initial-selection="initialSelection ?? undefined"
                 :global-models="globalModels"
                 :loading-models="loadingGlobalModels"
                 :models-error="globalModelsError"
@@ -177,167 +139,102 @@
                 :aria-busy="saving"
                 class="p-3"
                 :aria-label="t('ui.policySchedulingConfiguration')"
-                layout="config-only"
-                sidebar
                 @update:config="updateDraftConfig"
-                @validity-change="routingSchedulingValid = $event"
+                @validity-change="schedulingValid = $event"
                 @selection-change="activePolicy = $event"
                 @reload-models="loadGlobalModels()"
-                @inspect-provider="emit('inspect-provider', $event)"
               />
-
-              <div
-                v-if="draft"
-                class="min-w-0"
+              <section
+                v-for="section in sections"
+                :key="section.key"
+                class="min-w-0 border-t border-border/50"
                 :inert="busy"
               >
-                <section
-                  class="min-w-0 border-t border-border/50"
-                  :inert="busy"
+                <button
+                  type="button"
+                  class="flex w-full items-center justify-between gap-3 px-3 py-3 text-left"
+                  :aria-expanded="openSections[section.key]"
+                  :aria-label="section.title"
+                  @click="openSections[section.key] = !openSections[section.key]"
                 >
-                  <button
-                    type="button"
-                    class="flex w-full items-center justify-between gap-3 px-3 py-3 text-left"
-                    :aria-expanded="advancedOpen"
-                    :aria-label="t('ui.advancedSettings')"
-                    @click="advancedOpen = !advancedOpen"
-                  >
-                    <span class="text-sm font-medium">{{ t('ui.advancedSettings') }}</span>
-                    <ChevronRight
-                      class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
-                      :class="{ 'rotate-90': advancedOpen }"
-                    />
-                  </button>
+                  <span class="text-sm font-medium">{{ section.title }}</span>
+                  <ChevronRight
+                    class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
+                    :class="{ 'rotate-90': openSections[section.key] }"
+                  />
+                </button>
+                <div
+                  v-show="openSections[section.key]"
+                  class="min-w-0 px-3 pb-3"
+                >
                   <div
-                    v-show="advancedOpen"
-                    class="min-w-0 space-y-4 px-3 pb-3"
+                    v-if="section.key === 'advanced'"
+                    class="min-w-0 space-y-2"
                   >
-                    <section class="min-w-0 space-y-2">
-                      <div>
-                        <h3 class="text-sm font-medium">
-                          {{ t('ui.systemConfiguration') }}
-                        </h3>
-                      </div>
-                      <div class="grid min-w-0 grid-cols-1 gap-2">
-                        <div
-                          class="order-3 flex min-w-0 min-h-10 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
-                          data-testid="cf-heartbeat"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <span class="font-medium">{{ t('ui.cfKeepalive') }}</span>
-                            <HelpHint
-                              portal
-                              :label="t('ui.cfKeepalive')"
-                              :text="t('ui.forSynchronousImageGenerationAndStandardNonStreamingTextFailures')"
-                            />
-                          </div>
-                          <Switch
-                            :model-value="cfHeartbeat"
-                            :disabled="saving"
-                            :aria-label="t('ui.cfKeepalive')"
-                            @update:model-value="updateExecutionPolicy('enable_cf_heartbeat', $event)"
-                          />
-                        </div>
-                        <div
-                          class="order-2 flex min-w-0 min-h-10 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
-                          data-testid="cyber-continue-failover"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <span class="font-medium">{{ t('ui.failOverOnCyberErrors') }}</span>
-                            <HelpHint
-                              portal
-                              :label="t('ui.failOverOnCyberErrors')"
-                              :text="t('ui.continueFailoverIfACyberPolicyErrorOccursBeforeThe')"
-                            />
-                          </div>
-                          <Switch
-                            :model-value="cyberContinueFailover"
-                            :disabled="saving"
-                            :aria-label="t('ui.failOverOnCyberErrors')"
-                            @update:model-value="updateExecutionPolicy('cyber_continue_failover', $event)"
-                          />
-                        </div>
-                        <div
-                          class="order-5 flex min-w-0 min-h-10 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
-                          data-testid="cancel-on-client-disconnect"
-                        >
-                          <div class="flex min-w-0 items-center gap-1.5">
-                            <span class="font-medium">{{ t('ui.abortImmediatelyOnClientCancellation') }}</span>
-                            <HelpHint
-                              portal
-                              :label="t('ui.abortImmediatelyOnClientCancellation')"
-                              :text="t('ui.offByDefaultAfterClientCancellationOrDisconnectionTheServer')"
-                            />
-                          </div>
-                          <Switch
-                            :model-value="cancelOnClientDisconnect"
-                            :disabled="saving"
-                            :aria-label="t('ui.abortImmediatelyOnClientCancellation')"
-                            @update:model-value="updateExecutionPolicy('cancel_on_client_disconnect', $event)"
-                          />
-                        </div>
-                      </div>
-                    </section>
-                  </div>
-                </section>
-                <section class="min-w-0 border-t border-border/50">
-                  <button
-                    type="button"
-                    class="flex w-full items-center justify-between gap-3 px-3 py-3 text-left"
-                    :aria-expanded="failoverOpen"
-                    :aria-label="t('ui.failover')"
-                    @click="failoverOpen = !failoverOpen"
-                  >
-                    <span class="text-sm font-medium">{{ t('ui.failover') }}</span>
-                    <ChevronRight
-                      class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
-                      :class="{ 'rotate-90': failoverOpen }"
-                    />
-                  </button>
-                  <div
-                    v-show="failoverOpen"
-                    class="min-w-0 px-3 pb-3"
-                  >
-                    <RoutingFailoverPolicyEditor
-                      :key="draftGeneration"
-                      ref="routingFailoverPolicyEditor"
-                      :model-value="draft.config_json.default_policy"
-                      :disabled="saving"
-                      sidebar
-                      @update:model-value="updateRoutingFailoverPolicy"
-                      @pending-change="routingFailoverPending = $event"
+                    <h3 class="text-sm font-medium">
+                      {{ t('ui.systemConfiguration') }}
+                    </h3>
+                    <div
+                      v-for="toggle in executionToggles"
+                      :key="toggle.field"
+                      class="flex min-h-10 min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-2 text-xs"
+                      :data-testid="toggle.testId"
                     >
-                      <template #limits-extra>
-                        <label
-                          class="min-w-0 space-y-1.5 text-xs"
-                          data-testid="sticky-key-attempts"
-                        >
-                          <span>{{ t('ui.errorRetryCount') }}</span>
-                          <Input
-                            :model-value="invalidStickyKeyInput ?? stickyKeyAttempts"
-                            type="number"
-                            min="0"
-                            :max="MAX_STICKY_KEY_ATTEMPTS"
-                            :aria-invalid="invalidStickyKeyInput !== null"
-                            :aria-describedby="invalidStickyKeyInput !== null ? 'sticky-key-attempts-error' : undefined"
-                            :disabled="saving"
-                            :aria-label="t('ui.errorRetryCount')"
-                            @update:model-value="updateStickyKeyAttempts"
-                          />
-                          <span
-                            v-if="invalidStickyKeyInput !== null"
-                            id="sticky-key-attempts-error"
-                            class="text-destructive"
-                            role="alert"
-                          >
-                            {{ t('ui.invalidStickyKeyAttempts') }}
-                          </span>
-                        </label>
-                      </template>
-                    </RoutingFailoverPolicyEditor>
+                      <div class="flex min-w-0 items-center gap-1.5">
+                        <span class="font-medium">{{ toggle.label }}</span>
+                        <HelpHint
+                          portal
+                          :label="toggle.label"
+                          :text="toggle.help"
+                        />
+                      </div>
+                      <Switch
+                        :model-value="draft.config_json.default_policy[toggle.field]"
+                        :disabled="saving"
+                        :aria-label="toggle.label"
+                        @update:model-value="patchDefaultPolicy({ [toggle.field]: $event })"
+                      />
+                    </div>
                   </div>
-                </section>
-              </div>
+                  <RoutingFailoverPolicyEditor
+                    v-else
+                    :key="draftGeneration"
+                    ref="failoverEditor"
+                    :model-value="draft.config_json.default_policy"
+                    :disabled="saving"
+                    @update:model-value="patchDefaultPolicy(normalizeRoutingFailoverPolicy($event))"
+                    @pending-change="failoverPending = $event"
+                  >
+                    <template #limits-extra>
+                      <label
+                        class="min-w-0 space-y-1.5 text-xs"
+                        data-testid="sticky-key-attempts"
+                      >
+                        <span>{{ t('ui.errorRetryCount') }}</span>
+                        <Input
+                          :model-value="invalidStickyKeyInput ?? draft.config_json.default_policy.sticky_key_attempts"
+                          type="number"
+                          min="0"
+                          :max="MAX_STICKY_KEY_ATTEMPTS"
+                          :aria-invalid="invalidStickyKeyInput !== null"
+                          :aria-describedby="invalidStickyKeyInput !== null ? 'sticky-key-attempts-error' : undefined"
+                          :disabled="saving"
+                          :aria-label="t('ui.errorRetryCount')"
+                          @update:model-value="updateStickyKeyAttempts"
+                        />
+                        <span
+                          v-if="invalidStickyKeyInput !== null"
+                          id="sticky-key-attempts-error"
+                          class="text-destructive"
+                          role="alert"
+                        >
+                          {{ t('ui.invalidStickyKeyAttempts') }}
+                        </span>
+                      </label>
+                    </template>
+                  </RoutingFailoverPolicyEditor>
+                </div>
+              </section>
               <div
                 v-if="saveConflict"
                 role="alert"
@@ -354,22 +251,22 @@
                   {{ t('ui.reloadGroup') }}
                 </Button>
               </div>
-              <div
-                v-if="!draft"
-                class="p-8 text-center"
+            </div>
+            <div
+              v-else
+              class="p-8 text-center"
+            >
+              <p class="text-sm text-muted-foreground">
+                {{ loading ? t('ui.loadingRoutingPolicies') : loadingError ?? (groups.length ? t('ui.routingPolicyNotFound') : t('providers.migration.noSchedulingPoliciesYetf0577d')) }}
+              </p>
+              <Button
+                v-if="!loading"
+                variant="outline"
+                class="mt-4"
+                @click="loadingError ? refreshGroups() : openGroup(groups.length ? defaultGroupId : 'new')"
               >
-                <p class="text-sm text-muted-foreground">
-                  {{ emptyMessage }}
-                </p>
-                <Button
-                  v-if="!loading"
-                  variant="outline"
-                  class="mt-4"
-                  @click="loadingError ? refreshGroups() : groups.length ? openGroup(defaultGroupId) : openCreate()"
-                >
-                  {{ loadingError ? t('ui.reload') : groups.length ? t('ui.openDefaultGroup') : t('ui.createPolicyGroup') }}
-                </Button>
-              </div>
+                {{ loadingError ? t('ui.reload') : groups.length ? t('ui.openDefaultGroup') : t('ui.createPolicyGroup') }}
+              </Button>
             </div>
           </Card>
         </aside>
@@ -380,7 +277,7 @@
       >
         <slot
           :panel-collapsed="panelCollapsed"
-          :toggle-panel="togglePanel"
+          :toggle-panel="() => { panelCollapsed = !panelCollapsed }"
         />
       </div>
     </div>
@@ -397,9 +294,7 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useLocalStorage } from '@vueuse/core'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { ChevronRight, Plus, Save, Star, Trash2 } from 'lucide-vue-next'
@@ -407,44 +302,32 @@ import { Button, Card, Input, Select, SelectContent, SelectItem, SelectTrigger, 
 import { AlertDialog } from '@/components/common'
 import HelpHint from '@/components/common/HelpHint.vue'
 import {
-  DEFAULT_STICKY_KEY_ATTEMPTS,
   createEmptyRoutingGroupConfig,
   MAX_STICKY_KEY_ATTEMPTS,
+  normalizeRoutingFailoverPolicy,
   parseStickyKeyAttempts,
+  validateRoutingFailoverPolicy,
+  type RoutingDefaultPolicy,
+  type RoutingGroupConfig,
   type RoutingModelPolicy,
   type RoutingPriorityMode,
   type RoutingSchedulingMode,
-  type RoutingGroupConfig,
 } from '@/features/routing/utils/routingPolicy'
 import RoutingFailoverPolicyEditor from '@/features/routing/components/RoutingFailoverPolicyEditor.vue'
-import RoutingSchedulingPolicyEditor from '@/features/routing/components/RoutingSchedulingPolicyEditor.vue'
+import RoutingSchedulingPolicyEditor, { type SchedulingSelection } from '@/features/routing/components/RoutingSchedulingPolicyEditor.vue'
 import { normalizeProviderSchedulingConfig } from '@/features/routing/utils/schedulingPolicies'
-import { normalizeRoutingFailoverPolicy, validateRoutingFailoverPolicy, type RoutingFailoverPolicy } from '@/features/routing/utils/routingFailover'
 import { createRoutingGroup, deleteRoutingGroup, listRoutingGroups, updateRoutingGroup, type RoutingGroupRecord } from '@/api/routing-profiles'
 import { getGlobalModels, type GlobalModelResponse } from '@/api/global-models'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import { useI18n } from '@/i18n'
 import { parseApiError } from '@/utils/errorParser'
 import { log } from '@/utils/logger'
 
-withDefaults(defineProps<{ providerRevision?: number }>(), { providerRevision: 0 })
-
 const emit = defineEmits<{
-  'inspect-provider': [providerId: string]
   saved: []
   'context-change': [context: { groupId: string | null; groupName: string; config: RoutingGroupConfig | null; busy: boolean; activePolicy: SchedulingSelection | null; providerModelIds: string[] | undefined; priorityMode: RoutingPriorityMode; schedulingMode: RoutingSchedulingMode }]
 }>()
-
-const { t } = useI18n()
-
-interface SchedulingSelection {
-  id?: string | null
-  policy: RoutingModelPolicy | null
-  priorityMode: RoutingPriorityMode
-  schedulingMode: RoutingSchedulingMode
-  scope: 'all' | 'selected'
-  modelNames: string[]
-}
 
 interface RoutingGroupDraft {
   id?: string
@@ -455,22 +338,25 @@ interface RoutingGroupDraft {
   config_json: RoutingGroupConfig
 }
 
+const { t } = useI18n()
 const { success, error: showError } = useToast()
 const { confirm } = useConfirm()
 const route = useRoute()
 const router = useRouter()
+
 const groups = ref<RoutingGroupRecord[]>([])
 const draft = ref<RoutingGroupDraft | null>(null)
+const savedSnapshot = ref<string | null>(null)
 const activePolicy = ref<SchedulingSelection | null>(null)
-const initialSchedulingSelection = ref<Pick<SchedulingSelection, 'id' | 'scope' | 'modelNames'> | null>(null)
-const routingSchedulingPolicyEditor = ref<{ updateSelectedPolicy: (policy: RoutingModelPolicy) => void } | null>(null)
-const providerModelIds = computed(() => activePolicy.value?.scope === 'selected'
-  ? globalModels.value.filter(model => activePolicy.value?.modelNames.includes(model.name)).map(model => model.id)
-  : undefined)
-const routingFailoverPolicyEditor = ref<{ commitJsonDrafts: () => boolean } | null>(null)
-const routingFailoverPending = ref(false)
-const routingSchedulingValid = ref(true)
-const savedDraftSnapshot = ref<string | null>(null)
+const initialSelection = ref<Pick<SchedulingSelection, 'id' | 'scope' | 'modelNames'> | null>(null)
+const schedulingEditor = ref<{ updateSelectedPolicy: (policy: RoutingModelPolicy) => void } | null>(null)
+/** Template refs inside v-for are collected into arrays; there is at most one failover editor. */
+const failoverEditor = ref<Array<{ commitJsonDrafts: () => boolean }>>([])
+const groupMetadata = ref<HTMLElement | null>(null)
+const failoverPending = ref(false)
+const schedulingValid = ref(true)
+const invalidStickyKeyInput = ref<string | null>(null)
+const draftGeneration = ref(0)
 const globalModels = ref<GlobalModelResponse[]>([])
 const loadingGlobalModels = ref(false)
 const globalModelsError = ref<string | null>(null)
@@ -479,35 +365,61 @@ const loadingError = ref<string | null>(null)
 const saving = ref(false)
 const saveConflict = ref(false)
 const deleting = ref(false)
-const busy = computed(() => loading.value || saving.value || deleting.value)
-const invalidStickyKeyInput = ref<string | null>(null)
-const draftGeneration = ref(0)
-const groupMetadata = ref<HTMLElement | null>(null)
-const panelCollapsed = useLocalStorage('aether-provider-policy-collapsed', false)
-const advancedOpen = ref(false)
-const failoverOpen = ref(false)
 const deleteDialogOpen = ref(false)
+const panelCollapsed = useLocalStorage('aether-provider-policy-collapsed', false)
+const openSections = reactive({ advanced: false, failover: false })
 let internalNavigation = false
 let discardConfirmation: Promise<boolean> | null = null
 
-const routeGroupId = computed(() => queryToString(route.query.group))
+const busy = computed(() => loading.value || saving.value || deleting.value)
 const defaultGroupId = computed(() => groups.value.find(group => group.is_system_default)?.id ?? groups.value[0]?.id ?? null)
 const isNewDraft = computed(() => draft.value != null && !draft.value.id)
 const selectedValue = computed(() => isNewDraft.value ? 'new' : draft.value?.id ?? '')
-const priorityMode = 'provider' as const
-const schedulingMode = computed(() => activePolicy.value?.schedulingMode ?? draft.value?.config_json.default_policy.scheduling_mode ?? 'cache_affinity')
-const emptyMessage = computed(() => loading.value ? t('ui.loadingRoutingPolicies') : loadingError.value ?? (groups.value.length ? t('ui.routingPolicyNotFound') : t('providers.migration.noSchedulingPoliciesYetf0577d')))
+const providerModelIds = computed(() => activePolicy.value?.scope === 'selected'
+  ? globalModels.value.filter(model => activePolicy.value?.modelNames.includes(model.name)).map(model => model.id)
+  : undefined)
+const draftDirty = computed(() => draft.value != null
+  && (invalidStickyKeyInput.value !== null || failoverPending.value || savedSnapshot.value !== snapshot(draft.value)))
+const canSave = computed(() => Boolean(draft.value) && !busy.value && draftDirty.value && schedulingValid.value && invalidStickyKeyInput.value === null)
 
-const stickyKeyAttempts = computed(() => draft.value?.config_json.default_policy.sticky_key_attempts ?? DEFAULT_STICKY_KEY_ATTEMPTS)
-const cfHeartbeat = computed(() => draft.value?.config_json.default_policy.enable_cf_heartbeat ?? false)
-const cyberContinueFailover = computed(() => draft.value?.config_json.default_policy.cyber_continue_failover ?? false)
-const cancelOnClientDisconnect = computed(() => draft.value?.config_json.default_policy.cancel_on_client_disconnect ?? false)
-const draftDirty = computed(() => draft.value != null && (invalidStickyKeyInput.value !== null || routingFailoverPending.value || savedDraftSnapshot.value !== draftSnapshotValue(draft.value)))
-const canSaveDraft = computed(() => Boolean(draft.value) && !busy.value && draftDirty.value && routingSchedulingValid.value && invalidStickyKeyInput.value === null)
-
-function togglePanel(): void {
-  panelCollapsed.value = !panelCollapsed.value
-}
+const sections = [
+  { key: 'advanced' as const, get title() { return t('ui.advancedSettings') } },
+  { key: 'failover' as const, get title() { return t('ui.failover') } },
+]
+const executionToggles = [
+  { field: 'cyber_continue_failover' as const, testId: 'cyber-continue-failover', get label() { return t('ui.failOverOnCyberErrors') }, get help() { return t('ui.continueFailoverIfACyberPolicyErrorOccursBeforeThe') } },
+  { field: 'enable_cf_heartbeat' as const, testId: 'cf-heartbeat', get label() { return t('ui.cfKeepalive') }, get help() { return t('ui.forSynchronousImageGenerationAndStandardNonStreamingTextFailures') } },
+  { field: 'cancel_on_client_disconnect' as const, testId: 'cancel-on-client-disconnect', get label() { return t('ui.abortImmediatelyOnClientCancellation') }, get help() { return t('ui.offByDefaultAfterClientCancellationOrDisconnectionTheServer') } },
+]
+const headerActions = computed(() => {
+  const current = draft.value
+  return [
+    { icon: Plus, label: t('ui.createPolicy'), title: t('ui.createGroup'), visible: true, disabled: busy.value || isNewDraft.value, run: () => openGroup('new') },
+    { icon: Trash2, label: t('ui.deletePolicy'), title: t('ui.deletePolicyGroup'), visible: Boolean(current?.id), disabled: busy.value, class: 'text-muted-foreground hover:text-destructive', run: () => { deleteDialogOpen.value = true } },
+    {
+      icon: Star,
+      label: t('ui.setAsSystemDefault'),
+      title: current?.is_system_default ? t('ui.removeAsSystemDefaultTakesEffectAfterSaving') : t('ui.setAsSystemDefaultTakesEffectAfterSaving'),
+      visible: Boolean(current),
+      disabled: busy.value,
+      class: { 'text-primary': current?.is_system_default },
+      iconClass: { 'fill-current': current?.is_system_default },
+      pressed: current?.is_system_default,
+      run: () => { if (current) current.is_system_default = !current.is_system_default },
+    },
+    {
+      icon: Save,
+      label: t('ui.saveScheduling'),
+      title: saving.value ? t('ui.saving6bdb443') : !schedulingValid.value ? t('ui.selectTheApplicableModelsFirst') : draftDirty.value ? t('ui.saveChanges') : t('ui.saved1bd91a7'),
+      visible: Boolean(current),
+      disabled: !canSave.value,
+      class: { 'text-primary': draftDirty.value },
+      iconClass: { 'animate-pulse': saving.value },
+      busy: saving.value,
+      run: saveDraft,
+    },
+  ]
+})
 
 function setPanelHeight(element: Element, collapsed: boolean): void {
   if (window.matchMedia('(min-width: 1280px)').matches) return
@@ -519,114 +431,87 @@ function clearPanelHeight(element: Element): void {
   (element as HTMLElement).style.height = ''
 }
 
-function queryToString(value: unknown): string | null {
-  if (Array.isArray(value)) return typeof value[0] === 'string' ? value[0] : null
-  return typeof value === 'string' ? value : null
+const queryGroup = (value: unknown): string | null => {
+  const first = Array.isArray(value) ? value[0] : value
+  return typeof first === 'string' ? first : null
 }
+const cloneConfig = (config: RoutingGroupConfig) => normalizeProviderSchedulingConfig(JSON.parse(JSON.stringify(config)) as Partial<RoutingGroupConfig>)
+const snapshot = (value: RoutingGroupDraft) => JSON.stringify({ name: value.name.trim(), enabled: value.enabled, is_system_default: value.is_system_default, config_json: cloneConfig(value.config_json) })
+const normalizeRecord = (group: RoutingGroupRecord): RoutingGroupRecord => ({
+  ...group,
+  sort_order: Number.isFinite(group.sort_order) ? group.sort_order : 0,
+  config_json: normalizeProviderSchedulingConfig(group.config_json),
+})
+const sortGroups = (items: RoutingGroupRecord[]) => [...items].sort((left, right) => Number(right.enabled) - Number(left.enabled)
+  || left.sort_order - right.sort_order || left.name.localeCompare(right.name) || left.id.localeCompare(right.id))
 
-function normalizeRecord(group: RoutingGroupRecord): RoutingGroupRecord {
-  return { ...group, sort_order: Number.isFinite(group.sort_order) ? group.sort_order : 0, config_json: normalizeProviderSchedulingConfig(group.config_json) }
-}
-
-function sortGroups(items: RoutingGroupRecord[]): RoutingGroupRecord[] {
-  return [...items].sort((left, right) => {
-    if (left.enabled !== right.enabled) return left.enabled ? -1 : 1
-    return left.sort_order - right.sort_order || left.name.localeCompare(right.name) || left.id.localeCompare(right.id)
-  })
-}
-
-function cloneConfig(config: RoutingGroupConfig): RoutingGroupConfig {
-  return normalizeProviderSchedulingConfig(JSON.parse(JSON.stringify(config)) as Partial<RoutingGroupConfig>)
-}
-
-function draftSnapshotValue(value: RoutingGroupDraft): string {
-  return JSON.stringify({ name: value.name.trim(), enabled: value.enabled, is_system_default: value.is_system_default, config_json: cloneConfig(value.config_json) })
-}
-
-function resetEditors(): void {
+/** Replaces the draft (or clears it) and remounts the editors so their local drafts are discarded. */
+function setDraft(next: RoutingGroupDraft | null, selection: SchedulingSelection | null = null): void {
   invalidStickyKeyInput.value = null
   activePolicy.value = null
-  initialSchedulingSelection.value = null
+  initialSelection.value = selection && { id: selection.id, scope: selection.scope, modelNames: [...selection.modelNames] }
   saveConflict.value = false
   draftGeneration.value += 1
-  routingFailoverPending.value = false
-  routingSchedulingValid.value = true
+  failoverPending.value = false
+  schedulingValid.value = true
   deleteDialogOpen.value = false
+  draft.value = next
+  savedSnapshot.value = next?.id ? snapshot(next) : null
 }
 
 function selectGroup(group: RoutingGroupRecord, preserveSelection = false): void {
-  const selection = preserveSelection ? activePolicy.value : null
-  resetEditors()
-  initialSchedulingSelection.value = selection
-    ? { id: selection.id, scope: selection.scope, modelNames: [...selection.modelNames] }
-    : null
-  draft.value = { id: group.id, version: group.version, name: group.name, enabled: group.enabled, is_system_default: group.is_system_default, config_json: cloneConfig(group.config_json) }
-
-  savedDraftSnapshot.value = draftSnapshotValue(draft.value)
+  const { id, version, name, enabled, is_system_default } = group
+  setDraft({ id, version, name, enabled, is_system_default, config_json: cloneConfig(group.config_json) }, preserveSelection ? activePolicy.value : null)
 }
 
-function openCreate(): void {
-  if (busy.value || isNewDraft.value) return
-  openGroup('new')
-}
-
-function startNewDraft(): void {
+async function revealGroupName(): Promise<void> {
   panelCollapsed.value = false
-  resetEditors()
-  draft.value = { version: 0, name: '', enabled: true, is_system_default: groups.value.length === 0, config_json: createEmptyRoutingGroupConfig() }
-
-  savedDraftSnapshot.value = null
-  void nextTick(() => {
-    groupMetadata.value?.scrollIntoView?.({ block: 'nearest' })
-    groupMetadata.value?.querySelector<HTMLInputElement>(`[aria-label="${t('ui.policyName')}"]`)?.focus()
-  })
-}
-
-function clearDraft(): void {
-  resetEditors()
-  draft.value = null
-  savedDraftSnapshot.value = null
+  await nextTick()
+  groupMetadata.value?.scrollIntoView?.({ block: 'nearest' })
+  groupMetadata.value?.querySelector<HTMLInputElement>(`[aria-label="${t('ui.policyName')}"]`)?.focus()
 }
 
 function syncRouteState(): void {
   if (loading.value) return
-  if (routeGroupId.value === 'new') {
-    if (!isNewDraft.value) startNewDraft()
+  const target = queryGroup(route.query.group)
+  if (target === 'new') {
+    if (!isNewDraft.value) {
+      setDraft({ version: 0, name: '', enabled: true, is_system_default: groups.value.length === 0, config_json: createEmptyRoutingGroupConfig() })
+      void revealGroupName()
+    }
     return
   }
-  const group = groups.value.find(item => item.id === (routeGroupId.value ?? defaultGroupId.value))
-  if (!group) { clearDraft(); return }
-  if (draft.value?.id !== group.id) selectGroup(group)
+  const group = groups.value.find(item => item.id === (target ?? defaultGroupId.value))
+  if (!group) setDraft(null)
+  else if (draft.value?.id !== group.id) selectGroup(group)
 }
+
+/** Group switches go through the route so the leave/update guards can protect unsaved edits. */
 function openGroup(groupId: string | null): void {
-  if (busy.value) return
+  if (busy.value || (groupId === 'new' && isNewDraft.value)) return
   void router.push({ name: 'ProviderManagement', query: { ...route.query, view: undefined, group: groupId ?? undefined } })
 }
 
-function changeGroup(value: string): void {
-  // The route guard owns the switch; keep the controlled value until navigation succeeds.
-  openGroup(value)
-}
-
-async function confirmDiscard(): Promise<boolean> {
-  if (!draftDirty.value) return true
-  if (!discardConfirmation) {
-    discardConfirmation = confirm({ title: t('providers.migration.unsavedSchedulingChangesb7663a'), message: t('providers.migration.leavingWillDiscardUnsavedChanges2eb7b5'), confirmText: t('providers.migration.discardChangesAndLeavec77a61'), cancelText: t('providers.migration.continueEditing3a481b'), variant: 'warning' })
-      .finally(() => { discardConfirmation = null })
+async function replaceRoute(groupId: string | null | undefined): Promise<void> {
+  internalNavigation = true
+  try {
+    await router.replace({ name: 'ProviderManagement', query: { ...route.query, view: undefined, group: groupId ?? undefined } })
+  } finally {
+    internalNavigation = false
   }
-  return discardConfirmation
 }
 
 async function guardNavigation(to: RouteLocationNormalized): Promise<boolean> {
   if (internalNavigation) return true
-  const targetGroup = queryToString(to.query.group) ?? defaultGroupId.value
-  const staysOnDraft = to.name === 'ProviderManagement' && targetGroup === selectedValue.value
-  if (staysOnDraft) return true
+  if (to.name === 'ProviderManagement' && (queryGroup(to.query.group) ?? defaultGroupId.value) === selectedValue.value) return true
   if (busy.value) {
     showError(t('providers.migration.savingSchedulingSettingsWaitBefore6c38e9'))
     return false
   }
-  return confirmDiscard()
+  if (!draftDirty.value) return true
+  discardConfirmation ??= confirm({ title: t('providers.migration.unsavedSchedulingChangesb7663a'), message: t('providers.migration.leavingWillDiscardUnsavedChanges2eb7b5'), confirmText: t('providers.migration.discardChangesAndLeavec77a61'), cancelText: t('providers.migration.continueEditing3a481b'), variant: 'warning' })
+    .finally(() => { discardConfirmation = null })
+  return discardConfirmation
 }
 
 onBeforeRouteUpdate(guardNavigation)
@@ -642,52 +527,33 @@ function updateDraftConfig(value: RoutingGroupConfig): void {
   if (draft.value) draft.value.config_json = normalizeProviderSchedulingConfig(value)
 }
 
-
+function patchDefaultPolicy(patch: Partial<RoutingDefaultPolicy>): void {
+  if (draft.value) updateDraftConfig({ ...draft.value.config_json, default_policy: { ...draft.value.config_json.default_policy, ...patch } })
+}
 
 function updatePriorityPolicy(policy: RoutingModelPolicy): void {
-  if (busy.value) return
-  routingSchedulingPolicyEditor.value?.updateSelectedPolicy(policy)
+  if (!busy.value) schedulingEditor.value?.updateSelectedPolicy(policy)
 }
 
 function updateStickyKeyAttempts(value: string | number): void {
-  if (!draft.value) return
   const parsed = parseStickyKeyAttempts(value)
   invalidStickyKeyInput.value = parsed === null ? String(value) : null
-  if (parsed !== null) updateDraftConfig({ ...draft.value.config_json, default_policy: { ...draft.value.config_json.default_policy, sticky_key_attempts: parsed } })
-}
-
-
-
-function updateExecutionPolicy(field: 'enable_cf_heartbeat' | 'cyber_continue_failover' | 'cancel_on_client_disconnect', value: boolean): void {
-  if (!draft.value) return
-  updateDraftConfig({ ...draft.value.config_json, default_policy: { ...draft.value.config_json.default_policy, [field]: value } })
-}
-
-function updateRoutingFailoverPolicy(value: RoutingFailoverPolicy): void {
-  if (draft.value) Object.assign(draft.value.config_json.default_policy, normalizeRoutingFailoverPolicy(value))
-}
-
-function replaceGroup(group: RoutingGroupRecord, select: boolean, preserveSelection = false): void {
-  const normalized = normalizeRecord(group)
-  const otherGroups = groups.value.filter(item => item.id !== normalized.id).map(item => normalized.is_system_default ? { ...item, is_system_default: false } : item)
-  groups.value = sortGroups([...otherGroups, normalized])
-  if (select) selectGroup(normalized, preserveSelection)
+  if (parsed !== null) patchDefaultPolicy({ sticky_key_attempts: parsed })
 }
 
 async function refreshGroups(): Promise<void> {
-  const preservedDraft = draft.value
+  const hadDraft = Boolean(draft.value)
   loading.value = true
   loadingError.value = null
   try {
-    const response = await listRoutingGroups()
-    groups.value = sortGroups(response.items.map(normalizeRecord))
+    groups.value = sortGroups((await listRoutingGroups()).items.map(normalizeRecord))
   } catch (err) {
     loadingError.value = parseApiError(err, t('providers.migration.failedToLoadSchedulingPolicy9cfb4b'))
     showError(loadingError.value)
     log.error('加载调度策略失败:', err)
   } finally {
     loading.value = false
-    if (!preservedDraft) syncRouteState()
+    if (!hadDraft) syncRouteState()
   }
 }
 
@@ -699,15 +565,14 @@ async function reloadCurrentGroup(): Promise<void> {
   if (loadingError.value) return
   const group = groups.value.find(item => item.id === groupId)
   if (group) selectGroup(group)
-  else { clearDraft(); syncRouteState() }
+  else { setDraft(null); syncRouteState() }
 }
 
-async function loadGlobalModels(options: { cacheTtlMs?: number } = {}): Promise<void> {
+async function loadGlobalModels(cacheTtlMs = 0): Promise<void> {
   loadingGlobalModels.value = true
   globalModelsError.value = null
   try {
-    const response = await getGlobalModels({ limit: 1000, is_active: true }, { cacheTtlMs: options.cacheTtlMs ?? 0 })
-    globalModels.value = response.models ?? []
+    globalModels.value = (await getGlobalModels({ limit: 1000, is_active: true }, { cacheTtlMs })).models ?? []
   } catch (err) {
     globalModels.value = []
     globalModelsError.value = parseApiError(err, t('ui.failedToLoadGlobalModels'))
@@ -717,78 +582,74 @@ async function loadGlobalModels(options: { cacheTtlMs?: number } = {}): Promise<
   }
 }
 
+/** Validates locally first, revealing the offending section; returns whether the saved state equals the draft. */
 async function saveDraft(): Promise<boolean> {
-  if (!draft.value || busy.value) return false
-  const name = draft.value.name.trim()
+  const current = draft.value
+  if (!current || busy.value) return false
+  const name = current.name.trim()
   if (!name) {
-    panelCollapsed.value = false
-    await nextTick()
-    groupMetadata.value?.scrollIntoView?.({ block: 'nearest' })
-    groupMetadata.value?.querySelector<HTMLInputElement>(`[aria-label="${t('ui.policyName')}"]`)?.focus()
+    await revealGroupName()
     showError(t('providers.migration.policyNameCannotBeEmpty384f05'))
     return false
   }
-
-  if (routingFailoverPolicyEditor.value && !routingFailoverPolicyEditor.value.commitJsonDrafts()) {
+  // The failover editor shows its own JSON errors; only policy-level problems need a toast.
+  const committed = failoverEditor.value[0]?.commitJsonDrafts() ?? true
+  const failoverError = committed
+    ? validateRoutingFailoverPolicy(current.config_json.default_policy) ?? (invalidStickyKeyInput.value !== null ? t('ui.invalidStickyKeyAttempts') : null)
+    : null
+  if (!committed || failoverError || !schedulingValid.value) {
     panelCollapsed.value = false
-    failoverOpen.value = true
+    if (!committed || failoverError) openSections.failover = true
+    if (committed) showError(failoverError ?? t('providers.migration.selectApplicableModelsForEverycdf617'))
     return false
   }
-  const failoverError = validateRoutingFailoverPolicy(draft.value.config_json.default_policy)
-  if (failoverError || invalidStickyKeyInput.value !== null) {
-    panelCollapsed.value = false
-    failoverOpen.value = true
-    showError(failoverError ?? t('ui.invalidStickyKeyAttempts'))
-    return false
+  const targetId = current.id
+  const generation = draftGeneration.value
+  const submitted = snapshot(current)
+  const config = cloneConfig(current.config_json)
+  const savedGroup = groups.value.find(group => group.id === targetId)
+  const payload = {
+    name,
+    enabled: current.enabled,
+    is_system_default: current.is_system_default,
+    ...(!savedGroup || JSON.stringify(config) !== JSON.stringify(savedGroup.config_json) ? { config_json: config } : {}),
   }
-  if (!routingSchedulingValid.value) {
-    panelCollapsed.value = false
-    showError(t('providers.migration.selectApplicableModelsForEverycdf617'))
-    return false
-  }
-  const targetGroupId = draft.value.id
-  const submittedGeneration = draftGeneration.value
-  const submittedSnapshot = draftSnapshotValue(draft.value)
-  const config = cloneConfig(draft.value.config_json)
-  const savedGroup = groups.value.find(group => group.id === targetGroupId)
-  const configChanged = !savedGroup || JSON.stringify(config) !== JSON.stringify(savedGroup.config_json)
-  const payload = { name, enabled: draft.value.enabled, is_system_default: draft.value.is_system_default, ...(configChanged ? { config_json: config } : {}) }
-  const expectedVersion = draft.value.version
   saving.value = true
   try {
-    const saved = targetGroupId
-      ? await updateRoutingGroup(targetGroupId, { ...payload, expected_version: expectedVersion })
-      : await createRoutingGroup({ ...payload, sort_order: groups.value.length })
-    const unchanged = draftGeneration.value === submittedGeneration && draft.value?.id === targetGroupId && draftSnapshotValue(draft.value) === submittedSnapshot
-    replaceGroup(saved, unchanged, true)
-    if (!targetGroupId) {
+    const saved = normalizeRecord(targetId
+      ? await updateRoutingGroup(targetId, { ...payload, expected_version: current.version })
+      : await createRoutingGroup({ ...payload, sort_order: groups.value.length }))
+    const unchanged = draftGeneration.value === generation && draft.value != null && draft.value.id === targetId && snapshot(draft.value) === submitted
+    groups.value = sortGroups([...groups.value.filter(group => group.id !== saved.id)
+      .map(group => saved.is_system_default ? { ...group, is_system_default: false } : group), saved])
+    if (unchanged) selectGroup(saved, true)
+    if (!targetId) {
       // Retain any newer edits while attaching the server ID, so retries update the created group.
-      if (!unchanged && draft.value && draftGeneration.value === submittedGeneration && !draft.value.id) {
-        draft.value.id = saved.id
-        draft.value.version = saved.version
-        savedDraftSnapshot.value = draftSnapshotValue({ ...saved, config_json: cloneConfig(saved.config_json) })
+      if (!unchanged && draft.value && draftGeneration.value === generation && !draft.value.id) {
+        Object.assign(draft.value, { id: saved.id, version: saved.version })
+        savedSnapshot.value = snapshot({ ...saved, config_json: cloneConfig(saved.config_json) })
       }
-      internalNavigation = true
-      try { await router.replace({ name: 'ProviderManagement', query: { ...route.query, view: undefined, group: saved.id } }) }
-      finally { internalNavigation = false }
+      await replaceRoute(saved.id)
     }
-    success(targetGroupId ? t('ui.routingPolicySaved') : t('providers.migration.policyGroupCreatedde1b43'))
+    success(targetId ? t('ui.routingPolicySaved') : t('providers.migration.policyGroupCreatedde1b43'))
     emit('saved')
     return unchanged
   } catch (err) {
     panelCollapsed.value = false
-    const status = (err as { response?: { status?: number } })?.response?.status
-    saveConflict.value = Boolean(targetGroupId) && status === 409
-    showError(saveConflict.value ? t('providers.migration.thisGroupWasUpdatedElsewherea29490') : parseApiError(err, targetGroupId ? t('providers.migration.failedToSaveSchedulingPolicyd47258') : t('providers.migration.failedToCreatePolicyGroup58a204')))
+    saveConflict.value = Boolean(targetId) && (err as { response?: { status?: number } })?.response?.status === 409
+    showError(saveConflict.value ? t('providers.migration.thisGroupWasUpdatedElsewherea29490') : parseApiError(err, targetId ? t('providers.migration.failedToSaveSchedulingPolicyd47258') : t('providers.migration.failedToCreatePolicyGroup58a204')))
     log.error('保存调度策略失败:', err)
     return false
-  } finally { saving.value = false }
+  } finally {
+    saving.value = false
+  }
 }
+
 async function ensureSaved(): Promise<boolean> {
   if (busy.value || !draft.value) return false
   if (!draftDirty.value) return true
-  const approved = await confirm({ title: t('providers.migration.saveTheCurrentGroupFirstf30a4f'), message: t('providers.migration.thisGroupHasUnsavedChangesa09432'), confirmText: t('providers.migration.saveAndContinue4e2605'), cancelText: t('providers.migration.continueEditing3a481b'), variant: 'question' })
-  return approved && await saveDraft()
+  return await confirm({ title: t('providers.migration.saveTheCurrentGroupFirstf30a4f'), message: t('providers.migration.thisGroupHasUnsavedChangesa09432'), confirmText: t('providers.migration.saveAndContinue4e2605'), cancelText: t('providers.migration.continueEditing3a481b'), variant: 'question' })
+    && saveDraft()
 }
 
 async function confirmDeleteDraft(): Promise<void> {
@@ -798,14 +659,9 @@ async function confirmDeleteDraft(): Promise<void> {
   try {
     await deleteRoutingGroup(targetId)
     groups.value = groups.value.filter(group => group.id !== targetId)
-    clearDraft()
-    internalNavigation = true
-    try {
-      await router.replace({ name: 'ProviderManagement', query: { ...route.query, view: undefined, group: defaultGroupId.value ?? undefined } })
-      syncRouteState()
-    } finally {
-      internalNavigation = false
-    }
+    setDraft(null)
+    await replaceRoute(defaultGroupId.value)
+    syncRouteState()
     success(t('ui.routingPolicyDeleted'))
     emit('saved')
   } catch (err) {
@@ -818,14 +674,22 @@ async function confirmDeleteDraft(): Promise<void> {
 
 onMounted(() => {
   void refreshGroups()
-  void loadGlobalModels({ cacheTtlMs: 60_000 })
+  void loadGlobalModels(60_000)
   window.addEventListener('beforeunload', preventUnload)
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', preventUnload))
 watch(() => [route.name, route.query.group], syncRouteState)
-watch(() => [draft.value, busy.value, activePolicy.value, providerModelIds.value], () => emit('context-change', { groupId: draft.value?.id ?? null, groupName: draft.value?.name ?? '', config: draft.value?.config_json ?? null, busy: busy.value, activePolicy: activePolicy.value, providerModelIds: providerModelIds.value, priorityMode, schedulingMode: schedulingMode.value }), { deep: true, immediate: true })
+watch(() => [draft.value, busy.value, activePolicy.value, providerModelIds.value], () => emit('context-change', {
+  groupId: draft.value?.id ?? null,
+  groupName: draft.value?.name ?? '',
+  config: draft.value?.config_json ?? null,
+  busy: busy.value,
+  activePolicy: activePolicy.value,
+  providerModelIds: providerModelIds.value,
+  priorityMode: 'provider',
+  schedulingMode: activePolicy.value?.schedulingMode ?? draft.value?.config_json.default_policy.scheduling_mode ?? 'cache_affinity',
+}), { deep: true, immediate: true })
 defineExpose({ updateDraftConfig, updatePriorityPolicy, refreshGroups, ensureSaved })
-
 </script>
 
 <style scoped>

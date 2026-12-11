@@ -31,7 +31,7 @@ use super::{
 use super::super::cache::{
     AuthApiKeyLastUsedCache, AuthContextCache, AuthSnapshotCache, DashboardResponseCache,
     JsonValueCache, SchedulerAffinityCache, SchedulerAffinitySnapshotEntry,
-    SchedulerAffinityTarget, SystemConfigCache, SystemConfigInflightRegistration, ValueCache,
+    SchedulerAffinityTarget, ValueCache,
 };
 use super::super::data::{GatewayDataConfig, GatewayDataState};
 use super::super::fallback_metrics;
@@ -54,11 +54,6 @@ use crate::maintenance::spawn_stats_hourly_aggregation_worker;
 use crate::maintenance::spawn_usage_cleanup_worker;
 use crate::maintenance::spawn_usage_counter_flush_worker;
 
-const SYSTEM_CONFIG_CACHE_TTL: Duration = Duration::from_secs(30);
-// Requests may use a stale value after the fresh window until the entry reaches
-// five minutes of total age. Direct database edits that bypass AppState
-// invalidation can therefore take at most this bounded interval to appear.
-const SYSTEM_CONFIG_CACHE_MAX_STALENESS: Duration = Duration::from_secs(5 * 60);
 const SCHEDULER_AFFECTING_SYSTEM_CONFIG_KEYS: &[&str] =
     &["provider_priority_mode", "scheduling_mode"];
 const AUTH_AFFECTING_SYSTEM_CONFIG_KEYS: &[&str] =
@@ -94,21 +89,6 @@ fn resolve_gateway_instance_id() -> String {
                 .filter(|value| !value.is_empty())
         })
         .unwrap_or_else(|| format!("gateway-{}", std::process::id()))
-}
-
-fn system_config_key_affects_scheduler(key: &str) -> bool {
-    let key = key.trim();
-    SCHEDULER_AFFECTING_SYSTEM_CONFIG_KEYS.contains(&key)
-}
-
-fn system_config_key_affects_auth(key: &str) -> bool {
-    let key = key.trim();
-    AUTH_AFFECTING_SYSTEM_CONFIG_KEYS.contains(&key)
-}
-
-fn system_config_key_affects_chat_pii_redaction(key: &str) -> bool {
-    key.trim()
-        .starts_with(CHAT_PII_REDACTION_SYSTEM_CONFIG_PREFIX)
 }
 
 impl AppState {
@@ -215,7 +195,6 @@ impl AppState {
         self.clear_provider_transport_snapshot_cache();
         self.invalidate_scheduler_affinity_cache();
         self.invalidate_auth_context_cache();
-        self.system_config_cache.clear();
         let data = Arc::new(
             (*data)
                 .clone()
@@ -302,7 +281,6 @@ impl AppState {
             scheduler_affinity_epoch: Arc::new(AtomicU64::new(0)),
             dashboard_response_cache: Arc::new(DashboardResponseCache::default()),
             overview_total_cache: Arc::new(OverviewTotalCache::default()),
-            system_config_cache: Arc::new(SystemConfigCache::default()),
             endpoint_response_header_rules_cache: Arc::new(JsonValueCache::default()),
             chat_pii_redaction_runtime_config_cache:
                 crate::privacy::new_chat_pii_redaction_runtime_config_cache(),
@@ -333,18 +311,6 @@ impl AppState {
             admin_monitoring_error_stats_reset_at: Arc::new(StdMutex::new(None)),
             provider_delete_tasks: Arc::new(StdMutex::new(HashMap::new())),
 
-            #[cfg(test)]
-            auth_session_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
-            #[cfg(test)]
-            auth_email_verification_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
-            #[cfg(test)]
-            auth_email_delivery_store: Some(Arc::new(StdMutex::new(Vec::new()))),
-            #[cfg(test)]
-            auth_user_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
-            #[cfg(test)]
-            auth_user_model_capability_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
-            #[cfg(test)]
-            auth_wallet_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
             #[cfg(test)]
             admin_security_blacklist_store: Some(Arc::new(StdMutex::new(HashMap::new()))),
             #[cfg(test)]
@@ -608,30 +574,19 @@ impl AppState {
         *reset_at = Some(now_unix_secs);
     }
 
+    /// Cached read (see `GatewayDataState::find_system_config_value`).
     pub(crate) async fn read_system_config_json_value(
         &self,
         key: &str,
     ) -> Result<Option<serde_json::Value>, GatewayError> {
-        let value = self
-            .read_system_config_json_value_with_cache_windows(
-                key,
-                SYSTEM_CONFIG_CACHE_TTL,
-                SYSTEM_CONFIG_CACHE_MAX_STALENESS,
-            )
-            .await?;
-        Ok(value)
+        Ok(self.data.find_system_config_value(key).await?)
     }
 
     pub(crate) async fn read_system_config_json_value_strong(
         &self,
         key: &str,
     ) -> Result<Option<serde_json::Value>, GatewayError> {
-        let value = self
-            .data
-            .find_system_config_value_strong(key)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-        Ok(value)
+        Ok(self.data.find_system_config_value_strong(key).await?)
     }
 
     pub(crate) async fn compare_and_set_system_config_string_value(
@@ -640,86 +595,10 @@ impl AppState {
         expected: &str,
         replacement: &str,
     ) -> Result<bool, GatewayError> {
-        let result = self
+        Ok(self
             .data
             .compare_and_set_system_config_string_value(key, expected, replacement)
-            .await;
-        self.system_config_cache.invalidate(key);
-        result.map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    async fn read_system_config_json_value_with_cache_windows(
-        &self,
-        key: &str,
-        fresh_ttl: Duration,
-        max_staleness: Duration,
-    ) -> Result<Option<serde_json::Value>, GatewayError> {
-        let max_staleness = max_staleness.max(fresh_ttl);
-        if let Some((value, age)) = self.system_config_cache.get_with_age(key, max_staleness) {
-            if age > fresh_ttl {
-                self.spawn_system_config_refresh(key, max_staleness);
-            }
-            return Ok(value);
-        }
-
-        loop {
-            match self.system_config_cache.register_load(key) {
-                SystemConfigInflightRegistration::Bypass => {
-                    return self
-                        .data
-                        .find_system_config_value(key)
-                        .await
-                        .map_err(|err| GatewayError::Internal(err.to_string()));
-                }
-                SystemConfigInflightRegistration::Follower(waiter) => {
-                    waiter.wait().await?;
-                    if let Some((value, _age)) =
-                        self.system_config_cache.get_with_age(key, max_staleness)
-                    {
-                        return Ok(value);
-                    }
-                }
-                SystemConfigInflightRegistration::Leader(guard) => {
-                    let value = match self.data.find_system_config_value(key).await {
-                        Ok(value) => value,
-                        Err(error) => {
-                            let error = GatewayError::Internal(error.to_string());
-                            guard.fail(error.clone());
-                            return Err(error);
-                        }
-                    };
-                    self.system_config_cache.insert_if_generation(
-                        key.to_string(),
-                        value.clone(),
-                        max_staleness,
-                        guard.generation(),
-                    );
-                    return Ok(value);
-                }
-            }
-        }
-    }
-
-    fn spawn_system_config_refresh(&self, key: &str, max_staleness: Duration) {
-        let Some(guard) = self.system_config_cache.try_register_owned_leader(key) else {
-            return;
-        };
-        let key = key.to_string();
-        let cache = Arc::clone(&self.system_config_cache);
-        let data = Arc::clone(&self.data);
-        let generation = guard.generation();
-        tokio::spawn(async move {
-            match data.find_system_config_value(&key).await {
-                Ok(value) => {
-                    cache.insert_if_generation(key, value, max_staleness, generation);
-                }
-                Err(error) => {
-                    guard.fail(GatewayError::Internal(error.to_string()));
-                    warn!(error = %crate::error::redact_error_detail(&error), "background system config refresh failed");
-                }
-            }
-            drop(guard);
-        });
+            .await?)
     }
 
     pub(crate) async fn upsert_system_config_json_value(
@@ -728,13 +607,10 @@ impl AppState {
         value: &serde_json::Value,
         description: Option<&str>,
     ) -> Result<serde_json::Value, GatewayError> {
-        let value = self
-            .data
-            .upsert_system_config_value(key, value, description)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-        self.remember_system_config_write(key, Some(value.clone()));
-        Ok(value)
+        Ok(self
+            .upsert_system_config_entry(key, value, description)
+            .await?
+            .value)
     }
 
     pub(crate) async fn upsert_system_config_entry(
@@ -742,34 +618,19 @@ impl AppState {
         key: &str,
         value: &serde_json::Value,
         description: Option<&str>,
-    ) -> Result<crate::data::state::StoredSystemConfigEntry, GatewayError> {
+    ) -> Result<crate::data::state::SystemConfigEntry, GatewayError> {
         let entry = self
             .data
             .upsert_system_config_entry(key, value, description)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-        self.remember_system_config_write(entry.key.as_str(), Some(entry.value.clone()));
+            .await?;
+        self.system_config_changed(key);
         Ok(entry)
     }
 
     pub(crate) async fn delete_system_config_value(&self, key: &str) -> Result<bool, GatewayError> {
-        let deleted = self
-            .data
-            .delete_system_config_value(key)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-        self.system_config_cache
-            .insert(key.to_string(), None, SYSTEM_CONFIG_CACHE_MAX_STALENESS);
-        if deleted && system_config_key_affects_scheduler(key) {
-            self.invalidate_scheduler_affinity_cache();
-        }
-        if deleted && system_config_key_affects_auth(key) {
-            self.invalidate_auth_context_cache();
-        }
-        if deleted && system_config_key_affects_chat_pii_redaction(key) {
-            crate::privacy::clear_chat_pii_redaction_runtime_config_cache(
-                &self.chat_pii_redaction_runtime_config_cache,
-            );
+        let deleted = self.data.delete_system_config_value(key).await?;
+        if deleted {
+            self.system_config_changed(key);
         }
         Ok(deleted)
     }
@@ -817,16 +678,16 @@ impl AppState {
         self.routing_group_selection_cache.clear();
     }
 
-    pub(super) fn remember_system_config_write(&self, key: &str, value: Option<serde_json::Value>) {
-        self.system_config_cache
-            .insert(key.to_string(), value, SYSTEM_CONFIG_CACHE_MAX_STALENESS);
-        if system_config_key_affects_scheduler(key) {
+    /// Drops request-path caches derived from the system config `key`.
+    fn system_config_changed(&self, key: &str) {
+        let key = key.trim();
+        if SCHEDULER_AFFECTING_SYSTEM_CONFIG_KEYS.contains(&key) {
             self.invalidate_scheduler_affinity_cache();
         }
-        if system_config_key_affects_auth(key) {
+        if AUTH_AFFECTING_SYSTEM_CONFIG_KEYS.contains(&key) {
             self.invalidate_auth_context_cache();
         }
-        if system_config_key_affects_chat_pii_redaction(key) {
+        if key.starts_with(CHAT_PII_REDACTION_SYSTEM_CONFIG_PREFIX) {
             crate::privacy::clear_chat_pii_redaction_runtime_config_cache(
                 &self.chat_pii_redaction_runtime_config_cache,
             );
@@ -835,66 +696,17 @@ impl AppState {
 
     pub(crate) async fn purge_admin_system_data(
         &self,
-        target: aether_db::repository::system::AdminSystemPurgeTarget,
-    ) -> Result<aether_db::repository::system::AdminSystemPurgeSummary, GatewayError> {
-        let summary = self
-            .data
-            .purge_admin_system_data(target)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))?;
-        if matches!(
-            target,
-            aether_db::repository::system::AdminSystemPurgeTarget::Config
-                | aether_db::repository::system::AdminSystemPurgeTarget::Users
-                | aether_db::repository::system::AdminSystemPurgeTarget::Usage
-                | aether_db::repository::system::AdminSystemPurgeTarget::Stats
-        ) {
-            self.system_config_cache.clear();
+        target: aether_db::system::PurgeTarget,
+    ) -> Result<aether_db::system::PurgeSummary, GatewayError> {
+        use aether_db::system::PurgeTarget;
+        let summary = self.data.purge_admin_system_data(target).await?;
+        if target != PurgeTarget::RequestBodies {
             self.invalidate_provider_routing_caches();
         }
-        if matches!(
-            target,
-            aether_db::repository::system::AdminSystemPurgeTarget::Config
-                | aether_db::repository::system::AdminSystemPurgeTarget::Users
-        ) {
+        if matches!(target, PurgeTarget::Config | PurgeTarget::Users) {
             self.invalidate_auth_context_cache();
         }
         Ok(summary)
-    }
-
-    pub(crate) async fn import_admin_system_usage_aggregates(
-        &self,
-        snapshot: &aether_db::repository::system::AdminSystemUsageAggregateSnapshot,
-        user_id_map: &std::collections::BTreeMap<String, String>,
-        api_key_id_map: &std::collections::BTreeMap<String, String>,
-        mode: aether_db::repository::system::AdminSystemUsageAggregateImportMode,
-    ) -> Result<aether_db::repository::system::AdminSystemUsageAggregateImportSummary, GatewayError>
-    {
-        self.data
-            .import_admin_system_usage_aggregates(snapshot, user_id_map, api_key_id_map, mode)
-            .await
-            .map_err(|err| match err {
-                aether_db::DataLayerError::InvalidInput(detail) => {
-                    admin_usage_aggregate_import_error(detail)
-                }
-                other => GatewayError::Internal(other.to_string()),
-            })
-    }
-
-    pub(crate) async fn run_admin_system_cleanup_once(
-        &self,
-    ) -> Result<crate::maintenance::AdminSystemCleanupSummary, GatewayError> {
-        crate::maintenance::run_admin_system_cleanup_once(&self.data)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn rebuild_admin_stats_once(
-        &self,
-    ) -> Result<crate::maintenance::AdminStatsRebuildSummary, GatewayError> {
-        crate::maintenance::rebuild_admin_stats_once(&self.data)
-            .await
-            .map_err(|err| GatewayError::Internal(err.to_string()))
     }
 
     pub(crate) fn request_concurrency_snapshot(&self) -> Option<ConcurrencySnapshot> {
@@ -1714,7 +1526,7 @@ impl AppState {
         let mut supervisor =
             crate::task_runtime::TaskSupervisor::with_metrics(self.task_supervisor_metrics.clone());
         let record_boot = |task_key: &'static str| {
-            if !background_state.has_background_task_data_writer() {
+            if background_state.pg().is_none() {
                 return;
             }
             let Some(definition) = crate::task_runtime::task_definition(task_key) else {
@@ -2352,24 +2164,6 @@ fn runtime_miss_diagnostic_has_candidate_signal(
         || diagnostic.skipped_candidate_count.unwrap_or(0) > 0
         || !diagnostic.skip_reasons.is_empty()
 }
-
-fn admin_usage_aggregate_import_error(detail: String) -> GatewayError {
-    // Import validation errors can include source row IDs, table names, and
-    // adapter-specific details. Keep those details in process memory only;
-    // the public/admin response receives a stable client-safe message.
-    warn!(
-        event_name = "admin_usage_aggregate_import_rejected",
-        error_length = detail.len(),
-        "usage aggregate import input was rejected"
-    );
-    GatewayError::Client {
-        status: http::StatusCode::BAD_REQUEST,
-        message: ADMIN_USAGE_AGGREGATE_INVALID_INPUT_DETAIL.to_string(),
-    }
-}
-
-const ADMIN_USAGE_AGGREGATE_INVALID_INPUT_DETAIL: &str =
-    "usage aggregate import payload is invalid";
 
 impl AppState {
     pub fn with_http_connection_budget(mut self, budget: Arc<HttpConnectionBudget>) -> Self {

@@ -1,7 +1,6 @@
-use aether_db::repository::routing_profiles::{
-    RoutingGroupBindingQuery, RoutingGroupBindingSubject, RoutingGroupLookupKey,
-    RoutingGroupReadRepository, StoredRoutingGroup,
-};
+use aether_db::routing_groups::{BindingFilter, Lookup, RoutingGroup, Subject};
+
+use crate::data::RoutingGroupCache;
 use thiserror::Error;
 
 pub(crate) const ROUTING_GROUP_HEADER: &str = "x-aether-scheduler-group";
@@ -33,12 +32,12 @@ pub(crate) struct GatewayRoutingSelectionInput<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct GatewayRoutingGroupSelection {
-    pub group: Option<StoredRoutingGroup>,
+    pub group: Option<RoutingGroup>,
     pub source: String,
 }
 
 pub(crate) async fn select_gateway_routing_group(
-    repository: &(impl RoutingGroupReadRepository + ?Sized),
+    repository: &RoutingGroupCache,
     input: GatewayRoutingSelectionInput<'_>,
 ) -> Result<GatewayRoutingGroupSelection, GatewayRoutingSelectionError> {
     if let Some(explicit) = input
@@ -47,13 +46,13 @@ pub(crate) async fn select_gateway_routing_group(
         .filter(|value| !value.is_empty())
     {
         let group = repository
-            .find_routing_group(RoutingGroupLookupKey::Id(explicit))
+            .find_group(Lookup::Id(explicit.to_owned()))
             .await
             .map_err(repository_selection_error)?;
         let group = match group {
             Some(group) => Some(group),
             None => repository
-                .find_routing_group(RoutingGroupLookupKey::Name(explicit))
+                .find_group(Lookup::Name(explicit.to_owned()))
                 .await
                 .map_err(repository_selection_error)?,
         };
@@ -78,7 +77,7 @@ pub(crate) async fn select_gateway_routing_group(
         .filter(|value| !value.is_empty())
     {
         let group = repository
-            .find_routing_group(RoutingGroupLookupKey::Id(preferred))
+            .find_group(Lookup::Id(preferred.to_owned()))
             .await
             .map_err(repository_selection_error)?
             .ok_or_else(|| GatewayRoutingSelectionError::NotFound(preferred.to_string()))?;
@@ -99,12 +98,12 @@ pub(crate) async fn select_gateway_routing_group(
     // existence query, so the common "routing configured but unused" case
     // does not materialize the binding table per API key/user.
     let has_bindings = repository
-        .has_any_routing_group_binding()
+        .has_any_binding()
         .await
         .map_err(repository_selection_error)?;
     if !has_bindings {
         let system_default = repository
-            .find_routing_group(RoutingGroupLookupKey::SystemDefault)
+            .find_group(Lookup::SystemDefault)
             .await
             .map_err(repository_selection_error)?
             .filter(|group| group.enabled);
@@ -116,7 +115,7 @@ pub(crate) async fn select_gateway_routing_group(
 
     for (subject_type, subject_id, source) in default_binding_candidates(&input) {
         let bindings = repository
-            .list_routing_group_bindings(&RoutingGroupBindingQuery {
+            .list_bindings(BindingFilter {
                 group_id: None,
                 subject_type: Some(subject_type),
                 subject_id: Some(subject_id.to_string()),
@@ -125,7 +124,7 @@ pub(crate) async fn select_gateway_routing_group(
             .map_err(repository_selection_error)?;
         for binding in bindings.into_iter().filter(|binding| binding.is_default) {
             let group = repository
-                .find_routing_group(RoutingGroupLookupKey::Id(&binding.group_id))
+                .find_group(Lookup::Id(binding.group_id))
                 .await
                 .map_err(repository_selection_error)?;
             if let Some(group) = group.filter(|group| group.enabled) {
@@ -138,7 +137,7 @@ pub(crate) async fn select_gateway_routing_group(
     }
 
     let system_default = repository
-        .find_routing_group(RoutingGroupLookupKey::SystemDefault)
+        .find_group(Lookup::SystemDefault)
         .await
         .map_err(repository_selection_error)?
         .filter(|group| group.enabled);
@@ -149,8 +148,8 @@ pub(crate) async fn select_gateway_routing_group(
 }
 
 async fn explicit_group_allowed(
-    repository: &(impl RoutingGroupReadRepository + ?Sized),
-    group: &StoredRoutingGroup,
+    repository: &RoutingGroupCache,
+    group: &RoutingGroup,
     input: &GatewayRoutingSelectionInput<'_>,
 ) -> Result<bool, GatewayRoutingSelectionError> {
     // Public selection is opt-in. Turning it off does not revoke existing
@@ -163,7 +162,7 @@ async fn explicit_group_allowed(
     }
     for (subject_type, subject_id, _) in default_binding_candidates(input) {
         let bindings = repository
-            .list_routing_group_bindings(&RoutingGroupBindingQuery {
+            .list_bindings(BindingFilter {
                 group_id: Some(group.id.clone()),
                 subject_type: Some(subject_type),
                 subject_id: Some(subject_id.to_string()),
@@ -177,7 +176,7 @@ async fn explicit_group_allowed(
     Ok(false)
 }
 
-pub(crate) fn routing_group_is_user_visible(group: &StoredRoutingGroup) -> bool {
+pub(crate) fn routing_group_is_user_visible(group: &RoutingGroup) -> bool {
     group
         .config_json
         .get("user_visible")
@@ -199,24 +198,16 @@ fn repository_selection_error(error: impl std::fmt::Display) -> GatewayRoutingSe
 
 fn default_binding_candidates<'a>(
     input: &'a GatewayRoutingSelectionInput<'a>,
-) -> Vec<(RoutingGroupBindingSubject, &'a str, &'static str)> {
+) -> Vec<(Subject, &'a str, &'static str)> {
     let mut candidates = Vec::new();
     if let Some(api_key_id) = input.api_key_id {
-        candidates.push((
-            RoutingGroupBindingSubject::ApiKey,
-            api_key_id,
-            "api_key_default",
-        ));
+        candidates.push((Subject::ApiKey, api_key_id, "api_key_default"));
     }
     if let Some(user_id) = input.user_id {
-        candidates.push((RoutingGroupBindingSubject::User, user_id, "user_default"));
+        candidates.push((Subject::User, user_id, "user_default"));
     }
     for group_id in input.user_group_ids {
-        candidates.push((
-            RoutingGroupBindingSubject::UserGroup,
-            group_id.as_str(),
-            "user_group_default",
-        ));
+        candidates.push((Subject::UserGroup, group_id.as_str(), "user_group_default"));
     }
     candidates
 }

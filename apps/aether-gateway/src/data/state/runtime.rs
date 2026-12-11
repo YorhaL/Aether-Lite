@@ -1,15 +1,11 @@
 use super::{
     read_decision_trace, read_provider_transport_snapshot, read_request_candidate_trace,
-    AdjustWalletBalanceInput, AdminWalletListQuery, AnnouncementListQuery, BackgroundTaskListQuery,
-    BackgroundTaskSummary, BillingModelContextCacheKey, BillingModelContextCacheState,
-    BillingModelContextInflightState, CreateAnnouncementRecord, DataLayerError,
-    DatabaseMaintenanceSummary, DecisionTrace, GatewayDataState, GatewayProviderTransportSnapshot,
-    RequestAuditBundle, RequestCandidateTrace, StoredAdminWalletListPage, StoredAnnouncement,
-    StoredAnnouncementPage, StoredBackgroundTaskEvent, StoredBackgroundTaskRun,
-    StoredBackgroundTaskRunPage, StoredBillingModelContext, StoredRequestUsageAudit,
-    StoredUsageSettlement, StoredUserAuthRecord, StoredUserExportRow, StoredUserSummary,
-    StoredWalletSnapshot, UpdateAnnouncementRecord, UpsertBackgroundTaskEvent,
-    UpsertBackgroundTaskRun, UpsertUsageRecord, UsageSettlementInput, WalletLookupKey,
+    AdjustWalletBalanceInput, BillingModelContextCacheKey, BillingModelContextCacheState,
+    BillingModelContextInflightState, DataLayerError, DatabaseMaintenanceSummary, DecisionTrace,
+    GatewayDataState, GatewayProviderTransportSnapshot, RequestAuditBundle, RequestCandidateTrace,
+    StoredBillingModelContext, StoredRequestUsageAudit, StoredUsageSettlement,
+    StoredUserAuthRecord, StoredUserExportRow, StoredUserSummary, StoredWalletSnapshot,
+    UpsertUsageRecord, UsageSettlementInput, WalletLookupKey,
 };
 use aether_db::repository::candidates::RequestCandidateWriteRepository as _;
 use aether_db::repository::usage::{
@@ -912,9 +908,6 @@ backends_delegate! {
 }
 
 pg_delegate_some! {
-    create_announcement(record: CreateAnnouncementRecord) -> Option<StoredAnnouncement> => announcements.create_announcement(record);
-    upsert_background_task_run(run: UpsertBackgroundTaskRun) -> Option<StoredBackgroundTaskRun> => background_tasks.upsert_run(run);
-    upsert_background_task_event(event: UpsertBackgroundTaskEvent) -> Option<StoredBackgroundTaskEvent> => background_tasks.upsert_event(event);
     adjust_admin_user_wallet_balance_batch_user(input: AdjustWalletBalanceInBatchInput) -> Option<AdminUserWalletBalanceBatchUserOutcome> => wallets.adjust_admin_user_wallet_balance_batch_user(input);
     prepare_admin_user_wallet_balance_batch(input: PrepareAdminUserWalletBalanceBatchInput) -> Option<PrepareAdminUserWalletBalanceBatchOutcome> => wallets.prepare_admin_user_wallet_balance_batch(input);
     record_admin_user_wallet_balance_batch_failure(admin_user_id: &str, idempotency_key: &str, user_id: &str, reason: &str) -> Option<AdminUserWalletBalanceBatchUserOutcome> => wallets.record_admin_user_wallet_balance_batch_failure(admin_user_id, idempotency_key, user_id, reason);
@@ -925,17 +918,8 @@ pg_delegate! {
     list_usage_cache_affinity_intervals(query: &aether_db::repository::usage::UsageCacheAffinityIntervalQuery) -> Vec<aether_db::repository::usage::StoredUsageCacheAffinityIntervalRow> => usage.list_usage_cache_affinity_intervals(query) else Ok(Vec::new());
     list_dashboard_daily_breakdown(query: &aether_db::repository::usage::UsageDashboardDailyBreakdownQuery) -> Vec<aether_db::repository::usage::StoredUsageDashboardDailyBreakdownRow> => usage.list_dashboard_daily_breakdown(query) else Ok(Vec::new());
     summarize_usage_performance_percentiles(query: &aether_db::repository::usage::UsagePerformancePercentilesQuery) -> Vec<aether_db::repository::usage::StoredUsagePerformancePercentilesRow> => usage.summarize_usage_performance_percentiles(query) else Ok(Vec::new());
-    list_announcements(query: &AnnouncementListQuery) -> StoredAnnouncementPage => announcements.list_announcements(query) else Ok(StoredAnnouncementPage::default());
-    list_user_announcements(user_id: &str, query: &aether_db::repository::announcements::UserAnnouncementListQuery) -> aether_db::repository::announcements::StoredUserAnnouncementPage => announcements.list_user_announcements(user_id, query) else Ok(Default::default());
-    find_announcement_by_id(announcement_id: &str) -> Option<StoredAnnouncement> => announcements.find_by_id(announcement_id) else Ok(None);
-    count_unread_active_announcements(user_id: &str, now_unix_secs: u64) -> u64 => announcements.count_unread_active_announcements(user_id, now_unix_secs) else Ok(0);
-    list_required_unread_active_announcements(user_id: &str, now_unix_secs: u64, limit: usize) -> Vec<StoredAnnouncement> => announcements.list_required_unread_active_announcements(user_id, now_unix_secs, limit) else Ok(Vec::new());
-    update_announcement(record: UpdateAnnouncementRecord) -> Option<StoredAnnouncement> => announcements.update_announcement(record) else Ok(None);
-    delete_announcement(announcement_id: &str) -> bool => announcements.delete_announcement(announcement_id) else Ok(false);
-    mark_announcement_as_read(user_id: &str, announcement_id: &str, read_at_unix_secs: u64) -> bool => announcements.mark_announcement_as_read(user_id, announcement_id, read_at_unix_secs) else Ok(false);
     list_wallets_by_api_key_ids(api_key_ids: &[String]) -> Vec<StoredWalletSnapshot> => wallets.list_wallets_by_api_key_ids(api_key_ids) else Ok(Vec::new());
     list_wallets_by_user_ids(user_ids: &[String]) -> Vec<StoredWalletSnapshot> => wallets.list_wallets_by_user_ids(user_ids) else Ok(Vec::new());
-    list_admin_wallets(query: &AdminWalletListQuery) -> StoredAdminWalletListPage => wallets.list_admin_wallets(query) else Ok(StoredAdminWalletListPage::default());
     adjust_wallet_balance(input: AdjustWalletBalanceInput) -> Option<StoredWalletSnapshot> => wallets.adjust_wallet_balance(input) else Ok(None);
     settle_usage(input: UsageSettlementInput) -> Option<StoredUsageSettlement> => settlement.settle_usage(input) else Ok(None);
     flush_usage_counter_deltas(batch_size: usize) -> UsageCounterFlushSummary => usage.flush_usage_counter_deltas(batch_size) else Ok(UsageCounterFlushSummary::default());
@@ -985,10 +969,5 @@ pg_delegate! {
     count_export_users(query: &aether_db::repository::users::UserExportListQuery) -> u64 => users.count_export_users(query) else Ok(0);
     summarize_export_users() -> aether_db::repository::users::UserExportSummary => users.summarize_export_users() else Ok(aether_db::repository::users::UserExportSummary::default());
     list_user_auth_by_ids(user_ids: &[String]) -> Vec<StoredUserAuthRecord> => users.list_user_auth_by_ids(user_ids) else Ok(Vec::new());
-    find_background_task_run(run_id: &str) -> Option<StoredBackgroundTaskRun> => background_tasks.find_run(run_id) else Ok(None);
-    list_background_task_runs(query: &BackgroundTaskListQuery) -> StoredBackgroundTaskRunPage => background_tasks.list_runs(query) else Ok(StoredBackgroundTaskRunPage::default());
-    list_background_task_events(run_id: &str, offset: usize, limit: usize) -> Vec<StoredBackgroundTaskEvent> => background_tasks.list_events(run_id, offset, limit) else Ok(Vec::new());
-    summarize_background_task_runs() -> BackgroundTaskSummary => background_tasks.summarize_runs() else Ok(BackgroundTaskSummary::default());
-    request_cancel_background_task_run(run_id: &str, updated_at_unix_secs: u64) -> bool => background_tasks.request_cancel(run_id, updated_at_unix_secs) else Ok(false);
     get_admin_user_wallet_balance_batch(admin_user_id: &str, idempotency_key: &str, request_fingerprint: &str) -> Option<PrepareAdminUserWalletBalanceBatchOutcome> => wallets.get_admin_user_wallet_balance_batch(admin_user_id, idempotency_key, request_fingerprint) else Ok(None);
 }

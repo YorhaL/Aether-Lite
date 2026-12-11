@@ -1,204 +1,59 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  buildProviderModelCreatePayload,
-  buildProviderModelUpdatePayload,
-  buildProviderTieredPricingOverride,
-  mergeProviderTieredPricingForEditing,
-  modelSupportsEmbedding,
+  buildProviderTieredPricingOverride, modelSupportsEmbedding, modelSupportsImageGeneration,
 } from '../provider-model-form-helpers'
 
-const pricing = {
-  tiers: [{ up_to: null, input_price_per_1m: 0.02, output_price_per_1m: 0 }],
-}
-
-describe('provider model form embedding helpers', () => {
+describe('provider model capability detection', () => {
   it.each([
-    { supported_capabilities: ['embedding'], config: {} },
-    { supported_capabilities: null, config: { embedding: true } },
-    { supported_capabilities: null, config: { model_type: 'embedding' } },
-    { supported_capabilities: null, config: { api_formats: ['openai:embedding'] } },
-    { supported_capabilities: null, config: { api_formats: ['gemini:embedding'] } },
-    { supports_embedding: true, effective_supports_embedding: null, config: {} },
-    { supports_embedding: null, effective_supports_embedding: true, config: {} },
+    { supported_capabilities: ['embedding'] },
+    { config: { embedding: true } },
+    { config: { model_type: 'embedding' } },
+    { config: { api_formats: ['openai:embedding'] } },
+    { config: { api_formats: ['gemini:embedding'] } },
+    { supports_embedding: true },
+    { effective_supports_embedding: true },
   ])('detects embedding metadata from %o', (model) => {
     expect(modelSupportsEmbedding(model)).toBe(true)
   })
 
-  it('keeps provider create payload inherited from the selected embedding global model', () => {
-    const payload = buildProviderModelCreatePayload({
-      globalModelId: 'gm-embedding',
-      providerModelName: 'text-embedding-3-small',
-      finalTieredPricing: pricing,
-      tieredPricingModified: false,
-      pricePerRequest: 0.25,
-      pricePerRequestModified: false,
-      supportsStreaming: false,
-      isActive: true,
-    })
-
-    expect(payload).toMatchObject({
-      global_model_id: 'gm-embedding',
-      provider_model_name: 'text-embedding-3-small',
-      tiered_pricing: undefined,
-      price_per_request: undefined,
-      supports_streaming: false,
-    })
-    expect('supports_embedding' in payload).toBe(false)
+  it.each([
+    { supported_capabilities: ['image_generation'] },
+    { config: { model_type: 'image' } },
+    { config: { api_formats: ['openai:image'] } },
+    { effective_supports_image_generation: true },
+  ])('detects image generation from %o', (model) => {
+    expect(modelSupportsImageGeneration(model)).toBe(true)
   })
 
-  it('uses manually supplied provider model name in create payload', () => {
-    const payload = buildProviderModelCreatePayload({
-      globalModelId: 'gm-local-manual',
-      providerModelName: 'intranet-chat-model-v1',
-      finalTieredPricing: pricing,
-      tieredPricingModified: false,
-      pricePerRequest: undefined,
-      pricePerRequestModified: false,
-      isActive: true,
-    })
-
-    expect(payload).toMatchObject({
-      global_model_id: 'gm-local-manual',
-      provider_model_name: 'intranet-chat-model-v1',
-      tiered_pricing: undefined,
-      price_per_request: undefined,
-      is_active: true,
-    })
-  })
-
-  it('keeps inherited pricing out of an unchanged provider update', () => {
-    const payload = buildProviderModelUpdatePayload({
-      finalTieredPricing: pricing,
-      tieredPricingModified: false,
-      pricePerRequest: 0.25,
-      pricePerRequestModified: false,
-      isActive: true,
-    })
-
-    expect(payload).not.toHaveProperty('tiered_pricing')
-    expect(payload).not.toHaveProperty('price_per_request')
-    expect(payload).not.toHaveProperty('config')
-  })
-
-  it('writes an explicitly edited per-request price and supports clearing it', () => {
-    const edited = buildProviderModelUpdatePayload({
-      finalTieredPricing: pricing,
-      tieredPricingModified: false,
-      pricePerRequest: 0.5,
-      pricePerRequestModified: true,
-      isActive: true,
-    })
-    const cleared = buildProviderModelUpdatePayload({
-      finalTieredPricing: pricing,
-      tieredPricingModified: false,
-      pricePerRequest: undefined,
-      pricePerRequestModified: true,
-      isActive: true,
-    })
-
-    expect(edited.price_per_request).toBe(0.5)
-    expect(cleared.price_per_request).toBeNull()
+  it('rejects models without capability metadata', () => {
+    expect(modelSupportsEmbedding({ config: { api_formats: ['openai:chat'] } })).toBe(false)
+    expect(modelSupportsImageGeneration(null)).toBe(false)
   })
 })
 
-describe('provider model pricing override helpers', () => {
-  const inheritedPricing = {
+// Tier edits and processing-only reopen round-trips are covered through ProviderModelFormDialog.
+describe('provider model pricing overrides', () => {
+  const inherited = {
     tiers: [{ up_to: null, input_price_per_1m: 5, output_price_per_1m: 30 }],
     future_global_option: 'inherit-only',
-    processing_tiers: {
-      priority: { price_multiplier: 2.5 },
-      fast: { price_multiplier: 2 },
-    },
+    processing_tiers: { priority: { price_multiplier: 2.5 }, fast: { price_multiplier: 2 } },
+  }
+  const editPriority = <T extends typeof inherited>(pricing: T, multiplier: number) => {
+    const next = structuredClone(pricing)
+    next.processing_tiers.priority.price_multiplier = multiplier
+    return next
   }
 
-  it('projects a processing-tier edit without freezing inherited Standard or other tiers', () => {
-    const finalPricing = structuredClone(inheritedPricing)
-    finalPricing.processing_tiers.priority.price_multiplier = 3
-
-    const override = buildProviderTieredPricingOverride(
-      finalPricing,
-      inheritedPricing,
-      null,
-    )
-
-    expect(override).toEqual({
-      processing_tiers: {
-        priority: { price_multiplier: 3 },
-      },
-    })
-    expect(override).not.toHaveProperty('tiers')
-    expect(override?.processing_tiers).not.toHaveProperty('fast')
-    expect(override).not.toHaveProperty('future_global_option')
-
-    const createPayload = buildProviderModelCreatePayload({
-      globalModelId: 'global-model-1',
-      providerModelName: 'gpt-test',
-      finalTieredPricing: override,
-      tieredPricingModified: true,
-      pricePerRequestModified: false,
-      isActive: true,
-    })
-    expect(createPayload.tiered_pricing).toEqual(override)
-    expect(createPayload.tiered_pricing).not.toHaveProperty('tiers')
-  })
-
   it('keeps an existing Provider Standard override while adding only the edited tier', () => {
-    const providerStandard = {
-      tiers: [{ up_to: null, input_price_per_1m: 7, output_price_per_1m: 42 }],
-      provider_contract: 'keep-provider-standard',
-    }
-    const editorPricing = {
-      ...structuredClone(providerStandard),
-      processing_tiers: structuredClone(inheritedPricing.processing_tiers),
-    }
-    const finalPricing = structuredClone(editorPricing)
-    finalPricing.processing_tiers.priority.price_multiplier = 3
-
-    const override = buildProviderTieredPricingOverride(
-      finalPricing,
-      editorPricing,
-      providerStandard,
-    )
-
-    expect(override).toEqual({
-      ...providerStandard,
-      processing_tiers: {
-        priority: { price_multiplier: 3 },
-      },
-    })
-    expect(override?.processing_tiers).not.toHaveProperty('fast')
+    const providerStandard = { tiers: [{ up_to: null, input_price_per_1m: 7, output_price_per_1m: 42 }], provider_contract: 'keep' }
+    const editor = { ...structuredClone(providerStandard), future_global_option: 'x', processing_tiers: structuredClone(inherited.processing_tiers) }
+    expect(buildProviderTieredPricingOverride(editPriority(editor, 3), editor, providerStandard))
+      .toEqual({ ...providerStandard, processing_tiers: { priority: { price_multiplier: 3 } } })
   })
 
-  it('merges a saved processing-only override for editing and stays partial on the next save', () => {
-    const savedOverride = {
-      processing_tiers: {
-        priority: { price_multiplier: 3 },
-      },
-    }
-    const reopenedEditorPricing = mergeProviderTieredPricingForEditing(
-      inheritedPricing,
-      savedOverride,
-    )
-
-    expect(reopenedEditorPricing).toEqual({
-      ...inheritedPricing,
-      processing_tiers: {
-        priority: { price_multiplier: 3 },
-        fast: { price_multiplier: 2 },
-      },
-    })
-
-    const finalPricing = structuredClone(reopenedEditorPricing!)
-    finalPricing.processing_tiers!.priority.price_multiplier = 4
-    expect(buildProviderTieredPricingOverride(
-      finalPricing,
-      reopenedEditorPricing,
-      savedOverride,
-    )).toEqual({
-      processing_tiers: {
-        priority: { price_multiplier: 4 },
-      },
-    })
+  it('replaces Standard when the root pricing changes', () => {
+    const edited = { ...structuredClone(inherited), tiers: [{ up_to: null, input_price_per_1m: 6, output_price_per_1m: 30 }] }
+    expect(buildProviderTieredPricingOverride(edited, inherited, null)).toEqual({ tiers: edited.tiers, future_global_option: 'inherit-only' })
   })
 })

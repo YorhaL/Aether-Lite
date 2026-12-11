@@ -2,45 +2,43 @@
   <Dialog
     :model-value="modelValue"
     :title="t('ui.providerBulkActions')"
-    :description="dialogDescription"
+    :description="t('providers.migration.batchUpdateTheGlobalStatusd11f2c')"
     :icon="Users"
     size="2xl"
     persistent
-    @update:model-value="handleDialogUpdate"
+    @update:model-value="open => (open || !executing) && emit('update:modelValue', open)"
   >
     <div class="space-y-3.5">
-      <!-- 步骤 1：选择动作（顶部分段控件） -->
       <div>
         <div class="grid grid-cols-3 gap-1.5 rounded-xl border bg-muted/30 p-1.5">
           <button
-            v-for="action in actionOptions"
-            :key="action.value"
+            v-for="option in actionOptions"
+            :key="option.value"
             type="button"
             class="group flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-all disabled:opacity-60"
-            :class="getSegmentClass(action)"
+            :class="action === option.value ? option.accent : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'"
             :disabled="executing"
-            @click="selectedAction = action.value"
+            @click="action = option.value"
           >
             <component
-              :is="action.icon"
+              :is="option.icon"
               class="h-4 w-4 shrink-0"
             />
-            <span>{{ action.label }}</span>
+            <span>{{ option.label }}</span>
           </button>
         </div>
         <p
           class="mt-2 flex items-center gap-1.5 px-1 text-xs leading-relaxed"
-          :class="selectedActionMeta?.destructive ? 'text-destructive' : 'text-muted-foreground'"
+          :class="destructive ? 'text-destructive' : 'text-muted-foreground'"
         >
           <AlertTriangle
-            v-if="selectedActionMeta?.destructive"
+            v-if="destructive"
             class="h-3.5 w-3.5 shrink-0"
           />
-          <span>{{ selectedActionMeta?.hint }}</span>
+          <span>{{ current.hint }}</span>
         </p>
       </div>
 
-      <!-- 步骤 2：筛选 + 选择 -->
       <div class="flex flex-wrap items-center gap-2">
         <div class="relative min-w-0 flex-1">
           <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -52,34 +50,25 @@
           />
         </div>
         <label class="flex h-9 cursor-pointer items-center gap-2 rounded-md border bg-background px-3 text-xs text-muted-foreground transition-colors hover:bg-muted/40">
-          <Checkbox
-            :checked="allFilteredSelected"
-            :disabled="filteredProviders.length === 0 || executing"
-            @update:checked="toggleFilteredSelection"
-          />
+          <Checkbox v-bind="selectAll" />
           <span>{{ t('ui.selectAll') }}{{ searchText.trim() ? t('ui.filteredResults') : t('ui.thisPage') }}</span>
         </label>
         <Button
           variant="ghost"
           size="sm"
           class="h-9 px-3 text-xs"
-          :disabled="selectedCount === 0 || executing"
-          @click="clearSelection"
+          :disabled="selected.size === 0 || executing"
+          @click="selected = new Set()"
         >
           {{ t('ui.clearSelection') }}
         </Button>
       </div>
 
-      <!-- 提供商列表（占满整宽） -->
       <div class="flex min-w-0 flex-col overflow-hidden rounded-lg border">
-        <div class="grid grid-cols-[1.75rem_minmax(0,1fr)_8.5rem] items-center gap-2 border-b bg-muted/30 px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          <Checkbox
-            :checked="allFilteredSelected"
-            :disabled="filteredProviders.length === 0 || executing"
-            @update:checked="toggleFilteredSelection"
-          />
-          <span class="normal-case tracking-normal">{{ t('nav.providers') }}</span>
-          <span class="text-right normal-case tracking-normal">{{ t('ui.resourcesActiveTotal') }}</span>
+        <div class="grid grid-cols-[1.75rem_minmax(0,1fr)_8.5rem] items-center gap-2 border-b bg-muted/30 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+          <Checkbox v-bind="selectAll" />
+          <span>{{ t('nav.providers') }}</span>
+          <span class="text-right">{{ t('ui.resourcesActiveTotal') }}</span>
         </div>
         <div class="max-h-[min(52vh,440px)] overflow-y-auto">
           <div
@@ -93,12 +82,12 @@
             v-for="provider in filteredProviders"
             :key="provider.id"
             class="grid cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_8.5rem] items-center gap-2 border-b px-3 py-2.5 transition-colors last:border-b-0"
-            :class="rowClass(provider.id)"
+            :class="!selected.has(provider.id) ? 'hover:bg-muted/40' : destructive ? 'bg-destructive/5 hover:bg-destructive/10' : 'bg-primary/5 hover:bg-primary/10'"
           >
             <Checkbox
-              :checked="selectedIdSet.has(provider.id)"
+              :checked="selected.has(provider.id)"
               :disabled="executing"
-              @update:checked="(checked) => toggleProvider(provider.id, checked)"
+              @update:checked="(checked: boolean) => setSelected([provider.id], checked)"
             />
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
@@ -110,56 +99,59 @@
                   {{ provider.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
                 </Badge>
               </div>
-              <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span
-                  v-if="provider.description"
-                  class="truncate"
-                >{{ provider.description }}</span>
+              <div
+                v-if="provider.description"
+                class="mt-0.5 truncate text-[11px] text-muted-foreground"
+              >
+                {{ provider.description }}
               </div>
             </div>
             <div class="flex flex-col items-end gap-0.5 text-[11px] leading-tight text-muted-foreground">
-              <span><span class="text-muted-foreground/70">{{ t('ui.endpoint52fff16') }}</span> <span class="font-medium tabular-nums text-foreground/80">{{ provider.active_endpoints }}/{{ provider.total_endpoints }}</span></span>
-              <span><span class="text-muted-foreground/70">{{ t('ui.account') }}</span> <span class="font-medium tabular-nums text-foreground/80">{{ provider.active_keys }}/{{ provider.total_keys }}</span></span>
-              <span><span class="text-muted-foreground/70">{{ t('ui.model') }}</span> <span class="font-medium tabular-nums text-foreground/80">{{ provider.active_models }}/{{ provider.total_models }}</span></span>
+              <span
+                v-for="count in [
+                  [t('ui.endpoint52fff16'), provider.active_endpoints, provider.total_endpoints],
+                  [t('ui.account'), provider.active_keys, provider.total_keys],
+                  [t('ui.model'), provider.active_models, provider.total_models],
+                ]"
+                :key="count[0]"
+              ><span class="text-muted-foreground/70">{{ count[0] }}</span> <span class="font-medium tabular-nums text-foreground/80">{{ count[1] }}/{{ count[2] }}</span></span>
             </div>
           </label>
         </div>
       </div>
 
-      <!-- 执行进度 / 结果 -->
       <div
         v-if="executing"
         class="space-y-1.5 rounded-lg border bg-muted/15 px-3 py-2.5"
       >
         <div class="flex items-center justify-between text-xs">
-          <span class="truncate text-foreground">{{ progressLabel }}</span>
-          <span class="shrink-0 font-medium tabular-nums text-muted-foreground">{{ progressDone }} / {{ progressTotal }}</span>
+          <span class="truncate text-foreground">{{ progress.label }}</span>
+          <span class="shrink-0 font-medium tabular-nums text-muted-foreground">{{ progress.done }} / {{ progress.total }}</span>
         </div>
         <div class="h-1.5 overflow-hidden rounded-full bg-muted">
           <div
             class="h-full rounded-full transition-all duration-150"
-            :class="selectedActionMeta?.destructive ? 'bg-destructive' : 'bg-primary'"
-            :style="{ width: `${progressPercent}%` }"
+            :class="destructive ? 'bg-destructive' : 'bg-primary'"
+            :style="{ width: `${progress.total ? Math.round((progress.done / progress.total) * 100) : 0}%` }"
           />
         </div>
       </div>
-
       <div
-        v-else-if="lastResultMessage"
+        v-else-if="resultMessage"
         class="rounded-lg border bg-background px-3 py-2.5 text-xs text-muted-foreground"
       >
-        {{ lastResultMessage }}
+        {{ resultMessage }}
       </div>
     </div>
 
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>{{ t('ui.selected') }} <span class="font-semibold tabular-nums text-foreground">{{ selectedCount }}</span></span>
-          <span class="text-border">·</span>
-          <span>{{ t('ui.thisPage') }} <span class="tabular-nums">{{ providers.length }}</span></span>
-          <span class="text-emerald-600 dark:text-emerald-400">{{ t('ui.activee85e590') }} <span class="tabular-nums">{{ activeProviderCount }}</span></span>
-          <span>{{ t('ui.disable4e6fd0e') }} <span class="tabular-nums">{{ inactiveProviderCount }}</span></span>
+          <span
+            v-for="stat in footerStats"
+            :key="stat.label"
+            :class="stat.class"
+          >{{ stat.label }} <span class="tabular-nums">{{ stat.value }}</span></span>
         </div>
         <div class="flex items-center gap-2">
           <Button
@@ -170,11 +162,13 @@
             {{ t('ui.close') }}
           </Button>
           <Button
-            :variant="selectedAction === 'delete' ? 'destructive' : 'default'"
-            :disabled="!canExecute"
+            :variant="destructive ? 'destructive' : 'default'"
+            :disabled="selected.size === 0 || executing"
             @click="confirmAndExecute"
           >
-            {{ executeButtonLabel }}
+            {{ executing ? t('ui.runningfeed25e')
+              : selected.size ? t('providers.migration.items41e151', { value: current.label, value_2: String(selected.size) })
+                : t('providers.migration.execute2e1e8c', { value: current.label }) }}
           </Button>
         </div>
       </div>
@@ -183,256 +177,123 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-
-import { computed, ref, watch, type Component } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { AlertTriangle, Power, PowerOff, Search, Trash2, Users } from 'lucide-vue-next'
 import { Badge, Button, Checkbox, Dialog, Input } from '@/components/ui'
-import {
-  deleteProvider,
-  getProviderDeleteTask,
-  updateProvider,
-  type ProviderWithEndpointsSummary,
-} from '@/api/endpoints'
+import { deleteProvider, updateProvider, type ProviderWithEndpointsSummary } from '@/api/endpoints'
+import { waitForProviderDelete } from '../utils/providerDelete'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
-import { parseApiError } from '@/utils/errorParser'
+import { useI18n } from '@/i18n'
 import { log } from '@/utils/logger'
 
-type ProviderBatchAction = 'enable' | 'disable' | 'delete'
+type BatchAction = 'enable' | 'disable' | 'delete'
 
-interface ProviderBatchActionOption {
-  value: ProviderBatchAction
-  label: string
-  hint: string
-  icon: Component
-  destructive?: boolean
-}
-
-const props = defineProps<{
-  modelValue: boolean
-  providers: ProviderWithEndpointsSummary[]
-}>()
-
-const emit = defineEmits<{
-  'update:modelValue': [value: boolean]
-  changed: []
-}>()
+const props = defineProps<{ modelValue: boolean; providers: ProviderWithEndpointsSummary[] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; changed: [] }>()
 
 const { t } = useI18n()
-
 const { confirm } = useConfirm()
-const { success, warning, error: showError } = useToast()
+const { success, warning } = useToast()
 
-const actionOptions: ProviderBatchActionOption[] = [
-  { value: 'enable', get label() { return t('ui.enablef4f0ead') }, get hint() { return t('providers.migration.enableSelectedProvidersGloballyEach9d0f23') }, icon: Power },
-  { value: 'disable', get label() { return t('ui.disable4e6fd0e') }, get hint() { return t('providers.migration.stopSelectedProvidersFromScheduling7244c5') }, icon: PowerOff },
-  { value: 'delete', get label() { return t('ui.delete') }, get hint() { return t('ui.permanentlyDeleteTheSelectedProvidersEndpointsAccountsAndConfigurationThis') }, icon: Trash2, destructive: true },
-]
-
-const SEGMENT_ACCENT: Record<ProviderBatchAction, string> = {
-  enable: 'bg-background text-emerald-600 shadow-sm ring-1 ring-emerald-500/25 dark:text-emerald-400',
-  disable: 'bg-background text-primary shadow-sm ring-1 ring-primary/25',
-  delete: 'bg-background text-destructive shadow-sm ring-1 ring-destructive/30',
-}
+const actionOptions = computed(() => [
+  { value: 'enable' as const, label: t('ui.enablef4f0ead'), hint: t('providers.migration.enableSelectedProvidersGloballyEach9d0f23'), icon: Power, accent: 'bg-background text-emerald-600 shadow-sm ring-1 ring-emerald-500/25 dark:text-emerald-400' },
+  { value: 'disable' as const, label: t('ui.disable4e6fd0e'), hint: t('providers.migration.stopSelectedProvidersFromScheduling7244c5'), icon: PowerOff, accent: 'bg-background text-primary shadow-sm ring-1 ring-primary/25' },
+  { value: 'delete' as const, label: t('ui.delete'), hint: t('ui.permanentlyDeleteTheSelectedProvidersEndpointsAccountsAndConfigurationThis'), icon: Trash2, accent: 'bg-background text-destructive shadow-sm ring-1 ring-destructive/30' },
+])
 
 const searchText = ref('')
-const selectedProviderIds = ref<string[]>([])
-const selectedAction = ref<ProviderBatchAction>('disable')
+const selected = ref(new Set<string>())
+const action = ref<BatchAction>('disable')
 const executing = ref(false)
-const progressDone = ref(0)
-const progressTotal = ref(0)
-const progressLabel = ref('')
-const lastResultMessage = ref('')
+const progress = ref({ done: 0, total: 0, label: '' })
+const resultMessage = ref('')
 
-const dialogDescription = computed(() => t('providers.migration.batchUpdateTheGlobalStatusd11f2c'))
-const selectedIdSet = computed(() => new Set(selectedProviderIds.value))
-const selectedCount = computed(() => selectedProviderIds.value.length)
-const selectedActionLabel = computed(() => actionOptions.find(action => action.value === selectedAction.value)?.label || '')
-const selectedActionMeta = computed(() => actionOptions.find(action => action.value === selectedAction.value))
-const executeButtonLabel = computed(() => {
-  if (executing.value) return t('ui.runningfeed25e')
-  if (selectedCount.value > 0) return t('providers.migration.items41e151', { value: String(selectedActionLabel.value), value_2: String(selectedCount.value) })
-  return t('providers.migration.execute2e1e8c', { value: String(selectedActionLabel.value) })
+const current = computed(() => actionOptions.value.find(option => option.value === action.value) ?? actionOptions.value[1])
+const destructive = computed(() => action.value === 'delete')
+const footerStats = computed(() => {
+  const active = props.providers.filter(provider => provider.is_active).length
+  return [
+    { label: t('ui.selected'), value: selected.value.size, class: '[&>span]:font-semibold [&>span]:text-foreground' },
+    { label: t('ui.thisPage'), value: props.providers.length, class: 'before:mr-2 before:text-border before:content-["·"]' },
+    { label: t('ui.activee85e590'), value: active, class: 'text-emerald-600 dark:text-emerald-400' },
+    { label: t('ui.disable4e6fd0e'), value: props.providers.length - active, class: '' },
+  ]
 })
-const activeProviderCount = computed(() => props.providers.filter(provider => provider.is_active).length)
-const inactiveProviderCount = computed(() => props.providers.length - activeProviderCount.value)
-const providerById = computed(() => new Map(props.providers.map(provider => [provider.id, provider])))
 const filteredProviders = computed(() => {
   const keyword = searchText.value.trim().toLowerCase()
-  if (!keyword) return props.providers
-  return props.providers.filter((provider) => {
-    return [
-      provider.name,
-      provider.description,
-      provider.website,
-    ].some(value => String(value || '').toLowerCase().includes(keyword))
-  })
+  return props.providers.filter(provider => !keyword
+    || [provider.name, provider.description, provider.website].some(value => (value || '').toLowerCase().includes(keyword)))
 })
-const allFilteredSelected = computed(() => {
-  return filteredProviders.value.length > 0
-    && filteredProviders.value.every(provider => selectedIdSet.value.has(provider.id))
-})
-const progressPercent = computed(() => {
-  if (progressTotal.value <= 0) return 0
-  return Math.min(100, Math.round((progressDone.value / progressTotal.value) * 100))
-})
-const canExecute = computed(() => selectedCount.value > 0 && !executing.value)
+const allFilteredSelected = computed(() => filteredProviders.value.length > 0
+  && filteredProviders.value.every(provider => selected.value.has(provider.id)))
 
-function toggleProvider(providerId: string, checked: boolean): void {
-  const next = new Set(selectedProviderIds.value)
-  if (checked) next.add(providerId)
-  else next.delete(providerId)
-  selectedProviderIds.value = [...next]
+function setSelected(ids: string[], checked: boolean) {
+  const next = new Set(selected.value)
+  ids.forEach(id => (checked ? next.add(id) : next.delete(id)))
+  selected.value = next
 }
+const selectAll = computed(() => ({
+  checked: allFilteredSelected.value,
+  disabled: filteredProviders.value.length === 0 || executing.value,
+  'onUpdate:checked': (checked: boolean) => setSelected(filteredProviders.value.map(provider => provider.id), checked),
+}))
 
-function toggleFilteredSelection(checked: boolean): void {
-  const next = new Set(selectedProviderIds.value)
-  for (const provider of filteredProviders.value) {
-    if (checked) next.add(provider.id)
-    else next.delete(provider.id)
-  }
-  selectedProviderIds.value = [...next]
-}
-
-function clearSelection(): void {
-  selectedProviderIds.value = []
-}
-
-function handleDialogUpdate(open: boolean): void {
-  if (executing.value && !open) return
-  emit('update:modelValue', open)
-}
-
-function getSegmentClass(action: ProviderBatchActionOption): string {
-  if (selectedAction.value !== action.value) {
-    return 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
-  }
-  return SEGMENT_ACCENT[action.value]
-}
-
-function rowClass(providerId: string): string {
-  if (!selectedIdSet.value.has(providerId)) {
-    return 'hover:bg-muted/40'
-  }
-  return selectedActionMeta.value?.destructive
-    ? 'bg-destructive/5 hover:bg-destructive/10'
-    : 'bg-primary/5 hover:bg-primary/10'
-}
-
-async function confirmAndExecute(): Promise<void> {
-  if (!canExecute.value) return
-  const action = actionOptions.find(item => item.value === selectedAction.value)
-  const actionLabel = action?.label || t('ui.batchActions')
+async function confirmAndExecute() {
+  if (selected.value.size === 0 || executing.value) return
+  const count = String(selected.value.size)
   const confirmed = await confirm({
-    title: t('providers.migration.batchProviders9d3da1', { value: String(actionLabel) }),
-    message: selectedAction.value === 'delete'
-      ? t('providers.migration.deleteProvidersAndAllTheira6a45b', { value: String(selectedCount.value) })
-      : t('providers.migration.applyToProviders7d8b7d', { value: String(selectedCount.value), value_2: String(actionLabel) }),
-    confirmText: selectedAction.value === 'delete' ? t('ui.confirmDeletion') : t('ui.confirmAction'),
-    ...(selectedAction.value === 'delete' ? { variant: 'destructive' as const } : {}),
+    title: t('providers.migration.batchProviders9d3da1', { value: current.value.label }),
+    message: destructive.value
+      ? t('providers.migration.deleteProvidersAndAllTheira6a45b', { value: count })
+      : t('providers.migration.applyToProviders7d8b7d', { value: count, value_2: current.value.label }),
+    confirmText: destructive.value ? t('ui.confirmDeletion') : t('ui.confirmAction'),
+    ...(destructive.value ? { variant: 'destructive' as const } : {}),
   })
-  if (!confirmed) return
-  await executeBatchAction()
+  if (confirmed) await execute()
 }
 
-const DELETE_POLL_INTERVAL_MS = 2000
-const DELETE_POLL_MAX_MS = 30 * 60 * 1000
-const DELETE_POLL_MAX_FAILURES = 3
-
-async function pollProviderDeleteTask(providerId: string, taskId: string): Promise<void> {
-  const deadline = Date.now() + DELETE_POLL_MAX_MS
-  let consecutiveFailures = 0
-  while (Date.now() < deadline) {
-    try {
-      const task = await getProviderDeleteTask(providerId, taskId)
-      consecutiveFailures = 0
-      if (task.status === 'completed') return
-      if (task.status === 'failed') {
-        throw new Error(task.message || 'provider delete task failed')
-      }
-    } catch (err) {
-      consecutiveFailures += 1
-      if (consecutiveFailures >= DELETE_POLL_MAX_FAILURES) {
-        throw err
-      }
-    }
-    await new Promise(resolve => setTimeout(resolve, DELETE_POLL_INTERVAL_MS))
-  }
-  throw new Error('provider delete task timeout')
-}
-
-async function executeBatchAction(): Promise<void> {
-  if (executing.value) return
-
-  const targets = selectedProviderIds.value
-    .map(id => providerById.value.get(id))
-    .filter((provider): provider is ProviderWithEndpointsSummary => Boolean(provider))
-  if (targets.length === 0) {
-    warning(t('ui.selectProvidersFirst'))
-    return
-  }
-
+async function execute() {
+  const targets = props.providers.filter(provider => selected.value.has(provider.id))
+  if (targets.length === 0) return warning(t('ui.selectProvidersFirst'))
   executing.value = true
-  progressDone.value = 0
-  progressTotal.value = targets.length
-  lastResultMessage.value = ''
-  let successCount = 0
-  let failedCount = 0
-
-  try {
-    for (const provider of targets) {
-      progressLabel.value = t('providers.migration.message9bfe53', { value: String(selectedActionLabel.value), value_2: String(provider.name) })
-      try {
-        if (selectedAction.value === 'delete') {
-          const result = await deleteProvider(provider.id)
-          await pollProviderDeleteTask(provider.id, result.task_id)
-        } else {
-          await updateProvider(provider.id, { is_active: selectedAction.value === 'enable' })
-        }
-        successCount += 1
-      } catch (err) {
-        failedCount += 1
-        log.error('Provider batch action failed', err)
-      } finally {
-        progressDone.value += 1
+  resultMessage.value = ''
+  progress.value = { done: 0, total: targets.length, label: '' }
+  let succeeded = 0
+  for (const provider of targets) {
+    progress.value.label = t('providers.migration.message9bfe53', { value: current.value.label, value_2: provider.name })
+    try {
+      if (action.value === 'delete') {
+        const { task_id } = await deleteProvider(provider.id)
+        await waitForProviderDelete(provider.id, task_id)
+      } else {
+        await updateProvider(provider.id, { is_active: action.value === 'enable' })
       }
+      succeeded += 1
+    } catch (err) {
+      log.error('Provider batch action failed', err)
     }
-
-    lastResultMessage.value = t('providers.migration.completedSucceededFaileded7158', { value: String(successCount), value_2: String(failedCount) })
-    if (failedCount > 0) warning(lastResultMessage.value)
-    else success(lastResultMessage.value)
-    if (successCount > 0) {
-      clearSelection()
-      emit('changed')
-    }
-  } catch (err) {
-    showError(parseApiError(err, t('ui.providerBulkActionFailed')), t('ui.error'))
-  } finally {
-    executing.value = false
-    progressDone.value = 0
-    progressTotal.value = 0
-    progressLabel.value = ''
+    progress.value.done += 1
   }
+  const failed = targets.length - succeeded
+  resultMessage.value = t('providers.migration.completedSucceededFaileded7158', { value: String(succeeded), value_2: String(failed) })
+  ;(failed ? warning : success)(resultMessage.value)
+  if (succeeded > 0) {
+    selected.value = new Set()
+    emit('changed')
+  }
+  executing.value = false
 }
 
-watch(
-  () => props.modelValue,
-  (open) => {
-    if (!open) return
-    searchText.value = ''
-    selectedProviderIds.value = []
-    selectedAction.value = 'disable'
-    lastResultMessage.value = ''
-  },
-)
-
-watch(
-  () => props.providers.map(provider => provider.id),
-  () => {
-    const availableIds = new Set(props.providers.map(provider => provider.id))
-    selectedProviderIds.value = selectedProviderIds.value.filter(id => availableIds.has(id))
-  },
-)
-
+watch(() => props.modelValue, (open) => {
+  if (!open) return
+  searchText.value = ''
+  selected.value = new Set()
+  action.value = 'disable'
+  resultMessage.value = ''
+})
+// Drop selections for providers that left the list.
+watch(() => props.providers.map(provider => provider.id), (ids) => {
+  selected.value = new Set(ids.filter(id => selected.value.has(id)))
+})
 </script>

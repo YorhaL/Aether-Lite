@@ -2,216 +2,92 @@ import { describe, expect, it } from 'vitest'
 
 import type { UsageRecord } from '../../types'
 import {
+  applyUsageRecordDetailState,
   mergeUsageRecordErrorMessage,
   mergeUsageRecordFirstByteTimeMs,
   mergeUsageRecordLifecycleSnapshot,
   mergeUsageRecordResponseTiming,
-  syncUsageRecordStreamResolution,
+  mergeUsageRecordSnapshot,
 } from '../recordSync'
 
-function buildUsageRecord(overrides: Partial<UsageRecord> = {}): UsageRecord {
+const CYBER = 'This content was flagged for possible cybersecurity risk. Join the Trusted Access for Cyber program: https://chatgpt.com/cyber'
+const anchored = { response_time_ms: 5500, response_time_updated_at: '2026-07-17T12:00:06Z' }
+
+function record(overrides: Partial<UsageRecord> = {}): UsageRecord {
   return {
-    id: 'usage-1',
-    model: 'gpt-5.4',
-    input_tokens: 10,
-    output_tokens: 5,
-    total_tokens: 15,
-    cost: 0.001,
-    is_stream: true,
-    upstream_is_stream: true,
-    client_requested_stream: true,
-    client_is_stream: true,
-    created_at: '2026-04-23T00:00:00Z',
-    ...overrides,
+    id: 'usage-1', model: 'gpt-5.4', input_tokens: 10, output_tokens: 5, total_tokens: 15, cost: 0.001,
+    is_stream: true, created_at: '2026-04-23T00:00:00Z', ...overrides,
   }
 }
 
-describe('syncUsageRecordStreamResolution', () => {
-  it('updates the matching row with resolved client and upstream stream modes', () => {
-    const records = [
-      buildUsageRecord(),
-      buildUsageRecord({ id: 'usage-2', model: 'gpt-4.1' }),
-    ]
+describe('record snapshot merging', () => {
+  it('never lets a stale update clear or reduce a resolved first-byte time', () => {
+    expect([[500, null], [500, 320], [500, 640], [undefined, 320], [undefined, 0], [0, null], [null, -1], [-1, null]]
+      .map(([existing, next]) => mergeUsageRecordFirstByteTimeMs(existing, next)))
+      .toEqual([500, 500, 640, 320, 0, 0, null, undefined])
+  })
 
-    const nextRecords = syncUsageRecordStreamResolution(records, {
+  it.each([
+    ['keeps the earlier-started live clock', { response_time_ms: 5000, response_time_updated_at: '2026-07-17T12:00:07Z' }, {}, anchored],
+    ['accepts an advanced live clock', { response_time_ms: 7000, response_time_updated_at: '2026-07-17T12:00:07Z' }, {}, null],
+    ['ignores an unanchored estimate', { response_time_ms: 6000, response_time_updated_at: null }, {}, anchored],
+    ['lets a terminal snapshot win', { response_time_ms: 5200, response_time_updated_at: null }, { preferNext: true }, null],
+  ])('response timing %s', (_, next, options, expected) => {
+    expect(mergeUsageRecordResponseTiming(anchored, next, options)).toEqual(expected ?? next)
+  })
+
+  it.each([
+    ['keeps Cyber over a generic trace error', CYBER, 'execution runtime stream ended with a terminal error', {}, CYBER],
+    ['keeps an error the trace omits', CYBER, '   ', {}, CYBER],
+    ['accepts Cyber discovered by trace', 'Request failed', CYBER, {}, CYBER],
+    ['accepts a more specific ordinary error', 'Request failed', 'rate limit exceeded', {}, 'rate limit exceeded'],
+    ['lets an authoritative snapshot replace Cyber', CYBER, 'rate limit exceeded', { authoritative: true }, 'rate limit exceeded'],
+    ['lets an authoritative snapshot clear Cyber', CYBER, null, { authoritative: true }, undefined],
+  ])('error message %s', (_, existing, next, options, expected) => {
+    expect(mergeUsageRecordErrorMessage(existing, next, options)).toBe(expected)
+  })
+
+  it('treats an accepted active snapshot as authoritative for errors and final-provider facts', () => {
+    const active = record({ status: 'streaming', error_message: CYBER, target_model: 'old', service_tier: 'priority', requested_reasoning_effort: 'high' })
+    const merged = mergeUsageRecordSnapshot(active, { id: 'usage-1', status: 'completed', error_message: null })
+    expect(merged).toMatchObject({ status: 'completed', error_message: undefined, target_model: null, service_tier: null, requested_reasoning_effort: 'high' })
+  })
+
+  it('treats status, code and error as one lifecycle snapshot', () => {
+    const completed = { status: 'completed' as const, status_code: 200, error_message: undefined, updated_at: '2026-07-17T00:00:02Z' }
+    const failed = { status: 'failed' as const, status_code: 400, error_message: CYBER, updated_at: '2026-07-17T00:00:01Z' }
+    expect(mergeUsageRecordLifecycleSnapshot(completed, failed)).toEqual({ ...completed, accepted: false })
+    expect(mergeUsageRecordLifecycleSnapshot(failed, { ...completed, error_message: null })).toEqual({ ...completed, accepted: true })
+  })
+})
+
+describe('applyUsageRecordDetailState', () => {
+  it('applies camelCase drawer state, promoting an active failure signal to failed', () => {
+    const row = record({ status: 'streaming', target_model: 'old-target', is_websocket: false })
+    applyUsageRecordDetailState(row, {
       id: 'usage-1',
-      is_stream: true,
-      upstream_is_stream: true,
-      client_requested_stream: false,
-      client_is_stream: false,
+      status: 'streaming',
+      statusCode: 502,
+      errorMessage: 'bad gateway',
+      inputTokens: 900,
+      cacheCreationEphemeral5mInputTokens: 7,
+      isWebSocket: true,
+      targetModel: null,
+      responseTimeMs: 4000,
+      chatPiiRedaction: true,
     })
-
-    expect(nextRecords[0]).toMatchObject({
-      id: 'usage-1',
-      is_stream: true,
-      upstream_is_stream: true,
-      client_requested_stream: false,
-      client_is_stream: false,
-    })
-    expect(nextRecords[1]).toBe(records[1])
-  })
-
-  it('returns the original array when no matching row exists', () => {
-    const records = [buildUsageRecord()]
-
-    const nextRecords = syncUsageRecordStreamResolution(records, {
-      id: 'missing',
-      is_stream: false,
-      upstream_is_stream: false,
-      client_requested_stream: false,
-      client_is_stream: false,
-    })
-
-    expect(nextRecords).toBe(records)
-  })
-})
-
-describe('mergeUsageRecordFirstByteTimeMs', () => {
-  it('does not let a stale active update clear or reduce a resolved first-byte time', () => {
-    expect(mergeUsageRecordFirstByteTimeMs(500, null)).toBe(500)
-    expect(mergeUsageRecordFirstByteTimeMs(500, 320)).toBe(500)
-    expect(mergeUsageRecordFirstByteTimeMs(500, 640)).toBe(640)
-    expect(mergeUsageRecordFirstByteTimeMs(undefined, 320)).toBe(320)
-    expect(mergeUsageRecordFirstByteTimeMs(undefined, 0)).toBe(0)
-    expect(mergeUsageRecordFirstByteTimeMs(0, null)).toBe(0)
-    expect(mergeUsageRecordFirstByteTimeMs(null, -1)).toBeNull()
-    expect(mergeUsageRecordFirstByteTimeMs(-1, null)).toBeUndefined()
-  })
-})
-
-describe('mergeUsageRecordResponseTiming', () => {
-  it('keeps duration and update timestamp as one monotonic active snapshot', () => {
-    const existing = {
-      response_time_ms: 5500,
-      response_time_updated_at: '2026-07-17T12:00:06Z',
-    }
-    const stale = {
-      response_time_ms: 5000,
-      response_time_updated_at: '2026-07-17T12:00:07Z',
-    }
-
-    expect(mergeUsageRecordResponseTiming(existing, stale)).toBe(existing)
-  })
-
-  it('accepts a live snapshot whose projected elapsed time has advanced', () => {
-    const existing = {
-      response_time_ms: 5500,
-      response_time_updated_at: '2026-07-17T12:00:06Z',
-    }
-    const advanced = {
-      response_time_ms: 7000,
-      response_time_updated_at: '2026-07-17T12:00:07Z',
-    }
-
-    expect(mergeUsageRecordResponseTiming(existing, advanced)).toBe(advanced)
-  })
-
-  it('does not combine an unanchored detail estimate with an existing anchor', () => {
-    const existing = {
-      response_time_ms: 5500,
-      response_time_updated_at: '2026-07-17T12:00:06Z',
-    }
-    const detailEstimate = {
-      response_time_ms: 6000,
-      response_time_updated_at: null,
-    }
-
-    expect(mergeUsageRecordResponseTiming(existing, detailEstimate)).toBe(existing)
-  })
-
-  it('lets a terminal snapshot replace the active estimate', () => {
-    const terminal = {
-      response_time_ms: 5200,
-      response_time_updated_at: null,
-    }
-
-    expect(mergeUsageRecordResponseTiming({
-      response_time_ms: 5500,
-      response_time_updated_at: '2026-07-17T12:00:06Z',
-    }, terminal, { preferNext: true })).toBe(terminal)
-  })
-})
-
-describe('mergeUsageRecordErrorMessage', () => {
-  const cyberMessage = 'This content was flagged for possible cybersecurity risk. Join the Trusted Access for Cyber program: https://chatgpt.com/cyber'
-
-  it('keeps an authoritative Cyber Policy message when trace reports a generic error', () => {
-    expect(mergeUsageRecordErrorMessage(
-      cyberMessage,
-      'execution runtime stream ended with a terminal error',
-    )).toBe(cyberMessage)
-  })
-
-  it('keeps an existing error when trace omits its error message', () => {
-    expect(mergeUsageRecordErrorMessage(cyberMessage, undefined)).toBe(cyberMessage)
-    expect(mergeUsageRecordErrorMessage(cyberMessage, null)).toBe(cyberMessage)
-    expect(mergeUsageRecordErrorMessage(cyberMessage, '   ')).toBe(cyberMessage)
-  })
-
-  it('accepts a Cyber Policy message discovered by trace', () => {
-    expect(mergeUsageRecordErrorMessage('Request failed', cyberMessage)).toBe(cyberMessage)
-  })
-
-  it('updates ordinary errors when the next snapshot has a more specific message', () => {
-    expect(mergeUsageRecordErrorMessage('Request failed', 'rate limit exceeded'))
-      .toBe('rate limit exceeded')
-    expect(mergeUsageRecordErrorMessage(undefined, 'Request failed')).toBe('Request failed')
-  })
-
-  it('lets an authoritative final-candidate snapshot replace or clear Cyber', () => {
-    expect(mergeUsageRecordErrorMessage(
-      cyberMessage,
-      'rate limit exceeded',
-      { authoritative: true },
-    )).toBe('rate limit exceeded')
-    expect(mergeUsageRecordErrorMessage(
-      cyberMessage,
-      null,
-      { authoritative: true },
-    )).toBeUndefined()
-  })
-})
-
-describe('mergeUsageRecordLifecycleSnapshot', () => {
-  const cyberMessage = 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber'
-
-  it('rejects an older failed detail without changing status, code, or error', () => {
-    expect(mergeUsageRecordLifecycleSnapshot({
-      status: 'completed',
-      status_code: 200,
-      error_message: undefined,
-      updated_at: '2026-07-17T00:00:02Z',
-    }, {
-      status: 'failed',
-      statusCode: 400,
-      errorMessage: cyberMessage,
-      updatedAt: '2026-07-17T00:00:01Z',
-    })).toEqual({
-      status: 'completed',
-      status_code: 200,
-      error_message: undefined,
-      updated_at: '2026-07-17T00:00:02Z',
-      accepted: false,
+    expect(row).toMatchObject({
+      status: 'failed', status_code: 502, error_message: 'bad gateway', input_tokens: 900,
+      cache_creation_ephemeral_5m_input_tokens: 7, is_websocket: true, target_model: null,
+      response_time_ms: 4000, chat_pii_redaction: true,
     })
   })
 
-  it('accepts a newer completed detail and clears an earlier Cyber failure', () => {
-    expect(mergeUsageRecordLifecycleSnapshot({
-      status: 'failed',
-      status_code: 400,
-      error_message: cyberMessage,
-      updated_at: '2026-07-17T00:00:01Z',
-    }, {
-      status: 'completed',
-      statusCode: 200,
-      errorMessage: null,
-      updatedAt: '2026-07-17T00:00:02Z',
-    })).toEqual({
-      status: 'completed',
-      status_code: 200,
-      error_message: undefined,
-      updated_at: '2026-07-17T00:00:02Z',
-      accepted: true,
-    })
+  it('ignores everything but the PII marker from a stale detail snapshot', () => {
+    const row = record({ status: 'completed', updated_at: '2026-07-17T00:00:02Z' })
+    applyUsageRecordDetailState(row, { id: 'usage-1', status: 'failed', updatedAt: '2026-07-17T00:00:01Z', inputTokens: 1, chatPiiRedaction: true })
+    expect(row).toMatchObject({ status: 'completed', input_tokens: 10, chat_pii_redaction: true })
+    applyUsageRecordDetailState(row, { id: 'usage-1', chatPiiRedaction: false })
+    expect(row.chat_pii_redaction).toBe(true)
   })
 })

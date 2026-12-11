@@ -8,7 +8,7 @@ use aether_db::repository::provider_catalog::StoredProviderCatalogKey;
 use aether_scheduler_core::provider_key_circuit_payload_is_active_open_at;
 use serde_json::{json, Value};
 
-use crate::api::admin::core::provider::redaction::admin_secret_safe_json;
+use crate::api::admin::provider::redaction::admin_secret_safe_json;
 use crate::handlers::shared::{json_string_list, masked_secret_display, unix_secs_to_rfc3339};
 use crate::model_fetch::safe_model_fetch_error;
 use crate::provider_key_auth::provider_key_configured_api_formats;

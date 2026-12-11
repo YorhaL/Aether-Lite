@@ -5,12 +5,10 @@ use std::collections::BTreeMap;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde_json::{json, Map, Value};
 
-use super::super::support::{bad_request, AdminPath, AdminResult};
 use super::super::{AdminRouteSpec, AdminRoutes};
+use crate::api::http::{ApiError, ApiResult, Json, Path};
 use crate::handlers::shared::{
     admin_email_template_definition, admin_email_template_html_is_valid,
     admin_email_template_html_key, admin_email_template_subject_is_valid,
@@ -18,7 +16,7 @@ use crate::handlers::shared::{
     render_admin_email_template_html, system_config_string, AdminEmailTemplateDefinition,
     ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES, ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES,
 };
-use crate::{AppState, GatewayError};
+use crate::AppState;
 
 const fn spec(kind: &'static str) -> AdminRouteSpec {
     AdminRouteSpec::new("system_manage", kind, "admin:system")
@@ -46,20 +44,19 @@ pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
         )
 }
 
-const INVALID_REQUEST_DETAIL: &str = "请求数据验证失败";
-const INVALID_SUBJECT_DETAIL: &str = "模板 subject 超过大小限制或包含非法控制字符";
-const INVALID_HTML_DETAIL: &str = "模板 html 超过大小限制或包含非法控制字符";
+const INVALID: &str = "请求数据验证失败";
+const INVALID_SUBJECT: &str = "模板 subject 超过大小限制或包含非法控制字符";
+const INVALID_HTML: &str = "模板 html 超过大小限制或包含非法控制字符";
 
-fn template_not_found(template_type: &str) -> Response {
-    super::super::support::not_found(format!("模板类型 '{template_type}' 不存在"))
+fn not_found(template_type: &str) -> ApiError {
+    ApiError::not_found(format!("模板类型 '{template_type}' 不存在"))
 }
 
-/// Resolves a known template definition, or the 404 response for unknown types.
-fn definition(template_type: &str) -> Result<&'static AdminEmailTemplateDefinition, Response> {
-    admin_email_template_definition(template_type).ok_or_else(|| template_not_found(template_type))
+fn definition(template_type: &str) -> ApiResult<&'static AdminEmailTemplateDefinition> {
+    admin_email_template_definition(template_type).ok_or_else(|| not_found(template_type))
 }
 
-async fn list_templates(State(state): State<AppState>) -> AdminResult {
+async fn list_templates(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let mut templates = Vec::new();
     for template_type in ["verification", "password_reset"] {
         if let Some(mut payload) = read_admin_email_template_payload(&state, template_type).await? {
@@ -70,81 +67,70 @@ async fn list_templates(State(state): State<AppState>) -> AdminResult {
             templates.push(payload);
         }
     }
-    Ok(Json(json!({ "templates": templates })).into_response())
+    Ok(Json(json!({ "templates": templates })))
 }
 
 async fn get_template(
     State(state): State<AppState>,
-    AdminPath(template_type): AdminPath<String>,
-) -> AdminResult {
-    Ok(
-        match read_admin_email_template_payload(&state, &template_type).await? {
-            Some(payload) => Json(payload).into_response(),
-            None => template_not_found(&template_type),
-        },
-    )
+    Path(template_type): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let template = read_admin_email_template_payload(&state, &template_type).await?;
+    template.map(Json).ok_or_else(|| not_found(&template_type))
 }
 
-/// `Some(Some(value))` sets, `Some(None)` is absent/null, `Err` rejects.
-fn optional_template_field(
-    payload: &Map<String, Value>,
-    field: &str,
-    is_valid: fn(&str) -> bool,
-    invalid_detail: &str,
-) -> Result<Option<String>, Response> {
-    match payload.get(field) {
-        Some(Value::String(value)) if is_valid(value) => Ok(Some(value.clone())),
-        Some(Value::String(_)) => Err(bad_request(invalid_detail)),
-        Some(Value::Null) | None => Ok(None),
-        Some(_) => Err(bad_request(INVALID_REQUEST_DETAIL)),
+/// The body as a JSON object, bounded in size.
+fn object(body: &[u8], too_large: &'static str) -> ApiResult<Map<String, Value>> {
+    if body.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES {
+        return Err(ApiError::bad_request(too_large));
+    }
+    match serde_json::from_slice(body) {
+        Ok(Value::Object(payload)) => Ok(payload),
+        _ => Err(ApiError::bad_request(INVALID)),
     }
 }
 
+/// A string field that must pass `valid`; `null`/absent is `None`.
+fn field(
+    payload: &Map<String, Value>,
+    name: &str,
+    valid: fn(&str) -> bool,
+    invalid: &'static str,
+) -> ApiResult<Option<String>> {
+    match payload.get(name) {
+        Some(Value::String(value)) if valid(value) => Ok(Some(value.clone())),
+        Some(Value::String(_)) => Err(ApiError::bad_request(invalid)),
+        Some(Value::Null) | None => Ok(None),
+        Some(_) => Err(ApiError::bad_request(INVALID)),
+    }
+}
+
+/// Saves the given parts; an empty string restores that part's default.
 async fn set_template(
     State(state): State<AppState>,
-    AdminPath(template_type): AdminPath<String>,
+    Path(template_type): Path<String>,
     body: Bytes,
-) -> AdminResult {
-    let definition = match definition(&template_type) {
-        Ok(definition) => definition,
-        Err(response) => return Ok(response),
-    };
-    if body.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES {
-        return Ok(bad_request("模板请求体超过允许大小"));
-    }
-    let Ok(Value::Object(payload)) = serde_json::from_slice::<Value>(&body) else {
-        return Ok(bad_request(INVALID_REQUEST_DETAIL));
-    };
-    let fields = optional_template_field(
+) -> ApiResult<Json<Value>> {
+    let definition = definition(&template_type)?;
+    let payload = object(&body, "模板请求体超过允许大小")?;
+    let subject = field(
         &payload,
         "subject",
         admin_email_template_subject_is_valid,
-        INVALID_SUBJECT_DETAIL,
-    )
-    .and_then(|subject| {
-        optional_template_field(
-            &payload,
-            "html",
-            admin_email_template_html_is_valid,
-            INVALID_HTML_DETAIL,
-        )
-        .map(|html| (subject, html))
-    });
-    let (subject, html) = match fields {
-        Ok((None, None)) => return Ok(bad_request("请提供 subject 或 html")),
-        Ok(fields) => fields,
-        Err(response) => return Ok(response),
-    };
-
+        INVALID_SUBJECT,
+    )?;
+    let html = field(
+        &payload,
+        "html",
+        admin_email_template_html_is_valid,
+        INVALID_HTML,
+    )?;
+    if subject.is_none() && html.is_none() {
+        return Err(ApiError::bad_request("请提供 subject 或 html"));
+    }
+    let template_type = definition.template_type;
     for (key, value) in [
-        (
-            admin_email_template_subject_key(definition.template_type),
-            subject,
-        ),
-        (
-            admin_email_template_html_key(definition.template_type),
-            html,
-        ),
+        (admin_email_template_subject_key(template_type), subject),
+        (admin_email_template_html_key(template_type), html),
     ] {
         match value.as_deref() {
             None => {}
@@ -158,54 +144,41 @@ async fn set_template(
             }
         }
     }
-    Ok(Json(json!({ "message": "模板保存成功" })).into_response())
-}
-
-fn parse_preview_payload(body: &[u8]) -> Result<Map<String, Value>, Response> {
-    if body.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES {
-        return Err(bad_request("模板预览请求体超过允许大小"));
-    }
-    let payload = match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Object(payload)) => payload,
-        Ok(Value::Null) => return Ok(Map::new()),
-        _ => return Err(bad_request(INVALID_REQUEST_DETAIL)),
-    };
-    if let Some(Value::String(html)) = payload.get("html") {
-        if !admin_email_template_html_is_valid(html) {
-            return Err(bad_request(INVALID_HTML_DETAIL));
-        }
-    }
-    if let Some(Value::String(subject)) = payload.get("subject") {
-        if !admin_email_template_subject_is_valid(subject) {
-            return Err(bad_request(INVALID_SUBJECT_DETAIL));
-        }
-    }
-    if payload.values().any(|value| {
-        value
-            .as_str()
-            .is_some_and(|value| value.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES)
-    }) {
-        return Err(bad_request("模板预览变量超过允许大小"));
-    }
-    Ok(payload)
+    Ok(Json(json!({ "message": "模板保存成功" })))
 }
 
 async fn preview_template(
     State(state): State<AppState>,
-    AdminPath(template_type): AdminPath<String>,
+    Path(template_type): Path<String>,
     body: Bytes,
-) -> AdminResult {
-    let definition = match definition(&template_type) {
-        Ok(definition) => definition,
-        Err(response) => return Ok(response),
+) -> ApiResult<Json<Value>> {
+    let definition = definition(&template_type)?;
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(Value::Null) if body.len() <= ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_BYTES => Map::new(),
+        _ => object(&body, "模板预览请求体超过允许大小")?,
     };
-    let payload = match parse_preview_payload(&body) {
-        Ok(payload) => payload,
-        Err(response) => return Ok(response),
+    // Invalid strings are rejected; other types fall back to the stored values.
+    if let Some(Value::String(html)) = payload.get("html") {
+        if !admin_email_template_html_is_valid(html) {
+            return Err(ApiError::bad_request(INVALID_HTML));
+        }
+    }
+    if let Some(Value::String(subject)) = payload.get("subject") {
+        if !admin_email_template_subject_is_valid(subject) {
+            return Err(ApiError::bad_request(INVALID_SUBJECT));
+        }
+    }
+    let oversized = |value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|value| value.len() > ADMIN_EMAIL_TEMPLATE_MAX_PREVIEW_VALUE_BYTES)
     };
-    let stored_html = read_admin_email_template_payload(&state, definition.template_type)
-        .await?
-        .and_then(|resolved| resolved["html"].as_str().map(str::to_owned));
+    if payload.values().any(oversized) {
+        return Err(ApiError::bad_request("模板预览变量超过允许大小"));
+    }
+
+    let stored = read_admin_email_template_payload(&state, definition.template_type).await?;
+    let stored_html = stored.and_then(|stored| stored["html"].as_str().map(str::to_owned));
     let html = payload
         .get("html")
         .and_then(Value::as_str)
@@ -221,45 +194,37 @@ async fn preview_template(
         .await?;
     let app_name = system_config_string(email_app_name.as_ref())
         .or_else(|| system_config_string(smtp_from_name.as_ref()))
-        .unwrap_or_else(|| "Aether Lite".to_string());
-    let defaults = BTreeMap::from([
-        ("app_name", app_name),
-        ("code", "123456".to_string()),
-        ("expire_minutes", "30".to_string()),
-        ("email", "example@example.com".to_string()),
-        (
-            "reset_link",
-            "https://example.com/reset?token=abc123".to_string(),
-        ),
-    ]);
+        .unwrap_or_else(|| "Aether Lite".into());
+    let sample = |key: &str| match key {
+        "app_name" => Some(app_name.clone()),
+        "code" => Some("123456".into()),
+        "expire_minutes" => Some("30".into()),
+        "email" => Some("example@example.com".into()),
+        "reset_link" => Some("https://example.com/reset?token=abc123".into()),
+        _ => None,
+    };
     let variables = definition
         .variables
         .iter()
         .map(|key| {
-            let value = payload
-                .get(*key)
-                .map(|value| match value {
-                    Value::String(value) => value.clone(),
-                    Value::Null => "None".to_string(),
-                    _ => value.to_string(),
-                })
-                .or_else(|| defaults.get(key).cloned())
-                .unwrap_or_else(|| format!("{{{{{key}}}}}"));
-            ((*key).to_string(), value)
+            let value = match payload.get(*key) {
+                Some(Value::String(value)) => value.clone(),
+                Some(Value::Null) => "None".into(),
+                Some(value) => value.to_string(),
+                None => sample(key).unwrap_or_else(|| format!("{{{{{key}}}}}")),
+            };
+            ((*key).to_owned(), value)
         })
         .collect::<BTreeMap<_, _>>();
-    let rendered_html = render_admin_email_template_html(html, &variables)?;
-    Ok(Json(json!({ "html": rendered_html, "variables": variables })).into_response())
+    let html = render_admin_email_template_html(html, &variables)?;
+    Ok(Json(json!({ "html": html, "variables": variables })))
 }
 
 async fn reset_template(
     State(state): State<AppState>,
-    AdminPath(template_type): AdminPath<String>,
-) -> AdminResult {
-    let definition = match definition(&template_type) {
-        Ok(definition) => definition,
-        Err(response) => return Ok(response),
-    };
+    Path(template_type): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let definition = definition(&template_type)?;
     for key in [
         admin_email_template_subject_key(definition.template_type),
         admin_email_template_html_key(definition.template_type),
@@ -274,6 +239,5 @@ async fn reset_template(
             "subject": definition.default_subject,
             "html": definition.default_html,
         }
-    }))
-    .into_response())
+    })))
 }

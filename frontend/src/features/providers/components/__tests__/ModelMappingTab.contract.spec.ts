@@ -1,131 +1,55 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {  createSSRApp, h,  type App } from 'vue'
-import { renderToString } from '@vue/server-renderer'
+import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
-import type { ProviderWithEndpointsSummary } from '@/api/endpoints'
-import type { EndpointAPIKey } from '@/api/endpoints/keys'
 import ModelMappingTab from '../provider-tabs/ModelMappingTab.vue'
+import { updateModel } from '@/api/endpoints/models'
+import { findButton, makeModel, makeProvider } from './modelFixtures'
 
-const keyMocks = vi.hoisted(() => ({ getProviderKeys: vi.fn() }))
-vi.mock('@/api/endpoints/keys', () => keyMocks)
-
-const testMocks = vi.hoisted(() => ({
-  testModel: vi.fn(),
-  getRequestTrace: vi.fn(),
-  showError: vi.fn(),
-  showSuccess: vi.fn(),
-}))
-
-vi.mock('@/api/endpoints/providers', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/endpoints/providers')>(),
-  testModel: testMocks.testModel,
-}))
-vi.mock('@/api/requestTrace', () => ({
-  requestTraceApi: { getRequestTrace: testMocks.getRequestTrace },
-}))
-vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({ error: testMocks.showError, success: testMocks.showSuccess }),
-}))
-
-const provider: ProviderWithEndpointsSummary = {
-  id: 'provider-demo',
-  name: 'Demo Provider',
-  is_active: true,
-  active_keys: 0,
-  api_formats: [],
-  provider_priority: 0,
-
-
-  total_endpoints: 0,
-  active_endpoints: 0,
-  total_keys: 0,
-  total_models: 0,
-  active_models: 0,
-  global_model_ids: [],
-  avg_health_score: null,
-  unhealthy_endpoints: 0,
-  endpoint_health_details: [],
-  created_at: '2026-01-01T00:00:00Z',
-  updated_at: '2026-01-01T00:00:00Z',
-}
-
-
-
-
-
-function createTestKey(overrides: Partial<EndpointAPIKey>): EndpointAPIKey {
+vi.mock('@/api/endpoints/models', () => ({ updateModel: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/composables/useToast', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn() }) }))
+vi.mock('@/components/common/AlertDialog.vue', async () => {
+  const { defineComponent, h } = await import('vue')
   return {
-    id: 'test-key',
-    provider_id: provider.id,
-    name: 'Test Key',
-    api_formats: [],
-    api_key_masked: '',
-    auth_type: 'api_key',
-    internal_priority: 0,
-    cache_ttl_minutes: 0,
-    max_probe_interval_minutes: 1,
-    health_score: 1,
-    consecutive_failures: 0,
-    request_count: 0,
-    success_count: 0,
-    error_count: 0,
-    success_rate: 0,
-    avg_response_time_ms: 0,
-    is_active: true,
-    created_at: provider.created_at,
-    updated_at: provider.updated_at,
-    ...overrides,
-  }
-}
-
-const testKeys = [
-  createTestKey({ id: 'chat-key', name: 'Chat Key', api_key_masked: 'sk-****chat', api_formats: ['openai:chat'], internal_priority: 0 }),
-  createTestKey({ id: 'claude-key', name: 'Claude Key', api_formats: ['claude:messages'], internal_priority: 1 }),
-  createTestKey({ id: 'disabled-key', is_active: false, internal_priority: 2 }),
-]
-const mounted: Array<{ app: App; root: HTMLElement }> = []
-
-
-
-
-
-
-
-beforeEach(() => {
-  vi.resetAllMocks()
-  keyMocks.getProviderKeys.mockResolvedValue(testKeys)
-  testMocks.testModel.mockResolvedValue({ success: true, model: 'test-model' })
-  testMocks.getRequestTrace.mockResolvedValue(null)
-})
-
-afterEach(() => {
-  for (const { app, root } of mounted.splice(0)) {
-    app.unmount()
-    root.remove()
+    default: defineComponent({
+      props: { modelValue: Boolean },
+      emits: ['confirm'],
+      setup: (props, { emit }) => () => props.modelValue ? h('button', { onClick: () => emit('confirm') }, 'confirm-delete') : null,
+    }),
   }
 })
 
-describe('ModelMappingTab response contracts', () => {
+const mount = (props: Record<string, unknown>) =>
+  mountComponent(ModelMappingTab, { props: { provider: makeProvider(), models: [], loading: false, ...props }, withI18n: true }).root
 
-  it('keeps the module visible when a legacy or malformed preview reaches the component', async () => {
-    const props: InstanceType<typeof ModelMappingTab>['$props'] = {
-      provider,
-      models: [],
-      endpoints: [],
-      providerKeys: [],
-      loading: false,
-    }
-    Reflect.set(props, 'mappingPreview', {
-      message: '演示模式：该接口暂未模拟',
-      demo_mode: true,
+describe('ModelMappingTab', () => {
+  it('keeps the module visible when a legacy or malformed preview reaches the component', () => {
+    const root = mount({ mappingPreview: { message: 'demo', demo_mode: true } })
+    expect(root.textContent).toContain('模型映射')
+    expect(root.textContent).toContain('暂无模型映射')
+  })
+
+  it('lists exact groups before regex previews and deletes only the chosen group', async () => {
+    const model = makeModel({
+      global_model_display_name: 'Zeta',
+      provider_model_mappings: [{ name: 'a', priority: 1 }, { name: 'b', priority: 1, operations: ['compact'] }],
     })
-    const app = createSSRApp({
-      render: () => h(ModelMappingTab, props),
+    const root = mount({
+      models: [model],
+      mappingPreview: {
+        provider_id: 'provider-1', provider_name: 'p', total_keys: 1, total_matches: 1, truncated: false,
+        keys: [{
+          key_id: 'k1', key_name: 'Key One', masked_key: 'sk-1', allowed_models: [],
+          matching_global_models: [{ global_model_id: 'gm-a', global_model_name: 'alpha', display_name: 'Alpha', matched_models: [{ allowed_model: 'alpha-1', mapping_pattern: 'alpha-.*' }] }],
+        }],
+      },
     })
+    expect([...root.querySelectorAll('.font-semibold.text-sm.truncate')].map(node => node.textContent)).toEqual(['Zeta', 'Zeta', 'Alpha'])
+    expect(root.textContent).toContain('alpha-.*')
 
-    const html = await renderToString(app)
-
-    expect(html).toContain('模型映射')
-    expect(html).toContain('暂无模型映射')
+    root.querySelector<HTMLButtonElement>('button[title="删除映射"]')!.click()
+    await flushPromises()
+    findButton(root, 'confirm-delete').click()
+    await flushPromises()
+    expect(updateModel).toHaveBeenCalledWith('provider-1', 'model-1', { provider_model_mappings: [{ name: 'b', priority: 1, operations: ['compact'] }] })
   })
 })

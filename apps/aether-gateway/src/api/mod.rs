@@ -1,7 +1,11 @@
 pub(crate) mod admin;
 pub(crate) mod ai;
+mod announcements;
 pub(crate) mod backend;
 mod core;
+pub(crate) mod http;
+mod management_tokens;
+pub(crate) mod me;
 pub(crate) mod native;
 mod ops;
 pub(crate) mod public;

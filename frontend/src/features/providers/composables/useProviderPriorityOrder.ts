@@ -2,205 +2,144 @@ import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useEventListener, useRafFn } from '@vueuse/core'
 import { useI18n } from '@/i18n'
 
-interface SortableProvider {
-  id: string
-  name: string
-}
+interface PointerDrag { providerId: string; pointerId: number; startX: number; startY: number; handle: HTMLElement; scroller: HTMLElement | null }
 
-interface ProviderPointerDrag {
-  providerId: string
-  pointerId: number
-  startX: number
-  startY: number
-  handle: HTMLElement
-  scrollContainer: HTMLElement | null
-}
-
-export function useProviderPriorityOrder<Provider extends SortableProvider>(
-  providers: () => Provider[],
+/** Pointer + keyboard reordering of `[data-provider-sort-id]` items inside `container`. */
+export function useProviderPriorityOrder<P extends { id: string; name: string }>(
+  providers: () => P[],
   container: Ref<HTMLElement | null>,
-  scheduling: {
-    disabled: () => boolean
-    move: (providerId: string, targetId: string) => void
-  },
+  options: { disabled: () => boolean; move: (providerId: string, targetId: string) => void },
 ) {
   const { t } = useI18n()
-  const draggingProviderId = ref<string | null>(null)
+  const draggingId = ref<string | null>(null)
   const dropTargetId = ref<string | null>(null)
-  const pointerPosition = ref({ clientX: 0, clientY: 0 })
+  const pointer = ref({ x: 0, y: 0 })
   const announcement = ref('')
-  let pointerDrag: ProviderPointerDrag | null = null
+  let drag: PointerDrag | null = null
   let suppressClickUntil = 0
 
   const orderedProviders = computed(providers)
-
-  const draggingProvider = computed(() => orderedProviders.value.find(provider => provider.id === draggingProviderId.value))
+  const has = (id: string | undefined) => orderedProviders.value.some(provider => provider.id === id)
+  const draggingProvider = computed(() => orderedProviders.value.find(provider => provider.id === draggingId.value))
   const dragPreviewStyle = computed(() => ({
-    left: `${Math.max(8, Math.min(pointerPosition.value.clientX + 12, window.innerWidth - 208))}px`,
-    top: `${Math.max(8, Math.min(pointerPosition.value.clientY + 12, window.innerHeight - 48))}px`,
+    left: `${Math.max(8, Math.min(pointer.value.x + 12, window.innerWidth - 208))}px`,
+    top: `${Math.max(8, Math.min(pointer.value.y + 12, window.innerHeight - 48))}px`,
   }))
 
-  function moveProvider(providerId: string, targetId: string) {
-    if (scheduling.disabled()) return
-    scheduling.move(providerId, targetId)
+  function move(providerId: string, targetId: string) {
+    if (options.disabled()) return
+    options.move(providerId, targetId)
     announcement.value = t('ui.schedulingOrderUpdatedChangesTakeEffectAfterSaving')
   }
 
   function updateDropTarget() {
-    const target = document.elementFromPoint(pointerPosition.value.clientX, pointerPosition.value.clientY)
-      ?.closest<HTMLElement>('[data-provider-sort-id]')
-    const targetId = target?.dataset.providerSortId
-    dropTargetId.value = target && container.value?.contains(target)
-      && targetId !== draggingProviderId.value
-      && orderedProviders.value.some(provider => provider.id === targetId)
-      ? targetId ?? null
-      : null
+    const target = document.elementFromPoint(pointer.value.x, pointer.value.y)?.closest<HTMLElement>('[data-provider-sort-id]')
+    const id = target?.dataset.providerSortId
+    dropTargetId.value = target && container.value?.contains(target) && id !== draggingId.value && has(id) ? id ?? null : null
   }
 
-  function findScrollContainer(handle: HTMLElement): HTMLElement | null {
-    let ancestor = handle.parentElement
-    while (ancestor && ancestor !== document.body) {
-      if (/(auto|scroll)/.test(getComputedStyle(ancestor).overflowY) && ancestor.scrollHeight > ancestor.clientHeight) {
-        return ancestor
-      }
-      ancestor = ancestor.parentElement
+  function scrollParent(element: HTMLElement): HTMLElement | null {
+    for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node
     }
     return document.scrollingElement as HTMLElement | null
   }
 
+  // Auto-scroll the nearest scroll container while the pointer hovers its top/bottom edge.
   const { pause, resume } = useRafFn(() => {
-    const scrollContainer = pointerDrag?.scrollContainer
-    if (scrollContainer) {
-      const bounds = scrollContainer.getBoundingClientRect()
-      const isDocument = scrollContainer === document.scrollingElement
+    const scroller = drag?.scroller
+    if (scroller) {
+      const isDocument = scroller === document.scrollingElement
+      const bounds = scroller.getBoundingClientRect()
       const top = isDocument ? 0 : Math.max(0, bounds.top)
       const bottom = isDocument ? window.innerHeight : Math.min(window.innerHeight, bounds.bottom)
-      const pointerY = pointerPosition.value.clientY
-      const pointerX = pointerPosition.value.clientX
-      if (isDocument || (pointerX >= bounds.left && pointerX <= bounds.right)) {
-        if (pointerY < top + 48) {
-          scrollContainer.scrollTop -= Math.min(12, (top + 48 - pointerY) / 4)
-        } else if (pointerY > bottom - 48) {
-          scrollContainer.scrollTop += Math.min(12, (pointerY - bottom + 48) / 4)
-        }
+      const { x, y } = pointer.value
+      if (isDocument || (x >= bounds.left && x <= bounds.right)) {
+        if (y < top + 48) scroller.scrollTop -= Math.min(12, (top + 48 - y) / 4)
+        else if (y > bottom - 48) scroller.scrollTop += Math.min(12, (y - bottom + 48) / 4)
       }
     }
     updateDropTarget()
   }, { immediate: false })
 
   function cancelDrag() {
-    const previous = pointerDrag
-    pointerDrag = null
+    const previous = drag
+    drag = null
     pause()
-    if (draggingProviderId.value) suppressClickUntil = Date.now() + 250
-    draggingProviderId.value = null
+    if (draggingId.value) suppressClickUntil = Date.now() + 250
+    draggingId.value = null
     dropTargetId.value = null
-    if (previous?.handle.hasPointerCapture?.(previous.pointerId)) {
-      previous.handle.releasePointerCapture(previous.pointerId)
-    }
+    if (previous?.handle.hasPointerCapture?.(previous.pointerId)) previous.handle.releasePointerCapture(previous.pointerId)
   }
 
   function startDrag(providerId: string, event: PointerEvent) {
-    if (scheduling.disabled()) return
-    if (event.button !== 0 || event.isPrimary === false || orderedProviders.value.length < 2) return
-    if (!orderedProviders.value.some(provider => provider.id === providerId)) return
     const handle = event.currentTarget
-    if (!(handle instanceof HTMLElement)) return
-
+    if (options.disabled() || event.button !== 0 || event.isPrimary === false || orderedProviders.value.length < 2
+      || !has(providerId) || !(handle instanceof HTMLElement)) return
     cancelDrag()
     event.preventDefault()
     handle.focus({ preventScroll: true })
-    pointerDrag = {
-      providerId,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      handle,
-      scrollContainer: findScrollContainer(handle),
-    }
-    pointerPosition.value = { clientX: event.clientX, clientY: event.clientY }
+    drag = { providerId, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, handle, scroller: scrollParent(handle) }
+    pointer.value = { x: event.clientX, y: event.clientY }
     handle.setPointerCapture?.(event.pointerId)
   }
 
-  function handlePointerMove(event: PointerEvent) {
-    if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) return
-    pointerPosition.value = { clientX: event.clientX, clientY: event.clientY }
-    if (!draggingProviderId.value) {
-      if (Math.hypot(event.clientX - pointerDrag.startX, event.clientY - pointerDrag.startY) < 5) return
-      draggingProviderId.value = pointerDrag.providerId
-      resume()
-    }
-    event.preventDefault()
-    updateDropTarget()
-  }
-
-  function handlePointerUp(event: PointerEvent) {
-    if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) return
-    const providerId = draggingProviderId.value
-    if (providerId) {
-      pointerPosition.value = { clientX: event.clientX, clientY: event.clientY }
-      updateDropTarget()
-    }
-    const targetId = dropTargetId.value
-    cancelDrag()
-    if (providerId && targetId) moveProvider(providerId, targetId)
-  }
-
   function handleSortKeydown(providerId: string, event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      cancelDrag()
-      return
-    }
-    const directions: Record<string, number> = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }
-    const direction = directions[event.key]
-    if (direction === undefined || pointerDrag) return
+    if (event.key === 'Escape') return cancelDrag()
+    const direction = ({ ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 } as Record<string, number>)[event.key]
+    if (direction === undefined || drag) return
     event.preventDefault()
     const index = orderedProviders.value.findIndex(provider => provider.id === providerId)
     const target = orderedProviders.value[index + direction]
     if (index < 0 || !target) return
     const handle = event.currentTarget as HTMLElement
-    moveProvider(providerId, target.id)
+    move(providerId, target.id)
     void nextTick(() => handle.focus({ preventScroll: true }))
   }
 
+  /** Capture-phase click guard so the click that ends a drag never opens a row. */
   function handleSortClick(event: MouseEvent) {
-    if (!draggingProviderId.value && Date.now() >= suppressClickUntil) return
+    if (!draggingId.value && Date.now() >= suppressClickUntil) return
     suppressClickUntil = 0
     event.preventDefault()
     event.stopPropagation()
   }
 
-  function sortItemClass(providerId: string) {
-    return {
-      'opacity-40': draggingProviderId.value === providerId,
-      'ring-2 ring-inset ring-primary/60 bg-primary/5': dropTargetId.value === providerId,
-    }
-  }
+  const sortItemClass = (providerId: string) => ({
+    'opacity-40': draggingId.value === providerId,
+    'ring-2 ring-inset ring-primary/60 bg-primary/5': dropTargetId.value === providerId,
+  })
 
-  watch(() => providers().map(provider => provider.id), cancelDrag, { immediate: true })
-  useEventListener(window, 'pointermove', handlePointerMove, { passive: false })
-  useEventListener(window, 'pointerup', handlePointerUp)
-  useEventListener(window, 'pointercancel', (event) => {
-    if (pointerDrag?.pointerId === event.pointerId) cancelDrag()
+  const ownsPointer = (event: PointerEvent) => drag?.pointerId === event.pointerId
+  useEventListener(window, 'pointermove', (event: PointerEvent) => {
+    if (!drag || !ownsPointer(event)) return
+    pointer.value = { x: event.clientX, y: event.clientY }
+    if (!draggingId.value) {
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return
+      draggingId.value = drag.providerId
+      resume()
+    }
+    event.preventDefault()
+    updateDropTarget()
+  }, { passive: false })
+  useEventListener(window, 'pointerup', (event: PointerEvent) => {
+    if (!ownsPointer(event)) return
+    const providerId = draggingId.value
+    if (providerId) {
+      pointer.value = { x: event.clientX, y: event.clientY }
+      updateDropTarget()
+    }
+    const targetId = dropTargetId.value
+    cancelDrag()
+    if (providerId && targetId) move(providerId, targetId)
   })
-  useEventListener(window, 'lostpointercapture', (event) => {
-    if (pointerDrag?.pointerId === event.pointerId) cancelDrag()
-  })
+  for (const type of ['pointercancel', 'lostpointercapture'] as const) {
+    useEventListener(window, type, (event: PointerEvent) => { if (ownsPointer(event)) cancelDrag() })
+  }
   useEventListener(window, 'blur', cancelDrag)
-  useEventListener(window, 'keydown', (event) => {
-    if (event.key === 'Escape') cancelDrag()
-  })
+  useEventListener(window, 'keydown', (event: KeyboardEvent) => { if (event.key === 'Escape') cancelDrag() })
+  watch(() => providers().map(provider => provider.id), cancelDrag, { immediate: true })
   onScopeDispose(cancelDrag)
 
-  return {
-    orderedProviders,
-    draggingProvider,
-    dragPreviewStyle,
-    announcement,
-    startDrag,
-    cancelDrag,
-    handleSortKeydown,
-    handleSortClick,
-    sortItemClass,
-  }
+  return { orderedProviders, draggingProvider, dragPreviewStyle, announcement, startDrag, cancelDrag, handleSortKeydown, handleSortClick, sortItemClass }
 }

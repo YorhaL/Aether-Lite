@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
-use super::{GatewayDataState, StoredSystemConfigEntry};
+use super::{GatewayDataState, SystemConfigEntry};
 
 impl GatewayDataState {
     #[cfg(test)]
@@ -21,18 +21,14 @@ impl GatewayDataState {
     where
         I: IntoIterator<Item = (String, serde_json::Value)>,
     {
-        let now_unix_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
         let values = entries
             .into_iter()
             .map(|(key, value)| {
-                let entry = StoredSystemConfigEntry {
+                let entry = SystemConfigEntry {
                     key: key.clone(),
                     value,
                     description: None,
-                    updated_at_unix_secs: Some(now_unix_secs),
+                    updated_at: Some(chrono::Utc::now()),
                 };
                 (key, entry)
             })

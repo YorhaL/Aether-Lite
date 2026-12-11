@@ -13,18 +13,24 @@ const savedRules: ProviderEndpointRules = {
   body_rules: [{ action: 'set', path: 'auth.token', value: 'body-secret' }],
   response_header_rules: [{ action: 'set', key: 'x-auth', value: 'response-secret' }],
 }
-
+const emptyRules: ProviderEndpointRules = { header_rules: [], body_rules: [], response_header_rules: [] }
 const settle = () => flushPromises(5)
 
-function mountDialog(open = true) {
+async function mountDialog(open = true) {
   const props = reactive({ modelValue: open, endpointId: 'endpoint-1' as string | null })
-  const { root, app } = mountComponent(defineComponent({
-    setup: () => () => h(EndpointRulesRevealDialog, {
-      ...props,
-      'onUpdate:modelValue': (value: boolean) => { props.modelValue = value },
-    }),
+  const { root } = mountComponent(defineComponent({
+    setup: () => () => h(EndpointRulesRevealDialog, { ...props, 'onUpdate:modelValue': (v: boolean) => { props.modelValue = v } }),
   }))
-  return { props, root, app }
+  await settle()
+  const shown = () => root.querySelector('textarea')
+  return { props, root, shown, json: () => JSON.parse(shown()!.value), signal: (call = 0) => api.revealEndpointRules.mock.calls[call][1] as AbortSignal }
+}
+
+/** Makes the next reveal request hang until the returned resolver is called. */
+function deferNextReveal() {
+  let resolve!: (rules: ProviderEndpointRules) => void
+  api.revealEndpointRules.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  return (rules: ProviderEndpointRules) => resolve(rules)
 }
 
 beforeEach(() => {
@@ -33,65 +39,55 @@ beforeEach(() => {
 
 describe('endpoint rule reveal', () => {
   it('fetches only on demand and displays saved rules read-only', async () => {
-    const { props, root } = mountDialog(false)
-    await settle()
+    const { props, shown, json } = await mountDialog(false)
     expect(api.revealEndpointRules).not.toHaveBeenCalled()
     props.modelValue = true
     await settle()
     expect(api.revealEndpointRules).toHaveBeenCalledOnce()
     expect(api.revealEndpointRules.mock.calls[0][0]).toBe('endpoint-1')
-    const textarea = root.querySelector('textarea')!
-    expect(JSON.parse(textarea.value)).toEqual(savedRules)
-    expect(textarea.readOnly).toBe(true)
+    expect(json()).toEqual(savedRules)
+    expect(shown()!.readOnly).toBe(true)
   })
 
   it('clears plaintext on close and fetches again instead of caching', async () => {
-    const { props, root } = mountDialog()
-    await settle()
-    const signal = api.revealEndpointRules.mock.calls[0][1] as AbortSignal
+    const { props, root, shown, json, signal } = await mountDialog()
     root.querySelector('button')!.click()
     await settle()
-    expect(signal.aborted).toBe(true)
-    expect(root.querySelector('textarea')).toBeNull()
-    api.revealEndpointRules.mockResolvedValue({ ...savedRules, body_rules: [] })
+    expect(signal().aborted).toBe(true)
+    expect(shown()).toBeNull()
+    api.revealEndpointRules.mockResolvedValue(emptyRules)
     props.modelValue = true
     await settle()
     expect(api.revealEndpointRules).toHaveBeenCalledTimes(2)
-    expect(JSON.parse(root.querySelector('textarea')!.value).body_rules).toEqual([])
+    expect(json().body_rules).toEqual([])
   })
 
   it('ignores an old endpoint response after switching endpoints', async () => {
-    let resolveFirst!: (rules: ProviderEndpointRules) => void
-    api.revealEndpointRules.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
-    const { props, root } = mountDialog()
-    await settle()
-    const oldSignal = api.revealEndpointRules.mock.calls[0][1] as AbortSignal
+    const resolveFirst = deferNextReveal()
+    const { props, json, signal } = await mountDialog()
+    api.revealEndpointRules.mockResolvedValue(emptyRules)
     props.endpointId = 'endpoint-2'
-    api.revealEndpointRules.mockResolvedValue({ header_rules: [], body_rules: [], response_header_rules: [] })
     await settle()
-    expect(oldSignal.aborted).toBe(true)
+    expect(signal().aborted).toBe(true)
     resolveFirst(savedRules)
     await settle()
-    expect(JSON.parse(root.querySelector('textarea')!.value).header_rules).toEqual([])
+    expect(json().header_rules).toEqual([])
   })
 
   it('ignores an in-flight response after the dialog closes', async () => {
-    let resolveRequest!: (rules: ProviderEndpointRules) => void
-    api.revealEndpointRules.mockImplementationOnce(() => new Promise(resolve => { resolveRequest = resolve }))
-    const { props, root } = mountDialog()
-    await settle()
+    const resolve = deferNextReveal()
+    const { props, root, shown } = await mountDialog()
     props.modelValue = false
     await settle()
-    resolveRequest(savedRules)
+    resolve(savedRules)
     await settle()
-    expect(root.querySelector('textarea')).toBeNull()
+    expect(shown()).toBeNull()
     expect(root.innerHTML).not.toContain('secret')
   })
 
   it('does not expose API error details in the dialog', async () => {
     api.revealEndpointRules.mockRejectedValue(new Error('Bearer upstream-secret'))
-    const { root } = mountDialog()
-    await settle()
+    const { root } = await mountDialog()
     expect(root.querySelector('[role="alert"]')).not.toBeNull()
     expect(root.innerHTML).not.toContain('upstream-secret')
   })

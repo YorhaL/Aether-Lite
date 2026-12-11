@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref } from 'vue'
-import { cleanupMounted, mountComponent } from '@/tests/helpers/mount'
+import { nextTick } from 'vue'
+import { cleanupMounted } from '@/tests/helpers/mount'
 import { AxiosError } from 'axios'
 import type { RequestBodyField, RequestDetail } from '@/api/dashboard'
 import { BodyDocumentError } from '../../utils/body-document-protocol'
-import RequestDetailDrawer from '../RequestDetailDrawer.vue'
+import { buildRequestDetail, openRequestDetailDrawer } from './RequestDetailDrawer.fixtures'
 
 const mocks = vi.hoisted(() => ({ getRequestDetail: vi.fn(), getRequestBody: vi.fn(), load: vi.fn(), copyToClipboard: vi.fn() }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard }) }))
@@ -47,28 +47,23 @@ afterEach(async () => {
 })
 
 function buildDetail(captured: boolean): RequestDetail {
-  return {
-    id: 'usage-full-capture', request_id: 'req-full-capture',
-    user: { id: 'user-1', username: 'test-user', email: 'test@example.com' },
-    api_key: { id: 'key-1', name: 'test-key', display: 'test-key' },
-    provider: 'test-provider', api_format: 'openai:chat', model: 'test-model',
-    tokens: { input: 10, output: 20, total: 30 }, cost: { input: 0, output: 0, total: 0 },
-    request_type: 'chat', is_stream: false, status: 'completed', status_code: 200,
-    response_time_ms: 10, created_at: '2026-09-07T00:00:00Z',
+  return buildRequestDetail({
+    id: 'usage-full-capture',
+    request_id: 'req-full-capture',
+    api_format: 'openai:chat',
+    tokens: { input: 10, output: 20, total: 30 },
     request_headers: { 'content-type': 'application/json', authorization: '[redacted]' },
-    has_request_body: captured, has_provider_request_body: false,
-    has_response_body: captured, has_client_response_body: false,
-  }
+    has_request_body: captured,
+    has_provider_request_body: false,
+    has_response_body: captured,
+    has_client_response_body: false,
+  })
 }
 
 async function openDrawer() {
-  const isOpen = ref(false)
-  const requestId = ref('usage-full-capture')
-  mountComponent(defineComponent({ setup: () => () => h(RequestDetailDrawer, { isOpen: isOpen.value, requestId: requestId.value }) }))
-  isOpen.value = true
-  await nextTick()
+  const host = await openRequestDetailDrawer('usage-full-capture')
   await vi.waitFor(() => expect(findButton('请求头')).toBeDefined())
-  return { isOpen, requestId }
+  return host
 }
 function findButton(label: string) {
   return [...document.body.querySelectorAll('button')].find(button => button.textContent?.trim() === label)

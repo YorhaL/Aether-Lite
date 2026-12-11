@@ -1,20 +1,17 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, reactive, ref, type ComponentPublicInstance } from 'vue'
 import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 import EndpointFormDialog from '../EndpointFormDialog.vue'
+import { refreshJson, rulePanelChanged, setRuleField, type EndpointDraft } from '../endpoint-rules'
 import type { ProviderEndpoint, ProviderWithEndpointsSummary } from '@/api/endpoints'
 
-const api = vi.hoisted(() => ({
-  createEndpoint: vi.fn(),
-  getDefaultBodyRules: vi.fn().mockResolvedValue({ body_rules: [] }),
-  updateEndpoint: vi.fn(),
-  deleteEndpoint: vi.fn(),
-}))
+const api = vi.hoisted(() => ({ createEndpoint: vi.fn(), updateEndpoint: vi.fn(), deleteEndpoint: vi.fn() }))
+const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
 vi.mock('@/api/endpoints', () => api)
 vi.mock('@/api/admin', () => ({ adminApi: { getApiFormats: vi.fn().mockResolvedValue({ formats: [] }) } }))
-vi.mock('@/composables/useToast', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }) }))
-vi.mock('@/stores/proxy-nodes', () => ({ useProxyNodesStore: () => ({ nodes: [], ensureLoaded: vi.fn() }) }))
-vi.mock('../ProxyNodeSelect.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/composables/useToast', () => ({ useToast: () => toast }))
 vi.mock('../EndpointConditionEditor.vue', () => ({ default: { render: () => null } }))
 vi.mock('../EndpointRulesRevealDialog.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/common/AlertDialog.vue', () => ({ default: { render: () => null } }))
@@ -22,14 +19,7 @@ vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs'))
 
 interface DialogState {
   localEndpoints: ProviderEndpoint[]
-  endpointEditStates: Record<string, unknown>
-  endpointRulesJsonDirty: Record<string, boolean>
-  endpointRulesJsonDraft: Record<string, string>
-  enterEndpointRulesJsonMode: (endpoint: ProviderEndpoint) => void
-  updateEndpointRulesJsonDraft: (endpointId: string, value: string) => void
-  getEndpointEditRules: (endpointId: string) => Array<{ value: string, retainValue: boolean }>
-  updateEndpointRuleField: (endpointId: string, index: number, field: 'value', value: string) => void
-  hasRulePanelChanges: (endpoint: ProviderEndpoint) => boolean
+  drafts: Record<string, EndpointDraft>
   saveEndpoint: (endpoint: ProviderEndpoint) => Promise<void>
 }
 
@@ -42,119 +32,98 @@ const endpoint: ProviderEndpoint = {
 }
 const settle = () => flushPromises(5)
 
-async function mountDialog() {
-  const props = reactive({
-    modelValue: true,
-    provider: { id: 'provider-1', name: 'Custom' } as ProviderWithEndpointsSummary,
-    endpoints: [structuredClone(endpoint)],
-  })
+async function mountDialog(endpoints = [structuredClone(endpoint)]) {
+  const props = reactive({ modelValue: true, provider: { id: 'provider-1', name: 'Custom' } as ProviderWithEndpointsSummary, endpoints })
   const component = ref<ComponentPublicInstance>()
   mountComponent(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
   await settle()
-  const { setupState: state } = component.value!.$ as unknown as { setupState: DialogState }
-  return { props, state }
+  const state = (component.value!.$ as unknown as { setupState: DialogState }).setupState
+  const draft = () => state.drafts[endpoints[0].id]
+  const editSecret = (value: string) => setRuleField(draft().rules.header[0], 'value', value)
+  const dirty = () => rulePanelChanged(draft(), state.localEndpoints[0])
+  return { props, state, draft, editSecret, dirty, save: () => state.saveEndpoint(state.localEndpoints[0]) }
+}
+
+/** Makes the next save hang until the returned callback resolves it with the stored endpoint. */
+function deferSave() {
+  let resolveSave!: (saved: ProviderEndpoint) => void
+  api.updateEndpoint.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve }))
+  return () => resolveSave(structuredClone(endpoint))
 }
 
 beforeEach(() => {
   api.updateEndpoint.mockReset().mockResolvedValue(structuredClone(endpoint))
+  toast.error.mockReset()
 })
 
 describe('endpoint rule saving', () => {
   it('resets dirty state from the saved projection and preserves the new secret marker', async () => {
-    const { state } = await mountDialog()
-    state.updateEndpointRuleField(endpoint.id, 0, 'value', 'replacement-secret')
-    expect(state.hasRulePanelChanges(state.localEndpoints[0])).toBe(true)
-    await state.saveEndpoint(state.localEndpoints[0])
-    await settle()
-    expect(api.updateEndpoint).toHaveBeenCalledWith(endpoint.id, {
-      header_rules: [{ action: 'set', key: 'x-auth', value: 'replacement-secret' }],
-    })
-    expect(state.getEndpointEditRules(endpoint.id)[0]).toMatchObject({ value: '***', retainValue: true })
-    expect(state.hasRulePanelChanges(state.localEndpoints[0])).toBe(false)
-    expect(state.endpointRulesJsonDirty[endpoint.id]).toBe(false)
+    const { draft, editSecret, dirty, save } = await mountDialog()
+    editSecret('replacement-secret')
+    expect(dirty()).toBe(true)
+    await save()
+    expect(api.updateEndpoint).toHaveBeenCalledWith(endpoint.id, { header_rules: [{ action: 'set', key: 'x-auth', value: 'replacement-secret' }] })
+    expect(draft().rules.header[0]).toMatchObject({ value: '***', retainValue: true })
+    expect(dirty()).toBe(false)
   })
 
   it('does not overwrite newer edits when a save finishes', async () => {
-    let resolveSave!: (saved: ProviderEndpoint) => void
-    api.updateEndpoint.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve }))
-    const { state } = await mountDialog()
-    state.updateEndpointRuleField(endpoint.id, 0, 'value', 'first-edit')
-    const saving = state.saveEndpoint(state.localEndpoints[0])
-    state.updateEndpointRuleField(endpoint.id, 0, 'value', 'newer-edit')
-    resolveSave(structuredClone(endpoint))
+    const finishSave = deferSave()
+    const { draft, editSecret, dirty, save } = await mountDialog()
+    editSecret('first-edit')
+    const saving = save()
+    editSecret('newer-edit')
+    finishSave()
     await saving
-    expect(state.getEndpointEditRules(endpoint.id)[0].value).toBe('newer-edit')
-    expect(state.hasRulePanelChanges(state.localEndpoints[0])).toBe(true)
+    expect(draft().rules.header[0].value).toBe('newer-edit')
+    expect(dirty()).toBe(true)
   })
 
   it('refreshes JSON mode with the saved projection instead of retaining submitted plaintext', async () => {
-    const { state } = await mountDialog()
-    state.enterEndpointRulesJsonMode(state.localEndpoints[0])
-    state.updateEndpointRulesJsonDraft(endpoint.id, JSON.stringify({
-      header_rules: [{ action: 'set', key: 'x-auth', value: 'json-secret' }],
-      body_rules: [], response_header_rules: [],
-    }))
-    await state.saveEndpoint(state.localEndpoints[0])
-    const savedDraft = state.endpointRulesJsonDraft[endpoint.id]
-    expect(savedDraft).not.toContain('json-secret')
-    expect(JSON.parse(savedDraft).header_rules[0]).toMatchObject({ value: '***', has_value: true })
-    expect(state.endpointRulesJsonDirty[endpoint.id]).toBe(false)
-    expect(state.hasRulePanelChanges(state.localEndpoints[0])).toBe(false)
+    const { draft, dirty, save } = await mountDialog()
+    refreshJson(draft())
+    Object.assign(draft(), {
+      jsonDirty: true,
+      json: JSON.stringify({ header_rules: [{ action: 'set', key: 'x-auth', value: 'json-secret' }], body_rules: [], response_header_rules: [] }),
+    })
+    await save()
+    expect(draft().json).not.toContain('json-secret')
+    expect(JSON.parse(draft().json!).header_rules[0]).toMatchObject({ value: '***', has_value: true })
+    expect(draft().jsonDirty).toBe(false)
+    expect(dirty()).toBe(false)
   })
 
   it('clears secret drafts on close and ignores the stale save response', async () => {
-    let resolveSave!: (saved: ProviderEndpoint) => void
-    api.updateEndpoint.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve }))
-    const { props, state } = await mountDialog()
-    state.updateEndpointRuleField(endpoint.id, 0, 'value', 'unsaved-secret')
-    const saving = state.saveEndpoint(state.localEndpoints[0])
+    const finishSave = deferSave()
+    const { props, state, editSecret, save } = await mountDialog()
+    editSecret('unsaved-secret')
+    const saving = save()
     props.modelValue = false
     await settle()
-    resolveSave(structuredClone(endpoint))
+    finishSave()
     await saving
-    expect(state.endpointEditStates).toEqual({})
+    expect(state.drafts).toEqual({})
     expect(state.localEndpoints).toEqual([])
   })
 
-  it('allows saving an endpoint when an existing regex_replace rule retains its redacted pattern', async () => {
+  it('saves a URL change while a regex rule retains its redacted pattern', async () => {
     const regexEndpoint: ProviderEndpoint = {
-      ...structuredClone(endpoint),
-      id: 'endpoint-regex',
-      header_rules: [],
-      body_rules: [
-        {
-          action: 'regex_replace',
-          path: 'messages.0.content',
-          pattern: '***',
-          has_pattern: true,
-          replacement: '***',
-          has_replacement: true,
-        },
-      ],
+      ...structuredClone(endpoint), id: 'endpoint-regex', header_rules: [],
+      body_rules: [{ action: 'regex_replace', path: 'messages.0.content', pattern: '***', has_pattern: true, replacement: '***', has_replacement: true }],
     }
     api.updateEndpoint.mockResolvedValueOnce(structuredClone(regexEndpoint))
-    const props = reactive({
-      modelValue: true,
-      provider: { id: 'provider-1', name: 'Custom' } as ProviderWithEndpointsSummary,
-      endpoints: [regexEndpoint],
-    })
-    const component = ref<ComponentPublicInstance>()
-    mountComponent(defineComponent({ setup: () => () => h(EndpointFormDialog, { ...props, ref: component }) }))
-    await settle()
-    const { setupState: state } = component.value!.$ as unknown as {
-      setupState: DialogState & {
-        endpointEditStates: Record<string, { url: string }>
-        getBodyValidationErrorForEndpoint: (endpointId: string) => string | null
-      }
-    }
+    const { draft, save } = await mountDialog([regexEndpoint])
+    draft().url = 'https://updated.example.test'
+    await save()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(api.updateEndpoint).toHaveBeenCalledWith(regexEndpoint.id, { base_url: 'https://updated.example.test' })
+  })
 
-    expect(state.getBodyValidationErrorForEndpoint(regexEndpoint.id)).toBeNull()
-    state.endpointEditStates[regexEndpoint.id].url = 'https://updated.example.test'
-    await state.saveEndpoint(state.localEndpoints[0])
-    await settle()
-
-    expect(api.updateEndpoint).toHaveBeenCalledWith(regexEndpoint.id, {
-      base_url: 'https://updated.example.test',
-    })
+  it('portals the format selector outside the clipped dialog', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/features/providers/components/EndpointFormDialog.vue'), 'utf8')
+    const at = source.indexOf('v-model="newEndpoint.api_format"')
+    const selector = source.slice(source.lastIndexOf('<Select', at), source.indexOf('</Select>', at))
+    expect(selector).toContain(':disable-portal="false"')
+    expect(selector).toContain('var(--radix-select-content-available-height)')
   })
 })

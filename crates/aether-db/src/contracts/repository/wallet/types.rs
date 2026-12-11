@@ -76,35 +76,33 @@ impl StoredWalletSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct AdminWalletListQuery {
-    pub user_id: Option<String>,
-    pub status: Option<String>,
-    pub owner_type: Option<String>,
-    pub limit: usize,
-    pub offset: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StoredAdminWalletListItem {
+/// A wallet as the admin console shows it, with its owner resolved.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, serde::Serialize)]
+pub struct AdminWallet {
     pub id: String,
     pub user_id: Option<String>,
     pub api_key_id: Option<String>,
+    /// `user`, `api_key` or `orphaned`.
+    pub owner_type: String,
+    pub owner_name: Option<String>,
     pub balance: f64,
-    pub limit_mode: String,
     pub currency: String,
     pub status: String,
+    pub limit_mode: String,
+    pub unlimited: bool,
     pub total_consumed: f64,
-    pub user_name: Option<String>,
-    pub api_key_name: Option<String>,
-    pub created_at_unix_ms: Option<u64>,
-    pub updated_at_unix_secs: Option<u64>,
+    #[serde(serialize_with = "crate::serde_time::rfc3339_opt")]
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(serialize_with = "crate::serde_time::rfc3339")]
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct StoredAdminWalletListPage {
-    pub items: Vec<StoredAdminWalletListItem>,
-    pub total: u64,
+#[derive(Debug, Clone, Default)]
+pub struct AdminWalletFilter {
+    pub user_id: Option<String>,
+    pub status: Option<String>,
+    /// `user` or `api_key`.
+    pub owner_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

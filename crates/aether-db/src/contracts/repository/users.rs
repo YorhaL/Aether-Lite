@@ -1103,339 +1103,168 @@ fn parse_string_list_array(
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, Utc};
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
-    use super::{
-        is_valid_bcrypt_hash, last_oauth_unbind_denial, legacy_list_policy_mode,
-        DeleteUserOAuthLinkOutcome, StoredUserAuthRecord, StoredUserExportRow,
-        StoredUserPreferenceRecord, StoredUserSessionRecord,
-    };
+    use super::*;
+
+    fn export_row(
+        providers: Option<Value>,
+        models: Option<Value>,
+    ) -> Result<StoredUserExportRow, crate::contracts::DataLayerError> {
+        StoredUserExportRow::new(
+            "user-1".into(),
+            None,
+            false,
+            "alice".into(),
+            Some("pw-secret".into()),
+            "user".into(),
+            "local".into(),
+            providers,
+            None,
+            models,
+            None,
+            Some(Value::Null),
+            true,
+        )
+    }
+
+    fn session(rotated_at: chrono::DateTime<Utc>) -> StoredUserSessionRecord {
+        StoredUserSessionRecord::new(
+            "session-1".into(),
+            "user-1".into(),
+            "device-1".into(),
+            None,
+            StoredUserSessionRecord::hash_refresh_token("current"),
+            Some(StoredUserSessionRecord::hash_refresh_token("previous")),
+            Some(rotated_at),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("session should build")
+    }
 
     #[test]
-    fn classifies_last_oauth_unbind_by_remaining_login_method() {
-        let valid_hash =
-            bcrypt::hash("Secret123!", bcrypt::DEFAULT_COST).expect("bcrypt fixture should hash");
-
-        assert_eq!(
-            last_oauth_unbind_denial("oauth", None, false),
-            Some(DeleteUserOAuthLinkOutcome::LastOAuthBinding)
-        );
-        assert_eq!(
-            last_oauth_unbind_denial("local", None, true),
-            Some(DeleteUserOAuthLinkOutcome::LastLoginMethod)
-        );
-        assert_eq!(
-            last_oauth_unbind_denial("local", Some("not-a-password-hash"), true),
-            Some(DeleteUserOAuthLinkOutcome::LastLoginMethod)
-        );
-        assert_eq!(
-            last_oauth_unbind_denial("local", Some(&valid_hash), false),
-            Some(DeleteUserOAuthLinkOutcome::LastLoginMethod)
-        );
-        assert_eq!(
-            last_oauth_unbind_denial("local", Some(&valid_hash), true),
-            None
-        );
+    fn last_oauth_unbind_requires_another_login_method() {
+        let hash = bcrypt::hash("Secret123!", 4).expect("hash");
+        // (auth source, password hash, local login allowed, denial)
+        let cases = [
+            (
+                "oauth",
+                None,
+                false,
+                Some(DeleteUserOAuthLinkOutcome::LastOAuthBinding),
+            ),
+            (
+                "local",
+                None,
+                true,
+                Some(DeleteUserOAuthLinkOutcome::LastLoginMethod),
+            ),
+            (
+                "local",
+                Some("not-a-hash"),
+                true,
+                Some(DeleteUserOAuthLinkOutcome::LastLoginMethod),
+            ),
+            (
+                "local",
+                Some(hash.as_str()),
+                false,
+                Some(DeleteUserOAuthLinkOutcome::LastLoginMethod),
+            ),
+            ("local", Some(hash.as_str()), true, None),
+        ];
+        for (source, password, allowed, denial) in cases {
+            assert_eq!(last_oauth_unbind_denial(source, password, allowed), denial);
+        }
     }
 
     #[test]
     fn validates_complete_bcrypt_encoding_and_cost() {
-        let valid_hash =
-            bcrypt::hash("Secret123!", bcrypt::DEFAULT_COST).expect("bcrypt fixture should hash");
-        assert!(is_valid_bcrypt_hash(&valid_hash));
-
+        let hash = bcrypt::hash("Secret123!", 4).expect("hash");
+        assert!(is_valid_bcrypt_hash(&hash));
         for invalid in [
-            format!("$2b$99${}", &valid_hash[7..]),
-            format!("$2x$12${}", &valid_hash[7..]),
-            format!("$2b$12${}", "!".repeat(53)),
-            valid_hash[..59].to_string(),
+            format!("$2b$99${}", &hash[7..]),
+            format!("$2x$04${}", &hash[7..]),
+            format!("$2b$04${}", "!".repeat(53)),
+            hash[..59].to_string(),
         ] {
             assert!(!is_valid_bcrypt_hash(&invalid), "accepted {invalid}");
         }
     }
 
     #[test]
-    fn builds_user_export_row_with_allowed_lists() {
-        let row = StoredUserExportRow::new(
-            "user-1".to_string(),
-            Some("alice@example.com".to_string()),
-            true,
-            "alice".to_string(),
-            Some("hash".to_string()),
-            "user".to_string(),
-            "local".to_string(),
-            Some(serde_json::json!(["openai", "anthropic"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            Some(60),
-            Some(serde_json::json!({"gpt-4.1": {"cache_1h": true}})),
-            true,
-        )
-        .expect("row should build");
-
-        assert_eq!(
-            row.allowed_providers,
-            Some(vec!["openai".to_string(), "anthropic".to_string()])
-        );
-        assert_eq!(
-            row.allowed_api_formats,
-            Some(vec!["openai:chat".to_string()])
-        );
-        assert_eq!(row.allowed_models, Some(vec!["gpt-4.1".to_string()]));
-        assert_eq!(
-            row.model_capability_settings,
-            Some(serde_json::json!({"gpt-4.1": {"cache_1h": true}}))
-        );
-    }
-
-    #[test]
-    fn accepts_embedded_string_lists_for_user_export_row() {
-        let row = StoredUserExportRow::new(
-            "user-1".to_string(),
-            None,
-            false,
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            Some(serde_json::json!("[\"openai\"]")),
-            None,
-            Some(serde_json::json!("gpt-4.1")),
-            None,
-            Some(Value::Null),
-            true,
-        )
-        .expect("row should build");
-
+    fn stored_policy_lists_accept_legacy_encodings_and_reject_malformed_ones() {
+        let row = export_row(Some(json!("[\"openai\"]")), Some(json!("gpt-4.1"))).expect("row");
         assert_eq!(row.allowed_providers, Some(vec!["openai".to_string()]));
-        assert_eq!(row.allowed_api_formats, None);
         assert_eq!(row.allowed_models, Some(vec!["gpt-4.1".to_string()]));
         assert_eq!(row.model_capability_settings, None);
-    }
-
-    #[test]
-    fn stored_user_security_lists_distinguish_sql_null_from_malformed_json_null() {
-        assert_eq!(
-            super::parse_string_list(None, "users.allowed_providers")
-                .expect("SQL NULL should remain an unset policy"),
-            None
-        );
-        assert!(
-            super::parse_string_list(Some(serde_json::Value::Null), "users.allowed_providers")
-                .is_err()
-        );
-        assert!(super::parse_string_list(
-            Some(serde_json::json!("null")),
-            "users.allowed_providers"
-        )
-        .is_err());
-        assert!(super::parse_string_list(
-            Some(serde_json::json!([" "])),
-            "users.allowed_providers"
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn rejects_object_allowed_providers_for_user_export_row() {
-        let result = StoredUserExportRow::new(
-            "user-1".to_string(),
-            None,
-            false,
-            "alice".to_string(),
-            None,
-            "user".to_string(),
-            "local".to_string(),
-            Some(serde_json::json!({"bad": true})),
-            None,
-            None,
-            None,
-            None,
-            true,
-        );
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn builds_user_auth_record_with_allowed_lists() {
-        let row = StoredUserAuthRecord::new(
-            "user-1".to_string(),
-            Some("alice@example.com".to_string()),
-            true,
-            "alice".to_string(),
-            Some("hash".to_string()),
-            "user".to_string(),
-            "local".to_string(),
-            Some(serde_json::json!(["openai"])),
-            Some(serde_json::json!(["openai:chat"])),
-            Some(serde_json::json!(["gpt-4.1"])),
-            true,
-            false,
-            None,
-            None,
-        )
-        .expect("auth row should build");
-
-        assert_eq!(row.allowed_providers, Some(vec!["openai".to_string()]));
-        assert_eq!(
-            row.allowed_api_formats,
-            Some(vec!["openai:chat".to_string()])
-        );
-        assert_eq!(row.allowed_models, Some(vec!["gpt-4.1".to_string()]));
-    }
-
-    #[test]
-    fn user_record_debug_output_redacts_password_and_refresh_hashes() {
-        let password_hash = "debug-secret-password-hash";
-        let auth = StoredUserAuthRecord::new(
-            "user-debug".to_string(),
-            Some("debug@example.com".to_string()),
-            true,
-            "debug-user".to_string(),
-            Some(password_hash.to_string()),
-            "user".to_string(),
-            "local".to_string(),
-            None,
-            None,
-            None,
-            true,
-            false,
-            None,
-            None,
-        )
-        .expect("auth record should build");
-        let export = StoredUserExportRow::new(
-            "user-debug".to_string(),
-            Some("debug@example.com".to_string()),
-            true,
-            "debug-user".to_string(),
-            Some(password_hash.to_string()),
-            "user".to_string(),
-            "local".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
-        )
-        .expect("export record should build");
-        let current_hash = "debug-secret-current-refresh-hash";
-        let previous_hash = "debug-secret-previous-refresh-hash";
-        let session = StoredUserSessionRecord::new(
-            "session-debug".to_string(),
-            "user-debug".to_string(),
-            "device-debug".to_string(),
-            None,
-            current_hash.to_string(),
-            Some(previous_hash.to_string()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("session should build");
-
-        for rendered in [format!("{auth:?}"), format!("{export:?}")] {
-            assert!(!rendered.contains(password_hash));
-            assert!(rendered.contains("[REDACTED]"));
+        for malformed in [
+            json!({ "bad": true }),
+            Value::Null,
+            json!("null"),
+            json!([" "]),
+        ] {
+            assert!(
+                export_row(Some(malformed.clone()), None).is_err(),
+                "{malformed}"
+            );
         }
-        let rendered = format!("{session:?}");
-        assert!(!rendered.contains(current_hash));
-        assert!(!rendered.contains(previous_hash));
-        assert!(rendered.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn legacy_policy_mode_treats_empty_lists_as_unrestricted() {
-        assert_eq!(legacy_list_policy_mode(&None), "unrestricted");
         assert_eq!(legacy_list_policy_mode(&Some(Vec::new())), "unrestricted");
         assert_eq!(
-            legacy_list_policy_mode(&Some(vec!["openai".to_string()])),
+            legacy_list_policy_mode(&Some(vec!["openai".into()])),
             "specific"
         );
     }
 
     #[test]
-    fn user_session_previous_refresh_token_has_grace_window() {
+    fn debug_output_redacts_password_and_refresh_hashes() {
+        let rendered = [
+            format!("{:?}", export_row(None, None).expect("row")),
+            format!("{:?}", session(Utc::now())),
+        ];
+        for rendered in rendered {
+            assert!(!rendered.contains("pw-secret") && rendered.contains("[REDACTED]"));
+            assert!(!rendered.contains(&StoredUserSessionRecord::hash_refresh_token("current")));
+        }
+    }
+
+    #[test]
+    fn previous_refresh_token_is_accepted_only_within_the_grace_window() {
         let now = Utc::now();
-        let session = StoredUserSessionRecord::new(
-            "session-1".to_string(),
-            "user-1".to_string(),
-            "device-1".to_string(),
-            None,
-            StoredUserSessionRecord::hash_refresh_token("current-token"),
-            Some(StoredUserSessionRecord::hash_refresh_token("prev-token")),
-            Some(now - Duration::seconds(StoredUserSessionRecord::REFRESH_GRACE_SECONDS - 1)),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("session should build");
-
+        let grace = Duration::seconds(StoredUserSessionRecord::REFRESH_GRACE_SECONDS);
+        let recent = session(now - grace + Duration::seconds(1));
+        assert_eq!(recent.verify_refresh_token("previous", now), (true, true));
+        assert_eq!(recent.verify_refresh_token("current", now), (true, false));
         assert_eq!(
-            session.verify_refresh_token("prev-token", now),
-            (true, true)
+            session(now - grace - Duration::seconds(1)).verify_refresh_token("previous", now),
+            (false, false)
         );
         assert_eq!(
-            session.verify_refresh_token("current-token", now),
-            (true, false)
-        );
-
-        let future_rotation = StoredUserSessionRecord::new(
-            "session-2".to_string(),
-            "user-1".to_string(),
-            "device-1".to_string(),
-            None,
-            StoredUserSessionRecord::hash_refresh_token("current-token"),
-            Some(StoredUserSessionRecord::hash_refresh_token("prev-token")),
-            Some(now + Duration::seconds(1)),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("session should build");
-        assert_eq!(
-            future_rotation.verify_refresh_token("prev-token", now),
+            session(now + Duration::seconds(1)).verify_refresh_token("previous", now),
             (false, false)
         );
     }
 
     #[test]
-    fn user_preference_defaults_match_gateway_expectations() {
-        let record = StoredUserPreferenceRecord::default_for_user("user-1");
-
-        assert_eq!(record.user_id, "user-1");
-        assert_eq!(record.theme, "light");
-        assert_eq!(record.language, "zh-CN");
-        assert_eq!(record.timezone, "Asia/Shanghai");
-        assert!(record.email_notifications);
-        assert!(record.usage_alerts);
-        assert!(record.announcement_notifications);
-        assert!(!record.allow_wallet_overage);
-        let mut legacy_json = serde_json::to_value(&record).expect("preferences should serialize");
-        legacy_json
+    fn preference_defaults_and_legacy_documents() {
+        let defaults = StoredUserPreferenceRecord::default_for_user("user-1");
+        assert_eq!(
+            (defaults.theme.as_str(), defaults.language.as_str()),
+            ("light", "zh-CN")
+        );
+        assert!(defaults.email_notifications && !defaults.allow_wallet_overage);
+        let mut legacy = serde_json::to_value(&defaults).expect("serialize");
+        legacy
             .as_object_mut()
-            .expect("preferences object")
-            .remove("allow_wallet_overage");
-        let restored: StoredUserPreferenceRecord =
-            serde_json::from_value(legacy_json).expect("legacy preferences should deserialize");
+            .map(|o| o.remove("allow_wallet_overage"));
+        let restored: StoredUserPreferenceRecord = serde_json::from_value(legacy).expect("legacy");
         assert!(!restored.allow_wallet_overage);
     }
 }

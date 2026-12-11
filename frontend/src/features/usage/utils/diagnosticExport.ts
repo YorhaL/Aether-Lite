@@ -8,6 +8,8 @@ const MAX_EXPORT_CHARS = 64 * 1024
 const SECRET_KEY = /^(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|(?:x[-_])?api[-_]?key|x[-_]goog[-_]api[-_]key|(?:openai|anthropic)[-_]api[-_]?key|(?:x[-_])?auth[-_]token|api[-_]secret|secret[-_]key|session(?:[-_]id)?|key|token|access[-_]token|refresh[-_]token|id[-_]token|client[-_]secret|secret|password|passwd|credential|credentials|private[-_]key)$/i
 const CONTENT_KEY = /^(?:text|content|prompt|system|instructions|input|arguments|partial_json|thinking|signature|data|image|url|image_url|audio|video|raw_response|body|description|refusal)$/i
 
+const isSecretPath = (path: unknown) => typeof path === 'string' && path.split(/[.[\]]/).some(part => SECRET_KEY.test(part))
+
 function redactString(value: string): string {
   return value
     .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9_+./=:-]+/gi, '[REDACTED_AUTH]')
@@ -37,10 +39,10 @@ export function sanitizeDiagnostic(value: unknown): unknown {
     else if (input && typeof input === 'object') Object.entries(input).slice(0, 64).forEach(([name, child]) => collect(child, name, depth + 1))
   }
   collect(value)
+  // 失败字段本身是凭据（如 $.api_key）时，actual 及其回显都要脱敏
   const originalDiagnostic = diagnosticObject(diagnosticObject(value).diagnostic)
-  if (typeof originalDiagnostic.path === 'string' && originalDiagnostic.path.split(/[.[\]]/).some(part => SECRET_KEY.test(part))) {
-    if (typeof originalDiagnostic.actual === 'string') secrets.add(originalDiagnostic.actual)
-  }
+  const secretPath = isSecretPath(originalDiagnostic.path)
+  if (secretPath && typeof originalDiagnostic.actual === 'string') secrets.add(originalDiagnostic.actual)
   let remaining = 1200
   const visit = (input: unknown, key = '', depth = 0): unknown => {
     if (--remaining < 0 || depth > 16) return '[TRUNCATED]'
@@ -80,11 +82,7 @@ export function sanitizeDiagnostic(value: unknown): unknown {
     return input
   }
   const sanitized = visit(value)
-  const safe = diagnosticObject(sanitized)
-  const diagnostic = diagnosticObject(safe.diagnostic)
-  if (typeof diagnostic.path === 'string' && diagnostic.path.split(/[.[\]]/).some(part => SECRET_KEY.test(part))) {
-    diagnostic.actual = '[REDACTED]'
-  }
+  if (secretPath) diagnosticObject(diagnosticObject(sanitized).diagnostic).actual = '[REDACTED]'
   return sanitized
 }
 
@@ -104,7 +102,7 @@ export function diagnosticSamples(body: unknown, path: string, actual?: unknown)
   }
   return matches.filter(match => actual == null || Object.is(match.value, actual)).slice(0, 8).map(match => ({
     path: match.path,
-    value: match.path.split(/[.[\]]/).some(part => SECRET_KEY.test(part)) ? '[REDACTED]' : sanitizeDiagnostic({ [parts[parts.length - 1] ?? 'value']: match.value }),
+    value: isSecretPath(match.path) ? '[REDACTED]' : sanitizeDiagnostic({ [parts[parts.length - 1] ?? 'value']: match.value }),
   }))
 }
 
@@ -239,24 +237,23 @@ export async function prepareDiagnosticExport(
       sources,
     },
   }) as Record<string, unknown>
-  if (JSON.stringify(result, null, 2).length > MAX_EXPORT_CHARS) {
-    const reproduction = diagnosticObject(result.reproduction)
-    reproduction.status = 'insufficient_context'
-    reproduction.missing_context = [...new Set([...missing, 'export_size_limit'])]
-    for (const source of Object.values(diagnosticObject(reproduction.sources))) {
-      const object = diagnosticObject(source)
-      object.sample = '[TRUNCATED_EXPORT_SIZE_LIMIT]'
-      object.field_samples = '[TRUNCATED_EXPORT_SIZE_LIMIT]'
-    }
-    result.raw = '[TRUNCATED_EXPORT_SIZE_LIMIT]'
-    if (JSON.stringify(result, null, 2).length > MAX_EXPORT_CHARS) {
-      return {
-        schema_version: 2,
-        summary: '[TRUNCATED_EXPORT_SIZE_LIMIT]',
-        diagnostic: { code: diagnosticObject(result.diagnostic).code, stage: diagnosticObject(result.diagnostic).stage, path: diagnosticObject(result.diagnostic).path },
-        reproduction: { status: 'insufficient_context', missing_context: ['export_size_limit'] },
-      }
-    }
+  const tooLarge = () => JSON.stringify(result, null, 2).length > MAX_EXPORT_CHARS
+  if (!tooLarge()) return result
+  // 超出导出上限：先丢弃样本与原始诊断，仍超限时只保留定位信息
+  const truncated = '[TRUNCATED_EXPORT_SIZE_LIMIT]'
+  const reproduction = diagnosticObject(result.reproduction)
+  reproduction.status = 'insufficient_context'
+  reproduction.missing_context = [...new Set([...missing, 'export_size_limit'])]
+  for (const source of Object.values(diagnosticObject(reproduction.sources))) {
+    Object.assign(diagnosticObject(source), { sample: truncated, field_samples: truncated })
   }
-  return result
+  result.raw = truncated
+  if (!tooLarge()) return result
+  const { code, path } = diagnosticObject(result.diagnostic)
+  return {
+    schema_version: 2,
+    summary: truncated,
+    diagnostic: { code, stage, path },
+    reproduction: { status: 'insufficient_context', missing_context: ['export_size_limit'] },
+  }
 }

@@ -1,19 +1,19 @@
 //! `/api/admin/tasks`: background task runs, events, cancellation and manual triggers.
 
-use aether_db::repository::background_tasks::{
-    BackgroundTaskKind, BackgroundTaskListQuery, BackgroundTaskStatus, StoredBackgroundTaskRun,
+use aether_db::background_tasks::{
+    BackgroundTaskEvent, BackgroundTaskFilter, BackgroundTaskKind, BackgroundTaskRun,
+    BackgroundTaskStatus, BackgroundTaskSummary,
 };
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::support::{bad_request, not_found, AdminPath, AdminResult};
-use super::{AdminContext, AdminRouteSpec, AdminRoutes};
+use super::{AdminRouteSpec, AdminRoutes};
+use crate::api::http::{de, ApiError, ApiResult, Json, Path, Query};
 use crate::handlers::shared::{
-    attach_admin_audit_response, mark_sensitive_admin_response_no_store, query_param_value,
-    unix_secs_to_rfc3339,
+    attach_admin_audit_response, mark_sensitive_admin_response_no_store,
 };
 use crate::task_runtime::{self, set_cancel_signal, TASK_KEY_PROVIDER_DELETE};
 use crate::{AppState, GatewayError};
@@ -22,9 +22,7 @@ const fn spec(kind: &'static str) -> AdminRouteSpec {
     AdminRouteSpec::new("tasks_manage", kind, "admin:tasks")
 }
 
-const DEFAULT_PAGE_SIZE: usize = 20;
-const DEFAULT_EVENTS_PAGE_SIZE: usize = 50;
-const MAX_PAGE_SIZE: usize = 100;
+const MAX_PAGE_SIZE: i64 = 100;
 
 pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
     routes
@@ -48,65 +46,82 @@ pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
         )
 }
 
-fn task_not_found() -> Response {
-    not_found("Task not found")
+fn task_not_found() -> ApiError {
+    ApiError::not_found("Task not found")
 }
 
-/// `(page, page_size, offset)` from `page`/`page_size` query parameters.
-fn pagination(query: Option<&str>, default_page_size: usize) -> (usize, usize, usize) {
-    let parse = |key| query_param_value(query, key).and_then(|value| value.parse::<usize>().ok());
-    let page = parse("page").unwrap_or(1).max(1);
-    let page_size = parse("page_size")
-        .unwrap_or(default_page_size)
-        .clamp(1, MAX_PAGE_SIZE);
-    (page, page_size, (page - 1).saturating_mul(page_size))
+/// Lenient `page`/`page_size`: malformed values fall back to defaults.
+#[derive(Deserialize)]
+struct Paging {
+    #[serde(default, deserialize_with = "de::lenient")]
+    page: Option<u64>,
+    #[serde(default, deserialize_with = "de::lenient")]
+    page_size: Option<u64>,
 }
 
-/// List items only expose presence flags for payload/result/error, never their content.
-fn task_list_item(run: &StoredBackgroundTaskRun) -> Value {
-    json!({
-        "id": run.id,
-        "task_key": run.task_key,
-        "kind": run.kind.as_database(),
-        "trigger": run.trigger,
-        "status": run.status.as_database(),
-        "attempt": run.attempt,
-        "max_attempts": run.max_attempts,
-        "owner_instance": run.owner_instance,
-        "progress_percent": run.progress_percent,
-        "progress_message": run.progress_message,
-        "has_payload": run.payload_json.is_some(),
-        "has_result": run.result_json.is_some(),
-        "has_error": run.error_message.is_some(),
-        "cancel_requested": run.cancel_requested,
-        "created_by": run.created_by,
-        "created_at": unix_secs_to_rfc3339(run.created_at_unix_secs),
-        "started_at": run.started_at_unix_secs.and_then(unix_secs_to_rfc3339),
-        "finished_at": run.finished_at_unix_secs.and_then(unix_secs_to_rfc3339),
-        "updated_at": unix_secs_to_rfc3339(run.updated_at_unix_secs),
-    })
+impl Paging {
+    /// `(page, page_size, offset)`.
+    fn resolve(&self, default_page_size: i64) -> (i64, i64, i64) {
+        let clamp = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        let page = self.page.map_or(1, clamp).max(1);
+        let page_size = self
+            .page_size
+            .map_or(default_page_size, clamp)
+            .clamp(1, MAX_PAGE_SIZE);
+        (page, page_size, (page - 1).saturating_mul(page_size))
+    }
 }
 
-async fn list_tasks(State(state): State<AppState>, admin: AdminContext) -> AdminResult {
-    let query = admin.query_string();
-    let (page, page_size, offset) = pagination(query, DEFAULT_PAGE_SIZE);
-    let kind = query_param_value(query, "kind")
-        .map(|value| BackgroundTaskKind::from_database(&value))
-        .transpose()
-        .map_err(|err| GatewayError::Internal(err.to_string()))?;
-    let status = query_param_value(query, "status")
-        .map(|value| BackgroundTaskStatus::from_database(&value))
-        .transpose()
-        .map_err(|err| GatewayError::Internal(err.to_string()))?;
-    let runs = state
-        .list_background_task_runs(&BackgroundTaskListQuery {
-            task_key_substring: query_param_value(query, "task_key"),
-            kind,
-            status,
-            trigger: query_param_value(query, "trigger"),
-            offset,
-            limit: page_size,
-        })
+#[derive(Deserialize)]
+struct ListQuery {
+    #[serde(flatten)]
+    paging: Paging,
+    task_key: Option<String>,
+    trigger: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+}
+
+/// List items expose only presence flags for payload/result/error, never their content.
+fn task_list_item(run: &BackgroundTaskRun) -> Value {
+    let mut item = json!(run);
+    if let Some(fields) = item.as_object_mut() {
+        for (field, flag) in [
+            ("payload", "has_payload"),
+            ("result", "has_result"),
+            ("error_message", "has_error"),
+        ] {
+            let present = fields.remove(field).is_some_and(|value| !value.is_null());
+            fields.insert(flag.to_string(), Value::Bool(present));
+        }
+    }
+    item
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> ApiResult<Json<Value>> {
+    let (page, page_size, offset) = query.paging.resolve(20);
+    // Unknown kinds/statuses have always been internal errors on this route.
+    let filter = BackgroundTaskFilter {
+        task_key: query.task_key,
+        trigger: query.trigger,
+        kind: query
+            .kind
+            .map(|kind| kind.parse::<BackgroundTaskKind>())
+            .transpose()
+            .map_err(ApiError::from)?,
+        status: query
+            .status
+            .map(|status| status.parse::<BackgroundTaskStatus>())
+            .transpose()
+            .map_err(ApiError::from)?,
+    };
+    let (runs, total) = state
+        .db()?
+        .background_tasks()
+        .list_runs(&filter, page_size, offset)
         .await?;
     let definitions = task_runtime::task_definitions()
         .iter()
@@ -122,60 +137,38 @@ async fn list_tasks(State(state): State<AppState>, admin: AdminContext) -> Admin
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({
-        "items": runs.items.iter().map(task_list_item).collect::<Vec<_>>(),
-        "total": runs.total,
+        "items": runs.iter().map(task_list_item).collect::<Vec<_>>(),
+        "total": total,
         "page": page,
         "page_size": page_size,
-        "pages": runs.total.div_ceil(page_size),
+        "pages": (total + page_size - 1) / page_size,
         "definitions": definitions,
-    }))
-    .into_response())
+    })))
 }
 
-async fn task_stats(State(state): State<AppState>) -> AdminResult {
-    let stats = state.summarize_background_task_runs().await?;
-    Ok(Json(json!({
-        "total": stats.total,
-        "running_count": stats.running_count,
-        "by_status": stats.by_status,
-        "by_kind": stats.by_kind,
-        "registered_tasks": task_runtime::task_definitions().len(),
+#[derive(Serialize)]
+struct Stats {
+    #[serde(flatten)]
+    summary: BackgroundTaskSummary,
+    registered_tasks: usize,
+}
+
+async fn task_stats(State(state): State<AppState>) -> ApiResult<Json<Stats>> {
+    Ok(Json(Stats {
+        summary: state.db()?.background_tasks().summarize().await?,
+        registered_tasks: task_runtime::task_definitions().len(),
     }))
-    .into_response())
 }
 
 async fn task_detail(
     State(state): State<AppState>,
-    AdminPath(run_id): AdminPath<String>,
-) -> AdminResult {
-    let Some(run) = state.find_background_task_run(&run_id).await? else {
-        return Ok(task_not_found());
-    };
-    let response = Json(json!({
-        "id": run.id,
-        "task_key": run.task_key,
-        "kind": run.kind.as_database(),
-        "trigger": run.trigger,
-        "status": run.status.as_database(),
-        "attempt": run.attempt,
-        "max_attempts": run.max_attempts,
-        "owner_instance": run.owner_instance,
-        "progress_percent": run.progress_percent,
-        "progress_message": run.progress_message,
-        "payload": run.payload_json,
-        "result": run.result_json,
-        "error_message": run.error_message,
-        "cancel_requested": run.cancel_requested,
-        "created_by": run.created_by,
-        "created_at": unix_secs_to_rfc3339(run.created_at_unix_secs),
-        "started_at": run.started_at_unix_secs.and_then(unix_secs_to_rfc3339),
-        "finished_at": run.finished_at_unix_secs.and_then(unix_secs_to_rfc3339),
-        "updated_at": unix_secs_to_rfc3339(run.updated_at_unix_secs),
-    }))
-    .into_response();
+    Path(run_id): Path<String>,
+) -> ApiResult<Response> {
+    let run = state.db()?.background_tasks().find_run(&run_id).await?;
+    let run = run.ok_or_else(task_not_found)?;
     Ok(mark_sensitive_admin_response_no_store(
         attach_admin_audit_response(
-            response,
+            Json(run).into_response(),
             "admin_task_detail_viewed",
             "view_task_detail",
             "background_task",
@@ -186,41 +179,43 @@ async fn task_detail(
 
 async fn task_events(
     State(state): State<AppState>,
-    admin: AdminContext,
-    AdminPath(run_id): AdminPath<String>,
-) -> AdminResult {
-    let (page, page_size, offset) = pagination(admin.query_string(), DEFAULT_EVENTS_PAGE_SIZE);
-    let events = state
-        .list_background_task_events(&run_id, offset, page_size)
+    Path(run_id): Path<String>,
+    Query(paging): Query<Paging>,
+) -> ApiResult<Response> {
+    #[derive(Serialize)]
+    struct Events {
+        items: Vec<BackgroundTaskEvent>,
+        page: i64,
+        page_size: i64,
+    }
+    let (page, page_size, offset) = paging.resolve(50);
+    let items = state
+        .db()?
+        .background_tasks()
+        .list_events(&run_id, page_size, offset)
         .await?;
-    let items = events
-        .into_iter()
-        .map(|event| {
-            json!({
-                "id": event.id,
-                "run_id": event.run_id,
-                "event_type": event.event_type,
-                "message": event.message,
-                "payload": event.payload_json,
-                "created_at": unix_secs_to_rfc3339(event.created_at_unix_secs),
-            })
-        })
-        .collect::<Vec<_>>();
     Ok(mark_sensitive_admin_response_no_store(
-        Json(json!({ "items": items, "page": page, "page_size": page_size })).into_response(),
+        Json(Events {
+            items,
+            page,
+            page_size,
+        })
+        .into_response(),
     ))
 }
 
 async fn cancel_task(
     State(state): State<AppState>,
-    AdminPath(run_id): AdminPath<String>,
-) -> AdminResult {
+    Path(run_id): Path<String>,
+) -> ApiResult<Response> {
     let now = task_runtime::now_unix_secs();
     if !state
-        .request_cancel_background_task_run(&run_id, now)
+        .db()?
+        .background_tasks()
+        .request_cancel(&run_id, now)
         .await?
     {
-        return Ok(task_not_found());
+        return Err(task_not_found());
     }
     let _ = set_cancel_signal(&state, &run_id).await;
     task_runtime::append_event_with_logging(
@@ -245,35 +240,38 @@ async fn cancel_task(
     ))
 }
 
+/// The task key is checked before the body is parsed; malformed bodies are internal errors.
 async fn trigger_task(
     State(state): State<AppState>,
-    AdminPath(task_key): AdminPath<String>,
+    Path(task_key): Path<String>,
     body: Bytes,
-) -> AdminResult {
-    if task_key != TASK_KEY_PROVIDER_DELETE {
-        return Ok(bad_request(format!("Unsupported task_key: {task_key}")));
+) -> ApiResult<Response> {
+    #[derive(Deserialize)]
+    struct Trigger {
+        provider_id: Option<Value>,
     }
-    let payload = if body.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice::<Value>(&body)
-            .map_err(|err| GatewayError::Internal(format!("invalid json body: {err}")))?
+    if task_key != TASK_KEY_PROVIDER_DELETE {
+        return Err(ApiError::bad_request(format!(
+            "Unsupported task_key: {task_key}"
+        )));
+    }
+    let trigger: Trigger = match body.is_empty() {
+        true => Trigger { provider_id: None },
+        false => serde_json::from_slice(&body)
+            .map_err(|err| GatewayError::Internal(format!("invalid json body: {err}")))?,
     };
-    let provider_id = payload
-        .get("provider_id")
+    let provider_id = trigger
+        .provider_id
+        .as_ref()
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            GatewayError::Internal(
-                "admin task trigger provider delete requires provider_id".to_string(),
-            )
+            GatewayError::Internal("admin task trigger provider delete requires provider_id".into())
         })?;
-    let Some(run_id) =
-        task_runtime::submit_provider_delete_task(&state, provider_id, Some("admin")).await?
-    else {
-        return Ok(not_found("Provider 不存在"));
-    };
+    let run_id = task_runtime::submit_provider_delete_task(&state, provider_id, Some("admin"))
+        .await?
+        .ok_or_else(|| ApiError::not_found("Provider 不存在"))?;
     Ok(attach_admin_audit_response(
         Json(json!({ "task_key": task_key, "run_id": run_id, "status": "queued" })).into_response(),
         "admin_task_triggered",
@@ -286,50 +284,53 @@ async fn trigger_task(
 #[cfg(test)]
 mod tests {
     use super::task_list_item;
-    use aether_db::repository::background_tasks::{
-        BackgroundTaskKind, BackgroundTaskStatus, StoredBackgroundTaskRun,
+    use aether_db::background_tasks::{
+        BackgroundTaskKind, BackgroundTaskRun, BackgroundTaskStatus,
     };
     use serde_json::json;
 
     #[test]
-    fn task_list_item_exposes_only_safe_diagnostic_presence_flags() {
-        let run = StoredBackgroundTaskRun {
-            id: "run-1".to_string(),
-            task_key: "provider.oauth.import".to_string(),
+    fn task_list_item_exposes_only_presence_flags() {
+        let run = BackgroundTaskRun {
+            id: "run-1".into(),
+            task_key: "provider.oauth.import".into(),
             kind: BackgroundTaskKind::OnDemand,
-            trigger: "manual".to_string(),
+            trigger: "manual".into(),
             status: BackgroundTaskStatus::Failed,
             attempt: 1,
             max_attempts: 3,
-            owner_instance: Some("gateway-1".to_string()),
+            owner_instance: None,
             progress_percent: 100,
-            progress_message: Some("task failed".to_string()),
+            progress_message: None,
             payload_json: Some(json!({"refresh_token": "secret-refresh-token"})),
-            result_json: Some(json!({"access_token": "secret-access-token"})),
-            error_message: Some("upstream error containing secret-api-key".to_string()),
+            result_json: None,
+            error_message: Some("secret-api-key".into()),
             cancel_requested: false,
-            created_by: Some("admin".to_string()),
+            created_by: Some("admin".into()),
             created_at_unix_secs: 1,
             started_at_unix_secs: Some(2),
-            finished_at_unix_secs: Some(3),
+            finished_at_unix_secs: None,
             updated_at_unix_secs: 3,
         };
-
         let item = task_list_item(&run);
         assert_eq!(item["status"], "failed");
-        assert_eq!(item["has_payload"], true);
-        assert_eq!(item["has_result"], true);
-        assert_eq!(item["has_error"], true);
-        for hidden in ["payload", "result", "error_message"] {
-            assert!(item.get(hidden).is_none());
-        }
+        assert_eq!(item["kind"], "on_demand");
+        assert_eq!(item["created_at"], "1970-01-01T00:00:01Z");
+        assert_eq!(item["finished_at"], serde_json::Value::Null);
+        assert_eq!(
+            (
+                item["has_payload"].clone(),
+                item["has_result"].clone(),
+                item["has_error"].clone()
+            ),
+            (json!(true), json!(false), json!(true))
+        );
         let serialized = item.to_string();
-        for secret in [
-            "secret-refresh-token",
-            "secret-access-token",
-            "secret-api-key",
-        ] {
-            assert!(!serialized.contains(secret));
+        for hidden in ["\"payload\"", "\"result\"", "error_message", "secret-"] {
+            assert!(
+                !serialized.contains(hidden),
+                "{hidden} leaked: {serialized}"
+            );
         }
     }
 }

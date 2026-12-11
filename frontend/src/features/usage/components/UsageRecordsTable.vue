@@ -4,16 +4,13 @@
     class="relative"
   >
     <template #actions>
-      <!-- 时间范围筛选 -->
       <TimeRangePicker
         v-model="timeRangeModel"
         :show-granularity="false"
         class="hidden shrink-0 md:flex"
       />
-
       <div class="hidden md:block h-4 w-px bg-border" />
 
-      <!-- 通用搜索 -->
       <div class="order-1 flex w-full items-center gap-2 md:order-none md:w-auto">
         <div class="relative min-w-0 flex-1 md:w-48 md:flex-none">
           <Search class="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground z-10 pointer-events-none" />
@@ -26,33 +23,6 @@
         </div>
       </div>
 
-      <Button
-        variant="ghost"
-        size="icon"
-        data-usage-hide-unknown-toggle="mobile"
-        class="absolute right-12 top-2.5 h-8 w-8 shrink-0 md:hidden"
-        :class="hideUnknownRecords ? 'text-primary' : ''"
-        :title="hideUnknownRecords ? t('ui.showUnknownRequests') : t('ui.hideUnknownRequests')"
-        :aria-label="t('ui.hideRequestsWithUnknownModelsOrProviders')"
-        :aria-pressed="hideUnknownRecords"
-        @click="$emit('update:hideUnknownRecords', !hideUnknownRecords)"
-      >
-        <EyeOff class="w-3.5 h-3.5" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        class="absolute right-4 top-2.5 h-8 w-8 shrink-0 md:hidden"
-        :class="autoRefresh ? 'text-primary' : ''"
-        :title="autoRefresh ? t('ui.disableAutomaticRefresh') : t('ui.enableAutomaticRefresh')"
-        @click="$emit('update:autoRefresh', !autoRefresh)"
-      >
-        <RefreshCcw
-          class="w-3.5 h-3.5"
-          :class="autoRefresh ? 'animate-spin' : ''"
-        />
-      </Button>
-
       <div class="order-3 grid w-full grid-cols-2 gap-2 md:hidden">
         <TimeRangePicker
           v-model="timeRangeModel"
@@ -60,31 +30,28 @@
           class="min-w-0"
           preset-trigger-class="!w-full"
         />
-
         <ServerUserSelector
           v-if="isAdmin"
           class="min-w-0"
-          :model-value="filterUser"
+          :model-value="filters.user_id"
           :initial-users="availableUsers"
           dropdown
-          @update:model-value="$emit('update:filterUser', $event)"
+          @update:model-value="emit('filter', 'user_id', $event)"
         />
-
         <Select
-          v-for="filter in mobileSelectFilters"
-          :key="filter.key"
-          :model-value="filter.modelValue"
-          @update:model-value="filter.onUpdate"
+          v-for="key in mobileFilterKeys"
+          :key="key"
+          :model-value="filters[key]"
+          @update:model-value="emit('filter', key, $event)"
         >
           <SelectTrigger class="h-8 w-full min-w-0 text-xs border-border/60">
-            <SelectValue :placeholder="filter.placeholder" />
+            <SelectValue :placeholder="filterMenus[key].placeholder" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem
-              v-for="option in filter.options"
+              v-for="option in filterMenus[key].options"
               :key="option.value"
               :value="option.value"
-              :disabled="option.disabled"
             >
               {{ option.label }}
             </SelectItem>
@@ -93,49 +60,47 @@
       </div>
 
       <div class="hidden md:block h-4 w-px bg-border" />
-
-      <!-- 列显示配置（桌面端） -->
       <MultiSelect
         v-model="visibleColumnIds"
         class="hidden md:block"
-        :options="columnSelectOptions"
+        :options="roleColumns.map(column => ({ value: column.id, label: column.label() }))"
         :placeholder="t('ui.visibleColumns')"
         trigger-class="w-40 h-8 text-xs border-border/60"
         dropdown-min-width="14rem"
         :searchable="false"
       />
-
       <div class="hidden md:block h-4 w-px bg-border" />
 
+      <!-- Absolutely placed in the card header on mobile, inline after the column picker on desktop. -->
       <Button
         variant="ghost"
         size="icon"
-        data-usage-hide-unknown-toggle="desktop"
-        class="hidden h-8 w-8 shrink-0 md:inline-flex"
-        :class="hideUnknownRecords ? 'text-primary' : ''"
+        data-usage-hide-unknown-toggle
+        class="absolute right-12 top-2.5 h-8 w-8 shrink-0 md:static"
+        :class="{ 'text-primary': hideUnknownRecords }"
         :title="hideUnknownRecords ? t('ui.showUnknownRequests') : t('ui.hideUnknownRequests')"
         :aria-label="t('ui.hideRequestsWithUnknownModelsOrProviders')"
         :aria-pressed="hideUnknownRecords"
-        @click="$emit('update:hideUnknownRecords', !hideUnknownRecords)"
+        @click="emit('update:hideUnknownRecords', !hideUnknownRecords)"
       >
         <EyeOff class="w-3.5 h-3.5" />
       </Button>
       <Button
         variant="ghost"
         size="icon"
-        class="hidden h-8 w-8 shrink-0 md:inline-flex"
-        :class="autoRefresh ? 'text-primary' : ''"
+        class="absolute right-4 top-2.5 h-8 w-8 shrink-0 md:static"
+        :class="{ 'text-primary': autoRefresh }"
         :title="autoRefresh ? t('ui.disableAutomaticRefresh') : t('ui.enableAutomaticRefresh')"
-        @click="$emit('update:autoRefresh', !autoRefresh)"
+        @click="emit('update:autoRefresh', !autoRefresh)"
       >
         <RefreshCcw
           class="w-3.5 h-3.5"
-          :class="autoRefresh ? 'animate-spin' : ''"
+          :class="{ 'animate-spin': autoRefresh }"
         />
       </Button>
     </template>
 
-    <!-- 移动端卡片视图 -->
+    <!-- Mobile cards -->
     <div class="md:hidden">
       <div
         v-if="records.length === 0"
@@ -143,200 +108,176 @@
       >
         {{ t('ui.noRequestRecords') }}
       </div>
-      <UsageRecordMobileCard
+      <div
         v-for="record in records"
-        v-else
         :key="record.id"
-        :record="record"
-        :is-admin="isAdmin"
-        :show-actual-cost="showActualCost"
-        @show-detail="emit('showDetail', $event)"
-      />
+        class="border-b border-border/40 px-3 py-2.5"
+        :class="{ 'cursor-pointer active:bg-muted/30 transition-colors': isAdmin }"
+        @click="isAdmin && emit('showDetail', record.id)"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <UsageModelDisplay
+              :record="record"
+              model-class="text-[15px] font-semibold leading-5"
+              stack-full-width
+            />
+            <ShieldCheck
+              v-if="record.chat_pii_redaction"
+              v-bind="piiMarker"
+              class="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0"
+            />
+            <UsageRecordStatusBadge
+              :record="record"
+              compact
+            />
+          </div>
+          <UsageCostDisplay
+            :record="record"
+            :show-actual-cost="showActualCost"
+            compact
+            class="shrink-0"
+          />
+        </div>
+
+        <div class="mt-1.5 flex min-w-0 items-center gap-1.5 text-[10px] leading-3.5 text-muted-foreground">
+          <span class="shrink-0 tabular-nums text-foreground whitespace-nowrap">{{ formatRecordTimestamp(record.created_at).time }}</span>
+          <span class="shrink-0 tabular-nums whitespace-nowrap">{{ formatRecordTimestamp(record.created_at).shortDate }}</span>
+          <template v-if="record.api_format">
+            <span class="text-muted-foreground/40">·</span>
+            <span class="min-w-0 truncate">{{ formatApiFormat(record.api_format) }}</span>
+          </template>
+        </div>
+
+        <template v-if="isAdmin">
+          <div
+            class="mt-1 min-w-0 truncate text-[10px] leading-3.5 text-muted-foreground"
+            :title="`${getRecordUserName(record)} / ${record.api_key?.name || '-'}`"
+          >
+            {{ getRecordUserName(record) }} / {{ record.api_key?.name || '-' }}
+          </div>
+          <UsageProviderDisplay
+            :record="record"
+            class="mt-1 text-[10px] leading-3.5"
+          />
+        </template>
+
+        <div class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] leading-3.5 text-muted-foreground">
+          <span
+            class="min-w-0 truncate whitespace-nowrap tabular-nums text-foreground"
+            :title="getRecordPerformanceTitle(record)"
+          >
+            <span class="text-muted-foreground">{{ t('ui.durationSpeed') }}</span>
+            <template v-if="isUsageRecordActive(record)">
+              <span class="ml-1">{{ formatRecordDurationSeconds(record.first_byte_time_ms) }}</span>
+              <span class="text-muted-foreground"> / </span>
+              <ElapsedTimeText
+                class="text-primary"
+                v-bind="elapsedProps(record)"
+              />
+              <span class="text-muted-foreground"> / </span>
+              <span>{{ formatOutputRate(getDisplayOutputRate(record)) }}</span>
+            </template>
+            <span
+              v-else
+              class="ml-1"
+            >{{ formatRecordLatencyPair(record) ?? '-' }} / {{ formatOutputRate(getDisplayOutputRate(record)) }}</span>
+          </span>
+          <span class="text-muted-foreground/40">·</span>
+          <span
+            class="min-w-0 truncate whitespace-nowrap tabular-nums text-foreground"
+            :title="hasCacheTokens(record) ? cacheTokensTitle(record) : undefined"
+          >
+            <span class="text-muted-foreground">Tokens</span>
+            <span
+              v-if="record.usage_available === false"
+              v-bind="unavailableTokens"
+              class="ml-1 text-muted-foreground"
+            >{{ t('ui.unavailable460b357') }}</span>
+            <template v-else>
+              <span class="ml-1">{{ formatTokens(getEffectiveInputTokens(record)) }} / {{ formatTokens(record.output_tokens || 0) }}</span>
+              <template v-if="hasCacheTokens(record)">
+                <span class="text-muted-foreground"> | </span>
+                <span>{{ optionalTokens(getCacheReadTokens(record)) }} / {{ optionalTokens(getCacheCreationTokens(record)) }}</span>
+              </template>
+              <template v-if="hasAudioTokens(record)">
+                <span class="text-muted-foreground"> {{ t('ui.audio') }} </span>
+                <span>{{ optionalTokens(record.input_audio_tokens) }} / {{ optionalTokens(record.output_audio_tokens) }}</span>
+              </template>
+            </template>
+          </span>
+        </div>
+      </div>
     </div>
 
-    <!-- 桌面端表格视图 -->
+    <!-- Desktop table -->
     <Table
       class="hidden md:table table-fixed w-full"
-      :class="[desktopTableMinWidthClass]"
+      :class="desktopTableMinWidthClass"
     >
       <colgroup>
         <col
-          v-for="column in visibleColumnDefs"
+          v-for="column in visibleColumns"
           :key="column.id"
-          :class="column.widthClass"
+          :class="isAdmin ? column.width[0] : column.width[1]"
         >
       </colgroup>
       <TableHeader>
         <TableRow class="border-b border-border/60 hover:bg-transparent">
-          <TableHead
-            v-if="isColumnVisible('time')"
-            class="h-12 font-semibold w-[8%]"
+          <template
+            v-for="column in visibleColumns"
+            :key="column.id"
           >
-            {{ t('ui.time') }}
-          </TableHead>
-          <SortableTableHead
-            v-if="isAdmin && isColumnVisible('user')"
-            class="h-12 font-semibold w-[12%]"
-            column-key="user"
-            :sortable="false"
-            :filter-active="filterUser !== '__all__'"
-            :filter-title="t('ui.filterUser')"
-            :filter-content-class="`w-64 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('auth.role.user') }}
-            <template #filter="{ close }">
-              <ServerUserSelector
-                :model-value="filterUser"
-                :initial-users="availableUsers"
-                @update:model-value="$emit('update:filterUser', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <TableHead
-            v-if="!isAdmin && isColumnVisible('key')"
-            class="h-12 font-semibold w-[17%]"
-          >
-            {{ t('ui.key') }}
-          </TableHead>
-          <SortableTableHead
-            v-if="isColumnVisible('model')"
-            class="h-12 font-semibold"
-            :class="[isAdmin ? 'w-[14%]' : 'w-[22%]']"
-            column-key="model"
-            :sortable="false"
-            :filter-active="filterModel !== '__all__'"
-            :filter-title="t('ui.filterModels')"
-            :filter-content-class="`w-64 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('ui.model') }}
-            <template #filter="{ close }">
-              <TableFilterMenu
-                :model-value="filterModel"
-                :options="modelFilterOptions"
-                @update:model-value="$emit('update:filterModel', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <SortableTableHead
-            v-if="isAdmin && isColumnVisible('provider')"
-            class="h-12 font-semibold w-[16%]"
-            column-key="provider"
-            :sortable="false"
-            :filter-active="filterProvider !== '__all__'"
-            :filter-title="t('ui.filterProvider')"
-            :filter-content-class="`w-48 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('nav.providers') }}
-            <template #filter="{ close }">
-              <TableFilterMenu
-                :model-value="filterProvider"
-                :options="providerFilterOptions"
-                @update:model-value="$emit('update:filterProvider', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <SortableTableHead
-            v-if="isColumnVisible('api_format')"
-            class="h-12 font-semibold"
-            :class="[isAdmin ? 'w-[15%]' : 'w-[14%]']"
-            column-key="api_format"
-            :sortable="false"
-            :filter-active="filterApiFormat !== '__all__'"
-            :filter-title="t('ui.filterApiFormat')"
-            :filter-content-class="`w-72 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('ui.apiFormat55eba68') }}
-            <template #filter="{ close }">
-              <TableFilterMenu
-                :model-value="filterApiFormat"
-                :options="apiFormatFilterOptions"
-                @update:model-value="$emit('update:filterApiFormat', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <SortableTableHead
-            v-if="isColumnVisible('status')"
-            class="h-12 font-semibold w-[10%] text-center"
-            column-key="status"
-            :sortable="false"
-            align="center"
-            :filter-active="filterStatus !== '__all__'"
-            :filter-title="t('ui.filterType')"
-            :filter-content-class="`w-44 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('ui.typeba40014') }}
-            <template #filter="{ close }">
-              <TableFilterMenu
-                :model-value="filterStatus"
-                :options="statusFilterOptions"
-                @update:model-value="$emit('update:filterStatus', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <TableHead
-            v-if="isColumnVisible('tokens')"
-            class="h-12 font-semibold w-[10%] text-center"
-          >
-            Tokens
-          </TableHead>
-          <TableHead
-            v-if="isColumnVisible('cost')"
-            class="h-12 font-semibold w-[6%] text-right"
-          >
-            {{ t('ui.cost7fe8603') }}
-          </TableHead>
-          <TableHead
-            v-if="isColumnVisible('performance')"
-            class="h-12 font-semibold w-[9%] text-right"
-          >
-            <div class="flex flex-col items-end text-[11px] leading-3">
-              <span class="whitespace-nowrap">{{ t('ui.endToEnd') }}</span>
-              <span class="whitespace-nowrap">{{ t('ui.firstTokenTotalTime') }}</span>
-              <span class="text-muted-foreground font-normal">{{ t('ui.outputSpeed') }}</span>
-            </div>
-          </TableHead>
-          <SortableTableHead
-            v-if="isColumnVisible('client_family')"
-            class="h-12 font-semibold w-[12%]"
-            column-key="client_family"
-            :sortable="false"
-            :filter-active="filterClientFamily !== '__all__'"
-            :filter-title="t('ui.filterClients')"
-            :filter-content-class="`w-44 ${FILTER_MENU_CLASS}`"
-          >
-            {{ t('ui.client') }}
-            <template #filter="{ close }">
-              <TableFilterMenu
-                :model-value="filterClientFamily"
-                :options="clientFamilyFilterOptions"
-                @update:model-value="$emit('update:filterClientFamily', $event)"
-                @select="close"
-              />
-            </template>
-          </SortableTableHead>
-          <TableHead
-            v-if="isColumnVisible('client_ip')"
-            class="h-12 font-semibold w-[10%]"
-          >
-            {{ t('ui.ipAddress') }}
-          </TableHead>
-          <TableHead
-            v-if="isColumnVisible('user_agent')"
-            class="h-12 font-semibold w-[13%]"
-          >
-            User-Agent
-          </TableHead>
+            <SortableTableHead
+              v-if="column.filter"
+              :class="`h-12 font-semibold ${alignClass(column)}`"
+              :column-key="column.id"
+              :sortable="false"
+              :align="column.align === 'center' ? 'center' : 'left'"
+              :filter-active="filters[column.filter] !== ALL"
+              :filter-title="filterMenus[column.filter].title"
+              :filter-content-class="`${filterMenus[column.filter].width} ${FILTER_MENU_CLASS}`"
+            >
+              {{ column.header() }}
+              <template #filter="{ close }">
+                <ServerUserSelector
+                  v-if="column.filter === 'user_id'"
+                  :model-value="filters.user_id"
+                  :initial-users="availableUsers"
+                  @update:model-value="emit('filter', 'user_id', $event); close()"
+                />
+                <TableFilterMenu
+                  v-else
+                  :model-value="filters[column.filter]"
+                  :options="filterMenus[column.filter].options"
+                  @update:model-value="emit('filter', column.filter, $event)"
+                  @select="close"
+                />
+              </template>
+            </SortableTableHead>
+            <TableHead
+              v-else
+              :class="`h-12 font-semibold ${alignClass(column)}`"
+            >
+              <div
+                v-if="column.id === 'performance'"
+                class="flex flex-col items-end text-[11px] leading-3"
+              >
+                <span class="whitespace-nowrap">{{ t('ui.endToEnd') }}</span>
+                <span class="whitespace-nowrap">{{ t('ui.firstTokenTotalTime') }}</span>
+                <span class="text-muted-foreground font-normal">{{ t('ui.outputSpeed') }}</span>
+              </div>
+              <template v-else>
+                {{ column.header() }}
+              </template>
+            </TableHead>
+          </template>
         </TableRow>
       </TableHeader>
       <TableBody>
         <TableRow v-if="records.length === 0">
           <TableCell
-            :colspan="visibleColumnCount"
+            :colspan="visibleColumns.length"
             class="text-center py-12 text-muted-foreground"
           >
             {{ t('ui.noRequestRecords') }}
@@ -344,377 +285,232 @@
         </TableRow>
         <TableRow
           v-for="record in records"
-          v-else
           :key="record.id"
-          :class="isAdmin ? 'cursor-pointer border-b border-border/40 hover:bg-muted/30 transition-colors h-[72px]' : 'border-b border-border/40 hover:bg-muted/30 transition-colors h-[72px]'"
+          class="border-b border-border/40 hover:bg-muted/30 transition-colors h-[72px]"
+          :class="{ 'cursor-pointer': isAdmin }"
           @mousedown="handleRowMouseDown($event, record.id)"
           @click="handleRowClick($event, record.id)"
         >
           <TableCell
-            v-if="isColumnVisible('time')"
-            class="py-4 w-[8%] align-top"
+            v-for="column in visibleColumns"
+            :key="column.id"
+            :class="`py-4 ${column.cellClass ?? ''} ${alignClass(column)}`"
+            :title="column.title?.(record)"
           >
-            <div class="flex flex-col gap-0.5 leading-tight">
-              <span class="text-xs text-foreground tabular-nums whitespace-nowrap">
-                {{ formatRecordTime(record.created_at) }}
-              </span>
-              <span class="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
-                {{ formatRecordDate(record.created_at) }}
-              </span>
+            <div
+              v-if="column.id === 'time'"
+              class="flex flex-col gap-0.5 leading-tight"
+            >
+              <span class="text-xs text-foreground tabular-nums whitespace-nowrap">{{ formatRecordTimestamp(record.created_at).time }}</span>
+              <span class="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">{{ formatRecordTimestamp(record.created_at).date }}</span>
             </div>
-          </TableCell>
-          <TableCell
-            v-if="isAdmin && isColumnVisible('user')"
-            class="py-4 w-[12%] truncate"
-            :title="record.username || record.user_email || (record.user_id ? `User ${record.user_id}` : t('ui.deletedUser'))"
-          >
-            <div class="flex flex-col text-xs gap-0.5">
-              <span class="truncate">
-                {{ record.username || record.user_email || (record.user_id ? `User ${record.user_id}` : t('ui.deletedUser')) }}
-              </span>
+            <div
+              v-else-if="column.id === 'user' || column.id === 'key'"
+              class="flex flex-col text-xs gap-0.5"
+            >
+              <span class="truncate">{{ column.title?.(record) }}</span>
               <span
-                v-if="record.api_key?.name"
+                v-if="column.id === 'user' ? record.api_key?.name : record.api_key?.display"
                 class="text-muted-foreground truncate"
-                :title="record.api_key.name"
-              >
-                {{ record.api_key.name }}
-              </span>
+                :title="column.id === 'user' ? record.api_key?.name ?? undefined : undefined"
+              >{{ column.id === 'user' ? record.api_key?.name : record.api_key?.display }}</span>
             </div>
-          </TableCell>
-          <TableCell
-            v-if="!isAdmin && isColumnVisible('key')"
-            class="py-4 w-[17%]"
-            :title="record.api_key?.name || '-'"
-          >
-            <div class="flex flex-col text-xs gap-0.5">
-              <span class="truncate">{{ record.api_key?.name || '-' }}</span>
-              <span
-                v-if="record.api_key?.display"
-                class="text-muted-foreground truncate"
-              >
-                {{ record.api_key.display }}
-              </span>
-            </div>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('model')"
-            class="font-medium py-4"
-            :class="[isAdmin ? 'w-[14%]' : 'w-[22%]']"
-            :title="getModelTooltip(record)"
-          >
-            <div class="flex min-w-0 items-start gap-1">
+            <div
+              v-else-if="column.id === 'model'"
+              class="flex min-w-0 items-start gap-1"
+            >
               <UsageModelDisplay
                 :record="record"
                 class="text-xs"
               />
               <ShieldCheck
                 v-if="record.chat_pii_redaction"
-                data-usage-attempt-marker="pii-redaction"
+                v-bind="piiMarker"
                 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                :title="t('ui.thisRequestTriggeredSensitiveInformationProtectionTheContentSentUpstream')"
-                :aria-label="t('ui.sensitiveInformationProtectionTriggered')"
               />
             </div>
-          </TableCell>
-          <TableCell
-            v-if="isAdmin && isColumnVisible('provider')"
-            class="py-4 w-[16%]"
-          >
-            <div class="flex min-w-0 items-center gap-1">
-              <UsageProviderDisplay
-                :record="record"
-                class="text-xs"
-              />
-              <Shuffle
-                v-if="record.has_fallback"
-                data-usage-attempt-marker="fallback"
-                class="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0"
-                :title="t('ui.thisRequestFailedOverToAnotherProvider')"
-                :aria-label="t('ui.providerFailover')"
-              />
-              <!--
-                被跳过的更高优先级候选：与"故障转移"区分开。
-                它表示候选在调度阶段就被排除、请求从未发出，因此不会有任何上游报错，
-                是"无报错却换了提供商"这一现象的直接解释。
-              -->
-              <Ban
-                v-if="record.has_skipped_candidate && !record.has_fallback"
-                data-usage-attempt-marker="skipped-candidate"
-                class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 flex-shrink-0"
-                :title="skippedCandidateTooltip(record)"
-                :aria-label="skippedCandidateAriaLabel(record)"
-              />
-              <RefreshCcw
-                v-if="record.has_retry"
-                data-usage-attempt-marker="retry"
-                class="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 flex-shrink-0"
-                :title="t('ui.thisRequestWasRetried')"
-                :aria-label="t('ui.retried')"
-              />
-            </div>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('api_format')"
-            class="py-4"
-            :class="[isAdmin ? 'w-[15%]' : 'w-[14%]']"
-            :title="getApiFormatTooltip(record)"
-          >
-            <div
-              v-if="shouldShowFormatConversion(record)"
-              class="flex flex-col text-xs gap-0.5"
-            >
-              <div class="flex items-center gap-1 whitespace-nowrap">
-                <span>{{ formatApiFormat(record.api_format!) }}</span>
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 20 20"
-                  fill="currentColor"
-                  class="w-3 h-3 text-muted-foreground flex-shrink-0"
-                >
-                  <path
-                    fill-rule="evenodd"
-                    d="M3 10a.75.75 0 01.75-.75h10.638L10.23 5.29a.75.75 0 111.04-1.08l5.5 5.25a.75.75 0 010 1.08l-5.5 5.25a.75.75 0 11-1.04-1.08l4.158-3.96H3.75A.75.75 0 013 10z"
-                    clip-rule="evenodd"
-                  />
-                </svg>
-              </div>
-              <span class="text-muted-foreground whitespace-nowrap">{{ formatApiFormat(record.endpoint_api_format!) }}</span>
-            </div>
-            <span
-              v-else-if="record.api_format"
-              class="text-xs whitespace-nowrap"
-            >{{ formatApiFormat(record.api_format) }}</span>
-            <span
-              v-else
-              class="text-muted-foreground text-xs"
-            >-</span>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('status')"
-            class="text-center py-4 w-[10%]"
-          >
-            <UsageRecordStatusBadge :record="record" />
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('tokens')"
-            class="py-4 w-[10%]"
-          >
-            <template v-if="record.usage_available !== false">
-              <div class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-1 text-xs leading-tight tabular-nums">
-                <span class="justify-self-end whitespace-nowrap text-right">
-                  {{ formatTokens(getRecordEffectiveInputTokens(record)) }}
-                </span>
-                <span class="justify-self-center text-muted-foreground">/</span>
-                <span class="justify-self-start whitespace-nowrap text-left">
-                  {{ formatTokens(record.output_tokens || 0) }}
-                </span>
-              </div>
-              <div class="mt-0.5 grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-1 text-xs leading-tight tabular-nums text-muted-foreground">
-                <span
-                  class="justify-self-end whitespace-nowrap text-right"
-                  :class="[hasPositiveTokens(getRecordCacheReadTokens(record)) ? 'text-foreground/70' : '']"
-                >
-                  {{ formatOptionalTokens(getRecordCacheReadTokens(record)) }}
-                </span>
-                <span class="justify-self-center">/</span>
-                <span
-                  class="justify-self-start whitespace-nowrap text-left"
-                  :class="[hasPositiveTokens(getRecordCacheCreationTokens(record)) ? 'text-foreground/70' : '']"
-                >
-                  {{ formatOptionalTokens(getRecordCacheCreationTokens(record)) }}
-                </span>
-              </div>
+            <UsageProviderDisplay
+              v-else-if="column.id === 'provider'"
+              :record="record"
+              class="text-xs"
+            />
+            <template v-else-if="column.id === 'api_format'">
               <div
-                v-if="(record.input_audio_tokens || 0) > 0 || (record.output_audio_tokens || 0) > 0"
-                class="mt-0.5 text-right text-[10px] leading-tight tabular-nums text-muted-foreground"
+                v-if="shouldShowFormatConversion(record)"
+                class="flex flex-col text-xs gap-0.5"
               >
-                {{ t('ui.audio296c632') }} {{ formatOptionalTokens(record.input_audio_tokens) }} / {{ formatOptionalTokens(record.output_audio_tokens) }}
+                <div class="flex items-center gap-1 whitespace-nowrap">
+                  <span>{{ formatApiFormat(record.api_format!) }}</span>
+                  <ArrowRight class="w-3 h-3 text-muted-foreground flex-shrink-0" />
+                </div>
+                <span class="text-muted-foreground whitespace-nowrap">{{ formatApiFormat(record.endpoint_api_format!) }}</span>
               </div>
+              <span
+                v-else
+                class="text-xs whitespace-nowrap"
+                :class="{ 'text-muted-foreground': !record.api_format }"
+              >{{ record.api_format ? formatApiFormat(record.api_format) : '-' }}</span>
             </template>
-            <div
-              v-else
-              data-usage-unavailable="tokens"
-              class="text-right text-xs text-muted-foreground"
-              :title="t('ui.theUpstreamDidNotProvideVerifiableTokenOrCostUsage')"
-            >
-              {{ t('ui.unavailable460b357') }}
-            </div>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('cost')"
-            class="text-right py-4 w-[6%]"
-          >
+            <UsageRecordStatusBadge
+              v-else-if="column.id === 'status'"
+              :record="record"
+            />
+            <template v-else-if="column.id === 'tokens'">
+              <div
+                v-if="record.usage_available === false"
+                v-bind="unavailableTokens"
+                class="text-right text-xs text-muted-foreground"
+              >
+                {{ t('ui.unavailable460b357') }}
+              </div>
+              <template v-else>
+                <div
+                  v-for="(pair, index) in tokenPairs(record)"
+                  :key="index"
+                  class="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-1 text-xs leading-tight tabular-nums"
+                  :class="{ 'mt-0.5 text-muted-foreground': index > 0 }"
+                >
+                  <span
+                    class="justify-self-end whitespace-nowrap text-right"
+                    :class="pair.leftClass"
+                  >{{ pair.left }}</span>
+                  <span class="justify-self-center text-muted-foreground">/</span>
+                  <span
+                    class="justify-self-start whitespace-nowrap text-left"
+                    :class="pair.rightClass"
+                  >{{ pair.right }}</span>
+                </div>
+                <div
+                  v-if="hasAudioTokens(record)"
+                  class="mt-0.5 text-right text-[10px] leading-tight tabular-nums text-muted-foreground"
+                >
+                  {{ t('ui.audio296c632') }} {{ optionalTokens(record.input_audio_tokens) }} / {{ optionalTokens(record.output_audio_tokens) }}
+                </div>
+              </template>
+            </template>
             <UsageCostDisplay
+              v-else-if="column.id === 'cost'"
               :record="record"
               :show-actual-cost="showActualCost"
             />
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('performance')"
-            class="text-right py-4 w-[9%]"
-          >
-            <div
-              v-if="getDisplayStatus(record) === 'pending' || getDisplayStatus(record) === 'streaming'"
-              class="flex flex-col items-end text-xs gap-0.5"
-            >
-              <span class="tabular-nums whitespace-nowrap">
+            <template v-else-if="column.id === 'performance'">
+              <span
+                v-if="isUsageRecordActive(record)"
+                class="text-xs tabular-nums whitespace-nowrap"
+              >
                 <span>{{ formatRecordDurationSeconds(record.first_byte_time_ms) }}</span>
                 <span class="text-muted-foreground"> / </span>
                 <ElapsedTimeText
                   class="text-primary"
-                  :created-at="record.created_at"
-                  :response-time-updated-at="record.response_time_updated_at ?? null"
-                  :status="getDisplayStatus(record)"
-                  :response-time-ms="record.response_time_ms ?? null"
+                  v-bind="elapsedProps(record)"
                 />
               </span>
-            </div>
-            <div
-              v-else-if="hasRecordDisplayLatency(record)"
-              class="flex flex-col items-end text-xs gap-0.5"
-              :title="getRecordPerformanceTitle(record)"
-            >
-              <span class="tabular-nums whitespace-nowrap">{{ formatRecordLatencyPair(record) }}</span>
-              <span class="text-muted-foreground tabular-nums whitespace-nowrap">
-                {{ formatOutputRate(getRecordDisplayOutputRate(record)) }}
-              </span>
-            </div>
-            <span
-              v-else
-              class="text-muted-foreground"
-            >-</span>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('client_family')"
-            class="py-4 w-[12%] text-xs"
-            :title="formatClientFamily(record.client_family)"
-          >
+              <div
+                v-else-if="formatRecordLatencyPair(record)"
+                class="flex flex-col items-end text-xs gap-0.5"
+                :title="getRecordPerformanceTitle(record)"
+              >
+                <span class="tabular-nums whitespace-nowrap">{{ formatRecordLatencyPair(record) }}</span>
+                <span class="text-muted-foreground tabular-nums whitespace-nowrap">{{ formatOutputRate(getDisplayOutputRate(record)) }}</span>
+              </div>
+              <span
+                v-else
+                class="text-muted-foreground"
+              >-</span>
+            </template>
             <Badge
+              v-else-if="column.id === 'client_family'"
               variant="outline"
               class="w-fit max-w-full border-border/60 text-muted-foreground"
             >
               <span class="truncate">{{ formatClientFamily(record.client_family) }}</span>
             </Badge>
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('client_ip')"
-            class="py-4 w-[10%] text-xs truncate"
-            :title="record.client_ip || '-'"
-          >
-            {{ record.client_ip || '-' }}
-          </TableCell>
-          <TableCell
-            v-if="isColumnVisible('user_agent')"
-            class="py-4 w-[13%] text-xs truncate"
-            :title="record.user_agent || '-'"
-          >
-            {{ formatUserAgent(record.user_agent) }}
+            <template v-else>
+              {{ column.id === 'user_agent' ? formatUserAgent(record.user_agent) : record.client_ip || '-' }}
+            </template>
           </TableCell>
         </TableRow>
       </TableBody>
     </Table>
 
-    <!-- 分页控件 -->
     <template #pagination>
       <Pagination
         v-if="totalRecords > 0"
         :current="currentPage"
         :total="totalRecords"
         :page-size="pageSize"
-        :page-size-options="pageSizeOptions"
+        :page-size-options="[10, 20, 50, 100]"
         cache-key="usage-records-page-size"
-        @update:current="$emit('update:currentPage', $event)"
-        @update:page-size="$emit('update:pageSize', $event)"
+        @update:current="emit('update:currentPage', $event)"
+        @update:page-size="emit('update:pageSize', $event)"
       />
     </template>
   </TableCard>
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-import { ref, computed, onBeforeUnmount, watch } from 'vue'
-import { useLocalStorage } from '@vueuse/core'
+import { computed, ref, toRef } from 'vue'
+import { syncRef, useLocalStorage, useVModel, watchDebounced } from '@vueuse/core'
+import { ArrowRight, EyeOff, RefreshCcw, Search, ShieldCheck } from 'lucide-vue-next'
+import { useI18n, type MessageKey } from '@/i18n'
 import {
   TableCard, Badge, Button, Input, Select, SelectTrigger, SelectValue, SelectContent, SelectItem,
   Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Pagination, SortableTableHead, TableFilterMenu,
 } from '@/components/ui'
-import { Ban, EyeOff, RefreshCcw, Search, ShieldCheck, Shuffle } from 'lucide-vue-next'
+import { MultiSelect, TimeRangePicker } from '@/components/common'
 import { formatTokens } from '@/utils/format'
-import { formatOutputRate } from '../performance'
 import { useRowClick } from '@/composables/useRowClick'
 import { API_FORMAT_ORDER, formatApiFormat } from '@/api/endpoints/types/api-format'
-import { formatClientFamily } from '@/features/usage/utils/clientFamily'
+import { formatOutputRate, getDisplayOutputRate } from '../performance'
+import { getCacheCreationTokens, getCacheReadTokens, getEffectiveInputTokens } from '../token-normalization'
+import { formatClientFamily } from '../utils/clientFamily'
+import { isUsageRecordActive, resolveDisplayRequestStatus } from '../utils/status'
+import { ALL, type UsageRecordFilters } from '../utils/recordFilterPolicy'
 import {
-  getDisplayStatus,
-  formatRecordDate,
-  formatRecordTime,
-  getRecordEffectiveInputTokens,
-  getRecordCacheReadTokens,
-  getRecordCacheCreationTokens,
-  hasPositiveTokens,
-  formatOptionalTokens,
-  formatRecordLatencyPair,
   formatRecordDurationSeconds,
-  hasRecordDisplayLatency,
-  getRecordDisplayOutputRate,
-  getRecordPerformanceTitle,
+  formatRecordLatencyPair,
+  formatRecordTimestamp,
   formatUserAgent,
-  shouldShowFormatConversion,
-  skippedCandidateTooltip,
-  skippedCandidateAriaLabel,
   getApiFormatTooltip,
   getModelTooltip,
+  getRecordPerformanceTitle,
+  getRecordUserName,
+  shouldShowFormatConversion,
 } from '../utils/usageRecordDisplay'
 import type { DateRangeParams, UsageRecord } from '../types'
-import { MultiSelect, TimeRangePicker } from '@/components/common'
-import type { MultiSelectOption } from '@/components/common/MultiSelect.vue'
 import ElapsedTimeText from './ElapsedTimeText.vue'
-import ServerUserSelector from './ServerUserSelector.vue'
+import ServerUserSelector, { type UserOption } from './ServerUserSelector.vue'
 import UsageModelDisplay from './UsageModelDisplay.vue'
 import UsageCostDisplay from './UsageCostDisplay.vue'
 import UsageProviderDisplay from './UsageProviderDisplay.vue'
-import UsageRecordMobileCard from './UsageRecordMobileCard.vue'
 import UsageRecordStatusBadge from './UsageRecordStatusBadge.vue'
 
-export interface UserOption {
-  id: string
-  username: string
-  email: string
-}
+type ColumnId =
+  | 'time' | 'user' | 'key' | 'model' | 'provider' | 'api_format' | 'status'
+  | 'tokens' | 'cost' | 'performance' | 'client_family' | 'client_ip' | 'user_agent'
+type FilterKey = Exclude<keyof UsageRecordFilters, 'search'>
 
-interface FilterOption {
-  value: string
-  label: string
-  disabled?: boolean
-}
-
-type UsageRecordColumnId =
-  | 'time' | 'user' | 'key' | 'model' | 'provider' | 'api_format'
-  | 'status' | 'tokens' | 'cost' | 'performance'
-  | 'client_family' | 'client_ip' | 'user_agent'
-
-interface UsageRecordColumnOption {
-  id: UsageRecordColumnId
-  label: string
-  adminWidth: string
-  userWidth: string
-  adminOnly?: boolean
-  userOnly?: boolean
+interface Column {
+  id: ColumnId
+  /** Name in the column picker. */
+  label: () => string
+  /** Desktop header text. */
+  header: () => string
+  /** [admin, user] widths. */
+  width: [string, string]
+  role?: 'admin' | 'user'
+  filter?: FilterKey
+  align?: 'center' | 'right'
+  cellClass?: string
+  title?: (record: UsageRecord) => string
 }
 
 const props = defineProps<{
   records: UsageRecord[]
   isAdmin: boolean
   showActualCost: boolean
-  loading: boolean
   timeRange: DateRangeParams
-  filterSearch: string
-  filterUser: string
-  filterModel: string
-  filterProvider: string
-  filterApiFormat: string
-  filterStatus: string
-  filterClientFamily: string
+  filters: UsageRecordFilters
   availableUsers: UserOption[]
   availableModels: string[]
   availableProviders: string[]
@@ -722,230 +518,147 @@ const props = defineProps<{
   currentPage: number
   pageSize: number
   totalRecords: number
-  pageSizeOptions: number[]
   autoRefresh: boolean
   hideUnknownRecords: boolean
 }>()
 
 const emit = defineEmits<{
   'update:timeRange': [value: DateRangeParams]
-  'update:filterSearch': [value: string]
-  'update:filterUser': [value: string]
-  'update:filterModel': [value: string]
-  'update:filterProvider': [value: string]
-  'update:filterApiFormat': [value: string]
-  'update:filterStatus': [value: string]
-  'update:filterClientFamily': [value: string]
+  filter: [key: keyof UsageRecordFilters, value: string]
   'update:currentPage': [value: number]
   'update:pageSize': [value: number]
   'update:autoRefresh': [value: boolean]
   'update:hideUnknownRecords': [value: boolean]
-  'refresh': []
-  'showDetail': [id: string]
-  'prefetchDetail': [id: string]
+  showDetail: [id: string]
+  prefetchDetail: [id: string]
 }>()
 
 const { t } = useI18n()
 
 const FILTER_MENU_CLASS = 'p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl'
 
-const USAGE_RECORD_COLUMN_OPTIONS: UsageRecordColumnOption[] = [
-  { id: 'time', get label() { return t('ui.time') }, adminWidth: 'w-[8%]', userWidth: 'w-[9%]' },
-  { id: 'user', get label() { return t('auth.role.user') }, adminWidth: 'w-[12%]', userWidth: 'w-[12%]', adminOnly: true },
-  { id: 'key', get label() { return t('ui.key') }, adminWidth: 'w-[17%]', userWidth: 'w-[17%]', userOnly: true },
-  { id: 'model', get label() { return t('ui.model') }, adminWidth: 'w-[14%]', userWidth: 'w-[22%]' },
-  { id: 'provider', get label() { return t('nav.providers') }, adminWidth: 'w-[16%]', userWidth: 'w-[16%]', adminOnly: true },
-  { id: 'api_format', get label() { return t('ui.apiFormat55eba68') }, adminWidth: 'w-[15%]', userWidth: 'w-[14%]' },
-  { id: 'status', get label() { return t('ui.typeStatus') }, adminWidth: 'w-[10%]', userWidth: 'w-[10%]' },
-  { id: 'tokens', label: 'Tokens', adminWidth: 'w-[10%]', userWidth: 'w-[11%]' },
-  { id: 'cost', get label() { return t('ui.cost7fe8603') }, adminWidth: 'w-[6%]', userWidth: 'w-[7%]' },
-  { id: 'performance', get label() { return t('ui.durationSpeedf3ebf76') }, adminWidth: 'w-[9%]', userWidth: 'w-[10%]' },
-  { id: 'client_family', get label() { return t('ui.clientType') }, adminWidth: 'w-[12%]', userWidth: 'w-[12%]' },
-  { id: 'client_ip', get label() { return t('ui.ipAddress') }, adminWidth: 'w-[10%]', userWidth: 'w-[10%]' },
-  { id: 'user_agent', label: 'User-Agent', adminWidth: 'w-[13%]', userWidth: 'w-[13%]' },
+const label = (key: MessageKey, headerKey = key) => ({ label: () => t(key), header: () => t(headerKey) })
+const literal = (text: string) => ({ label: () => text, header: () => text })
+const COLUMNS: Column[] = [
+  { id: 'time', ...label('ui.time'), width: ['w-[8%]', 'w-[9%]'], cellClass: 'align-top' },
+  { id: 'user', ...label('auth.role.user'), width: ['w-[12%]', 'w-[12%]'], role: 'admin', filter: 'user_id', cellClass: 'truncate', title: getRecordUserName },
+  { id: 'key', ...label('ui.key'), width: ['w-[17%]', 'w-[17%]'], role: 'user', title: record => record.api_key?.name || '-' },
+  { id: 'model', ...label('ui.model'), width: ['w-[14%]', 'w-[22%]'], filter: 'model', cellClass: 'font-medium', title: getModelTooltip },
+  { id: 'provider', ...label('nav.providers'), width: ['w-[16%]', 'w-[16%]'], role: 'admin', filter: 'provider' },
+  { id: 'api_format', ...label('ui.apiFormat55eba68'), width: ['w-[15%]', 'w-[14%]'], filter: 'api_format', title: getApiFormatTooltip },
+  { id: 'status', ...label('ui.typeStatus', 'ui.typeba40014'), width: ['w-[10%]', 'w-[10%]'], filter: 'status', align: 'center' },
+  { id: 'tokens', ...literal('Tokens'), width: ['w-[10%]', 'w-[11%]'], align: 'center' },
+  { id: 'cost', ...label('ui.cost7fe8603'), width: ['w-[6%]', 'w-[7%]'], align: 'right' },
+  { id: 'performance', ...label('ui.durationSpeedf3ebf76'), width: ['w-[9%]', 'w-[10%]'], align: 'right' },
+  { id: 'client_family', ...label('ui.clientType', 'ui.client'), width: ['w-[12%]', 'w-[12%]'], filter: 'client_family', cellClass: 'text-xs', title: record => formatClientFamily(record.client_family) },
+  { id: 'client_ip', ...label('ui.ipAddress'), width: ['w-[10%]', 'w-[10%]'], cellClass: 'text-xs truncate', title: record => record.client_ip || '-' },
+  { id: 'user_agent', ...literal('User-Agent'), width: ['w-[13%]', 'w-[13%]'], cellClass: 'text-xs truncate', title: record => record.user_agent || '-' },
 ]
-
-const DEFAULT_ADMIN_COLUMNS: UsageRecordColumnId[] = [
-  'time', 'user', 'model', 'provider', 'api_format', 'status', 'tokens', 'cost', 'performance',
-]
-const DEFAULT_USER_COLUMNS: UsageRecordColumnId[] = [
-  'time', 'key', 'model', 'api_format', 'status', 'tokens', 'cost', 'performance',
-]
-
-// 使用统一 API 格式枚举，避免使用记录筛选项和系统格式列表漂移。
-const availableApiFormats = API_FORMAT_ORDER.map(value => ({ value, label: formatApiFormat(value) }))
-
-const adminVisibleColumnIds = useLocalStorage<UsageRecordColumnId[]>('usage-records-visible-columns-admin', DEFAULT_ADMIN_COLUMNS)
-const userVisibleColumnIds = useLocalStorage<UsageRecordColumnId[]>('usage-records-visible-columns-user', DEFAULT_USER_COLUMNS)
-
-const roleColumnOptions = computed(() => USAGE_RECORD_COLUMN_OPTIONS.filter((column) => (
-  (!column.adminOnly || props.isAdmin) && (!column.userOnly || !props.isAdmin)
-)))
-const roleColumnIds = computed(() => new Set(roleColumnOptions.value.map(column => column.id)))
-
-function sanitizeColumnIds(ids: readonly string[], fallback: readonly UsageRecordColumnId[]): UsageRecordColumnId[] {
-  const seen = new Set<UsageRecordColumnId>()
-  const sanitized = ids.filter((id): id is UsageRecordColumnId => {
-    if (!roleColumnIds.value.has(id as UsageRecordColumnId) || seen.has(id as UsageRecordColumnId)) return false
-    seen.add(id as UsageRecordColumnId)
-    return true
-  })
-  return sanitized.length === 0 ? [...fallback] : sanitized
+const alignClass = (column: Column) => (column.align ? `text-${column.align}` : '')
+const DEFAULT_COLUMNS: Record<'admin' | 'user', ColumnId[]> = {
+  admin: ['time', 'user', 'model', 'provider', 'api_format', 'status', 'tokens', 'cost', 'performance'],
+  user: ['time', 'key', 'model', 'api_format', 'status', 'tokens', 'cost', 'performance'],
+}
+const storedColumns = {
+  admin: useLocalStorage<ColumnId[]>('usage-records-visible-columns-admin', DEFAULT_COLUMNS.admin),
+  user: useLocalStorage<ColumnId[]>('usage-records-visible-columns-user', DEFAULT_COLUMNS.user),
 }
 
-const visibleColumnIds = computed<UsageRecordColumnId[]>({
-  get: () => sanitizeColumnIds(
-    props.isAdmin ? adminVisibleColumnIds.value : userVisibleColumnIds.value,
-    props.isAdmin ? DEFAULT_ADMIN_COLUMNS : DEFAULT_USER_COLUMNS,
-  ),
-  set: (value) => {
-    const sanitized = sanitizeColumnIds(value, props.isAdmin ? DEFAULT_ADMIN_COLUMNS : DEFAULT_USER_COLUMNS)
-    if (props.isAdmin) adminVisibleColumnIds.value = sanitized
-    else userVisibleColumnIds.value = sanitized
+const role = computed(() => (props.isAdmin ? 'admin' : 'user'))
+const roleColumns = computed(() => COLUMNS.filter(column => !column.role || column.role === role.value))
+const visibleColumnIds = computed<ColumnId[]>({
+  get: () => {
+    const stored = storedColumns[role.value].value
+    const ids = roleColumns.value.filter(column => stored.includes(column.id)).map(column => column.id)
+    return ids.length ? ids : DEFAULT_COLUMNS[role.value]
+  },
+  set: (ids) => {
+    storedColumns[role.value].value = ids.length ? ids : DEFAULT_COLUMNS[role.value]
   },
 })
-
-const visibleColumnSet = computed(() => new Set<UsageRecordColumnId>(visibleColumnIds.value))
-const visibleColumnCount = computed(() => visibleColumnIds.value.length)
-const visibleColumnDefs = computed(() => roleColumnOptions.value
-  .filter(col => visibleColumnSet.value.has(col.id))
-  .map(col => ({ id: col.id, widthClass: props.isAdmin ? col.adminWidth : col.userWidth })))
-
+const visibleColumns = computed(() => roleColumns.value.filter(column => visibleColumnIds.value.includes(column.id)))
 const desktopTableMinWidthClass = computed(() => {
-  const metadataColumnCount = visibleColumnIds.value.filter(column => (
-    column === 'client_family' || column === 'client_ip' || column === 'user_agent'
-  )).length
-  if (metadataColumnCount >= 3) return 'min-w-[1520px]'
-  if (metadataColumnCount > 0) return 'min-w-[1320px]'
+  const metadataColumns = visibleColumnIds.value.filter(id => ['client_family', 'client_ip', 'user_agent'].includes(id)).length
+  if (metadataColumns >= 3) return 'min-w-[1520px]'
+  if (metadataColumns > 0) return 'min-w-[1320px]'
   return props.isAdmin ? 'min-w-[1120px]' : 'min-w-[960px]'
 })
 
-const columnSelectOptions = computed<MultiSelectOption[]>(() => roleColumnOptions.value.map(column => ({
-  value: column.id,
-  label: column.label,
-})))
+const choices = (entries: Array<[string, string]>) => entries.map(([value, label]) => ({ value, label }))
+const menu = (title: MessageKey, width: string, placeholder: string, allLabel: string, options: Array<[string, string]>) => ({
+  title: t(title), width, placeholder, options: choices([[ALL, allLabel], ...options]),
+})
+const filterMenus = computed(() => ({
+  user_id: menu('ui.filterUser', 'w-64', '', '', []),
+  model: menu('ui.filterModels', 'w-64', t('ui.model'), t('ui.allModels'), props.availableModels.map(model => [model, model.replace('claude-', '')])),
+  provider: menu('ui.filterProvider', 'w-48', t('nav.providers'), t('ui.allProviders'), props.availableProviders.map(provider => [provider, provider])),
+  // The shared enum keeps the record filter in step with the system format list.
+  api_format: menu('ui.filterApiFormat', 'w-72', t('ui.format'), t('ui.allFormats'), API_FORMAT_ORDER.map(format => [format, formatApiFormat(format)])),
+  status: menu('ui.filterType', 'w-44', t('ui.status6320b4a'), t('ui.allTypes'), [
+    ['stream', t('ui.httpStreaming')], ['standard', t('ui.httpStandard')], ['websocket', 'WebSocket (WS)'],
+    ['active', t('ui.activee85e590')], ['failed', t('ui.failed28384d7')], ['cancelled', t('ui.canceled')],
+    ['has_retry', t('ui.retried')], ['has_fallback', t('ui.failedOver')],
+    // Unlike a failover, the candidate was excluded during scheduling and never sent.
+    ['has_skipped_candidate', '有候选被调度跳过'],
+  ]),
+  client_family: menu('ui.filterClients', 'w-44', '', t('ui.allClients'), props.availableClientFamilies.map(family => [family, formatClientFamily(family)])),
+}))
+const mobileFilterKeys = computed<FilterKey[]>(() => (props.isAdmin
+  ? ['model', 'provider', 'api_format', 'status']
+  : ['model', 'api_format', 'status']))
 
-function isColumnVisible(column: UsageRecordColumnId): boolean {
-  return visibleColumnSet.value.has(column)
-}
+const piiMarker = computed(() => ({
+  'data-usage-attempt-marker': 'pii-redaction',
+  title: t('ui.thisRequestTriggeredSensitiveInformationProtectionTheContentSentUpstream'),
+  'aria-label': t('ui.sensitiveInformationProtectionTriggered'),
+}))
+const unavailableTokens = computed(() => ({
+  'data-usage-unavailable': 'tokens',
+  title: t('ui.theUpstreamDidNotProvideVerifiableTokenOrCostUsage'),
+}))
 
-const modelFilterOptions = computed<FilterOption[]>(() => [
-  { value: '__all__', get label() { return t('ui.allModels') } },
-  ...props.availableModels.map(model => ({ value: model, label: model.replace('claude-', '') })),
-])
-
-const providerFilterOptions = computed<FilterOption[]>(() => [
-  { value: '__all__', get label() { return t('ui.allProviders') } },
-  ...props.availableProviders.map(provider => ({ value: provider, label: provider })),
-])
-
-const clientFamilyFilterOptions = computed<FilterOption[]>(() => {
-  const families = new Set<string>(props.availableClientFamilies)
-  props.records.forEach((record) => {
-    const family = record.client_family?.trim()
-    if (family) families.add(family)
-  })
+const elapsedProps = (record: UsageRecord) => ({
+  createdAt: record.created_at,
+  responseTimeUpdatedAt: record.response_time_updated_at,
+  status: resolveDisplayRequestStatus(record),
+  responseTimeMs: record.response_time_ms,
+})
+const isPositive = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0
+const optionalTokens = (value: number | null | undefined) => (isPositive(value) ? formatTokens(value) : '-')
+const hasCacheTokens = (record: UsageRecord) => isPositive(getCacheReadTokens(record)) || isPositive(getCacheCreationTokens(record))
+const hasAudioTokens = (record: UsageRecord) => isPositive(record.input_audio_tokens) || isPositive(record.output_audio_tokens)
+const cacheTokensTitle = (record: UsageRecord) => `缓存读取: ${optionalTokens(getCacheReadTokens(record))}\n缓存写入: ${optionalTokens(getCacheCreationTokens(record))}`
+/** Input / output on the first line, cache read / write muted on the second. */
+const tokenPairs = (record: UsageRecord) => {
+  const [read, write] = [getCacheReadTokens(record), getCacheCreationTokens(record)]
   return [
-    { value: '__all__', get label() { return t('ui.allClients') } },
-    ...Array.from(families).sort().map(family => ({ value: family, label: formatClientFamily(family) })),
+    { left: formatTokens(getEffectiveInputTokens(record)), right: formatTokens(record.output_tokens || 0) },
+    {
+      left: optionalTokens(read),
+      right: optionalTokens(write),
+      leftClass: { 'text-foreground/70': isPositive(read) },
+      rightClass: { 'text-foreground/70': isPositive(write) },
+    },
   ]
-})
-
-const apiFormatFilterOptions = computed<FilterOption[]>(() => [
-  { value: '__all__', get label() { return t('ui.allFormats') } },
-  ...availableApiFormats,
-])
-
-const statusFilterOptions: FilterOption[] = [
-  { value: '__all__', get label() { return t('ui.allTypes') } },
-  { value: 'stream', get label() { return t('ui.httpStreaming') } },
-  { value: 'standard', get label() { return t('ui.httpStandard') } },
-  { value: 'websocket', label: 'WebSocket (WS)' },
-  { value: 'active', get label() { return t('ui.activee85e590') } },
-  { value: 'failed', get label() { return t('ui.failed28384d7') } },
-  { value: 'cancelled', get label() { return t('ui.canceled') } },
-  { value: 'has_retry', get label() { return t('ui.retried') } },
-  { value: 'has_fallback', get label() { return t('ui.failedOver') } },
-  // 与"发生转移"区分：候选在调度阶段就被排除，请求从未发出（无上游报错）
-  { value: 'has_skipped_candidate', label: '有候选被调度跳过' },
-]
-
-const mobileSelectFilters = computed(() => [
-  {
-    key: 'model',
-    modelValue: props.filterModel,
-    placeholder: t('ui.model'),
-    options: modelFilterOptions.value,
-    onUpdate: (v: string) => emit('update:filterModel', v),
-  },
-  ...(props.isAdmin ? [{
-    key: 'provider',
-    modelValue: props.filterProvider,
-    placeholder: t('nav.providers'),
-    options: providerFilterOptions.value,
-    onUpdate: (v: string) => emit('update:filterProvider', v),
-  }] : []),
-  {
-    key: 'api_format',
-    modelValue: props.filterApiFormat,
-    placeholder: t('ui.format'),
-    options: apiFormatFilterOptions.value,
-    onUpdate: (v: string) => emit('update:filterApiFormat', v),
-  },
-  {
-    key: 'status',
-    modelValue: props.filterStatus,
-    placeholder: t('ui.status6320b4a'),
-    options: statusFilterOptions,
-    onUpdate: (v: string) => emit('update:filterStatus', v),
-  },
-])
-
-const timeRangeModel = computed({
-  get: () => props.timeRange,
-  set: (value: DateRangeParams) => emit('update:timeRange', value),
-})
-
-// 通用搜索（输入防抖）
-const SEARCH_EMIT_DEBOUNCE_MS = 300
-const localSearch = ref(props.filterSearch)
-let searchEmitTimer: ReturnType<typeof setTimeout> | null = null
-
-function cancelPendingSearchEmit() {
-  if (searchEmitTimer !== null) {
-    clearTimeout(searchEmitTimer)
-    searchEmitTimer = null
-  }
 }
 
-watch(() => props.filterSearch, (value) => {
-  if (value !== localSearch.value) {
-    cancelPendingSearchEmit()
-    localSearch.value = value
-  }
-})
+const timeRangeModel = useVModel(props, 'timeRange', emit)
 
-watch(localSearch, (value) => {
-  if (value === props.filterSearch) return
-  cancelPendingSearchEmit()
-  searchEmitTimer = setTimeout(() => {
-    searchEmitTimer = null
-    if (value !== props.filterSearch) emit('update:filterSearch', value)
-  }, SEARCH_EMIT_DEBOUNCE_MS)
-})
-
-onBeforeUnmount(cancelPendingSearchEmit)
+// Search input is debounced; an external change (e.g. clearing filters) replaces the draft.
+const localSearch = ref(props.filters.search)
+syncRef(toRef(() => props.filters.search), localSearch, { direction: 'ltr' })
+watchDebounced(localSearch, (value) => {
+  if (value !== props.filters.search) emit('filter', 'search', value)
+}, { debounce: 300 })
 
 const { handleMouseDown, shouldTriggerRowClick } = useRowClick()
 
 function handleRowMouseDown(event: MouseEvent, id: string) {
   handleMouseDown(event)
-  if (!props.isAdmin || event.button !== 0) return
-  emit('prefetchDetail', id)
+  if (props.isAdmin && event.button === 0) emit('prefetchDetail', id)
 }
 
 function handleRowClick(event: MouseEvent, id: string) {
-  if (!props.isAdmin || !shouldTriggerRowClick(event)) return
-  emit('showDetail', id)
+  if (props.isAdmin && shouldTriggerRowClick(event)) emit('showDetail', id)
 }
 </script>

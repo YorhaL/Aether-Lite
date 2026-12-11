@@ -110,7 +110,7 @@ pub use self::router::{attach_static_frontend, build_router, build_router_with_s
 pub use self::state::{AppState, FrontdoorCorsConfig};
 pub(crate) use self::state::{
     GatewayUserPreferenceView, GatewayUserSessionView, LocalExecutionRuntimeMissDiagnostic,
-    LocalMutationOutcome, LocalProviderDeleteTaskState,
+    LocalProviderDeleteTaskState,
 };
 pub use self::usage::UsageRuntimeConfig;
 

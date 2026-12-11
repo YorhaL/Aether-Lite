@@ -2,7 +2,7 @@ use aether_common::routing::{
     ResolvedRoutingPolicy, RoutingDefaultPolicy, RoutingSchedulingMode, RoutingSetPriorityMode,
     DEFAULT_STICKY_KEY_ATTEMPTS,
 };
-use aether_db::repository::routing_profiles::RoutingGroupLookupKey;
+use aether_db::routing_groups::Lookup;
 use aether_scheduler_core::SchedulerPriorityMode;
 use tracing::warn;
 
@@ -106,8 +106,11 @@ fn scheduler_scheduling_mode_from_routing(mode: RoutingSchedulingMode) -> Schedu
 pub(crate) async fn read_system_default_routing_ordering_config(
     state: &AppState,
 ) -> Result<Option<SchedulerOrderingConfig>, GatewayError> {
-    let Some(group) = state
-        .find_routing_group(RoutingGroupLookupKey::SystemDefault)
+    let Some(cache) = state.routing_groups() else {
+        return Ok(None);
+    };
+    let Some(group) = cache
+        .find_group(Lookup::SystemDefault)
         .await?
         .filter(|group| group.enabled)
     else {

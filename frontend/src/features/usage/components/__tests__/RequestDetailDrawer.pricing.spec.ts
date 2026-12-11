@@ -1,134 +1,54 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref, type Ref } from 'vue'
-import { mountComponent } from '@/tests/helpers/mount'
-
+import { nextTick, ref } from 'vue'
 import type { RequestDetail } from '@/api/dashboard'
-import RequestDetailDrawer from '../RequestDetailDrawer.vue'
+import { buildRequestDetail, openRequestDetailDrawer } from './RequestDetailDrawer.fixtures'
 
-const apiMocks = vi.hoisted(() => ({
-  getRequestDetail: vi.fn(),
-}))
+const apiMocks = vi.hoisted(() => ({ getRequestDetail: vi.fn() }))
 
 vi.mock('@/api/dashboard', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/dashboard')>()
-  return {
-    ...actual,
-    dashboardApi: {
-      ...actual.dashboardApi,
-      getRequestDetail: apiMocks.getRequestDetail,
-    },
-  }
+  return { ...actual, dashboardApi: { ...actual.dashboardApi, getRequestDetail: apiMocks.getRequestDetail } }
 })
-
-async function openDrawer(
-  requestId: string,
-  summaryRecord?: Record<string, unknown> | Ref<Record<string, unknown>>,
-) {
-  const isOpen = ref(false)
-  const summaryRef = summaryRecord && 'value' in summaryRecord ? summaryRecord : ref(summaryRecord)
-  mountComponent(defineComponent({
-    setup: () => () => h(RequestDetailDrawer, {
-      isOpen: isOpen.value,
-      requestId,
-      ...(summaryRecord ? { summaryRecord: summaryRef.value as never } : {}),
-    }),
-  }))
-  isOpen.value = true
-  await nextTick()
-  return { isOpen, summaryRecord: summaryRef }
-}
 
 afterEach(() => {
   apiMocks.getRequestDetail.mockReset()
 })
 
-function buildEmbeddingDetail(): RequestDetail {
-  return {
+const CYBER_ERROR = 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber'
+const text = () => document.body.textContent ?? ''
+const query = (selector: string) => document.body.querySelector(selector)
+const badge = (key: string) => query(`[data-request-detail-model-badge="${key}"]`)
+const tierFacts = (cell: 'dt' | 'dd') => [...document.body.querySelectorAll(`[data-testid="service-tier-facts"] ${cell}`)]
+  .map(node => node.textContent?.trim())
+
+function embeddingDetail(overrides: Partial<RequestDetail> = {}): RequestDetail {
+  return buildRequestDetail({
     id: 'usage-embedding-1',
     request_id: 'req-embedding-1',
-    user: {
-      id: 'user-1',
-      username: 'embedding-user',
-      email: 'embedding@example.com',
-    },
-    api_key: {
-      id: 'key-1',
-      name: 'test-key',
-      display: 'test-key',
-    },
-    provider: 'embedding-provider',
     model: 'embedding-model',
+    request_type: 'embedding',
     tokens: { input: 100, output: 0, total: 100 },
     cost: { input: 0.00001, output: 0, total: 0.00001 },
-    request_type: 'embedding',
-    is_stream: false,
-    status: 'completed',
-    status_code: 200,
-    response_time_ms: 10,
-    created_at: '2026-07-16T00:00:00Z',
-    request_headers: { 'content-type': 'application/json' },
     settlement: {
       settlement_snapshot: {
         pricing_snapshot: {
           pricing_source: 'global_default',
-          tiered_pricing: {
-            tiers: [{ up_to: null, input_price_per_1m: 0.1 }],
-          },
+          tiered_pricing: { tiers: [{ up_to: null, input_price_per_1m: 0.1 }] },
         },
       },
     },
-  }
+    ...overrides,
+  })
 }
 
-function buildFastTierDetail(): RequestDetail {
-  return {
-    ...buildEmbeddingDetail(),
-    id: 'usage-fast-tier-1',
-    request_id: 'req-fast-tier-1',
-    model: 'gpt-5.6-sol',
-    service_tier: 'fast',
-    tokens: { input: 1116, output: 3028, total: 4144 },
-    input_tokens: 1116,
-    output_tokens: 3028,
-    cache_read_input_tokens: 205568,
-    input_cost: 0.01395,
-    output_cost: 0.2271,
-    cache_creation_cost: 0,
-    cache_read_cost: 0.25696,
-    cost: { input: 0.01395, output: 0.2271, total: 0.49801 },
-    settlement: {
-      settlement_snapshot: {
-        pricing_snapshot: {
-          billing_processing_tier: 'fast',
-          processing_tier_price_multiplier: 2.5,
-          tiered_pricing: {
-            tiers: [{
-              up_to: null,
-              input_price_per_1m: 12.5,
-              output_price_per_1m: 75,
-              cache_creation_price_per_1m: 15.625,
-              cache_read_price_per_1m: 1.25,
-              cache_ttl_pricing: [
-                { ttl_minutes: 5, cache_creation_price_per_1m: 15.625 },
-                { ttl_minutes: 60, cache_creation_price_per_1m: 31.25 },
-              ],
-            }],
-          },
-        },
-      },
-      billing_snapshot: {
-        resolved_dimensions: {
-          cache_ttl_minutes: 30,
-        },
-      },
-    },
-  }
+async function open(detail: RequestDetail, summary?: Parameters<typeof openRequestDetailDrawer>[1]) {
+  apiMocks.getRequestDetail.mockResolvedValue(detail)
+  return openRequestDetailDrawer(detail.id, summary)
 }
 
 describe('RequestDetailDrawer settlement pricing', () => {
   it('shows end-to-end latency while keeping output TPS scoped to candidate timing', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
+    await open(embeddingDetail({
       tokens: { input: 100, output: 50, total: 150 },
       input_tokens: 100,
       output_tokens: 50,
@@ -139,56 +59,71 @@ describe('RequestDetailDrawer settlement pricing', () => {
       first_byte_time_ms: 100,
       end_to_end_time_ms: 10_626,
       end_to_end_first_byte_time_ms: 10_120,
-    } satisfies RequestDetail)
-
-    await openDrawer('usage-embedding-1')
-
+    }))
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('10.12s / 10.63s')
-      expect(document.body.textContent).toContain('95.1tps')
-      expect(document.body.textContent).not.toContain('98.8tps')
+      expect(text()).toContain('10.12s / 10.63s')
+      expect(text()).toContain('95.1tps')
     })
+    expect(text()).not.toContain('98.8tps')
   })
 
   it('renders an input-only embedding tier without treating the missing output price as zero', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue(buildEmbeddingDetail())
-    await openDrawer('usage-embedding-1')
-
+    await open(embeddingDetail())
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('输入 $0.1/M')
-      expect(document.body.textContent).toContain('输出 -')
+      expect(text()).toContain('输入 $0.1/M')
+      expect(text()).toContain('输出 -')
     })
-    expect(document.body.textContent).not.toContain('输出 $0/M')
+    expect(text()).not.toContain('输出 $0/M')
   })
 
   it('shows Fast pricing as the base token cost multiplied by the Fast tier', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue(buildFastTierDetail())
-    await openDrawer('usage-fast-tier-1')
-
+    await open(embeddingDetail({
+      id: 'usage-fast-tier-1',
+      service_tier: 'fast',
+      tokens: { input: 1116, output: 3028, total: 4144 },
+      input_tokens: 1116,
+      output_tokens: 3028,
+      cache_read_input_tokens: 205568,
+      input_cost: 0.01395,
+      output_cost: 0.2271,
+      cache_creation_cost: 0,
+      cache_read_cost: 0.25696,
+      cost: { input: 0.01395, output: 0.2271, total: 0.49801 },
+      settlement: {
+        settlement_snapshot: {
+          pricing_snapshot: {
+            billing_processing_tier: 'fast',
+            processing_tier_price_multiplier: 2.5,
+            tiered_pricing: {
+              tiers: [{
+                up_to: null,
+                input_price_per_1m: 12.5,
+                output_price_per_1m: 75,
+                cache_creation_price_per_1m: 15.625,
+                cache_read_price_per_1m: 1.25,
+                cache_ttl_pricing: [
+                  { ttl_minutes: 5, cache_creation_price_per_1m: 15.625 },
+                  { ttl_minutes: 60, cache_creation_price_per_1m: 31.25 },
+                ],
+              }],
+            },
+          },
+        },
+        billing_snapshot: { resolved_dimensions: { cache_ttl_minutes: 30 } },
+      },
+    }))
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('$0.199204 × 2.5 (Fast 层级)')
-      expect(document.body.textContent).toContain('输入 $5/M')
-      expect(document.body.textContent).toContain('输出 $30/M')
-      expect(document.body.textContent).toContain('缓存创建 $6.25/M')
-      expect(document.body.textContent).toContain('缓存读取 $0.5/M')
-      expect(document.body.textContent).not.toContain('缓存创建(30min)')
-      expect(document.body.querySelector('[data-testid="service-tier-facts"]')).toBeNull()
+      for (const fragment of ['$0.199204 × 2.5 (Fast 层级)', '输入 $5/M', '输出 $30/M', '缓存创建 $6.25/M', '缓存读取 $0.5/M']) {
+        expect(text()).toContain(fragment)
+      }
     })
+    expect(text()).not.toContain('缓存创建(30min)')
+    expect(query('[data-testid="service-tier-facts"]')).toBeNull()
   })
 
   it('shows the compact request badge in the model header', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-compact-1',
-      request_id: 'req-compact-1',
-      request_type: 'compact',
-    })
-    await openDrawer('usage-compact-1')
-
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-request-detail-model-badge="compact"]')?.textContent?.trim())
-        .toBe('会话压缩')
-    })
+    await open(embeddingDetail({ request_type: 'compact' }))
+    await vi.waitFor(() => expect(badge('compact')?.textContent?.trim()).toBe('会话压缩'))
   })
 
   it.each([
@@ -196,100 +131,51 @@ describe('RequestDetailDrawer settlement pricing', () => {
     { tier: 'ultrafast', label: 'ultrafast', badgeKey: 'service-tier' },
     { tier: 'future-tier', label: 'future-tier', badgeKey: 'service-tier' },
   ])('shows mapping, response model, reasoning, $tier, and Cyber together in the model header', async ({ tier, label, badgeKey }) => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-cyber-risk-demo',
-      request_id: 'req_usage-cyber-risk-demo',
+    await open(embeddingDetail({
       model: 'gpt-5',
       target_model: 'gpt-5.1',
       response_model: 'gpt-5.2',
       requested_reasoning_effort: 'xhigh',
       reasoning_effort: 'max',
-      request_body: {
-        model: 'gpt-5',
-        reasoning: { effort: 'xhigh' },
-      },
       service_tier: tier,
       // A response-side tier must not be used for the Fast badge or billing.
       actual_service_tier: 'default',
-      provider_request_body: {
-        model: 'gpt-5.1',
-        reasoning: { effort: 'max' },
-        service_tier: tier,
-      },
       status: 'failed',
       status_code: 400,
-      error_message: 'This content was flagged for possible cybersecurity risk. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber',
-      response_body: {
-        error: {
-          type: 'invalid_request',
-          message: 'This content was flagged for possible cybersecurity risk.',
-          code: 400,
-        },
-      },
-    })
-    await openDrawer('usage-cyber-risk-demo')
-
+      error_message: CYBER_ERROR,
+      response_body: { error: { type: 'invalid_request', message: 'This content was flagged for possible cybersecurity risk.', code: 400 } },
+    }))
     await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-request-detail-model-display]')?.textContent)
-        .toContain('gpt-5')
-      expect(document.body.querySelector('[data-request-detail-model-display]')?.textContent)
-        .toContain('gpt-5.1')
-      expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent)
-        .toContain('xhigh -> max')
-      expect(document.body.querySelector(`[data-request-detail-model-badge="${badgeKey}"]`)?.textContent?.trim())
-        .toBe(label)
-      expect(document.body.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
-        .toContain('Cyber')
-      const modelLayout = document.body.querySelector(
-        '[data-request-detail-model-layout="inline"]',
-      )
-      const modelRow = modelLayout?.firstElementChild
-      expect(modelRow?.textContent).toContain('gpt-5')
+      const modelRow = query('[data-request-detail-model-layout="inline"]')?.firstElementChild
       expect(modelRow?.classList.contains('flex-wrap')).toBe(true)
-      expect(modelRow?.querySelector('[data-usage-model-mapping]')?.textContent)
-        .toContain('gpt-5.1')
-      expect(modelRow?.querySelector('[data-usage-model-response]')?.textContent)
-        .toContain('gpt-5.2')
-      expect(modelRow?.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent)
-        .toContain('xhigh -> max')
-      expect(modelRow?.querySelector(`[data-request-detail-model-badge="${badgeKey}"]`)?.textContent)
-        .toContain(label)
-      expect(modelRow?.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
-        .toContain('Cyber')
-      expect(modelLayout?.querySelector('[data-request-detail-model-badges-row]')).toBeNull()
-      const serviceTierFacts = document.body.querySelector('[data-testid="service-tier-facts"]')
-      expect([...serviceTierFacts?.querySelectorAll('dt') ?? []].map(node => node.textContent?.trim()))
-        .toEqual(['上游请求层级', '计费层级'])
-      expect([...serviceTierFacts?.querySelectorAll('dd') ?? []].map(node => node.textContent?.trim()))
-        .toEqual([label, label])
+      expect(modelRow?.textContent).toContain('gpt-5')
+      expect(modelRow?.querySelector('[data-usage-model-mapping]')?.textContent).toContain('gpt-5.1')
+      expect(modelRow?.querySelector('[data-usage-model-response]')?.textContent).toContain('gpt-5.2')
+      expect(modelRow?.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent).toContain('xhigh -> max')
+      expect(modelRow?.querySelector(`[data-request-detail-model-badge="${badgeKey}"]`)?.textContent?.trim()).toBe(label)
+      expect(modelRow?.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent).toContain('Cyber')
+      expect(query('[data-request-detail-model-badges-row]')).toBeNull()
+      expect(tierFacts('dt')).toEqual(['上游请求层级', '计费层级'])
+      expect(tierFacts('dd')).toEqual([label, label])
     })
   })
 
-  it('keeps the Cyber badge stable from the selected row while lightweight detail loads', async () => {
+  it('keeps summary facts stable while sparse lightweight detail loads', async () => {
     let resolveDetail!: (value: RequestDetail) => void
-    apiMocks.getRequestDetail.mockReturnValue(new Promise<RequestDetail>((resolve) => {
-      resolveDetail = resolve
-    }))
-
-    await openDrawer('usage-cyber-summary', {
+    apiMocks.getRequestDetail.mockReturnValue(new Promise<RequestDetail>((resolve) => { resolveDetail = resolve }))
+    await openRequestDetailDrawer('usage-cyber-summary', {
       id: 'usage-cyber-summary',
       model: 'gpt-5',
       target_model: 'gpt-5.1',
       requested_reasoning_effort: 'xhigh',
       reasoning_effort: 'max',
       service_tier: 'priority',
-      error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
+      error_message: CYBER_ERROR,
     })
+    expect(badge('cyber')?.textContent).toContain('Cyber')
+    expect(badge('fast')?.textContent).toContain('Fast')
 
-    expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
-    expect(document.body.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
-      .toContain('Cyber')
-    expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')?.textContent)
-      .toContain('Fast')
-
-    resolveDetail({
-      ...buildEmbeddingDetail(),
+    resolveDetail(embeddingDetail({
       id: 'usage-cyber-summary',
       request_id: 'usage-cyber-summary',
       model: 'gpt-5',
@@ -301,72 +187,42 @@ describe('RequestDetailDrawer settlement pricing', () => {
       status: 'failed',
       status_code: 400,
       error_message: 'execution runtime stream returned non-success status 400',
-      response_body: null,
-    })
+    }))
     await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-request-detail-model-badge="cyber"]')?.textContent)
-        .toContain('Cyber')
-      expect(document.body.querySelector('[data-usage-model-mapping]')?.textContent)
-        .toContain('gpt-5.1')
-      expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent)
-        .toContain('xhigh -> max')
-      expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')?.textContent)
-        .toContain('Fast')
-      const tierValues = [
-        ...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd'),
-      ].map(node => node.textContent?.trim())
-      expect(tierValues).toEqual(['Fast', 'Fast'])
+      expect(badge('cyber')?.textContent).toContain('Cyber')
+      expect(query('[data-usage-model-mapping]')?.textContent).toContain('gpt-5.1')
+      expect(badge('reasoning')?.textContent).toContain('xhigh -> max')
+      expect(badge('fast')?.textContent).toContain('Fast')
+      expect(tierFacts('dd')).toEqual(['Fast', 'Fast'])
     })
+    expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
   })
 
   it('clears a stale summary Cyber badge when newer detail completed successfully', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-cyber-recovered',
-      request_id: 'usage-cyber-recovered',
-      model: 'gpt-5',
-      status: 'completed',
-      status_code: 200,
-      error_message: undefined,
-      updated_at: '2026-07-17T00:00:02Z',
-    })
-
-    await openDrawer('usage-cyber-recovered', {
+    await open(embeddingDetail({ id: 'usage-cyber-recovered', model: 'gpt-5', updated_at: '2026-07-17T00:00:02Z' }), {
       id: 'usage-cyber-recovered',
       model: 'gpt-5',
-      input_tokens: 0,
-      output_tokens: 0,
-      total_tokens: 0,
-      cost: 0,
-      is_stream: false,
       status: 'failed',
       status_code: 400,
-      error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
-      created_at: '2026-07-17T00:00:00Z',
+      error_message: CYBER_ERROR,
       updated_at: '2026-07-17T00:00:01Z',
     })
-
     await vi.waitFor(() => {
       expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
-      expect(document.body.querySelector('[data-request-detail-model-badge="cyber"]'))
-        .toBeNull()
+      expect(badge('cyber')).toBeNull()
     })
   })
 
   it('uses populated detail fallbacks without overriding a populated summary tier', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
+    await open(embeddingDetail({
       id: 'usage-standard-summary',
-      request_id: 'usage-standard-summary',
       model: 'gpt-5',
       target_model: 'gpt-5.1',
       requested_reasoning_effort: 'xhigh',
       reasoning_effort: 'max',
       // The non-empty summary tier remains authoritative over this stale fact.
       service_tier: 'priority',
-    })
-
-    await openDrawer('usage-standard-summary', {
+    }), {
       id: 'usage-standard-summary',
       model: 'gpt-5',
       target_model: null,
@@ -375,122 +231,46 @@ describe('RequestDetailDrawer settlement pricing', () => {
       reasoning_effort: null,
       service_tier: 'default',
     })
-
     await vi.waitFor(() => {
-      expect(apiMocks.getRequestDetail).toHaveBeenCalledTimes(1)
-      expect(document.body.querySelector('[data-usage-model-mapping]')?.textContent?.trim())
-        .toBe('映射模型gpt-5.1')
-      expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent?.trim())
-        .toBe('xhigh -> max')
-      expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).toBeNull()
-      const tierValues = [
-        ...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd'),
-      ].map(node => node.textContent?.trim())
-      expect(tierValues).toEqual(['default', 'default'])
+      expect(query('[data-usage-model-mapping]')?.textContent?.trim()).toBe('映射模型gpt-5.1')
+      expect(badge('reasoning')?.textContent?.trim()).toBe('xhigh -> max')
+      expect(badge('fast')).toBeNull()
+      expect(tierFacts('dd')).toEqual(['default', 'default'])
     })
   })
 
   it('does not use legacy model_version as a response-model fallback', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-version-summary',
-      request_id: 'usage-version-summary',
-      model: 'gpt-5',
-      target_model: null,
-      model_version: 'gpt-5.1-2026-07-17',
-    })
-
-    await openDrawer('usage-version-summary', {
+    await open(embeddingDetail({ id: 'usage-version-summary', model: 'gpt-5', target_model: null, model_version: 'gpt-5.1-2026-07-17' } as Partial<RequestDetail>), {
       id: 'usage-version-summary',
       model: 'gpt-5',
       target_model: null,
       model_version: null,
-      input_tokens: 0,
-      output_tokens: 0,
-      total_tokens: 0,
-      cost: 0,
-      is_stream: false,
-      created_at: '2026-07-17T00:00:00Z',
     })
-
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-usage-model-response]')).toBeNull()
-      expect(document.body.querySelector('[data-usage-model-mapping]')).toBeNull()
-    })
+    await vi.waitFor(() => expect(query('[data-request-detail-model-display]')?.textContent).toContain('gpt-5'))
+    expect(query('[data-usage-model-response]')).toBeNull()
+    expect(query('[data-usage-model-mapping]')).toBeNull()
   })
 
   it('shows the Gemini thinkingConfig reasoning effort in the model header', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-gemini-thinking',
-      request_id: 'usage-gemini-thinking',
-      model: 'gemini-3.8-flash',
-      request_type: 'chat',
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'high',
-      request_body: {
-        generationConfig: {
-          thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' },
-        },
-      },
-      provider_request_body: {
-        generationConfig: { thinkingConfig: { thinkingBudget: 8192 } },
-      },
-    })
-    await openDrawer('usage-gemini-thinking')
-
+    await open(embeddingDetail({ model: 'gemini-3.8-flash', request_type: 'chat', requested_reasoning_effort: 'xhigh', reasoning_effort: 'high' }))
     await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-request-detail-model-display]')?.textContent)
-        .toContain('gemini-3.8-flash')
-      expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent?.trim())
-        .toBe('xhigh -> high')
+      expect(query('[data-request-detail-model-display]')?.textContent).toContain('gemini-3.8-flash')
+      expect(badge('reasoning')?.textContent?.trim()).toBe('xhigh -> high')
     })
   })
 
   it('lets a newer final-provider summary clear facts cached from an earlier candidate', async () => {
-    apiMocks.getRequestDetail.mockResolvedValue({
-      ...buildEmbeddingDetail(),
-      id: 'usage-final-candidate',
-      request_id: 'usage-final-candidate',
-      model: 'gpt-5',
-      target_model: 'gpt-5.1',
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'max',
-      service_tier: 'priority',
-      status: 'streaming',
-      updated_at: '2026-07-17T00:00:01Z',
-    })
+    const facts = { model: 'gpt-5', target_model: 'gpt-5.1', requested_reasoning_effort: 'xhigh', reasoning_effort: 'max', service_tier: 'priority', status: 'streaming', updated_at: '2026-07-17T00:00:01Z' }
+    const summaryRecord = ref<Record<string, unknown>>({ id: 'usage-final-candidate', ...facts })
+    await open(embeddingDetail({ id: 'usage-final-candidate', ...facts }), summaryRecord)
+    await vi.waitFor(() => expect(badge('fast')).not.toBeNull())
 
-    const summaryRecord = ref<Record<string, unknown>>({
-      id: 'usage-final-candidate',
-      model: 'gpt-5',
-      target_model: 'gpt-5.1',
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'max',
-      service_tier: 'priority',
-      status: 'streaming',
-      updated_at: '2026-07-17T00:00:01Z',
-    })
-    await openDrawer('usage-final-candidate', summaryRecord)
-
-    await vi.waitFor(() => {
-      expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).not.toBeNull()
-    })
-
-    summaryRecord.value = {
-      ...summaryRecord.value,
-      target_model: null,
-      reasoning_effort: null,
-      service_tier: null,
-      updated_at: '2026-07-17T00:00:02Z',
-    }
+    summaryRecord.value = { ...summaryRecord.value, target_model: null, reasoning_effort: null, service_tier: null, updated_at: '2026-07-17T00:00:02Z' }
     await nextTick()
 
-    expect(document.body.querySelector('[data-usage-model-mapping]')).toBeNull()
-    expect(document.body.querySelector('[data-request-detail-model-badge="reasoning"]')?.textContent?.trim())
-      .toBe('xhigh')
-    expect(document.body.querySelector('[data-request-detail-model-badge="fast"]')).toBeNull()
-    expect([...document.body.querySelectorAll('[data-testid="service-tier-facts"] dd')]
-      .some(node => node.textContent?.trim() === 'Fast')).toBe(false)
+    expect(query('[data-usage-model-mapping]')).toBeNull()
+    expect(badge('reasoning')?.textContent?.trim()).toBe('xhigh')
+    expect(badge('fast')).toBeNull()
+    expect(tierFacts('dd')).not.toContain('Fast')
   })
 })

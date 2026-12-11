@@ -5,16 +5,6 @@ pub enum SqlDialect {
     Postgres,
 }
 
-impl SqlDialect {
-    pub fn quote_ident(self, ident: &str) -> String {
-        let quote = match self {
-            Self::Postgres => '"',
-        };
-        let escaped = ident.replace(quote, &format!("{quote}{quote}"));
-        format!("{quote}{escaped}{quote}")
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WhereClause {
     has_clause: bool,
@@ -23,10 +13,6 @@ pub struct WhereClause {
 impl WhereClause {
     pub fn new() -> Self {
         Self { has_clause: false }
-    }
-
-    pub fn with_existing_clause() -> Self {
-        Self { has_clause: true }
     }
 
     pub fn push_next<DB>(&mut self, builder: &mut QueryBuilder<'_, DB>)
@@ -87,25 +73,6 @@ pub fn push_in<'args, DB, T>(
         }
     }
     builder.push(")");
-}
-
-pub fn push_ci_contains<'args, DB>(
-    builder: &mut QueryBuilder<'args, DB>,
-    where_clause: &mut WhereClause,
-    dialect: SqlDialect,
-    column_sql: &str,
-    value: &str,
-) where
-    DB: Database,
-    String: 'args + Encode<'args, DB> + Type<DB>,
-{
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-
-    where_clause.push_next(builder);
-    push_ci_contains_predicate(builder, dialect, column_sql, trimmed);
 }
 
 pub fn push_ci_contains_any<'args, DB>(
@@ -193,21 +160,6 @@ mod tests {
         );
         let query = builder.build();
         assert!(query.sql().contains(" WHERE kind = $1 AND status = $2"));
-    }
-
-    #[test]
-    fn ci_contains_uses_ilike_for_postgres() {
-        let mut builder = QueryBuilder::<Postgres>::new("SELECT * FROM items");
-        let mut where_clause = WhereClause::new();
-        push_ci_contains(
-            &mut builder,
-            &mut where_clause,
-            SqlDialect::Postgres,
-            "task_key",
-            " Fetch ",
-        );
-        let query = builder.build();
-        assert!(query.sql().contains(" WHERE task_key ILIKE $1"));
     }
 
     #[test]

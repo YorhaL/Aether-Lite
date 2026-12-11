@@ -4,7 +4,6 @@ mod maintenance;
 mod postgres;
 mod privacy;
 mod stats;
-mod system;
 
 use crate::maintenance::DatabasePoolSummary;
 pub use postgres::PostgresBackend;

@@ -11,15 +11,13 @@
 //! and keeps public/user methods on shared paths (e.g. `/api/announcements`)
 //! on the public pipeline.
 
-mod announcements;
-pub(crate) mod auth;
+pub(crate) mod api_keys;
 mod context;
 pub(crate) mod core;
 pub(crate) mod domains;
 mod endpoint_health;
 mod gate;
-mod management_tokens;
-pub(crate) mod model;
+mod oauth;
 pub(crate) mod observability;
 pub(crate) mod provider;
 mod routing;
@@ -27,6 +25,7 @@ pub(crate) mod shared;
 pub(crate) mod support;
 pub(crate) mod system;
 mod tasks;
+mod user_groups;
 pub(crate) mod users;
 mod wallets;
 
@@ -39,14 +38,9 @@ use crate::state::AppState;
 pub(crate) use context::AdminContext;
 pub(crate) use support::{admin_handler, IntoAdminResult};
 
-#[cfg(test)]
-pub(crate) use self::model::set_admin_external_models_source_url_for_tests;
 pub(crate) use self::observability::{
     admin_stats_bad_request_response, maybe_build_local_admin_usage_response, parse_bounded_u32,
     round_to, AdminStatsTimeRange, AdminStatsUsageFilter,
-};
-pub(crate) use self::system::transfer::{
-    execute_admin_system_import_exclusively, AdminSystemImportLockError, SystemExportMode,
 };
 
 /// Declared audit/permission metadata for one admin endpoint.
@@ -166,17 +160,17 @@ pub(crate) fn register(native: NativeRoutes, state: AppState) -> NativeRoutes {
 
 fn native_admin_routes(state: AppState, native: NativeRoutes) -> AdminRoutes {
     let routes = AdminRoutes::new(state, native);
-    let routes = announcements::routes(routes);
+    let routes = crate::api::announcements::admin_routes(routes);
     let routes = endpoint_health::routes(routes);
-    let routes = management_tokens::routes(routes);
+    let routes = crate::api::management_tokens::admin_routes(routes);
     let routes = routing::routes(routes);
     let routes = system::routes(routes);
     let routes = tasks::routes(routes);
-    let routes = users::routes::routes(routes);
-    let routes = auth::api_keys::routes::routes(routes);
-    let routes = auth::oauth_routes::routes(routes);
-    let routes = model::catalog_routes::routes(routes);
-    let routes = model::global_models::routes(routes);
+    let routes = user_groups::routes(routes);
+    let routes = users::routes(routes);
+    let routes = api_keys::routes(routes);
+    let routes = oauth::routes(routes);
+    let routes = provider::routes(routes);
     let routes = domains::routes(routes);
     wallets::routes(routes)
 }

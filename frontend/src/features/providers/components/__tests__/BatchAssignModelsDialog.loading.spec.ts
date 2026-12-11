@@ -3,325 +3,130 @@ import { defineComponent, h, ref } from 'vue'
 import { flushPromises, mountComponent } from '@/tests/helpers/mount'
 
 import BatchAssignModelsDialog from '../BatchAssignModelsDialog.vue'
+import { findButton, makeGlobalModel, makeKey, makeModel, typeInto } from './modelFixtures'
 
-const globalModelMocks = vi.hoisted(() => ({
-  getGlobalModels: vi.fn(),
-}))
-
+const getGlobalModels = vi.hoisted(() => vi.fn())
+const fetchUpstreamModels = vi.hoisted(() => vi.fn())
 const endpointMocks = vi.hoisted(() => ({
-  getProviderModels: vi.fn(),
-  getProviderKeys: vi.fn(),
-  batchAssignModelsToProvider: vi.fn(),
-  deleteModel: vi.fn(),
+  getProviderModels: vi.fn(), getProviderKeys: vi.fn(), batchAssignModelsToProvider: vi.fn(), deleteModel: vi.fn(),
 }))
 
-vi.mock('@/api/endpoints/global-models', () => globalModelMocks)
+vi.mock('@/api/endpoints/global-models', () => ({ getGlobalModels }))
 vi.mock('@/api/endpoints', () => endpointMocks)
-vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({
-    error: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-  }),
-}))
-vi.mock('@/composables/useConfirm', () => ({
-  useConfirm: () => ({
-    confirmWarning: vi.fn().mockResolvedValue(true),
-  }),
-}))
-vi.mock('@/features/providers/composables/useUpstreamModelsCache', () => ({
-  useUpstreamModelsCache: () => ({
-    fetchModels: vi.fn(),
-  }),
-}))
+vi.mock('@/composables/useToast', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }) }))
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirmWarning: vi.fn().mockResolvedValue(true) }) }))
+vi.mock('@/features/providers/composables/useUpstreamModelsCache', () => ({ fetchUpstreamModels }))
 vi.mock('@/features/models/components/GlobalModelFormDialog.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      name: 'GlobalModelFormDialogStub',
-      props: {
-        open: { type: Boolean, default: false },
-        model: { type: Object, default: null },
-        zIndex: { type: Number, default: undefined },
-      },
-      emits: ['update:open', 'success'],
-      setup(props, { emit }) {
-        return () => {
-          if (!props.open) return null
-          return h('div', { 'data-testid': 'global-model-form-dialog-stub' }, [
-            h('button', {
-              type: 'button',
-              'data-testid': 'global-model-form-dialog-stub-success',
-              onClick: () => emit('success'),
-            }, 'submit'),
-          ])
-        }
-      },
+      props: { open: Boolean },
+      emits: ['success'],
+      setup: (props, { emit }) => () => props.open
+        ? h('button', { 'data-testid': 'global-model-form-dialog-stub', onClick: () => emit('success') }, 'submit')
+        : null,
     }),
   }
 })
 vi.mock('@/components/ui/dialog/Dialog.vue', async () => ({ default: (await import('@/tests/helpers/uiStubs')).DialogStub }))
-vi.mock('@/components/ui', async () => (await import('@/tests/helpers/uiStubs')).createUiStubs())
+vi.mock('@/components/ui', async () => {
+  const { defineComponent, h } = await import('vue')
+  return (await import('@/tests/helpers/uiStubs')).createUiStubs({
+    DropdownMenuItem: defineComponent({ emits: ['select'], setup: (_, { emit, slots }) => () => h('button', { onClick: () => emit('select') }, slots.default?.()) }),
+  })
+})
 
 const settle = () => flushPromises(5)
+const catalog = [makeGlobalModel('gm-zeta', 'zeta-model', 'Zeta'), makeGlobalModel('gm-alpha', 'alpha-model', 'Alpha'), makeGlobalModel('gm-mu', 'mu-model', 'Mu')]
+const linked = (...ids: string[]) => ids.map(id => makeModel({ id: `pm-${id}`, global_model_id: id }))
 
 beforeEach(() => {
-  globalModelMocks.getGlobalModels.mockReset()
-  globalModelMocks.getGlobalModels.mockResolvedValue({ models: [], total: 0 })
-  endpointMocks.getProviderModels.mockReset()
-  endpointMocks.getProviderModels.mockResolvedValue([])
-  endpointMocks.getProviderKeys.mockReset()
+  vi.clearAllMocks()
+  getGlobalModels.mockResolvedValue({ models: catalog, total: 3 })
+  endpointMocks.getProviderModels.mockResolvedValue(linked('gm-mu'))
   endpointMocks.getProviderKeys.mockResolvedValue([])
-  endpointMocks.batchAssignModelsToProvider.mockReset()
-  endpointMocks.deleteModel.mockReset()
 })
 
-function createGlobalModel(id: string, name: string, displayName = name) {
-  return {
-    id,
-    name,
-    display_name: displayName,
-    is_active: true,
-    default_tiered_pricing: { tiers: [] },
-    created_at: '2026-01-01T00:00:00Z',
-  }
+async function mountDialog() {
+  const open = ref(true)
+  const { root } = mountComponent(defineComponent({
+    setup: () => () => open.value
+      ? h(BatchAssignModelsDialog, { open: true, providerId: 'provider-1', 'onUpdate:open': (value: boolean) => { open.value = value } })
+      : null,
+  }))
+  await settle()
+  return { root, open }
 }
 
-function createProviderModel(id: string, globalModelId: string) {
-  return {
-    id,
-    provider_id: 'provider-1',
-    global_model_id: globalModelId,
-    provider_model_name: globalModelId,
-    is_active: true,
-    is_available: true,
-    created_at: '2026-01-01T00:00:00Z',
-    updated_at: '2026-01-01T00:00:00Z',
-  }
+const visible = (root: HTMLElement) =>
+  [...root.querySelectorAll('[data-testid^="batch-assign-model-"]')].map(node => node.getAttribute('data-testid')!.replace('batch-assign-model-', ''))
+const click = async (root: HTMLElement, id: string) => {
+  root.querySelector<HTMLElement>(`[data-testid="batch-assign-model-${id}"]`)!.click()
+  await settle()
 }
+const isChecked = (root: HTMLElement, id: string) => !!root.querySelector(`[data-testid="batch-assign-model-${id}"] .bg-primary`)
 
-function visibleModelIds(root: HTMLElement): string[] {
-  return Array.from(root.querySelectorAll('[data-testid^="batch-assign-model-"]'))
-    .map(node => node.getAttribute('data-testid')?.replace('batch-assign-model-', '') ?? '')
-    .filter(Boolean)
-}
-
-describe('BatchAssignModelsDialog loading', () => {
-  it('loads model choices when lazily mounted in the open state', async () => {
-    mountComponent(BatchAssignModelsDialog, {
-      props: {
-        open: true,
-        providerId: 'provider-1',
-        providerName: 'Provider One',
-      },
-    })
-
-    await settle()
-
-    expect(globalModelMocks.getGlobalModels).toHaveBeenCalledOnce()
-    expect(globalModelMocks.getGlobalModels).toHaveBeenCalledWith({ limit: 1000 })
+describe('BatchAssignModelsDialog', () => {
+  it('loads catalog, associations and keys, pinning saved associations first', async () => {
+    const { root } = await mountDialog()
+    expect(getGlobalModels).toHaveBeenCalledWith({ limit: 1000 })
     expect(endpointMocks.getProviderModels).toHaveBeenCalledWith('provider-1')
     expect(endpointMocks.getProviderKeys).toHaveBeenCalledWith('provider-1')
+    expect(visible(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
   })
 
-  it('pins already associated models to the top of the list', async () => {
-    globalModelMocks.getGlobalModels.mockResolvedValue({
-      models: [
-        createGlobalModel('gm-zeta', 'zeta-model', 'Zeta'),
-        createGlobalModel('gm-alpha', 'alpha-model', 'Alpha'),
-        createGlobalModel('gm-mu', 'mu-model', 'Mu'),
-      ],
-      total: 3,
-    })
-    endpointMocks.getProviderModels.mockResolvedValue([
-      createProviderModel('pm-mu', 'gm-mu'),
-    ])
-
-    const { root } = mountComponent(BatchAssignModelsDialog, {
-      props: { open: true, providerId: 'provider-1' },
-    })
-    await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-  })
-
-  it('keeps selected matches pinned above other search results', async () => {
-    globalModelMocks.getGlobalModels.mockResolvedValue({
-      models: [
-        createGlobalModel('gm-beta', 'beta-flash', 'Beta Flash'),
-        createGlobalModel('gm-alpha', 'alpha-flash', 'Alpha Flash'),
-        createGlobalModel('gm-other', 'other-model', 'Other'),
-      ],
-      total: 3,
-    })
-    endpointMocks.getProviderModels.mockResolvedValue([
-      createProviderModel('pm-beta', 'gm-beta'),
-    ])
-
-    const { root } = mountComponent(BatchAssignModelsDialog, {
-      props: { open: true, providerId: 'provider-1' },
-    })
-    await settle()
-
-    const search = root.querySelector('input') as HTMLInputElement
-    search.value = 'flash'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-beta', 'gm-alpha'])
-  })
-})
-
-describe('BatchAssignModelsDialog selection ordering', () => {
-  async function mountDialog() {
-    globalModelMocks.getGlobalModels.mockResolvedValue({
-      models: [
-        createGlobalModel('gm-zeta', 'zeta-model', 'Zeta'),
-        createGlobalModel('gm-alpha', 'alpha-model', 'Alpha'),
-        createGlobalModel('gm-mu', 'mu-model', 'Mu'),
-      ],
-      total: 3,
-    })
-    endpointMocks.getProviderModels.mockResolvedValue([
-      createProviderModel('pm-mu', 'gm-mu'),
-    ])
-
-    const open = ref(true)
-    const { root } = mountComponent(defineComponent({
-      setup() {
-        return () => open.value ? h(BatchAssignModelsDialog, {
-          open: true,
-          providerId: 'provider-1',
-          'onUpdate:open': (value: boolean) => { open.value = value },
-        }) : null
-      },
-    }))
-    await settle()
-    return { root, open }
-  }
-
-  function modelRow(root: HTMLElement, id: string): HTMLElement {
-    return root.querySelector(`[data-testid="batch-assign-model-${id}"]`) as HTMLElement
-  }
-
-  it('returns a saved model to name order immediately when unchecked', async () => {
+  it('unpins a saved model when unchecked and keeps new checks in name order, including search results', async () => {
     const { root } = await mountDialog()
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-
-    modelRow(root, 'gm-mu').click()
+    await click(root, 'gm-mu')
+    expect(visible(root)).toEqual(['gm-alpha', 'gm-mu', 'gm-zeta'])
+    expect(isChecked(root, 'gm-mu')).toBe(false)
+    await click(root, 'gm-mu')
+    await click(root, 'gm-zeta')
+    expect(isChecked(root, 'gm-zeta')).toBe(true)
+    typeInto(root.querySelector('input')!, 'model')
     await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-alpha', 'gm-mu', 'gm-zeta'])
-    expect(modelRow(root, 'gm-mu').querySelector('.bg-primary')).toBeNull()
-
-    modelRow(root, 'gm-mu').click()
+    expect(visible(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
+    typeInto(root.querySelector('input')!, 'zeta')
     await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
+    expect(visible(root)).toEqual(['gm-zeta'])
   })
 
-  it('keeps newly checked models in name order until saved, including search results', async () => {
-    const { root } = await mountDialog()
-
-    modelRow(root, 'gm-zeta').click()
-    await settle()
-
-    expect(modelRow(root, 'gm-zeta').querySelector('.bg-primary')).not.toBeNull()
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-    expect(endpointMocks.batchAssignModelsToProvider).not.toHaveBeenCalled()
-
-    const search = root.querySelector('input') as HTMLInputElement
-    search.value = 'model'
-    search.dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-
-    modelRow(root, 'gm-zeta').click()
-    await settle()
-
-    expect(modelRow(root, 'gm-zeta').querySelector('.bg-primary')).toBeNull()
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-  })
-
-  it('pins a newly associated model when reopened after saving', async () => {
-    endpointMocks.batchAssignModelsToProvider.mockResolvedValue({
-      success: [{ global_model_id: 'gm-zeta', global_model_name: 'zeta-model', model_id: 'pm-zeta' }],
-      errors: [],
-    })
+  it('saves additions and removals, then pins the new association when reopened', async () => {
+    endpointMocks.batchAssignModelsToProvider.mockResolvedValue({ success: [{ global_model_id: 'gm-zeta' }], errors: [] })
     const { root, open } = await mountDialog()
-
-    modelRow(root, 'gm-zeta').click()
+    await click(root, 'gm-zeta')
+    await click(root, 'gm-mu')
+    findButton(root, '保存').click()
     await settle()
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-zeta'])
-
-    const saveButton = Array.from(root.querySelectorAll('button'))
-      .find(button => button.textContent?.trim() === '保存') as HTMLButtonElement
-    saveButton.click()
-    await settle()
-
+    expect(endpointMocks.deleteModel).toHaveBeenCalledWith('provider-1', 'pm-gm-mu')
     expect(endpointMocks.batchAssignModelsToProvider).toHaveBeenCalledWith('provider-1', ['gm-zeta'])
     expect(open.value).toBe(false)
 
-    endpointMocks.getProviderModels.mockResolvedValue([
-      createProviderModel('pm-mu', 'gm-mu'),
-      createProviderModel('pm-zeta', 'gm-zeta'),
-    ])
+    endpointMocks.getProviderModels.mockResolvedValue(linked('gm-mu', 'gm-zeta'))
     open.value = true
     await settle()
-
-    expect(visibleModelIds(root)).toEqual(['gm-mu', 'gm-zeta', 'gm-alpha'])
-  })
-})
-
-describe('BatchAssignModelsDialog create model entry', () => {
-  async function mountDialog() {
-    const { root } = mountComponent(BatchAssignModelsDialog, {
-      props: { open: true, providerId: 'provider-1' },
-    })
-    await settle()
-    return root
-  }
-
-  it('opens the unified model dialog from the create button', async () => {
-    const root = await mountDialog()
-    expect(root.querySelector('[data-testid="global-model-form-dialog-stub"]')).toBeNull()
-
-    const createButton = root.querySelector('[data-testid="batch-assign-create-model"]') as HTMLButtonElement
-    expect(createButton).toBeTruthy()
-    createButton.click()
-    await settle()
-
-    expect(root.querySelector('[data-testid="global-model-form-dialog-stub"]')).not.toBeNull()
+    expect(visible(root)).toEqual(['gm-mu', 'gm-zeta', 'gm-alpha'])
   })
 
-  it('refreshes the global model list after a model is created', async () => {
-    globalModelMocks.getGlobalModels
-      .mockResolvedValueOnce({
-        models: [createGlobalModel('gm-old', 'old-model', 'Old Model')],
-        total: 1,
-      })
-      .mockResolvedValueOnce({
-        models: [
-          createGlobalModel('gm-old', 'old-model', 'Old Model'),
-          createGlobalModel('gm-new', 'new-model', 'New Model'),
-        ],
-        total: 2,
-      })
-
-    const root = await mountDialog()
-    expect(visibleModelIds(root)).toEqual(['gm-old'])
-
-    const createButton = root.querySelector('[data-testid="batch-assign-create-model"]') as HTMLButtonElement
-    createButton.click()
+  it('selects catalog models matching a key\'s upstream models', async () => {
+    endpointMocks.getProviderKeys.mockResolvedValue([makeKey({ id: 'key-9', name: 'Matcher' })])
+    fetchUpstreamModels.mockResolvedValue({ models: [{ id: ' alpha-model ' }, { id: 'unknown' }] })
+    const { root } = await mountDialog()
+    findButton(root, 'Matcher').click()
     await settle()
+    expect(fetchUpstreamModels).toHaveBeenCalledWith('provider-1', 'key-9', true)
+    expect(isChecked(root, 'gm-alpha')).toBe(true)
+    expect(isChecked(root, 'gm-zeta')).toBe(false)
+  })
 
-    const successButton = root.querySelector('[data-testid="global-model-form-dialog-stub-success"]') as HTMLButtonElement
-    expect(successButton).toBeTruthy()
-    successButton.click()
+  it('refreshes the catalog after a model is created from the nested dialog', async () => {
+    const { root } = await mountDialog()
+    getGlobalModels.mockResolvedValue({ models: [...catalog, makeGlobalModel('gm-new', 'new-model', 'New')], total: 4 })
+    root.querySelector<HTMLButtonElement>('[data-testid="batch-assign-create-model"]')!.click()
     await settle()
-
-    expect(globalModelMocks.getGlobalModels).toHaveBeenCalledTimes(2)
-    expect(visibleModelIds(root)).toEqual(['gm-new', 'gm-old'])
+    root.querySelector<HTMLButtonElement>('[data-testid="global-model-form-dialog-stub"]')!.click()
+    await settle()
+    expect(getGlobalModels).toHaveBeenCalledTimes(2)
+    expect(visible(root)).toEqual(['gm-mu', 'gm-alpha', 'gm-new', 'gm-zeta'])
   })
 })

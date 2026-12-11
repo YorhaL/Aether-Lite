@@ -21,14 +21,14 @@ pub(super) async fn handle_users_me_routing_groups_get(
     if let Err(response) = resolve_authenticated_local_user(state, request_context, headers).await {
         return response;
     }
-    if !state.has_routing_group_data_reader() {
+    let Some(groups) = state.routing_groups() else {
         return build_auth_error_response(
             http::StatusCode::SERVICE_UNAVAILABLE,
             "策略分组目录暂不可用",
             false,
         );
-    }
-    let groups = match state.list_routing_groups().await {
+    };
+    let groups = match groups.list_groups().await {
         Ok(groups) => groups,
         Err(error) => {
             return build_auth_error_response(
@@ -41,14 +41,15 @@ pub(super) async fn handle_users_me_routing_groups_get(
     let items = groups
         .into_iter()
         .filter(|group| group.enabled && routing_group_is_user_visible(group))
-        .filter_map(|group| {
-            let config = serde_json::from_value::<RoutingGroupConfig>(group.config_json).ok()?;
-
-            Some(json!({
+        .filter(|group| {
+            serde_json::from_value::<RoutingGroupConfig>(group.config_json.clone()).is_ok()
+        })
+        .map(|group| {
+            json!({
                 "id": group.id,
                 "name": group.name,
                 "is_default": group.is_system_default,
-            }))
+            })
         })
         .collect::<Vec<_>>();
     Json(json!({"total": items.len(), "items": items})).into_response()

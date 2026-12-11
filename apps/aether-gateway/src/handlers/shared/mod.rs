@@ -6,7 +6,6 @@ mod email_templates;
 mod external_models;
 pub(crate) mod health_monitor;
 mod identity_oauth_provider_secret;
-mod management_tokens;
 mod multipart;
 mod normalize;
 mod proxy_errors;
@@ -48,7 +47,6 @@ pub(crate) use self::identity_oauth_provider_secret::{
     decrypt_or_migrate_identity_oauth_provider_client_secret,
     identity_oauth_provider_secret_binding_matches, seal_identity_oauth_provider_client_secret,
 };
-pub(crate) use self::management_tokens::build_management_token_payload;
 pub(crate) use self::multipart::{
     find_multipart_boundary, find_multipart_boundary_after_crlf, parse_multipart_boundary,
     MAX_MULTIPART_PARTS, MAX_MULTIPART_PART_HEADER_BYTES,

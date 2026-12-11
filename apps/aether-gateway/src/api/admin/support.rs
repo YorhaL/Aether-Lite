@@ -1,7 +1,6 @@
 //! Small building blocks shared by native admin handlers.
 
-use axum::extract::{FromRequestParts, Path};
-use axum::http::{request::Parts, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::de::DeserializeOwned;
@@ -38,23 +37,7 @@ pub(crate) fn parse_json<T: DeserializeOwned>(
     serde_json::from_slice(body).map_err(|_| bad_request(invalid_detail))
 }
 
-/// Like [`axum::extract::Path`], but rejects with the admin `{"detail"}` envelope.
-pub(crate) struct AdminPath<T>(pub(crate) T);
-
-impl<T, S> FromRequestParts<S> for AdminPath<T>
-where
-    T: DeserializeOwned + Send,
-    S: Send + Sync,
-{
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        Path::<T>::from_request_parts(parts, state)
-            .await
-            .map(|Path(value)| Self(value))
-            .map_err(|rejection| bad_request(rejection.body_text()))
-    }
-}
+pub(crate) use crate::api::http::Path as AdminPath;
 
 /// The legacy pipeline's 404 for an admin route whose backing store is not
 /// configured (the old dispatcher fell through to "Route not found").

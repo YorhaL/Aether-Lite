@@ -1,9 +1,12 @@
 <template>
   <!-- 请求/响应规则（请求头、请求体和响应头规则） -->
-  <Collapsible v-model:open="expanded">
+  <Collapsible
+    :open="draft.expanded"
+    @update:open="(v: boolean) => update({ expanded: v })"
+  >
     <div class="flex items-center gap-2">
       <CollapsibleTrigger
-        v-if="totalRulesCount > 0"
+        v-if="total > 0"
         as-child
       >
         <button
@@ -12,14 +15,14 @@
         >
           <ChevronRight
             class="w-4 h-4 transition-transform text-muted-foreground"
-            :class="{ 'rotate-90': expanded }"
+            :class="{ 'rotate-90': draft.expanded }"
           />
           <span class="text-sm font-medium"> {{ t('lite.text2b7222ec') }} </span>
           <Badge
             variant="secondary"
             class="text-xs"
           >
-            {{ totalRulesCount }} {{ t('lite.textbce2ef61') }}
+            {{ total }} {{ t('lite.textbce2ef61') }}
           </Badge>
         </button>
       </CollapsibleTrigger>
@@ -30,80 +33,40 @@
       <div class="flex-1" />
       <div class="flex items-center gap-1 shrink-0">
         <Button
-          v-if="totalRulesCount > 0"
+          v-for="tool in toolbar"
+          :key="tool.title"
           variant="ghost"
-          size="sm"
-          class="h-7 text-xs px-2"
-          :title="t('ui.viewTheOriginalValuesOfSavedRules')"
-          @click="$emit('reveal')"
+          :size="tool.label ? 'sm' : 'icon'"
+          :class="tool.label ? 'h-7 text-xs px-2' : 'h-7 w-7'"
+          :title="tool.title"
+          :disabled="tool.disabled"
+          @click="tool.run"
         >
-          <Eye class="w-3 h-3 mr-1" />
-          {{ t('ui.revealValues') }}
+          <component
+            :is="tool.icon"
+            :class="tool.label ? 'w-3 h-3 mr-1' : 'w-3.5 h-3.5'"
+          />{{ tool.label }}
         </Button>
-        <Button
-          v-if="editor.hasRulePanelChanges(endpoint)"
-          variant="ghost"
-          size="icon"
-          class="h-7 w-7"
-          :title="t('lite.textf5d41261')"
-          :disabled="saving"
-          @click="$emit('save')"
-        >
-          <Save class="w-3.5 h-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          class="h-7 text-xs px-2"
-          :title="isJsonMode ? '切回表单视图' : '切到 JSON 视图'"
-          @click="editor.toggleEndpointRulesJsonMode(endpoint)"
-        >
-          <Code2 class="w-3 h-3 mr-1" />
-          {{ isJsonMode ? '表单' : 'JSON' }}
-        </Button>
-        <Button
-          v-if="isJsonMode"
-          variant="ghost"
-          size="sm"
-          class="h-7 px-2 text-xs"
-          :title="t('lite.textd71193da')"
-          @click="editor.formatEndpointRulesJson(endpoint.id)"
-        >
-          <AlignLeft class="w-3 h-3 mr-1" /> {{ t('lite.text7cc2d4ca') }}
-        </Button>
-        <template v-else>
-          <Button
-            v-for="action in ADD_RULE_BUTTONS"
-            :key="action.kind"
-            variant="ghost"
-            size="sm"
-            class="h-7 text-xs px-2"
-            :title="t(action.titleKey)"
-            @click="editor.addEndpointRule(action.kind, endpoint.id)"
-          >
-            <Plus class="w-3 h-3 mr-1" /> {{ t(action.labelKey) }}
-          </Button>
-        </template>
       </div>
     </div>
 
     <CollapsibleContent class="pt-3">
       <div
-        v-if="isJsonMode"
+        v-if="jsonMode"
         class="space-y-2"
       >
         <Textarea
-          :model-value="editor.getEndpointRulesJsonDraft(endpoint)"
+          :model-value="draft.json ?? ''"
           class="min-h-[220px] font-mono text-xs leading-relaxed"
           spellcheck="false"
           placeholder="{ &quot;header_rules&quot;: [], &quot;body_rules&quot;: [], &quot;response_header_rules&quot;: [] }"
-          @update:model-value="(value) => editor.updateEndpointRulesJsonDraft(endpoint.id, value)"
+          @update:model-value="(v) => update({ json: v, jsonDirty: true, jsonError: null })"
         />
         <div
-          v-if="editor.endpointRulesJsonError.value[endpoint.id]"
+          v-if="draft.jsonError"
           class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
-          {{ editor.endpointRulesJsonError.value[endpoint.id] }}
+          {{ draft.jsonError }}
         </div>
       </div>
 
@@ -112,7 +75,7 @@
         class="space-y-2"
       >
         <div
-          v-if="hasSortableRules"
+          v-if="RULE_KINDS.some(k => counts[k] > 1)"
           class="flex items-center gap-1.5 text-xs text-muted-foreground px-2"
         >
           <GripVertical class="w-3.5 h-3.5" />
@@ -120,20 +83,16 @@
         </div>
 
         <template
-          v-for="section in ruleSections"
-          :key="section.kind"
+          v-for="kind in RULE_KINDS"
+          :key="kind"
         >
-          <!-- 请求体规则说明 -->
           <div
-            v-if="section.kind === 'body' && section.rules.length > 0"
+            v-if="kind === 'body' && draft.rules.body.length > 0"
             class="flex items-center gap-1 text-xs text-muted-foreground px-2"
           >
             <span><code class="bg-muted px-1 rounded">.</code> {{ t('lite.text02c56837') }} <code class="bg-muted px-1 rounded">[N]</code> {{ t('lite.text65d37a13') }} <code class="bg-muted px-1 rounded">[*]</code> {{ t('lite.text795db0ad') }} </span>
             <div class="flex-1" />
-            <Popover
-              :open="editor.bodyRuleHelpOpenEndpointId.value === endpoint.id"
-              @update:open="(v: boolean) => editor.setBodyRuleHelpOpen(endpoint.id, v)"
-            >
+            <Popover>
               <PopoverTrigger as-child>
                 <button
                   type="button"
@@ -199,58 +158,56 @@
           </div>
 
           <template
-            v-for="(rule, index) in section.rules"
-            :key="`${section.keyPrefix}-${index}`"
+            v-for="(rule, index) in draft.rules[kind]"
+            :key="`${kind}-${index}`"
           >
             <div
               class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border-l-4 bg-muted/30"
               :class="[
-                section.borderClass,
-                !rule.enabled ? section.disabledClass : '',
-                editor.isRuleDragging(section.kind, endpoint.id, index) ? section.draggingClass : '',
-                editor.isRuleDragOver(section.kind, endpoint.id, index) ? section.dragOverClass : '',
+                SECTIONS[kind].border,
+                !rule.enabled && SECTIONS[kind].disabled,
+                isDrag(kind, index, 'from') && SECTIONS[kind].dragging,
+                isDrag(kind, index, 'over') && SECTIONS[kind].dragOver,
               ]"
-              @dragover.prevent="editor.handleRuleDragOver(section.kind, endpoint.id, index)"
-              @dragleave="editor.handleRuleDragLeave(section.kind, endpoint.id, index)"
-              @drop.prevent="editor.handleRuleDrop(section.kind, endpoint.id, index)"
+              @dragover.prevent="dragOver(kind, index, index)"
+              @dragleave="isDrag(kind, index, 'over') && dragOver(kind, index, null)"
+              @drop.prevent="dropRule(kind, index)"
             >
               <button
                 type="button"
                 class="h-7 w-6 shrink-0 inline-flex items-center justify-center rounded-sm text-muted-foreground/60 hover:text-muted-foreground hover:bg-muted cursor-grab active:cursor-grabbing"
                 :title="t('lite.text344bb448')"
                 draggable="true"
-                @dragstart="(e) => editor.handleRuleDragStart(section.kind, endpoint.id, index, e)"
-                @dragend="() => editor.handleRuleDragEnd(section.kind, endpoint.id)"
+                @dragstart="(e: DragEvent) => startDrag(kind, index, e)"
+                @dragend="drag = null"
               >
                 <GripVertical class="w-3.5 h-3.5" />
               </button>
               <span
                 class="text-[10px] font-semibold shrink-0"
-                :class="section.badgeClass"
-                :title="t(section.badgeTitleKey)"
-              >{{ section.badgeLetter }}</span>
+                :class="SECTIONS[kind].badge"
+                :title="t(SECTIONS[kind].label)"
+              >{{ SECTIONS[kind].letter }}</span>
               <Switch
                 :model-value="rule.enabled"
                 class="shrink-0 scale-75 origin-center"
-                :title="rule.enabled ? section.enabledTitle : section.disabledTitle"
-                @update:model-value="(v: boolean) => editor.updateRuleEnabled(section.kind, endpoint.id, index, v)"
+                :title="`${rule.enabled ? '已启用，点击禁用' : '已禁用，点击启用'}这条${SECTIONS[kind].noun}规则`"
+                @update:model-value="(v: boolean) => patchRule(rule, { enabled: v })"
               />
               <Select
                 :model-value="rule.action"
-                :open="editor.isSelectOpen(editor.ruleSelectKey(section.kind, endpoint.id, index))"
-                @update:model-value="(v: string) => handleRuleActionChange(section.kind, index, v)"
-                @update:open="(v) => editor.setSelectOpen(editor.ruleSelectKey(section.kind, endpoint.id, index), v)"
+                @update:model-value="(v: string) => setAction(kind, index, v as RuleAction)"
               >
                 <SelectTrigger class="w-[88px] h-7 text-xs shrink-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent class="max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)]">
                   <SelectItem
-                    v-for="opt in section.actionOptions"
-                    :key="opt.value"
-                    :value="opt.value"
+                    v-for="action in ACTIONS[kind]"
+                    :key="action"
+                    :value="action"
                   >
-                    {{ t(opt.labelKey) }}
+                    {{ t(ACTION_LABELS[action]) }}
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -260,174 +217,41 @@
                 class="h-7 w-7 shrink-0"
                 :class="rule.condition ? 'text-primary' : ''"
                 :title="t('lite.text87d624be')"
-                @click="editor.toggleRuleCondition(section.kind, endpoint.id, index)"
+                @click="patchRule(rule, { condition: rule.condition ? null : conditionLeaf() })"
               >
                 <Filter class="w-3 h-3" />
               </Button>
 
-              <!-- Header / Response Header inputs -->
-              <template v-if="section.kind !== 'body'">
-                <template v-if="rule.action === 'set'">
-                  <Input
-                    :model-value="asHeader(rule).key"
-                    :placeholder="section.setKeyPlaceholderKey ? t(section.setKeyPlaceholderKey) : ''"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateHeaderRuleField(section.kind, endpoint.id, index, 'key', v)"
-                  />
-                  <span class="text-muted-foreground text-xs">=</span>
-                  <Input
-                    :model-value="asHeader(rule).value"
-                    :placeholder="t('lite.text321b9558')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateHeaderRuleField(section.kind, endpoint.id, index, 'value', v)"
-                  />
-                </template>
-                <template v-else-if="rule.action === 'drop'">
-                  <Input
-                    :model-value="asHeader(rule).key"
-                    :placeholder="section.dropKeyPlaceholderKey ? t(section.dropKeyPlaceholderKey) : ''"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateHeaderRuleField(section.kind, endpoint.id, index, 'key', v)"
-                  />
-                </template>
-                <template v-else-if="rule.action === 'rename'">
-                  <Input
-                    :model-value="asHeader(rule).from"
-                    :placeholder="t('lite.text3837a0be')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateHeaderRuleField(section.kind, endpoint.id, index, 'from', v)"
-                  />
-                  <span class="text-muted-foreground text-xs">→</span>
-                  <Input
-                    :model-value="asHeader(rule).to"
-                    :placeholder="t('lite.text87e3be69')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateHeaderRuleField(section.kind, endpoint.id, index, 'to', v)"
-                  />
-                </template>
+              <template
+                v-for="cell in rowCells(kind, rule.action)"
+                :key="cell.field"
+              >
+                <span
+                  v-if="cell.before"
+                  class="text-muted-foreground text-xs"
+                >{{ cell.before }}</span>
+                <Input
+                  :model-value="rule[cell.field]"
+                  :placeholder="cell.placeholder"
+                  :title="cell.title"
+                  size="sm"
+                  class="h-7 text-xs"
+                  :class="cell.class ?? 'flex-1 min-w-0'"
+                  @update:model-value="(v) => setRuleField(rule, cell.field, v)"
+                />
               </template>
-
-              <!-- Body rule inputs -->
-              <template v-else>
-                <template v-if="rule.action === 'set' || rule.action === 'append' || rule.action === 'insert'">
-                  <Input
-                    :model-value="asBody(rule).path"
-                    :placeholder="t(rule.action === 'set' ? 'lite.textaa1cf96f' : 'lite.text5ede7c4c')"
-                    size="sm"
-                    class="min-w-0 h-7 text-xs"
-                    :class="rule.action === 'set' ? 'flex-1' : 'flex-[2]'"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'path', v)"
-                  />
-                  <span
-                    v-if="rule.action !== 'insert'"
-                    class="text-muted-foreground text-xs"
-                  >{{ rule.action === 'set' ? '=' : '+=' }}</span>
-                  <Input
-                    v-else
-                    :model-value="asBody(rule).index"
-                    :placeholder="t('lite.text88c34452')"
-                    size="sm"
-                    class="w-14 h-7 text-xs shrink-0"
-                    :title="t('lite.text6b17b501')"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'index', v)"
-                  />
-                  <Input
-                    :model-value="asBody(rule).value"
-                    :placeholder="rule.action === 'set' ? '123 / &quot;text&quot; / {{$original}}' : t('lite.textbe47fc86')"
-                    size="sm"
-                    class="min-w-0 h-7 text-xs"
-                    :class="rule.action === 'set' ? 'flex-1' : 'flex-[3]'"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'value', v)"
-                  />
-                  <CheckCircle
-                    class="w-4 h-4 shrink-0"
-                    :class="validationIconClass(getBodySetValueValidation(asBody(rule)))"
-                    :title="editor.getBodySetValueValidationTip(asBody(rule))"
-                  />
-                </template>
-                <template v-else-if="rule.action === 'drop'">
-                  <Input
-                    :model-value="asBody(rule).path"
-                    :placeholder="t('lite.text0ae8da65')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'path', v)"
-                  />
-                </template>
-                <template v-else-if="rule.action === 'rename'">
-                  <Input
-                    :model-value="asBody(rule).from"
-                    :placeholder="t('lite.text3c234a4b')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'from', v)"
-                  />
-                  <span class="text-muted-foreground text-xs">→</span>
-                  <Input
-                    :model-value="asBody(rule).to"
-                    :placeholder="t('lite.text07116f5f')"
-                    size="sm"
-                    class="flex-1 min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'to', v)"
-                  />
-                </template>
-                <template v-else-if="rule.action === 'regex_replace'">
-                  <Input
-                    :model-value="asBody(rule).path"
-                    :placeholder="t('lite.texta53410a0')"
-                    size="sm"
-                    class="flex-[2] min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'path', v)"
-                  />
-                  <Input
-                    :model-value="asBody(rule).pattern"
-                    :placeholder="t('lite.textfd769f85')"
-                    size="sm"
-                    class="flex-[2] min-w-0 h-7 text-xs font-mono"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'pattern', v)"
-                  />
-                  <span class="text-muted-foreground text-xs">→</span>
-                  <Input
-                    :model-value="asBody(rule).replacement"
-                    :placeholder="t('lite.text301a4745')"
-                    size="sm"
-                    class="flex-[2] min-w-0 h-7 text-xs"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'replacement', v)"
-                  />
-                  <Input
-                    :model-value="asBody(rule).flags"
-                    placeholder="ims"
-                    size="sm"
-                    class="w-12 h-7 text-xs shrink-0 font-mono"
-                    :title="t('lite.textaf3a0ed1')"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'flags', v)"
-                  />
-                  <Input
-                    :model-value="asBody(rule).count"
-                    :placeholder="t('lite.text778fc8f9')"
-                    size="sm"
-                    class="w-14 h-7 text-xs shrink-0"
-                    :title="t('lite.text35bf634d')"
-                    @update:model-value="(v) => editor.updateBodyRuleField(endpoint.id, index, 'count', v)"
-                  />
-                  <CheckCircle
-                    class="w-4 h-4 shrink-0"
-                    :class="validationIconClass(getRegexPatternValidation(asBody(rule)))"
-                    :title="editor.getRegexPatternValidationTip(asBody(rule))"
-                  />
-                </template>
-              </template>
+              <CheckCircle
+                v-if="kind === 'body' && (hasJsonValue(rule) || rule.action === 'regex_replace')"
+                class="w-4 h-4 shrink-0"
+                :class="CHECK_CLASS[String(ruleValueCheck(rule).ok)]"
+                :title="ruleValueCheck(rule).tip"
+              />
 
               <Button
                 variant="ghost"
                 size="icon"
                 class="h-7 w-7 shrink-0"
-                @click="editor.removeEndpointRule(section.kind, endpoint.id, index)"
+                @click="removeRule(kind, index)"
               >
                 <X class="w-3 h-3" />
               </Button>
@@ -435,10 +259,10 @@
             <EndpointConditionEditor
               v-if="rule.condition"
               :model-value="rule.condition"
-              :path-hint="section.kind === 'body' ? getBodyRuleConditionPathPlaceholder(asBody(rule).path) : (section.conditionPathHintKey ? t(section.conditionPathHintKey) : '')"
+              :path-hint="conditionHint(kind, rule.path)"
               removable
-              @update:model-value="(condition) => editor.updateRuleCondition(section.kind, endpoint.id, index, condition)"
-              @remove="editor.clearRuleCondition(section.kind, endpoint.id, index)"
+              @update:model-value="(c) => patchRule(rule, { condition: c })"
+              @remove="patchRule(rule, { condition: null })"
             />
           </template>
         </template>
@@ -448,147 +272,144 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, type Component } from 'vue'
 import {
   Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Input,
   Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem,
   SelectTrigger, SelectValue, Switch, Textarea,
 } from '@/components/ui'
-import {
-  AlignLeft, CheckCircle, ChevronRight, Code2, Eye, Filter, GripVertical,
-  HelpCircle, Plus, Save, X,
-} from 'lucide-vue-next'
+import { AlignLeft, CheckCircle, ChevronRight, Code2, Eye, Filter, GripVertical, HelpCircle, Plus, Save, X } from 'lucide-vue-next'
 import { useI18n, type MessageKey } from '@/i18n'
+import { useToast } from '@/composables/useToast'
 import type { ProviderEndpoint } from '@/api/endpoints'
 import EndpointConditionEditor from './EndpointConditionEditor.vue'
 import {
-  type BodyRuleAction,
-  type EditableBodyRule,
-  type EditableRule,
-  getBodySetValueValidation,
-  getRegexPatternValidation,
-} from './endpoint-rule-editing'
-import { getBodyRuleConditionPathPlaceholder } from './endpoint-rule-condition'
-import type { EndpointRuleEditor, EndpointRuleKind } from '../composables/useEndpointRuleEditor'
+  ACTIONS, RULE_KINDS, applyJson, conditionLeaf, emptyRule, formatJson, hasJsonValue, isRuleEffective, refreshJson,
+  ruleValueCheck, rulePanelChanged, setRuleField,
+  type EditableRule, type EndpointDraft, type RuleAction, type RuleField, type RuleKind,
+} from './endpoint-rules'
 
-const props = defineProps<{
-  endpoint: ProviderEndpoint
-  editor: EndpointRuleEditor
-  saving: boolean
-}>()
-
-defineEmits<{ reveal: []; save: [] }>()
-
+const props = defineProps<{ endpoint: ProviderEndpoint; saving: boolean }>()
+const emit = defineEmits<{ reveal: []; save: [] }>()
+/** Per-endpoint draft owned by EndpointFormDialog and edited in place here. */
+const draft = defineModel<EndpointDraft>('draft', { required: true })
 const { t } = useI18n()
+const { error: showError } = useToast()
 
-const HEADER_ACTION_OPTIONS = [
-  { value: 'set', labelKey: 'lite.text24cde9aa' },
-  { value: 'drop', labelKey: 'lite.text3755f56f' },
-  { value: 'rename', labelKey: 'lite.text1cd80fd7' },
-] as const
-
-const BODY_ACTION_OPTIONS = [
-  ...HEADER_ACTION_OPTIONS,
-  { value: 'append', labelKey: 'lite.textaec344de' },
-  { value: 'insert', labelKey: 'lite.text022bf328' },
-  { value: 'regex_replace', labelKey: 'lite.text6c26a9bb' },
-] as const
-
-const ADD_RULE_BUTTONS: Array<{ kind: EndpointRuleKind; titleKey: MessageKey; labelKey: MessageKey }> = [
-  { kind: 'header', titleKey: 'lite.text5a98215e', labelKey: 'lite.text7cabf2e2' },
-  { kind: 'body', titleKey: 'lite.text5baf6ca9', labelKey: 'lite.texta526db39' },
-  { kind: 'response', titleKey: 'lite.textc9e1e974', labelKey: 'lite.textd68c8cad' },
-]
-
-const expanded = computed({
-  get: () => props.editor.endpointRulesExpanded.value[props.endpoint.id],
-  set: (v: boolean) => props.editor.setRulesExpanded(props.endpoint.id, v),
-})
-
-const isJsonMode = computed(() => props.editor.isEndpointRulesJsonMode(props.endpoint.id))
-const totalRulesCount = computed(() => props.editor.getTotalRulesCount(props.endpoint))
-const hasSortableRules = computed(() => (
-  props.editor.getRuleCount(props.endpoint, 'header') > 1
-  || props.editor.getRuleCount(props.endpoint, 'body') > 1
-  || props.editor.getRuleCount(props.endpoint, 'response') > 1
-))
-
-const ruleSections = computed(() => [
-  {
-    kind: 'header' as const,
-    keyPrefix: 'header',
-    rules: props.editor.getEndpointEditRules(props.endpoint.id),
-    actionOptions: HEADER_ACTION_OPTIONS,
-    badgeLetter: 'H',
-    badgeTitleKey: 'lite.text7cabf2e2' as MessageKey,
-    badgeClass: 'text-primary',
-    borderClass: 'border-primary/60',
-    disabledClass: 'opacity-60 border-primary/25 bg-muted/20',
-    draggingClass: 'opacity-60 border-primary bg-primary/5',
-    dragOverClass: 'ring-1 ring-primary/40 bg-primary/10',
-    enabledTitle: '已启用，点击禁用这条请求头规则',
-    disabledTitle: '已禁用，点击启用这条请求头规则',
-    setKeyPlaceholderKey: 'lite.text1be7ae4f' as MessageKey,
-    dropKeyPlaceholderKey: 'lite.text20d28699' as MessageKey,
-    conditionPathHintKey: 'lite.text3b2bfc8e' as MessageKey,
-  },
-  {
-    kind: 'response' as const,
-    keyPrefix: 'response-header',
-    rules: props.editor.getEndpointEditResponseRules(props.endpoint.id),
-    actionOptions: HEADER_ACTION_OPTIONS,
-    badgeLetter: 'R',
-    badgeTitleKey: 'lite.textd68c8cad' as MessageKey,
-    badgeClass: 'text-sky-600 dark:text-sky-400',
-    borderClass: 'border-sky-500/60',
-    disabledClass: 'opacity-60 border-sky-500/25 bg-muted/20',
-    draggingClass: 'opacity-60 border-sky-500 bg-sky-500/5',
-    dragOverClass: 'ring-1 ring-sky-500/40 bg-sky-500/10',
-    enabledTitle: '已启用，点击禁用这条响应头规则',
-    disabledTitle: '已禁用，点击启用这条响应头规则',
-    setKeyPlaceholderKey: 'lite.text1d752f15' as MessageKey,
-    dropKeyPlaceholderKey: 'lite.text1e34282a' as MessageKey,
-    conditionPathHintKey: 'lite.text2a91533c' as MessageKey,
-  },
-  {
-    kind: 'body' as const,
-    keyPrefix: 'body',
-    rules: props.editor.getEndpointEditBodyRules(props.endpoint.id),
-    actionOptions: BODY_ACTION_OPTIONS,
-    badgeLetter: 'B',
-    badgeTitleKey: 'lite.texta526db39' as MessageKey,
-    badgeClass: 'text-muted-foreground',
-    borderClass: 'border-muted-foreground/40',
-    disabledClass: 'opacity-60 border-muted-foreground/25 bg-muted/20',
-    draggingClass: 'opacity-60 border-muted-foreground/70 bg-muted/50',
-    dragOverClass: 'ring-1 ring-muted-foreground/40 bg-muted/40',
-    enabledTitle: '已启用，点击禁用这条请求体规则',
-    disabledTitle: '已禁用，点击启用这条请求体规则',
-    setKeyPlaceholderKey: undefined,
-    dropKeyPlaceholderKey: undefined,
-    conditionPathHintKey: undefined,
-  },
-])
-
-function asHeader(rule: EditableRule | EditableBodyRule): EditableRule {
-  return rule as EditableRule
+const ACTION_LABELS: Record<RuleAction, MessageKey> = {
+  set: 'lite.text24cde9aa', drop: 'lite.text3755f56f', rename: 'lite.text1cd80fd7',
+  append: 'lite.textaec344de', insert: 'lite.text022bf328', regex_replace: 'lite.text6c26a9bb',
 }
-
-function asBody(rule: EditableRule | EditableBodyRule): EditableBodyRule {
-  return rule as EditableBodyRule
+const ADD_ORDER: RuleKind[] = ['header', 'body', 'response']
+const SECTIONS: Record<RuleKind, {
+  label: MessageKey; addTitle: MessageKey; letter: string; noun: string
+  badge: string; border: string; disabled: string; dragging: string; dragOver: string
+}> = {
+  header: { label: 'lite.text7cabf2e2', addTitle: 'lite.text5a98215e', letter: 'H', noun: '请求头', badge: 'text-primary', border: 'border-primary/60', disabled: 'opacity-60 border-primary/25 bg-muted/20', dragging: 'opacity-60 border-primary bg-primary/5', dragOver: 'ring-1 ring-primary/40 bg-primary/10' },
+  response: { label: 'lite.textd68c8cad', addTitle: 'lite.textc9e1e974', letter: 'R', noun: '响应头', badge: 'text-sky-600 dark:text-sky-400', border: 'border-sky-500/60', disabled: 'opacity-60 border-sky-500/25 bg-muted/20', dragging: 'opacity-60 border-sky-500 bg-sky-500/5', dragOver: 'ring-1 ring-sky-500/40 bg-sky-500/10' },
+  body: { label: 'lite.texta526db39', addTitle: 'lite.text5baf6ca9', letter: 'B', noun: '请求体', badge: 'text-muted-foreground', border: 'border-muted-foreground/40', disabled: 'opacity-60 border-muted-foreground/25 bg-muted/20', dragging: 'opacity-60 border-muted-foreground/70 bg-muted/50', dragOver: 'ring-1 ring-muted-foreground/40 bg-muted/40' },
 }
+const CHECK_CLASS: Record<string, string> = { true: 'text-green-600', false: 'text-destructive', null: 'text-muted-foreground/40' }
 
-function handleRuleActionChange(kind: EndpointRuleKind, index: number, value: string) {
-  if (kind === 'body') {
-    props.editor.updateBodyRuleAction(props.endpoint.id, index, value as BodyRuleAction)
-  } else {
-    props.editor.updateHeaderRuleAction(kind, props.endpoint.id, index, value as 'set' | 'drop' | 'rename')
+interface Cell { field: RuleField; placeholder: string; before?: string; class?: string; title?: string }
+
+/** Input cells of a rule row, in display order. */
+function rowCells(kind: RuleKind, action: RuleAction): Cell[] {
+  const cell = (field: RuleField, placeholder: string, extra: Partial<Cell> = {}): Cell => ({ field, placeholder, ...extra })
+  const [w2, w3] = ['flex-[2] min-w-0', 'flex-[3] min-w-0']
+  if (action === 'rename') {
+    const [from, to]: MessageKey[] = kind === 'body' ? ['lite.text3c234a4b', 'lite.text07116f5f'] : ['lite.text3837a0be', 'lite.text87e3be69']
+    return [cell('from', t(from)), cell('to', t(to), { before: '→' })]
+  }
+  if (kind !== 'body') {
+    const response = kind === 'response'
+    if (action === 'drop') return [cell('path', t(response ? 'lite.text1e34282a' : 'lite.text20d28699'))]
+    return [cell('path', t(response ? 'lite.text1d752f15' : 'lite.text1be7ae4f')), cell('value', t('lite.text321b9558'), { before: '=' })]
+  }
+  switch (action) {
+    case 'set': return [cell('path', t('lite.textaa1cf96f')), cell('value', '123 / "text" / {{$original}}', { before: '=' })]
+    case 'append': return [cell('path', t('lite.text5ede7c4c'), { class: w2 }), cell('value', t('lite.textbe47fc86'), { before: '+=', class: w3 })]
+    case 'insert': return [
+      cell('path', t('lite.text5ede7c4c'), { class: w2 }),
+      cell('index', t('lite.text88c34452'), { class: 'w-14 shrink-0', title: t('lite.text6b17b501') }),
+      cell('value', t('lite.textbe47fc86'), { class: w3 }),
+    ]
+    case 'regex_replace': return [
+      cell('path', t('lite.texta53410a0'), { class: w2 }),
+      cell('pattern', t('lite.textfd769f85'), { class: `${w2} font-mono` }),
+      cell('replacement', t('lite.text301a4745'), { before: '→', class: w2 }),
+      cell('flags', 'ims', { class: 'w-12 shrink-0 font-mono', title: t('lite.textaf3a0ed1') }),
+      cell('count', t('lite.text778fc8f9'), { class: 'w-14 shrink-0', title: t('lite.text35bf634d') }),
+    ]
+    default: return [cell('path', t('lite.text0ae8da65'))]
   }
 }
 
-function validationIconClass(status: boolean | null): string {
-  if (status === true) return 'text-green-600'
-  if (status === false) return 'text-destructive'
-  return 'text-muted-foreground/40'
+function conditionHint(kind: RuleKind, path: string): string {
+  if (kind === 'header') return t('lite.text3b2bfc8e')
+  if (kind === 'response') return t('lite.text2a91533c')
+  return path.includes('[*]') || /\[\d+-\d+\]/.test(path) ? t('providers.migration.itemFieldb22c65') : t('ui.fieldPath')
+}
+
+const counts = computed(() => Object.fromEntries(RULE_KINDS.map(k => [k, draft.value.rules[k].filter(isRuleEffective).length])) as Record<RuleKind, number>)
+const total = computed(() => RULE_KINDS.reduce((sum, k) => sum + counts.value[k], 0))
+const jsonMode = computed(() => draft.value.json !== null)
+const toolbar = computed(() => [
+  total.value > 0 && { icon: Eye, label: t('ui.revealValues'), title: t('ui.viewTheOriginalValuesOfSavedRules'), run: () => emit('reveal') },
+  rulePanelChanged(draft.value, props.endpoint) && { icon: Save, label: '', title: t('lite.textf5d41261'), disabled: props.saving, run: () => emit('save') },
+  { icon: Code2, label: jsonMode.value ? '表单' : 'JSON', title: jsonMode.value ? '切回表单视图' : '切到 JSON 视图', run: toggleJson },
+  ...(jsonMode.value
+    ? [{ icon: AlignLeft, label: t('lite.text7cc2d4ca'), title: t('lite.textd71193da'), run: () => formatJson(draft.value) }]
+    : ADD_ORDER.map(kind => ({ icon: Plus, label: t(SECTIONS[kind].label), title: t(SECTIONS[kind].addTitle), run: () => addRule(kind) }))),
+].filter(tool => !!tool) as Array<{ icon: Component; label: string; title: string; disabled?: boolean; run: () => void }>)
+
+const update = (patch: Partial<EndpointDraft>) => Object.assign(draft.value, patch)
+const patchRule = (rule: EditableRule, patch: Partial<EditableRule>) => Object.assign(rule, patch)
+
+function addRule(kind: RuleKind) {
+  draft.value.rules[kind].push(emptyRule())
+  update({ expanded: true })
+}
+function removeRule(kind: RuleKind, index: number) {
+  draft.value.rules[kind].splice(index, 1)
+  drag.value = null
+}
+function setAction(kind: RuleKind, index: number, action: RuleAction) {
+  const { enabled, condition } = draft.value.rules[kind][index]
+  draft.value.rules[kind][index] = emptyRule(action, { enabled, condition })
+}
+
+function toggleJson() {
+  if (!jsonMode.value) {
+    refreshJson(draft.value)
+    update({ expanded: true })
+    return
+  }
+  if (draft.value.jsonDirty) {
+    const error = applyJson(draft.value)
+    if (error) return showError(error)
+  }
+  update({ json: null })
+}
+
+const drag = ref<{ kind: RuleKind; from: number; over: number | null } | null>(null)
+const isDrag = (kind: RuleKind, index: number, at: 'from' | 'over') => drag.value?.kind === kind && drag.value[at] === index
+
+function dragOver(kind: RuleKind, index: number, over: number | null) {
+  if (drag.value?.kind === kind && drag.value.from !== index) drag.value.over = over
+}
+
+function startDrag(kind: RuleKind, index: number, event: DragEvent) {
+  drag.value = { kind, from: index, over: null }
+  event.dataTransfer?.setData('text/plain', `${kind}:${index}`)
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+
+function dropRule(kind: RuleKind, target: number) {
+  const from = drag.value?.kind === kind ? drag.value.from : null
+  drag.value = null
+  if (from === null || from === target) return
+  const rules = draft.value.rules[kind]
+  rules.splice(target, 0, ...rules.splice(from, 1))
 }
 </script>

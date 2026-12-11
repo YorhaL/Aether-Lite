@@ -4,10 +4,6 @@ use chrono::Utc;
 use sqlx::{postgres::PgRow, PgPool, Row};
 use std::collections::BTreeMap;
 
-use crate::contracts::repository::wallet::{
-    AdjustWalletBalanceInput, AdminWalletListQuery, StoredAdminWalletListItem,
-    StoredAdminWalletListPage, StoredWalletSnapshot, WalletLookupKey,
-};
 use crate::contracts::DataLayerError;
 
 use crate::postgres::error::SqlxResultExt;
@@ -199,78 +195,61 @@ impl SqlxWalletRepository {
         list_wallets(&self.pool, "api_key_id", api_key_ids).await
     }
 
-    pub async fn list_admin_wallets(
+    pub async fn list_admin(
         &self,
-        query: &AdminWalletListQuery,
-    ) -> Result<StoredAdminWalletListPage, DataLayerError> {
-        let total = sqlx::query(
-            r#"
-SELECT COUNT(*) AS total
-FROM wallets
-WHERE ($1::TEXT IS NULL OR status = $1)
-  AND ($3::TEXT IS NULL OR user_id = $3)
-  AND (
-    $2::TEXT IS NULL
-    OR ($2 = 'user' AND user_id IS NOT NULL)
-    OR ($2 = 'api_key' AND api_key_id IS NOT NULL)
-  )
-"#,
-        )
-        .bind(query.status.as_deref())
-        .bind(query.owner_type.as_deref())
-        .bind(query.user_id.as_deref())
-        .fetch_one(&self.pool)
-        .await
-        .map_postgres_err()?
-        .try_get::<i64, _>("total")
-        .map_postgres_err()?
-        .max(0) as u64;
-
-        let rows = sqlx::query(
-            r#"
-SELECT
-  w.id,
-  w.user_id,
-  w.api_key_id,
-  CAST(w.balance AS DOUBLE PRECISION) AS balance,
-  w.limit_mode,
-  w.currency,
-  w.status,
-  CAST(w.total_consumed AS DOUBLE PRECISION) AS total_consumed,
-  users.username AS user_name,
-  api_keys.name AS api_key_name,
-  CAST(EXTRACT(EPOCH FROM w.created_at) AS BIGINT) AS created_at_unix_ms,
-  CAST(EXTRACT(EPOCH FROM w.updated_at) AS BIGINT) AS updated_at_unix_secs
-FROM wallets w
-LEFT JOIN users ON users.id = w.user_id
-LEFT JOIN api_keys ON api_keys.id = w.api_key_id
-WHERE ($1::TEXT IS NULL OR w.status = $1)
-  AND ($3::TEXT IS NULL OR w.user_id = $3)
-  AND (
-    $2::TEXT IS NULL
-    OR ($2 = 'user' AND w.user_id IS NOT NULL)
-    OR ($2 = 'api_key' AND w.api_key_id IS NOT NULL)
-  )
-ORDER BY w.updated_at DESC
-OFFSET $4
-LIMIT $5
-"#,
-        )
-        .bind(query.status.as_deref())
-        .bind(query.owner_type.as_deref())
-        .bind(query.user_id.as_deref())
-        .bind(i64_from_usize(query.offset)?)
-        .bind(i64_from_usize(query.limit)?)
+        filter: &AdminWalletFilter,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<AdminWallet>, i64), DataLayerError> {
+        const FILTER: &str = "($1::text IS NULL OR w.status = $1) \
+            AND ($2::text IS NULL OR w.user_id = $2) \
+            AND ($3::text IS NULL OR ($3 = 'user' AND w.user_id IS NOT NULL) \
+              OR ($3 = 'api_key' AND w.api_key_id IS NOT NULL))";
+        let total = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM wallets w WHERE {FILTER}"))
+            .bind(&filter.status)
+            .bind(&filter.user_id)
+            .bind(&filter.owner_type)
+            .fetch_one(&self.pool)
+            .await?;
+        let items = sqlx::query_as(&format!(
+            "{ADMIN_WALLET_SELECT} WHERE {FILTER} ORDER BY w.updated_at DESC LIMIT $4 OFFSET $5"
+        ))
+        .bind(&filter.status)
+        .bind(&filter.user_id)
+        .bind(&filter.owner_type)
+        .bind(limit)
+        .bind(offset)
         .fetch_all(&self.pool)
-        .await
-        .map_postgres_err()?;
-        let items = rows
-            .iter()
-            .map(map_admin_wallet_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(StoredAdminWalletListPage { items, total })
+        .await?;
+        Ok((items, total))
+    }
+
+    pub async fn find_admin(&self, id: &str) -> Result<Option<AdminWallet>, DataLayerError> {
+        Ok(
+            sqlx::query_as(&format!("{ADMIN_WALLET_SELECT} WHERE w.id = $1"))
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
     }
 }
+
+const ADMIN_WALLET_SELECT: &str = r#"
+SELECT w.id, w.user_id, w.api_key_id,
+  CASE WHEN w.user_id IS NOT NULL THEN 'user'
+       WHEN w.api_key_id IS NOT NULL THEN 'api_key' ELSE 'orphaned' END AS owner_type,
+  CASE WHEN w.user_id IS NOT NULL THEN u.username
+       WHEN w.api_key_id IS NOT NULL THEN
+         CASE WHEN BTRIM(k.name, E' 	
+') <> '' THEN k.name
+              ELSE 'Key-' || LEFT(w.api_key_id, 8) END
+  END AS owner_name,
+  CAST(w.balance AS DOUBLE PRECISION) AS balance, w.currency, w.status, w.limit_mode,
+  LOWER(w.limit_mode) = 'unlimited' AS unlimited,
+  CAST(w.total_consumed AS DOUBLE PRECISION) AS total_consumed, w.created_at, w.updated_at
+FROM wallets w
+LEFT JOIN users u ON u.id = w.user_id
+LEFT JOIN api_keys k ON k.id = w.api_key_id"#;
 
 impl SqlxWalletRepository {
     async fn update_limit_mode(
@@ -360,38 +339,6 @@ fn map_wallet_row(row: &PgRow) -> Result<StoredWalletSnapshot, DataLayerError> {
         row.try_get("total_consumed").map_postgres_err()?,
         row.try_get("updated_at_unix_secs").map_postgres_err()?,
     )
-}
-
-fn map_admin_wallet_row(row: &PgRow) -> Result<StoredAdminWalletListItem, DataLayerError> {
-    Ok(StoredAdminWalletListItem {
-        id: row.try_get("id").map_postgres_err()?,
-        user_id: row.try_get("user_id").map_postgres_err()?,
-        api_key_id: row.try_get("api_key_id").map_postgres_err()?,
-        balance: row.try_get("balance").map_postgres_err()?,
-        limit_mode: row.try_get("limit_mode").map_postgres_err()?,
-        currency: row.try_get("currency").map_postgres_err()?,
-        status: row.try_get("status").map_postgres_err()?,
-        total_consumed: row.try_get("total_consumed").map_postgres_err()?,
-        user_name: row.try_get("user_name").map_postgres_err()?,
-        api_key_name: row.try_get("api_key_name").map_postgres_err()?,
-        created_at_unix_ms: optional_u64(row, "created_at_unix_ms")?,
-        updated_at_unix_secs: optional_u64(row, "updated_at_unix_secs")?,
-    })
-}
-
-fn optional_u64(row: &PgRow, column: &str) -> Result<Option<u64>, DataLayerError> {
-    row.try_get::<Option<i64>, _>(column)
-        .map_postgres_err()?
-        .map(|value| {
-            u64::try_from(value)
-                .map_err(|_| DataLayerError::UnexpectedValue(format!("{column} is negative")))
-        })
-        .transpose()
-}
-
-fn i64_from_usize(value: usize) -> Result<i64, DataLayerError> {
-    i64::try_from(value)
-        .map_err(|_| DataLayerError::InvalidInput("wallet page value is too large".to_string()))
 }
 
 fn effective_wallet_adjustment_amount(input: &AdjustWalletBalanceInput, before_total: f64) -> f64 {

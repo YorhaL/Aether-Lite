@@ -18,9 +18,8 @@ pub use failover::{
     MAX_ROUTING_FAILOVER_PATTERN_BYTES, MAX_ROUTING_FAILOVER_RULES,
 };
 pub use model::{
-    RoutingDefaultPolicy, RoutingExecutionPolicy, RoutingGroupBinding, RoutingGroupBindingSubject,
-    RoutingGroupConfig, RoutingGroupRecord, RoutingGroupVersionRecord, RoutingModelPolicy,
-    RoutingRule, DEFAULT_STICKY_KEY_ATTEMPTS,
+    RoutingDefaultPolicy, RoutingExecutionPolicy, RoutingGroupBindingSubject, RoutingGroupConfig,
+    RoutingModelPolicy, RoutingRule, DEFAULT_STICKY_KEY_ATTEMPTS,
 };
 pub use mutations::{
     apply_json_patch_operations, validate_header_patch, validate_json_patch_operations,

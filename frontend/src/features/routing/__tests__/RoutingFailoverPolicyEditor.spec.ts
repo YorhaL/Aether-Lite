@@ -2,215 +2,145 @@ import { describe, expect, it } from 'vitest'
 import { h, nextTick, ref } from 'vue'
 import { mountComponent } from '@/tests/helpers/mount'
 import RoutingFailoverPolicyEditor from '../components/RoutingFailoverPolicyEditor.vue'
-import { normalizeRoutingFailoverPolicy, type RoutingFailoverPolicy } from '../utils/routingFailover'
+import { normalizeRoutingFailoverPolicy, type RoutingFailoverPolicy } from '../utils/routingPolicy'
+
+const SUCCESS = '成功转移规则'
+const STOP = '错误终止规则'
 
 function mountEditor() {
   const policy = ref(normalizeRoutingFailoverPolicy())
   const editor = ref<{ commitJsonDrafts: () => boolean } | null>(null)
   const pending = ref(false)
-  const generation = ref(0)
   const disabled = ref(false)
   const { root } = mountComponent({
     setup: () => () => h(RoutingFailoverPolicyEditor, {
       ref: editor,
-      key: generation.value,
       disabled: disabled.value,
       modelValue: policy.value,
       'onUpdate:modelValue': (value: RoutingFailoverPolicy) => { policy.value = value },
       onPendingChange: (value: boolean) => { pending.value = value },
     }),
   })
-  return { root, policy, editor, pending, generation, disabled }
-}
-
-async function input(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  element.value = value
-  element.dispatchEvent(new Event('input', { bubbles: true }))
-  await nextTick()
-}
-
-function control<T extends HTMLElement>(root: HTMLElement, label: string): T {
-  const element = root.querySelector<T>(`[aria-label="${label}"]`)
-  if (!element) throw new Error(`Missing control: ${label}`)
-  return element
+  const control = <T extends HTMLElement>(label: string): T => {
+    const element = root.querySelector<T>(`[aria-label="${label}"]`)
+    if (!element) throw new Error(`Missing control: ${label}`)
+    return element
+  }
+  const click = async (label: string) => { control<HTMLButtonElement>(label).click(); await nextTick() }
+  const type = async (label: string, value: string) => {
+    const field = control<HTMLInputElement>(label)
+    field.value = value
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+  const editJson = async (section: string, value: string) => {
+    if (!root.querySelector(`[aria-label="${section} JSON"]`)) await click(`切到${section} JSON`)
+    await type(`${section} JSON`, value)
+  }
+  const commit = () => editor.value!.commitJsonDrafts()
+  const rules = () => policy.value.failover_rules
+  const alert = () => root.querySelector('[role="alert"]')?.textContent ?? null
+  return { root, policy, pending, disabled, control, click, type, editJson, commit, rules, alert }
 }
 
 describe('RoutingFailoverPolicyEditor', () => {
-  it.each(['{}', '{"success_failover_pattern":[]}', '{"failover_rules":{"error_stop_patterns":[]}}'])('rejects missing JSON sections instead of silently clearing rules: %s', async draft => {
-    const { root, policy, editor } = mountEditor()
-    policy.value.failover_rules.success_failover_patterns = [{ pattern: 'capacity', status_codes: [] }]
+  it.each(['{}', '{"success_failover_pattern":[]}', '{"failover_rules":{"error_stop_patterns":[]}}'])('rejects missing JSON sections instead of clearing rules: %s', async draft => {
+    const view = mountEditor()
+    view.policy.value.failover_rules.success_failover_patterns = [{ pattern: 'capacity', status_codes: [] }]
     await nextTick()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    await nextTick()
-    await input(control<HTMLTextAreaElement>(root, '成功转移规则 JSON'), draft)
-    expect(editor.value?.commitJsonDrafts()).toBe(false)
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([{ pattern: 'capacity', status_codes: [] }])
+    await view.editJson(SUCCESS, draft)
+    expect(view.commit()).toBe(false)
+    expect(view.rules().success_failover_patterns).toEqual([{ pattern: 'capacity', status_codes: [] }])
   })
 
-  it('accepts a named JSON section nested in a complete policy', async () => {
-    const { root, policy, editor } = mountEditor()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    await nextTick()
-    await input(control<HTMLTextAreaElement>(root, '成功转移规则 JSON'), '{"failover_rules":{"success_failover_patterns":[{"pattern":"capacity"}]}}')
-    expect(editor.value?.commitJsonDrafts()).toBe(true)
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([{ pattern: 'capacity', status_codes: [] }])
+  it.each([
+    ['[{"pattern":"capacity"}]', true],
+    ['{"failover_rules":{"success_failover_patterns":[{"pattern":"capacity"}]}}', true],
+    ['[{"pattern":"capacity","status_codes":[500]}]', false],
+    ['[{"pattern":1}]', false],
+    ['["x"]', false],
+  ])('parses success JSON %s', async (draft, valid) => {
+    const view = mountEditor()
+    await view.editJson(SUCCESS, draft)
+    expect(view.commit()).toBe(valid)
+    if (valid) expect(view.rules().success_failover_patterns).toEqual([{ pattern: 'capacity', status_codes: [] }])
   })
 
-  it('keeps status drafts attached to their rules after a row is deleted', async () => {
-    const { root, policy, editor } = mountEditor()
-    for (const index of [1, 2]) {
-      control<HTMLButtonElement>(root, '添加错误终止规则').click()
-      await nextTick()
-      await input(control<HTMLInputElement>(root, `终止规则 ${index} 状态码`), index === 1 ? '400,' : '429, 503')
-    }
-    control<HTMLButtonElement>(root, '删除错误终止规则 1').click()
+  it('commits both JSON sections atomically, never applying a partial draft', async () => {
+    const view = mountEditor()
+    await view.editJson(SUCCESS, '[{"pattern":"(?i)capacity"}]')
+    expect(view.pending.value).toBe(true)
+    await view.editJson(STOP, '{')
+    expect(view.commit()).toBe(false)
+    expect(view.rules().success_failover_patterns).toEqual([])
+    await view.editJson(STOP, '[{"status_codes":[400,413,400]}]')
+    expect(view.commit()).toBe(true)
     await nextTick()
-    expect(control<HTMLInputElement>(root, '终止规则 1 状态码').value).toBe('429, 503')
-    expect(editor.value?.commitJsonDrafts()).toBe(true)
-    expect(policy.value.failover_rules.error_stop_patterns).toEqual([{ pattern: '', status_codes: [429, 503] }])
+    expect(view.rules()).toEqual({
+      success_failover_patterns: [{ pattern: '(?i)capacity', status_codes: [] }],
+      error_stop_patterns: [{ pattern: '', status_codes: [400, 413] }],
+    })
+    expect(view.pending.value).toBe(false)
+    expect(view.alert()).toBeNull()
   })
 
-  it('disables JSON mode switches and formatting while a save is in flight', async () => {
-    const { root, policy, editor, disabled } = mountEditor()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    await nextTick()
-    await input(control<HTMLTextAreaElement>(root, '成功转移规则 JSON'), '[{"pattern":"capacity"}]')
-    disabled.value = true
-    await nextTick()
-    expect(control<HTMLButtonElement>(root, '切回成功转移规则表单').disabled).toBe(true)
-    for (const button of root.querySelectorAll<HTMLButtonElement>('button')) expect(button.disabled).toBe(true)
-    expect(editor.value?.commitJsonDrafts()).toBe(false)
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([])
+  it('applies JSON when returning to the form and keeps invalid JSON visible until corrected', async () => {
+    const view = mountEditor()
+    await view.editJson(STOP, '{')
+    await view.click(`切回${STOP}表单`)
+    expect(view.alert()).toContain('JSON')
+    await view.editJson(STOP, '[{"status_codes":[429,500],"pattern":"rate"}]')
+    await view.click(`格式化${STOP} JSON`)
+    expect(view.control<HTMLTextAreaElement>(`${STOP} JSON`).value).toContain('\n')
+    await view.click(`切回${STOP}表单`)
+    expect(view.rules().error_stop_patterns).toEqual([{ pattern: 'rate', status_codes: [429, 500] }])
+    expect(view.control<HTMLInputElement>('终止规则 1 状态码').value).toBe('429, 500')
   })
 
-  it('commits both JSON sections atomically when saving without returning to the form', async () => {
-    const { root, policy, editor, pending } = mountEditor()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    control<HTMLButtonElement>(root, '切到错误终止规则 JSON').click()
+  it('disables every control and refuses to commit while a save is in flight', async () => {
+    const view = mountEditor()
+    await view.editJson(SUCCESS, '[{"pattern":"capacity"}]')
+    view.disabled.value = true
     await nextTick()
-    const [successJson, errorJson] = root.querySelectorAll<HTMLTextAreaElement>('textarea')
-    await input(successJson, '[{"pattern":"(?i)capacity"}]')
-    await input(errorJson, '[{"status_codes":[400,413]}]')
-    expect(editor.value?.commitJsonDrafts()).toBe(true)
-    await nextTick()
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([{ pattern: '(?i)capacity', status_codes: [] }])
-    expect(policy.value.failover_rules.error_stop_patterns).toEqual([{ pattern: '', status_codes: [400, 413] }])
-    expect(pending.value).toBe(false)
+    for (const button of view.root.querySelectorAll<HTMLButtonElement>('button')) expect(button.disabled).toBe(true)
+    expect(view.commit()).toBe(false)
+    expect(view.rules().success_failover_patterns).toEqual([])
   })
 
-  it('marks JSON-only edits pending and never partially applies invalid drafts', async () => {
-    const { root, policy, editor, pending } = mountEditor()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    control<HTMLButtonElement>(root, '切到错误终止规则 JSON').click()
-    await nextTick()
-    const [successJson, errorJson] = root.querySelectorAll<HTMLTextAreaElement>('textarea')
-    await input(successJson, '[{"pattern":"capacity"}]')
-    expect(pending.value).toBe(true)
-    await input(errorJson, '{')
-    expect(editor.value?.commitJsonDrafts()).toBe(false)
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([])
-    await input(errorJson, '[{"status_codes":[429]}]')
-    expect(editor.value?.commitJsonDrafts()).toBe(true)
-    await nextTick()
-    expect(root.querySelector('[role="alert"]')).toBeNull()
-  })
-
-  it('preserves separators during status-code typing and rejects invalid local input at save time', async () => {
-    const { root, policy, editor } = mountEditor()
-    control<HTMLButtonElement>(root, '添加错误终止规则').click()
-    await nextTick()
-    const statuses = control<HTMLInputElement>(root, '终止规则 1 状态码')
-    for (const value of ['4', '40', '400', '400,', '400, ', '400, 4', '400, 41', '400, 413']) {
-      await input(statuses, value)
+  it('preserves status-code typing, keeps drafts attached after deletion, and rejects invalid input on commit', async () => {
+    const view = mountEditor()
+    await view.click(`添加${STOP}`)
+    const statuses = view.control<HTMLInputElement>('终止规则 1 状态码')
+    for (const value of ['4', '400,', '400, ', '400, 41', '400，413']) {
+      await view.type('终止规则 1 状态码', value)
       expect(statuses.value).toBe(value)
     }
-    expect(editor.value?.commitJsonDrafts()).toBe(true)
-    await nextTick()
-    expect(policy.value.failover_rules.error_stop_patterns[0].status_codes).toEqual([400, 413])
-    await input(statuses, 'oops')
-    expect(editor.value?.commitJsonDrafts()).toBe(false)
+    expect(view.rules().error_stop_patterns[0].status_codes).toEqual([400, 413])
+    await view.click(`添加${STOP}`)
+    await view.type('终止规则 2 状态码', '429, 503')
+    await view.click(`删除${STOP} 1`)
+    expect(view.control<HTMLInputElement>('终止规则 1 状态码').value).toBe('429, 503')
+    expect(view.commit()).toBe(true)
+    expect(view.rules().error_stop_patterns).toEqual([{ pattern: '', status_codes: [429, 503] }])
+    await view.type('终止规则 1 状态码', 'oops')
+    expect(view.alert()).toContain('400–599')
+    expect(view.commit()).toBe(false)
   })
 
-  it('rejects non-finite limits instead of normalizing them to unlimited', async () => {
-    const { policy, editor } = mountEditor()
-    policy.value.max_transfer_count = Number.NaN
+  it('edits budgets and regex rules and reports incomplete rules', async () => {
+    const view = mountEditor()
+    await view.type('全局最大转移次数', '4')
+    await view.type('全局最大转移时间', '15')
+    expect(view.policy.value).toMatchObject({ max_transfer_count: 4, max_transfer_timeout_seconds: 15 })
+    await view.click(`添加${SUCCESS}`)
+    expect(view.alert()).toContain('正则表达式')
+    await view.type(`${SUCCESS} 1 正则`, '(?i)capacity.*exhausted')
+    expect(view.rules().success_failover_patterns[0].pattern).toBe('(?i)capacity.*exhausted')
+    expect(view.alert()).toBeNull()
+    await view.click(`删除${SUCCESS} 1`)
+    expect(view.rules().success_failover_patterns).toHaveLength(0)
+    view.policy.value = { ...view.policy.value, max_transfer_count: Number.NaN }
     await nextTick()
-    expect(editor.value?.commitJsonDrafts()).toBe(false)
-  })
-
-  it('edits independent global transfer budgets', async () => {
-    const { root, policy } = mountEditor()
-    const count = control<HTMLInputElement>(root, '全局最大转移次数')
-    count.value = '4'
-    count.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    expect(policy.value.max_transfer_count).toBe(4)
-    expect(policy.value.max_transfer_timeout_seconds).toBe(0)
-    await input(control<HTMLInputElement>(root, '全局最大转移时间'), '15')
-    expect(policy.value.max_transfer_count).toBe(4)
-    expect(policy.value.max_transfer_timeout_seconds).toBe(15)
-  })
-
-  it('adds regex and status-only rules and reports invalid drafts', async () => {
-    const { root, policy } = mountEditor()
-    control<HTMLButtonElement>(root, '添加成功转移规则').click()
-    await nextTick()
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain('正则表达式')
-    const regex = control<HTMLInputElement>(root, '成功转移规则 1 正则')
-    regex.value = '(?i)capacity.*exhausted'
-    regex.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    expect(policy.value.failover_rules.success_failover_patterns[0].pattern).toBe('(?i)capacity.*exhausted')
-    control<HTMLButtonElement>(root, '添加错误终止规则').click()
-    await nextTick()
-    const statuses = control<HTMLInputElement>(root, '终止规则 1 状态码')
-    statuses.value = '400, 413'
-    statuses.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    expect(policy.value.failover_rules.error_stop_patterns[0].status_codes).toEqual([400, 413])
-    expect(root.querySelector('[role="alert"]')).toBeNull()
-    control<HTMLButtonElement>(root, '删除成功转移规则 1').click()
-    await nextTick()
-    expect(policy.value.failover_rules.success_failover_patterns).toHaveLength(0)
-  })
-
-  it('edits and applies both rule groups through JSON mode', async () => {
-    const { root, policy } = mountEditor()
-    control<HTMLButtonElement>(root, '切到成功转移规则 JSON').click()
-    await nextTick()
-    const successJson = root.querySelector<HTMLTextAreaElement>('textarea')
-    if (!successJson) throw new Error('Missing success JSON editor')
-    successJson.value = '[{"pattern":"capacity"}]'
-    successJson.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    control<HTMLButtonElement>(root, '切回成功转移规则表单').click()
-    await nextTick()
-    expect(policy.value.failover_rules.success_failover_patterns).toEqual([{ pattern: 'capacity', status_codes: [] }])
-
-    control<HTMLButtonElement>(root, '切到错误终止规则 JSON').click()
-    await nextTick()
-    const errorJson = root.querySelector<HTMLTextAreaElement>('textarea')
-    if (!errorJson) throw new Error('Missing error JSON editor')
-    errorJson.value = '[{"status_codes":[429,500],"pattern":"rate"}]'
-    errorJson.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    control<HTMLButtonElement>(root, '切回错误终止规则表单').click()
-    await nextTick()
-    expect(policy.value.failover_rules.error_stop_patterns).toEqual([{ pattern: 'rate', status_codes: [429, 500] }])
-  })
-
-  it('keeps invalid JSON visible until it is corrected', async () => {
-    const { root, policy } = mountEditor()
-    control<HTMLButtonElement>(root, '切到错误终止规则 JSON').click()
-    await nextTick()
-    const editor = root.querySelector<HTMLTextAreaElement>('textarea')
-    if (!editor) throw new Error('Missing JSON editor')
-    editor.value = '{'
-    editor.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    control<HTMLButtonElement>(root, '切回错误终止规则表单').click()
-    await nextTick()
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain('JSON')
-    expect(policy.value.failover_rules.error_stop_patterns).toHaveLength(0)
+    expect(view.commit()).toBe(false)
   })
 })

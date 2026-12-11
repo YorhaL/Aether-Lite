@@ -7,9 +7,7 @@ pub(crate) use self::ai_public::{
     ai_public_local_requires_buffered_body, maybe_build_local_ai_public_response,
 };
 pub(crate) use self::catalog_helpers::{
-    api_format_display_name, build_public_catalog_models_payload,
-    build_public_catalog_search_models_payload, build_public_providers_payload,
-    normalize_admin_base_url, request_candidate_event_unix_ms, sanitize_public_model_capabilities,
+    api_format_display_name, normalize_admin_base_url, sanitize_public_model_capabilities,
     sanitize_public_model_config_for_user, sanitize_public_tiered_pricing,
 };
 pub(crate) use self::system_modules_helpers::{
@@ -19,8 +17,11 @@ pub(crate) use self::system_modules_helpers::{
 };
 
 pub(crate) use self::support::{
-    build_api_key_install_session_response, build_public_announcement_payload,
-    build_public_support_route_not_found_response, matches_model_mapping_for_models,
-    maybe_build_local_public_support_response, parse_optional_rfc3339_unix_secs,
-    CreateApiKeyInstallSessionRequest,
+    auth_email_is_verified, auth_registration_routes, build_auth_json_response,
+    build_auth_refresh_cookie_clear_header, consume_auth_email_registration_proof,
+};
+pub(crate) use self::support::{
+    build_api_key_install_session_response, build_public_support_route_not_found_response,
+    matches_model_mapping_for_models, maybe_build_local_public_support_response,
+    resolve_authenticated_local_user, CreateApiKeyInstallSessionRequest,
 };

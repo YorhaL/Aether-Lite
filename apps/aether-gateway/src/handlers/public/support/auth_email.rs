@@ -49,24 +49,6 @@ pub(super) fn auth_email_verification_key(email: &str) -> Result<String, Gateway
     ))
 }
 
-pub(super) fn record_auth_email_delivery_for_tests(
-    _state: &AppState,
-    _payload: serde_json::Value,
-) -> bool {
-    #[cfg(test)]
-    {
-        if let Some(store) = _state.auth_email_delivery_store.as_ref() {
-            store
-                .lock()
-                .expect("auth email delivery store should lock")
-                .push(_payload);
-            return true;
-        }
-    }
-
-    false
-}
-
 pub(super) fn generate_auth_verification_code() -> String {
     format!("{:06}", uuid::Uuid::new_v4().as_u128() % 1_000_000)
 }
@@ -229,7 +211,7 @@ pub(super) async fn read_auth_email_verification_code(
     .transpose()
 }
 
-pub(in crate::handlers::public::support) async fn auth_email_is_verified(
+pub(crate) async fn auth_email_is_verified(
     state: &AppState,
     email: &str,
     verification_token: &str,
@@ -265,7 +247,7 @@ pub(super) async fn consume_auth_email_verification_code(
         .transpose()
 }
 
-pub(in crate::handlers::public::support) async fn consume_auth_email_registration_proof(
+pub(crate) async fn consume_auth_email_registration_proof(
     state: &AppState,
     email: &str,
     verification_token: &str,
@@ -357,22 +339,10 @@ pub(super) async fn build_auth_verification_email(
 }
 
 pub(super) async fn send_auth_email(
-    state: &AppState,
+    _state: &AppState,
     config: AuthSmtpConfig,
     email: AuthComposedEmail,
 ) -> Result<(), GatewayError> {
-    if record_auth_email_delivery_for_tests(
-        state,
-        json!({
-            "to_email": email.to_email.clone(),
-            "subject": email.subject.clone(),
-            "html_body": email.html_body.clone(),
-            "text_body": email.text_body.clone(),
-        }),
-    ) {
-        return Ok(());
-    }
-
     send_smtp_email(config, email).await
 }
 

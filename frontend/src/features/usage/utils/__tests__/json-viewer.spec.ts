@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { getJsonPage, getRawTextChunk, JsonPageReader, JSON_PAGE_SIZE, RAW_TEXT_CHUNK_SIZE } from '../json-viewer'
+import { getRawTextChunk, JsonPageReader, JSON_PAGE_SIZE, RAW_TEXT_CHUNK_SIZE, type JsonDisplayLine, type JsonPageOptions } from '../json-viewer'
+
+const getJsonPage = (data: unknown, options: JsonPageOptions = {}) => new JsonPageReader(data, options).read(options.page)
+const lineText = (line: JsonDisplayLine) => line.tokens.map(token => token.text).join('')
 
 describe('lazy JSON pages', () => {
   it('does not read descendants of collapsed nodes', () => {
@@ -7,7 +10,8 @@ describe('lazy JSON pages', () => {
     const message = Object.defineProperty({}, 'largeContent', { enumerable: true, get: readContent })
     const result = getJsonPage({ messages: [message] })
     expect(result.lines).toHaveLength(3)
-    expect(result.lines[1]).toMatchObject({ id: '$/messages', collapsed: true, childCount: 1 })
+    expect(result.lines[1]).toMatchObject({ id: '$/0', collapsed: true })
+    expect(lineText(result.lines[1])).toBe('"messages": [...]1 items')
     expect(readContent).not.toHaveBeenCalled()
   })
 
@@ -38,8 +42,8 @@ describe('lazy JSON pages', () => {
   it('expands only explicitly opened descendants and preserves full string data', () => {
     const content = 'large body '.repeat(10_000)
     const data = { messages: [{ content }] }
-    const result = getJsonPage(data, { foldOverrides: new Map([['$/messages', false], ['$/messages/0', false]]) })
-    expect(result.lines.find(line => line.key === 'content')?.value).toBe(content)
+    const result = getJsonPage(data, { foldOverrides: new Map([['$/0', false], ['$/0/0', false]]), stringChunkSize: Infinity })
+    expect(result.lines.map(lineText)).toContain(`"content": ${JSON.stringify(content)}`)
     expect(result.hasNext).toBe(false)
     expect(data.messages[0].content).toBe(content)
   })
@@ -65,35 +69,33 @@ describe('lazy JSON pages', () => {
     expect(reader.read(21).lines).toEqual([])
   })
 
-  it.each([false, true])('opens collapsed descendants one layer at a time with indexPaths=%s', indexPaths => {
+  it('opens collapsed descendants one layer at a time', () => {
     const data = { messages: [{ content: { text: 'complete content' } }] }
-    const paths = indexPaths ? ['$/0', '$/0/0', '$/0/0/0'] : ['$/messages', '$/messages/0', '$/messages/0/content']
     const foldOverrides = new Map<string, boolean>()
-    for (const path of paths) {
-      const folded = getJsonPage(data, { expandDepth: 0, foldOverrides, indexPaths })
+    for (const path of ['$/0', '$/0/0', '$/0/0/0']) {
+      const folded = getJsonPage(data, { expandDepth: 0, foldOverrides })
       expect(folded.lines.find(line => line.id === path)).toMatchObject({ collapsed: true })
-      expect(folded.lines.some(line => line.value === 'complete content')).toBe(false)
+      expect(folded.lines.map(lineText).join()).not.toContain('complete content')
       foldOverrides.set(path, false)
     }
-    const opened = getJsonPage(data, { expandDepth: 0, foldOverrides, indexPaths })
-    expect(opened.lines.some(line => line.value === 'complete content')).toBe(true)
+    expect(getJsonPage(data, { expandDepth: 0, foldOverrides }).lines.map(lineText).join()).toContain('complete content')
   })
 
   it('does not read unopened descendants after opening their parent', () => {
     const readContent = vi.fn(() => { throw new Error('unopened content must not be read') })
     const message = Object.defineProperty({}, 'content', { enumerable: true, get: readContent })
-    const opened = getJsonPage({ messages: [message] }, { expandDepth: 0, foldOverrides: new Map([['$/messages', false]]) })
-    expect(opened.lines.find(line => line.id === '$/messages/0')).toMatchObject({ collapsed: true })
+    const opened = getJsonPage({ messages: [message] }, { expandDepth: 0, foldOverrides: new Map([['$/0', false]]) })
+    expect(opened.lines.find(line => line.id === '$/0/0')).toMatchObject({ collapsed: true })
     expect(readContent).not.toHaveBeenCalled()
   })
 
   it('still expands every layer in expand-all mode while honoring explicitly closed children', () => {
     const data = { messages: [{ content: { text: 'complete content' } }] }
     const expanded = getJsonPage(data, { expandDepth: 999 })
-    expect(expanded.lines.some(line => line.value === 'complete content')).toBe(true)
+    expect(expanded.lines.map(lineText).join()).toContain('complete content')
     expect(expanded.lines.filter(line => line.canFold).every(line => !line.collapsed)).toBe(true)
-    const folded = getJsonPage(data, { expandDepth: 999, foldOverrides: new Map([['$/messages', false], ['$/messages/0/content', true]]) })
-    expect(folded.lines.some(line => line.value === 'complete content')).toBe(false)
+    const folded = getJsonPage(data, { expandDepth: 999, foldOverrides: new Map([['$/0', false], ['$/0/0/0', true]]) })
+    expect(folded.lines.map(lineText).join()).not.toContain('complete content')
   })
 
   it.each(['中文🙂', '"\\\n\r\t', '\u0000\b\f', '\ud800', '<img src=x>'])('streams complete escaped keys and strings for %j', text => {
@@ -106,7 +108,7 @@ describe('lazy JSON pages', () => {
       lines.push(...chunk.lines)
       if (!chunk.hasNext) break
     }
-    const tokens = lines.filter(line => line.lineNumber === 2).flatMap(line => line.tokens ?? [])
+    const tokens = lines.filter(line => line.lineNumber === 2).flatMap(line => line.tokens)
     expect(tokens.map(token => token.text).join('')).toBe(`${JSON.stringify(key)}: ${JSON.stringify(value)}`)
     expect(new Set(lines.map(line => line.id)).size).toBe(lines.length)
     expect(tokens.every(token => token.text.length <= 31 && !/[\ud800-\udbff]$/.test(token.text))).toBe(true)

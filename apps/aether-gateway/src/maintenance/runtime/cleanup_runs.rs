@@ -1,6 +1,9 @@
+//! Cleanup run history (the `admin_cleanup_run_history` system config) and
+//! the asynchronous admin purge tasks that report into it.
+
 use std::time::Instant;
 
-use aether_db::repository::system::{AdminSystemPurgeSummary, AdminSystemPurgeTarget};
+use aether_db::system::{PurgeSummary, PurgeTarget};
 use aether_db::DataLayerError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,16 +18,8 @@ const CLEANUP_RUN_HISTORY_KEY: &str = "admin_cleanup_run_history";
 const CLEANUP_RUN_HISTORY_LIMIT: usize = 50;
 const REQUEST_BODY_PROGRESS_UPDATE_BATCHES: usize = 10;
 
-const CLEANUP_ERROR_INVALID_CONFIGURATION: &str = "invalid_configuration";
-const CLEANUP_ERROR_INVALID_INPUT: &str = "invalid_input";
-const CLEANUP_ERROR_POSTGRES: &str = "postgres";
-const CLEANUP_ERROR_REDIS: &str = "redis";
-const CLEANUP_ERROR_SQL: &str = "sql";
-const CLEANUP_ERROR_TIMED_OUT: &str = "timed_out";
-const CLEANUP_ERROR_UNEXPECTED_VALUE: &str = "unexpected_value";
-const CLEANUP_ERROR_INTERNAL: &str = "internal_error";
-
 pub(crate) const USAGE_CLEANUP_KIND: &str = "usage_cleanup";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AdminCleanupRunRecord {
     pub(crate) id: String,
@@ -39,15 +34,86 @@ pub(crate) struct AdminCleanupRunRecord {
     pub(crate) error: Option<String>,
 }
 
+fn elapsed_ms(started_at: Instant) -> u64 {
+    started_at
+        .elapsed()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+impl AdminCleanupRunRecord {
+    fn new(
+        kind: &str,
+        trigger: &str,
+        status: &str,
+        message: String,
+        started_at_unix_secs: u64,
+    ) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: kind.into(),
+            trigger: trigger.into(),
+            status: status.into(),
+            message,
+            started_at_unix_secs,
+            completed_at_unix_secs: None,
+            duration_ms: None,
+            summary: json!({}),
+            error: None,
+        }
+    }
+
+    /// The same run at a later state; `completed`/`failed` stamp the completion time.
+    fn advanced(
+        &self,
+        status: &str,
+        message: String,
+        summary: Value,
+        started_at: Instant,
+        error: Option<String>,
+    ) -> Self {
+        Self {
+            status: status.into(),
+            message,
+            completed_at_unix_secs: matches!(status, "completed" | "failed").then(now_unix_secs),
+            duration_ms: Some(elapsed_ms(started_at)),
+            summary,
+            error,
+            ..self.clone()
+        }
+    }
+}
+
+/// Stored error categories never carry backend details (connection strings, paths).
+const ERROR_CATEGORIES: &[&str] = &[
+    "invalid_configuration",
+    "invalid_input",
+    "postgres",
+    "redis",
+    "sql",
+    "timed_out",
+    "unexpected_value",
+    "internal_error",
+    "upstream_unavailable",
+    "control_unavailable",
+    "planning_timed_out",
+    "admission_timed_out",
+    "upstream_error",
+    "request_rejected",
+    "plan_usage_limited",
+    "operation_rejected",
+];
+
 pub(super) fn cleanup_data_layer_error_category(error: &DataLayerError) -> &'static str {
     match error {
-        DataLayerError::InvalidConfiguration(_) => CLEANUP_ERROR_INVALID_CONFIGURATION,
-        DataLayerError::InvalidInput(_) => CLEANUP_ERROR_INVALID_INPUT,
-        DataLayerError::Postgres(_) => CLEANUP_ERROR_POSTGRES,
-        DataLayerError::Redis(_) => CLEANUP_ERROR_REDIS,
-        DataLayerError::Sql(_) => CLEANUP_ERROR_SQL,
-        DataLayerError::TimedOut(_) => CLEANUP_ERROR_TIMED_OUT,
-        DataLayerError::UnexpectedValue(_) => CLEANUP_ERROR_UNEXPECTED_VALUE,
+        DataLayerError::InvalidConfiguration(_) => "invalid_configuration",
+        DataLayerError::InvalidInput(_) => "invalid_input",
+        DataLayerError::Postgres(_) => "postgres",
+        DataLayerError::Redis(_) => "redis",
+        DataLayerError::Sql(_) => "sql",
+        DataLayerError::TimedOut(_) => "timed_out",
+        DataLayerError::UnexpectedValue(_) => "unexpected_value",
     }
 }
 
@@ -59,50 +125,43 @@ fn cleanup_gateway_error_category(error: &GatewayError) -> &'static str {
         GatewayError::AdmissionTimeout { .. } => "admission_timed_out",
         GatewayError::Client { status, .. } if status.is_server_error() => "upstream_error",
         GatewayError::Client { .. } => "request_rejected",
-
         GatewayError::LastActiveAdminUpdateDenied | GatewayError::LastActiveAdminDeleteDenied => {
             "operation_rejected"
         }
-        GatewayError::Internal(_) => CLEANUP_ERROR_INTERNAL,
+        GatewayError::Internal(_) => "internal_error",
     }
 }
 
+/// Maps stored errors (including legacy full messages) onto a category.
 fn normalize_stored_cleanup_error(error: &str) -> &'static str {
+    const LEGACY_PREFIXES: &[(&str, &str)] = &[
+        ("invalid configuration:", "invalid_configuration"),
+        ("invalid input:", "invalid_input"),
+        ("postgres error:", "postgres"),
+        ("redis error:", "redis"),
+        ("sql error:", "sql"),
+        ("operation timed out:", "timed_out"),
+        ("unexpected database value:", "unexpected_value"),
+    ];
     let error = error.trim();
-    match error {
-        CLEANUP_ERROR_INVALID_CONFIGURATION => CLEANUP_ERROR_INVALID_CONFIGURATION,
-        CLEANUP_ERROR_INVALID_INPUT => CLEANUP_ERROR_INVALID_INPUT,
-        CLEANUP_ERROR_POSTGRES => CLEANUP_ERROR_POSTGRES,
-        CLEANUP_ERROR_REDIS => CLEANUP_ERROR_REDIS,
-        CLEANUP_ERROR_SQL => CLEANUP_ERROR_SQL,
-        CLEANUP_ERROR_TIMED_OUT => CLEANUP_ERROR_TIMED_OUT,
-        CLEANUP_ERROR_UNEXPECTED_VALUE => CLEANUP_ERROR_UNEXPECTED_VALUE,
-        CLEANUP_ERROR_INTERNAL => CLEANUP_ERROR_INTERNAL,
-        "upstream_unavailable" => "upstream_unavailable",
-        "control_unavailable" => "control_unavailable",
-        "planning_timed_out" => "planning_timed_out",
-        "admission_timed_out" => "admission_timed_out",
-        "upstream_error" => "upstream_error",
-        "request_rejected" => "request_rejected",
-        "plan_usage_limited" => "plan_usage_limited",
-        "operation_rejected" => "operation_rejected",
-        _ if error.starts_with("invalid configuration:") => CLEANUP_ERROR_INVALID_CONFIGURATION,
-        _ if error.starts_with("invalid input:") => CLEANUP_ERROR_INVALID_INPUT,
-        _ if error.starts_with("postgres error:") => CLEANUP_ERROR_POSTGRES,
-        _ if error.starts_with("redis error:") => CLEANUP_ERROR_REDIS,
-        _ if error.starts_with("sql error:") => CLEANUP_ERROR_SQL,
-        _ if error.starts_with("operation timed out:") => CLEANUP_ERROR_TIMED_OUT,
-        _ if error.starts_with("unexpected database value:") => CLEANUP_ERROR_UNEXPECTED_VALUE,
-        _ => CLEANUP_ERROR_INTERNAL,
-    }
+    ERROR_CATEGORIES
+        .iter()
+        .find(|category| **category == error)
+        .copied()
+        .or_else(|| {
+            LEGACY_PREFIXES
+                .iter()
+                .find(|(prefix, _)| error.starts_with(prefix))
+                .map(|(_, category)| *category)
+        })
+        .unwrap_or("internal_error")
 }
 
 fn normalize_cleanup_run_record(mut record: AdminCleanupRunRecord) -> AdminCleanupRunRecord {
     record.error = record
         .error
         .as_deref()
-        .map(normalize_stored_cleanup_error)
-        .map(str::to_string);
+        .map(|error| normalize_stored_cleanup_error(error).into());
     record
 }
 
@@ -116,46 +175,22 @@ pub(crate) enum AdminCleanupTaskKind {
 }
 
 impl AdminCleanupTaskKind {
-    fn record_kind(self) -> &'static str {
+    /// `(record kind, purge target, task name used in messages)`
+    fn describe(self) -> (&'static str, Option<PurgeTarget>, &'static str) {
         match self {
-            Self::Config => "config_purge",
-            Self::Users => "users_purge",
-            Self::RequestBodies => "request_bodies",
-            Self::Usage => "usage_purge",
-            Self::Stats => "stats_purge",
-        }
-    }
-
-    fn target(self) -> Option<AdminSystemPurgeTarget> {
-        match self {
-            Self::RequestBodies => None,
-            Self::Config => Some(AdminSystemPurgeTarget::Config),
-            Self::Users => Some(AdminSystemPurgeTarget::Users),
-            Self::Usage => Some(AdminSystemPurgeTarget::Usage),
-            Self::Stats => Some(AdminSystemPurgeTarget::Stats),
-        }
-    }
-
-    fn start_message(self, batch_size: Option<usize>) -> String {
-        match self {
-            Self::Config => "系统配置后台清空已开始".to_string(),
-            Self::Users => "非管理员用户后台清空已开始".to_string(),
-            Self::RequestBodies => format!(
-                "请求/响应体后台清理已开始，每批 {} 条",
-                batch_size.unwrap_or(1)
+            Self::Config => (
+                "config_purge",
+                Some(PurgeTarget::Config),
+                "系统配置后台清空",
             ),
-            Self::Usage => "使用记录后台清空已开始".to_string(),
-            Self::Stats => "统计聚合后台清空和重建已开始".to_string(),
-        }
-    }
-
-    fn failure_message(self) -> &'static str {
-        match self {
-            Self::Config => "系统配置后台清空失败",
-            Self::Users => "非管理员用户后台清空失败",
-            Self::RequestBodies => "请求/响应体后台清理失败",
-            Self::Usage => "使用记录后台清空失败",
-            Self::Stats => "统计聚合后台清空或重建失败",
+            Self::Users => (
+                "users_purge",
+                Some(PurgeTarget::Users),
+                "非管理员用户后台清空",
+            ),
+            Self::RequestBodies => ("request_bodies", None, "请求/响应体后台清理"),
+            Self::Usage => ("usage_purge", Some(PurgeTarget::Usage), "使用记录后台清空"),
+            Self::Stats => ("stats_purge", Some(PurgeTarget::Stats), "统计聚合后台清空"),
         }
     }
 }
@@ -163,71 +198,79 @@ impl AdminCleanupTaskKind {
 pub(crate) async fn list_admin_cleanup_run_records(
     data: &GatewayDataState,
 ) -> Result<Vec<AdminCleanupRunRecord>, DataLayerError> {
-    let Some(value) = data
+    let stored = data
         .find_system_config_value(CLEANUP_RUN_HISTORY_KEY)
-        .await?
-    else {
-        return Ok(Vec::new());
-    };
-    Ok(parse_cleanup_run_records(value))
+        .await?;
+    let records = stored
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    Ok(records
+        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+        .map(normalize_cleanup_run_record)
+        .collect())
 }
 
+/// Starts (or returns the already running) purge task of `kind`.
 pub(crate) async fn start_admin_system_purge_task(
     app: AppState,
     kind: AdminCleanupTaskKind,
 ) -> Result<AdminCleanupRunRecord, GatewayError> {
     let data = app.data.clone();
-    let records = list_admin_cleanup_run_records(&data)
-        .await
-        .map_err(|err| GatewayError::Internal(err.to_string()))?;
-    if let Some(existing) = records
-        .iter()
-        .find(|record| record.kind == kind.record_kind() && record.status == "processing")
-        .cloned()
+    let (record_kind, target, _) = kind.describe();
+    let records = list_admin_cleanup_run_records(&data).await?;
+    if let Some(running) = records
+        .into_iter()
+        .find(|record| record.kind == record_kind && record.status == "processing")
     {
-        return Ok(existing);
+        return Ok(running);
     }
-
-    let batch_size = if kind == AdminCleanupTaskKind::RequestBodies {
-        Some(
-            system_config_usize(&data, "cleanup_batch_size", 1_000)
-                .await
-                .map_err(|err| GatewayError::Internal(err.to_string()))?
-                .max(1),
-        )
-    } else {
-        None
-    };
-    let started_at = now_unix_secs();
-    let record = AdminCleanupRunRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: kind.record_kind().to_string(),
-        trigger: "manual".to_string(),
-        status: "processing".to_string(),
-        message: kind.start_message(batch_size),
-        started_at_unix_secs: started_at,
-        completed_at_unix_secs: None,
-        duration_ms: None,
-        summary: initial_task_summary(kind, batch_size),
-        error: None,
-    };
-    record_cleanup_run(&data, record.clone())
-        .await
-        .map_err(|err| GatewayError::Internal(err.to_string()))?;
-
-    match kind {
+    let (message, summary) = match kind {
         AdminCleanupTaskKind::RequestBodies => {
+            let batch_size = system_config_usize(&data, "cleanup_batch_size", 1_000)
+                .await?
+                .max(1);
+            let message = format!("请求/响应体后台清理已开始，每批 {batch_size} 条");
+            (
+                message,
+                json!({ "batch_size": batch_size, "batches": 0, "cleaned": {} }),
+            )
+        }
+        AdminCleanupTaskKind::Stats => (
+            "统计聚合后台清空和重建已开始".into(),
+            json!({ "deleted": {}, "rebuilt": {} }),
+        ),
+        _ => (
+            format!("{}已开始", kind.describe().2),
+            json!({ "deleted": {} }),
+        ),
+    };
+    let mut record = AdminCleanupRunRecord::new(
+        record_kind,
+        "manual",
+        "processing",
+        message,
+        now_unix_secs(),
+    );
+    record.summary = summary;
+    record_admin_cleanup_run(&data, record.clone()).await?;
+    match target {
+        None => {
+            let batch_size = record.summary["batch_size"].as_u64().unwrap_or(1) as usize;
             tokio::spawn(run_request_body_cleanup_task(
                 data,
                 record.clone(),
-                batch_size.unwrap_or(1),
+                batch_size,
             ));
         }
-        AdminCleanupTaskKind::Usage
-        | AdminCleanupTaskKind::Config
-        | AdminCleanupTaskKind::Users
-        | AdminCleanupTaskKind::Stats => {
-            tokio::spawn(run_admin_system_purge_task(app, record.clone(), kind));
+        Some(target) => {
+            tokio::spawn(run_admin_system_purge_task(
+                app,
+                record.clone(),
+                kind,
+                target,
+            ));
         }
     }
     Ok(record)
@@ -242,25 +285,15 @@ pub(crate) async fn record_completed_cleanup_run(
     summary: Value,
     message: impl Into<String>,
 ) {
-    let record = AdminCleanupRunRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: kind.to_string(),
-        trigger: trigger.to_string(),
-        status: "completed".to_string(),
-        message: message.into(),
+    let record = AdminCleanupRunRecord::new(
+        kind,
+        trigger,
+        "processing",
+        String::new(),
         started_at_unix_secs,
-        completed_at_unix_secs: Some(now_unix_secs()),
-        duration_ms: Some(
-            started_at
-                .elapsed()
-                .as_millis()
-                .try_into()
-                .unwrap_or(u64::MAX),
-        ),
-        summary,
-        error: None,
-    };
-    if let Err(err) = record_cleanup_run(data, record).await {
+    )
+    .advanced("completed", message.into(), summary, started_at, None);
+    if let Err(err) = record_admin_cleanup_run(data, record).await {
         warn!(error = %err, kind, "failed to record cleanup run");
     }
 }
@@ -273,38 +306,41 @@ pub(crate) async fn record_failed_cleanup_run(
     started_at: Instant,
     error: &DataLayerError,
 ) {
-    let record = AdminCleanupRunRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: kind.to_string(),
-        trigger: trigger.to_string(),
-        status: "failed".to_string(),
-        message: "清理执行失败".to_string(),
+    let category = Some(cleanup_data_layer_error_category(error).to_string());
+    let record = AdminCleanupRunRecord::new(
+        kind,
+        trigger,
+        "processing",
+        String::new(),
         started_at_unix_secs,
-        completed_at_unix_secs: Some(now_unix_secs()),
-        duration_ms: Some(
-            started_at
-                .elapsed()
-                .as_millis()
-                .try_into()
-                .unwrap_or(u64::MAX),
-        ),
-        summary: json!({}),
-        error: Some(cleanup_data_layer_error_category(error).to_string()),
-    };
-    if let Err(err) = record_cleanup_run(data, record).await {
+    )
+    .advanced(
+        "failed",
+        "清理执行失败".into(),
+        json!({}),
+        started_at,
+        category,
+    );
+    if let Err(err) = record_admin_cleanup_run(data, record).await {
         warn!(error = %err, kind, "failed to record failed cleanup run");
+    }
+}
+
+async fn record_or_warn(data: &GatewayDataState, record: AdminCleanupRunRecord, what: &str) {
+    if let Err(err) = record_admin_cleanup_run(data, record).await {
+        warn!(error = %err, "failed to record {what}");
     }
 }
 
 async fn run_request_body_cleanup_task(
     data: std::sync::Arc<GatewayDataState>,
-    initial_record: AdminCleanupRunRecord,
+    initial: AdminCleanupRunRecord,
     batch_size: usize,
 ) {
     let started_at = Instant::now();
-    let mut total = AdminSystemPurgeSummary::default();
+    let mut total = PurgeSummary::default();
     let mut batches = 0usize;
-
+    let summary = |total: &PurgeSummary, batches: usize| json!({ "batch_size": batch_size, "batches": batches, "cleaned": total.affected, "total": total.total() });
     loop {
         match data.purge_admin_request_bodies_batch(batch_size).await {
             Ok(batch) if batch.total() == 0 => break,
@@ -312,63 +348,49 @@ async fn run_request_body_cleanup_task(
                 batches = batches.saturating_add(1);
                 total.merge(&batch);
                 if batches.is_multiple_of(REQUEST_BODY_PROGRESS_UPDATE_BATCHES) {
-                    let progress = request_body_cleanup_record(
-                        &initial_record,
+                    let message = format!(
+                        "请求/响应体后台清理中，已处理 {batches} 批，影响 {} 行",
+                        total.total()
+                    );
+                    let progress = initial.advanced(
                         "processing",
-                        format!(
-                            "请求/响应体后台清理中，已处理 {} 批，影响 {} 行",
-                            batches,
-                            total.total()
-                        ),
-                        batches,
-                        batch_size,
-                        &total,
-                        Some(started_at),
+                        message,
+                        summary(&total, batches),
+                        started_at,
                         None,
                     );
-                    if let Err(err) = record_cleanup_run(&data, progress).await {
-                        warn!(error = %err, "failed to update request body cleanup progress");
-                    }
+                    record_or_warn(&data, progress, "request body cleanup progress").await;
                 }
                 tokio::task::yield_now().await;
             }
             Err(err) => {
-                let failed = request_body_cleanup_record(
-                    &initial_record,
+                let category = Some(cleanup_data_layer_error_category(&err).to_string());
+                let message = "请求/响应体后台清理失败".to_string();
+                let failed = initial.advanced(
                     "failed",
-                    "请求/响应体后台清理失败".to_string(),
-                    batches,
-                    batch_size,
-                    &total,
-                    Some(started_at),
-                    Some(cleanup_data_layer_error_category(&err).to_string()),
+                    message,
+                    summary(&total, batches),
+                    started_at,
+                    category,
                 );
-                if let Err(record_err) = record_cleanup_run(&data, failed).await {
-                    warn!(error = %record_err, "failed to record request body cleanup failure");
-                }
+                record_or_warn(&data, failed, "request body cleanup failure").await;
                 warn!(error = %err, "request body cleanup task failed");
                 return;
             }
         }
     }
-
-    let completed = request_body_cleanup_record(
-        &initial_record,
+    let message = format!(
+        "请求/响应体后台清理完成，影响 {} 行，共 {batches} 批",
+        total.total()
+    );
+    let completed = initial.advanced(
         "completed",
-        format!(
-            "请求/响应体后台清理完成，影响 {} 行，共 {} 批",
-            total.total(),
-            batches
-        ),
-        batches,
-        batch_size,
-        &total,
-        Some(started_at),
+        message,
+        summary(&total, batches),
+        started_at,
         None,
     );
-    if let Err(err) = record_cleanup_run(&data, completed).await {
-        warn!(error = %err, "failed to record request body cleanup completion");
-    }
+    record_or_warn(&data, completed, "request body cleanup completion").await;
     info!(
         event_name = "request_body_cleanup_task_completed",
         log_type = "ops",
@@ -381,24 +403,14 @@ async fn run_request_body_cleanup_task(
 
 async fn run_admin_system_purge_task(
     app: AppState,
-    initial_record: AdminCleanupRunRecord,
+    initial: AdminCleanupRunRecord,
     kind: AdminCleanupTaskKind,
+    target: PurgeTarget,
 ) {
     let started_at = Instant::now();
-    let data = app.data.clone();
-    match run_admin_system_purge_task_once(&app, kind).await {
+    let name = kind.describe().2;
+    let record = match purge_once(&app, kind, target).await {
         Ok((summary, message)) => {
-            let completed = cleanup_task_record(
-                &initial_record,
-                "completed",
-                message,
-                summary,
-                Some(started_at),
-                None,
-            );
-            if let Err(err) = record_cleanup_run(&data, completed).await {
-                warn!(error = %err, "failed to record admin system purge task completion");
-            }
             info!(
                 event_name = "admin_system_purge_task_completed",
                 log_type = "ops",
@@ -406,151 +418,54 @@ async fn run_admin_system_purge_task(
                 kind = ?kind,
                 "gateway finished admin system purge task"
             );
+            initial.advanced("completed", message, summary, started_at, None)
         }
         Err(err) => {
-            let failed = cleanup_task_record(
-                &initial_record,
-                "failed",
-                kind.failure_message().to_string(),
-                json!({}),
-                Some(started_at),
-                Some(cleanup_gateway_error_category(&err).to_string()),
-            );
-            if let Err(record_err) = record_cleanup_run(&data, failed).await {
-                warn!(error = %record_err, "failed to record admin system purge task failure");
-            }
             warn!(error = %crate::error::redact_error_debug(&err), kind = ?kind, "admin system purge task failed");
+            let category = Some(cleanup_gateway_error_category(&err).to_string());
+            let message = match kind {
+                AdminCleanupTaskKind::Stats => "统计聚合后台清空或重建失败".to_string(),
+                _ => format!("{name}失败"),
+            };
+            initial.advanced("failed", message, json!({}), started_at, category)
         }
-    }
+    };
+    record_or_warn(&app.data, record, "admin system purge task result").await;
 }
 
-async fn run_admin_system_purge_task_once(
+async fn purge_once(
     app: &AppState,
     kind: AdminCleanupTaskKind,
+    target: PurgeTarget,
 ) -> Result<(Value, String), GatewayError> {
-    let target = kind
-        .target()
-        .expect("non-request-body cleanup task should map to purge target");
     let purge = app.purge_admin_system_data(target).await?;
-    let deleted_total = purge.total();
-    let affected = purge.affected.clone();
-
-    if kind == AdminCleanupTaskKind::Stats {
-        let rebuild = app.rebuild_admin_stats_once().await?;
-        let message = if rebuild.capped {
-            format!(
-                "统计聚合后台清空完成，已重建 {} 个小时桶和 {} 个日桶，仍有历史统计待后台任务继续重建",
-                rebuild.hourly_buckets, rebuild.daily_buckets
-            )
-        } else {
-            format!(
-                "统计聚合后台清空并重建完成，删除 {} 行，重建 {} 个小时桶和 {} 个日桶",
-                deleted_total, rebuild.hourly_buckets, rebuild.daily_buckets
-            )
-        };
+    let deleted = purge.total();
+    if kind != AdminCleanupTaskKind::Stats {
+        let message = format!("{}完成，影响 {deleted} 行", kind.describe().2);
         return Ok((
-            json!({
-                "deleted": affected,
-                "rebuilt": {
-                    "hourly_buckets": rebuild.hourly_buckets,
-                    "daily_buckets": rebuild.daily_buckets,
-                    "capped": rebuild.capped,
-                },
-                "total": deleted_total,
-            }),
+            json!({ "deleted": purge.affected, "total": deleted }),
             message,
         ));
     }
-
-    let message = match kind {
-        AdminCleanupTaskKind::Config => format!("系统配置后台清空完成，影响 {deleted_total} 行"),
-        AdminCleanupTaskKind::Users => format!("非管理员用户后台清空完成，影响 {deleted_total} 行"),
-        AdminCleanupTaskKind::Usage => format!("使用记录后台清空完成，影响 {deleted_total} 行"),
-        AdminCleanupTaskKind::RequestBodies | AdminCleanupTaskKind::Stats => unreachable!(),
+    let rebuild = super::rebuild_admin_stats_once(&app.data).await?;
+    let (hourly, daily) = (rebuild.hourly_buckets, rebuild.daily_buckets);
+    let message = match rebuild.capped {
+        true => format!(
+            "统计聚合后台清空完成，已重建 {hourly} 个小时桶和 {daily} 个日桶，仍有历史统计待后台任务继续重建"
+        ),
+        false => format!(
+            "统计聚合后台清空并重建完成，删除 {deleted} 行，重建 {hourly} 个小时桶和 {daily} 个日桶"
+        ),
     };
-    Ok((
-        json!({
-            "deleted": affected,
-            "total": deleted_total,
-        }),
-        message,
-    ))
+    let summary = json!({
+        "deleted": purge.affected,
+        "rebuilt": { "hourly_buckets": hourly, "daily_buckets": daily, "capped": rebuild.capped },
+        "total": deleted,
+    });
+    Ok((summary, message))
 }
 
-fn initial_task_summary(kind: AdminCleanupTaskKind, batch_size: Option<usize>) -> Value {
-    match kind {
-        AdminCleanupTaskKind::RequestBodies => json!({
-            "batch_size": batch_size.unwrap_or(1),
-            "batches": 0,
-            "cleaned": {},
-        }),
-        AdminCleanupTaskKind::Stats => json!({
-            "deleted": {},
-            "rebuilt": {},
-        }),
-        AdminCleanupTaskKind::Config
-        | AdminCleanupTaskKind::Users
-        | AdminCleanupTaskKind::Usage => json!({
-            "deleted": {},
-        }),
-    }
-}
-
-fn cleanup_task_record(
-    initial: &AdminCleanupRunRecord,
-    status: &str,
-    message: String,
-    summary: Value,
-    started_at: Option<Instant>,
-    error: Option<String>,
-) -> AdminCleanupRunRecord {
-    let completed = matches!(status, "completed" | "failed");
-    AdminCleanupRunRecord {
-        id: initial.id.clone(),
-        kind: initial.kind.clone(),
-        trigger: initial.trigger.clone(),
-        status: status.to_string(),
-        message,
-        started_at_unix_secs: initial.started_at_unix_secs,
-        completed_at_unix_secs: completed.then(now_unix_secs),
-        duration_ms: started_at
-            .map(|value| value.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
-        summary,
-        error,
-    }
-}
-
-fn request_body_cleanup_record(
-    initial: &AdminCleanupRunRecord,
-    status: &str,
-    message: String,
-    batches: usize,
-    batch_size: usize,
-    total: &AdminSystemPurgeSummary,
-    started_at: Option<Instant>,
-    error: Option<String>,
-) -> AdminCleanupRunRecord {
-    let completed = matches!(status, "completed" | "failed");
-    AdminCleanupRunRecord {
-        id: initial.id.clone(),
-        kind: initial.kind.clone(),
-        trigger: initial.trigger.clone(),
-        status: status.to_string(),
-        message,
-        started_at_unix_secs: initial.started_at_unix_secs,
-        completed_at_unix_secs: completed.then(now_unix_secs),
-        duration_ms: started_at
-            .map(|value| value.elapsed().as_millis().try_into().unwrap_or(u64::MAX)),
-        summary: json!({
-            "batch_size": batch_size,
-            "batches": batches,
-            "cleaned": total.affected,
-            "total": total.total(),
-        }),
-        error,
-    }
-}
-
+/// Upserts `record` (by id) at the head of the bounded history.
 pub(crate) async fn record_admin_cleanup_run(
     data: &GatewayDataState,
     record: AdminCleanupRunRecord,
@@ -572,63 +487,25 @@ pub(crate) async fn record_admin_cleanup_run(
     Ok(())
 }
 
-async fn record_cleanup_run(
-    data: &GatewayDataState,
-    record: AdminCleanupRunRecord,
-) -> Result<(), DataLayerError> {
-    record_admin_cleanup_run(data, record).await
-}
-
-fn parse_cleanup_run_records(value: Value) -> Vec<AdminCleanupRunRecord> {
-    value
-        .as_array()
-        .into_iter()
-        .flat_map(|items| items.iter())
-        .filter_map(|item| serde_json::from_value::<AdminCleanupRunRecord>(item.clone()).ok())
-        .map(normalize_cleanup_run_record)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        cleanup_data_layer_error_category, parse_cleanup_run_records, AdminCleanupRunRecord,
-    };
-    use aether_db::DataLayerError;
-    use serde_json::json;
+    use super::*;
 
     #[test]
-    fn cleanup_error_categories_do_not_include_data_layer_details() {
+    fn stored_cleanup_errors_are_reduced_to_categories() {
         let error = DataLayerError::Postgres(
-            "connection failed for postgresql://admin:database-secret@db.internal/aether"
-                .to_string(),
+            "postgresql://admin:database-secret@db.internal/aether".into(),
         );
-
         assert_eq!(cleanup_data_layer_error_category(&error), "postgres");
-        assert!(!cleanup_data_layer_error_category(&error).contains("database-secret"));
-    }
-
-    #[test]
-    fn cleanup_history_read_projection_removes_legacy_error_details() {
-        let secret = "postgres error: password=database-secret path=/srv/aether/private.db";
-        let stored = AdminCleanupRunRecord {
-            id: "cleanup-secret-regression".to_string(),
-            kind: "usage_cleanup".to_string(),
-            trigger: "manual".to_string(),
-            status: "failed".to_string(),
-            message: "请求记录手动清理失败".to_string(),
-            started_at_unix_secs: 1,
-            completed_at_unix_secs: Some(2),
-            duration_ms: Some(10),
-            summary: json!({}),
-            error: Some(secret.to_string()),
-        };
-
-        let records = parse_cleanup_run_records(json!([stored]));
-        let serialized = serde_json::to_string(&records).expect("cleanup records should serialize");
-
-        assert_eq!(records[0].error.as_deref(), Some("postgres"));
-        assert!(!serialized.contains("database-secret"));
-        assert!(!serialized.contains("/srv/aether/private.db"));
+        for (stored, category) in [
+            (
+                "postgres error: password=database-secret path=/srv/aether/private.db",
+                "postgres",
+            ),
+            ("plan_usage_limited", "plan_usage_limited"),
+            ("anything else", "internal_error"),
+        ] {
+            assert_eq!(normalize_stored_cleanup_error(stored), category);
+        }
     }
 }

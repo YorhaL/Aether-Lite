@@ -112,6 +112,13 @@ where
     }
 }
 
+/// A JSON object body that remembers which fields were present (and which were `null`).
+impl<'de, T: DeserializeOwned> Deserialize<'de> for AdminTypedObjectPatch<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_object(Map::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AdminJsonFieldState, AdminTypedObjectPatch};

@@ -1,42 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick, ref } from 'vue'
-import { cleanupMounted, mountComponent } from '@/tests/helpers/mount'
-import type { RequestDetail } from '@/api/dashboard'
-import RequestDetailDrawer from '../RequestDetailDrawer.vue'
+import { nextTick } from 'vue'
+import { cleanupMounted } from '@/tests/helpers/mount'
+import { buildRequestDetail, openRequestDetailDrawer } from './RequestDetailDrawer.fixtures'
 
-const mocks = vi.hoisted(() => ({
-  getRequestDetail: vi.fn(),
-  timelineRequestIds: [] as Array<string | null | undefined>,
-}))
+const mocks = vi.hoisted(() => ({ getRequestDetail: vi.fn() }))
 
 vi.mock('@/api/dashboard', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/dashboard')>()
-  return {
-    ...actual,
-    dashboardApi: {
-      ...actual.dashboardApi,
-      getRequestDetail: mocks.getRequestDetail,
-    },
-  }
+  return { ...actual, dashboardApi: { ...actual.dashboardApi, getRequestDetail: mocks.getRequestDetail } }
 })
-
 vi.mock('../HorizontalRequestTimeline.vue', async () => {
-  const { defineComponent, h, watchEffect } = await import('vue')
+  const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      props: {
-        requestId: { type: String, default: null },
-      },
-      setup(props) {
-        watchEffect(() => {
-          mocks.timelineRequestIds.push(props.requestId)
-        })
-        return () => h('div', { 'data-testid': 'timeline-request-id' }, props.requestId ?? '')
-      },
+      props: { requestId: { type: String, default: null } },
+      setup: props => () => h('div', { 'data-testid': 'timeline-request-id' }, props.requestId ?? ''),
     }),
   }
 })
-
 vi.mock('../RequestDetailDrawer/JsonContent.vue', () => ({ default: { render: () => null } }))
 
 afterEach(async () => {
@@ -44,76 +25,28 @@ afterEach(async () => {
   await nextTick()
   document.body.replaceChildren()
   mocks.getRequestDetail.mockReset()
-  mocks.timelineRequestIds.length = 0
 })
 
-function buildDetail(overrides: Partial<RequestDetail> = {}): RequestDetail {
-  return {
-    id: 'usage-row-1',
-    request_id: '16f12a90-exec-id',
-    user: { id: 'user-1', username: 'niwei', email: 'niwei@example.com' },
-    api_key: { id: 'key-1', name: 'SYC-key', display: 'SYC-key' },
-    provider: 'Codex - Now',
-    api_format: 'openai:responses',
-    model: 'gpt-6.1-sol',
-    tokens: { input: 0, output: 0, total: 0 },
-    cost: { input: 0, output: 0, total: 0 },
-    request_type: 'chat',
-    is_stream: false,
-    status: 'failed',
-    status_code: 503,
-    response_time_ms: 77,
-    created_at: '2026-12-08T08:56:52Z',
-    request_headers: {
-      'content-type': 'application/json',
-      'x-trace-id': 'client-shared-trace-id',
-    },
-    trace: {
-      trace_id: 'client-shared-trace-id',
-    },
-    metadata: {
-      trace_id: 'client-shared-trace-id',
-    },
-    ...overrides,
-  }
-}
-
-async function openDrawer(detail: RequestDetail) {
-  mocks.getRequestDetail.mockResolvedValue(detail)
-  const isOpen = ref(false)
-  const requestId = ref(detail.id || detail.request_id || 'usage-row-1')
-  mountComponent(defineComponent({
-    setup: () => () => h(RequestDetailDrawer, { isOpen: isOpen.value, requestId: requestId.value }),
-  }))
-  isOpen.value = true
-  await nextTick()
-  await vi.waitFor(() => {
-    expect(document.body.querySelector('[data-testid="timeline-request-id"]')).not.toBeNull()
-  })
-}
-
 describe('RequestDetailDrawer trace timeline request ID resolution', () => {
-  it('prefers execution request_id over decoupled trace_id', async () => {
-    await openDrawer(buildDetail())
-
-    expect(
-      document.body.querySelector('[data-testid="timeline-request-id"]')?.textContent,
-    ).toBe('16f12a90-exec-id')
-  })
-
-  it('falls back to detail id and then trace_id when execution request_id is empty', async () => {
-    await openDrawer(buildDetail({ request_id: '   ', id: 'usage-fallback-id' }))
-
-    expect(
-      document.body.querySelector('[data-testid="timeline-request-id"]')?.textContent,
-    ).toBe('usage-fallback-id')
-  })
-
-  it('falls back to trace_id when both request_id and id are absent', async () => {
-    await openDrawer(buildDetail({ request_id: '', id: '' }))
-
-    expect(
-      document.body.querySelector('[data-testid="timeline-request-id"]')?.textContent,
-    ).toBe('client-shared-trace-id')
+  it.each([
+    ['prefers execution request_id over a decoupled trace_id', {}, '16f12a90-exec-id'],
+    ['falls back to the detail id when request_id is blank', { request_id: '   ', id: 'usage-fallback-id' }, 'usage-fallback-id'],
+    ['falls back to trace_id when request_id and id are absent', { request_id: '', id: '' }, 'client-shared-trace-id'],
+  ])('%s', async (_name, overrides, expected) => {
+    const detail = buildRequestDetail({
+      id: 'usage-row-1',
+      request_id: '16f12a90-exec-id',
+      status: 'failed',
+      status_code: 503,
+      request_headers: { 'x-trace-id': 'client-shared-trace-id' },
+      trace: { trace_id: 'client-shared-trace-id' },
+      metadata: { trace_id: 'client-shared-trace-id' },
+      ...overrides,
+    })
+    mocks.getRequestDetail.mockResolvedValue(detail)
+    await openRequestDetailDrawer(detail.id || detail.request_id || 'usage-row-1')
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-testid="timeline-request-id"]')?.textContent).toBe(expected)
+    })
   })
 })

@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::Response;
+use axum::middleware::Next;
 use axum::response::IntoResponse;
 
 use super::PublicRouteSpec;
@@ -23,6 +24,7 @@ use crate::handlers::shared::public_support_local_requires_buffered_body;
 use crate::stage_metrics::observe_gateway_stage_ms;
 use crate::{AppState, GatewayError};
 
+/// Serves a route through the legacy family dispatcher.
 pub(super) async fn serve(
     state: AppState,
     spec: PublicRouteSpec,
@@ -32,7 +34,36 @@ pub(super) async fn serve(
     let usage_runtime = state.usage_runtime.clone();
     crate::request_lifecycle::run_request_with_usage(
         usage_runtime,
-        Box::pin(serve_request(state, spec, remote_addr, request)),
+        Box::pin(serve_request(state, spec, remote_addr, request, None)),
+    )
+    .await
+    .unwrap_or_else(IntoResponse::into_response)
+}
+
+#[derive(Clone)]
+pub(super) struct GateState {
+    app: AppState,
+    spec: PublicRouteSpec,
+}
+
+impl GateState {
+    pub(super) fn new(app: AppState, spec: PublicRouteSpec) -> Self {
+        Self { app, spec }
+    }
+}
+
+/// Middleware in front of a native handler: same admission, auth context and
+/// finalization as [`serve`]; the handler sees the request context as an extension.
+pub(super) async fn public_gate(
+    State(GateState { app, spec }): State<GateState>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response<Body> {
+    let usage_runtime = app.usage_runtime.clone();
+    crate::request_lifecycle::run_request_with_usage(
+        usage_runtime,
+        Box::pin(serve_request(app, spec, remote_addr, request, Some(next))),
     )
     .await
     .unwrap_or_else(IntoResponse::into_response)
@@ -43,6 +74,7 @@ async fn serve_request(
     spec: PublicRouteSpec,
     remote_addr: SocketAddr,
     request: Request,
+    next: Option<Next>,
 ) -> Result<Response<Body>, GatewayError> {
     let (mut parts, body) = request.into_parts();
     let Admission {
@@ -116,9 +148,9 @@ async fn serve_request(
         context_started_at.elapsed().as_millis() as u64,
     );
 
+    let mut body = Some(body);
     let request_body = if public_support_local_requires_buffered_body(&request_context) {
         let stage_started_at = std::time::Instant::now();
-        let mut body = Some(body);
         let buffered = buffer_and_normalize_request_body(
             &mut body,
             &mut parts.headers,
@@ -152,15 +184,27 @@ async fn serve_request(
         None
     };
 
-    let response = maybe_build_local_public_support_response(
-        &state,
-        &request_context,
-        &parts.headers,
-        &remote_addr,
-        client_ip,
-        request_body.as_ref(),
-    )
-    .await;
+    let response = match next {
+        Some(next) => {
+            parts.extensions.insert(request_context.clone());
+            let body = match request_body {
+                Some(bytes) => Body::from(bytes),
+                None => body.take().unwrap_or_else(Body::empty),
+            };
+            Some(next.run(Request::from_parts(parts, body)).await)
+        }
+        None => {
+            maybe_build_local_public_support_response(
+                &state,
+                &request_context,
+                &parts.headers,
+                &remote_addr,
+                client_ip,
+                request_body.as_ref(),
+            )
+            .await
+        }
+    };
     Ok(match response {
         Some(response) => {
             let execution_path = resolve_local_proxy_execution_path(

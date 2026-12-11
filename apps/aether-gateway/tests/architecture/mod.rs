@@ -115,17 +115,11 @@ fn admin_system_build_version_contract_uses_explicit_lite_release_version() {
         );
     }
 
-    let core_api =
-        read_workspace_file("apps/aether-gateway/src/api/admin/system/settings/payloads.rs");
-    for pattern in [
-        "option_env!(\"AETHER_BUILD_VERSION\")",
-        "pub(crate) fn current_aether_version()",
-    ] {
-        assert!(
-            core_api.contains(pattern),
-            "system settings payloads should expose build version pattern {pattern}"
-        );
-    }
+    let settings = read_workspace_file("apps/aether-gateway/src/api/admin/system/settings.rs");
+    assert!(
+        settings.contains("option_env!(\"AETHER_BUILD_VERSION\")"),
+        "system settings should report the explicit build version"
+    );
 }
 
 #[test]

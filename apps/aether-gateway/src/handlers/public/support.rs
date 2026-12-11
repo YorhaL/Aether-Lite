@@ -1,8 +1,6 @@
 use super::{
-    build_public_catalog_models_payload, build_public_catalog_search_models_payload,
-    build_public_providers_payload, capability_detail_by_name, sanitize_public_model_capabilities,
-    sanitize_public_model_config_for_user, sanitize_public_tiered_pricing,
-    serialize_public_capability, supported_capability_names, PUBLIC_CAPABILITY_DEFINITIONS,
+    sanitize_public_model_capabilities, sanitize_public_model_config_for_user,
+    sanitize_public_tiered_pricing, PUBLIC_CAPABILITY_DEFINITIONS,
 };
 use crate::control::GatewayPublicRequestContext;
 use crate::handlers::shared::{
@@ -13,16 +11,12 @@ use crate::handlers::shared::{
     system_config_bool, system_config_string, unix_secs_to_rfc3339,
 };
 use crate::{AppState, GatewayError};
-use aether_db::repository::global_models::PublicGlobalModelQuery;
 use axum::body::{Body, Bytes};
 use axum::http::{self, Response};
 use axum::response::IntoResponse;
 use axum::Json;
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-#[path = "support/announcements.rs"]
-mod support_announcements;
 #[path = "support/auth.rs"]
 mod support_auth;
 #[path = "support/ccswitch.rs"]
@@ -44,26 +38,21 @@ mod support_user_me;
 #[path = "support/wallet.rs"]
 mod support_wallet;
 
-pub(crate) use self::support_announcements::{
-    build_public_announcement_payload, parse_optional_rfc3339_unix_secs,
-};
+pub(crate) use self::support_auth::auth_registration::routes as auth_registration_routes;
+pub(crate) use self::support_auth::auth_session::resolve_authenticated_local_user;
 pub(crate) use self::support_models::matches_model_mapping_for_models;
 
-use self::support_announcements::{
-    maybe_build_local_announcement_user_response, maybe_build_local_public_announcements_response,
-};
-use self::support_auth::auth_registration::{
-    auth_password_policy_level, validate_auth_register_password,
-};
 use self::support_auth::auth_session::{
-    build_auth_wallet_summary_payload, handle_auth_me, resolve_authenticated_local_user,
-    AuthenticatedLocalUserContext,
+    build_auth_wallet_summary_payload, handle_auth_me, AuthenticatedLocalUserContext,
 };
-use self::support_auth::{auth_email_is_verified, consume_auth_email_registration_proof};
+pub(crate) use self::support_auth::{
+    auth_email_is_verified, build_auth_json_response, build_auth_refresh_cookie_clear_header,
+    consume_auth_email_registration_proof,
+};
 use self::support_auth::{
-    build_auth_error_response, build_auth_json_response, build_auth_refresh_cookie_clear_header,
-    build_auth_registration_settings_payload, build_auth_settings_payload,
-    extract_client_device_id, mark_sensitive_response_no_store, maybe_build_local_auth_response,
+    build_auth_error_response, build_auth_registration_settings_payload,
+    build_auth_settings_payload, extract_client_device_id, mark_sensitive_response_no_store,
+    maybe_build_local_auth_response,
 };
 use self::support_ccswitch::maybe_build_local_ccswitch_response;
 use self::support_dashboard::maybe_build_local_dashboard_response;
@@ -193,14 +182,15 @@ async fn build_local_public_support_response(
         return maybe_build_local_user_monitoring_response(state, request_context, headers).await;
     }
 
-    if decision.route_family.as_deref() == Some("announcement_user") {
-        return maybe_build_local_announcement_user_response(
-            state,
+    // Announcement routes are native (`api::announcements`); anything else in
+    // these families that reaches the legacy classifier is unknown.
+    if matches!(
+        decision.route_family.as_deref(),
+        Some("announcements" | "announcement_user")
+    ) {
+        return Some(build_public_support_route_not_found_response(
             request_context,
-            headers,
-            request_body,
-        )
-        .await;
+        ));
     }
 
     if decision.route_family.as_deref() == Some("wallet") {
@@ -265,514 +255,21 @@ async fn build_local_public_support_response(
         }
     }
 
-    if decision.route_family.as_deref() == Some("announcements") {
-        return maybe_build_local_public_announcements_response(state, request_context, headers)
-            .await;
-    }
-
-    if decision.route_family.as_deref() == Some("public_catalog") {
-        if decision.route_kind.as_deref() == Some("health_v2") {
-            return Some(
-                crate::handlers::shared::health_monitor::build_health_v2_response(
-                    state,
-                    &request_context.request_path,
-                    request_context.request_query_string.as_deref(),
-                    crate::handlers::shared::health_monitor::HealthAudience::Public,
-                )
-                .await,
-            );
-        }
-        if decision.route_kind.as_deref() == Some("site_info")
-            && request_context.request_path == "/api/public/site-info"
-        {
-            let site_name = state
-                .read_system_config_json_value("site_name")
-                .await
-                .ok()
-                .flatten()
-                .and_then(|value| value.as_str().map(ToOwned::to_owned))
-                .unwrap_or_else(|| "Aether Lite".to_string());
-            let site_subtitle = state
-                .read_system_config_json_value("site_subtitle")
-                .await
-                .ok()
-                .flatten()
-                .and_then(|value| value.as_str().map(ToOwned::to_owned))
-                .unwrap_or_else(|| "AI Gateway".to_string());
-            return Some(
-                Json(json!({
-                    "site_name": site_name,
-                    "site_subtitle": site_subtitle,
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("providers")
-            && request_context.request_path == "/api/public/providers"
-        {
-            let payload = build_public_providers_payload(
+    if decision.route_family.as_deref() == Some("public_catalog")
+        && decision.route_kind.as_deref() == Some("health_v2")
+    {
+        return Some(
+            crate::handlers::shared::health_monitor::build_health_v2_response(
                 state,
+                &request_context.request_path,
                 request_context.request_query_string.as_deref(),
+                crate::handlers::shared::health_monitor::HealthAudience::Public,
             )
-            .await?;
-            return Some(Json(payload).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("models")
-            && request_context.request_path == "/api/public/models"
-        {
-            let payload = build_public_catalog_models_payload(
-                state,
-                request_context.request_query_string.as_deref(),
-            )
-            .await?;
-            return Some(Json(payload).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("search_models")
-            && request_context.request_path == "/api/public/search/models"
-        {
-            let payload = build_public_catalog_search_models_payload(
-                state,
-                request_context.request_query_string.as_deref(),
-            )
-            .await?;
-            return Some(Json(payload).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("stats")
-            && request_context.request_path == "/api/public/stats"
-        {
-            let providers = state
-                .list_provider_catalog_providers(true)
-                .await
-                .ok()
-                .unwrap_or_default();
-            let active_providers = providers.len();
-            let provider_ids = providers
-                .iter()
-                .map(|provider| provider.id.clone())
-                .collect::<Vec<_>>();
-            let endpoints = if provider_ids.is_empty() {
-                Vec::new()
-            } else {
-                state
-                    .list_provider_catalog_endpoints_by_provider_ids(&provider_ids)
-                    .await
-                    .ok()
-                    .unwrap_or_default()
-            };
-            let mut supported_formats = endpoints
-                .iter()
-                .filter(|endpoint| endpoint.is_active)
-                .map(|endpoint| endpoint.api_format.clone())
-                .collect::<Vec<_>>();
-            supported_formats.sort();
-            supported_formats.dedup();
-
-            let mut active_model_ids = std::collections::BTreeSet::new();
-            if state.has_minimal_candidate_selection_reader() {
-                for api_format in &supported_formats {
-                    let rows = state
-                        .list_minimal_candidate_selection_rows_for_api_format(api_format)
-                        .await
-                        .ok()
-                        .unwrap_or_default();
-                    for row in rows {
-                        active_model_ids.insert(row.model_id);
-                    }
-                }
-            }
-            let active_models = active_model_ids.len();
-
-            return Some(
-                Json(json!({
-                    "total_providers": active_providers,
-                    "active_providers": active_providers,
-                    "total_models": active_models,
-                    "active_models": active_models,
-                    "supported_formats": supported_formats,
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("global_models")
-            && request_context.request_path == "/api/public/global-models"
-        {
-            if !state.has_global_model_data_reader() {
-                return None;
-            }
-
-            let skip = query_param_value(request_context.request_query_string.as_deref(), "skip")
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(0);
-            let limit = query_param_value(request_context.request_query_string.as_deref(), "limit")
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|value| *value > 0 && *value <= 1000)
-                .unwrap_or(100);
-            let search =
-                query_param_value(request_context.request_query_string.as_deref(), "search");
-
-            let page = state
-                .list_public_global_models(&PublicGlobalModelQuery {
-                    offset: skip,
-                    limit,
-                    is_active: Some(true),
-                    search,
-                })
-                .await
-                .ok()?;
-
-            let models = page
-                .items
-                .into_iter()
-                .map(|model| {
-                    json!({
-                        "id": model.id,
-                        "name": model.name,
-                        "display_name": model.display_name,
-                        "is_active": model.is_active,
-                        "default_price_per_request": model.default_price_per_request,
-                        "default_tiered_pricing": sanitize_public_tiered_pricing(model.default_tiered_pricing),
-                        "supported_capabilities": sanitize_public_model_capabilities(model.supported_capabilities),
-                        "config": sanitize_public_model_config_for_user(model.config),
-                        "usage_count": model.usage_count,
-                    })
-                })
-                .collect::<Vec<_>>();
-
-            return Some(
-                Json(json!({
-                    "models": models,
-                    "total": page.total,
-                }))
-                .into_response(),
-            );
-        }
-    }
-
-    if decision.route_family.as_deref() == Some("capabilities") {
-        if decision.route_kind.as_deref() == Some("list")
-            && request_context.request_path == "/api/capabilities"
-        {
-            return Some(
-                Json(json!({
-                    "capabilities": PUBLIC_CAPABILITY_DEFINITIONS
-                        .iter()
-                        .copied()
-                        .map(serialize_public_capability)
-                        .collect::<Vec<_>>(),
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("user_configurable")
-            && request_context.request_path == "/api/capabilities/user-configurable"
-        {
-            let capabilities = PUBLIC_CAPABILITY_DEFINITIONS
-                .iter()
-                .copied()
-                .filter(|capability| capability.config_mode == "user_configurable")
-                .map(serialize_public_capability)
-                .collect::<Vec<_>>();
-            return Some(Json(json!({ "capabilities": capabilities })).into_response());
-        }
-
-        if decision.route_kind.as_deref() == Some("model")
-            && request_context
-                .request_path
-                .starts_with("/api/capabilities/model/")
-        {
-            let model_name = request_context
-                .request_path
-                .trim_start_matches("/api/capabilities/model/")
-                .trim();
-            if model_name.is_empty() {
-                return Some(
-                    Json(json!({
-                        "model": "",
-                        "supported_capabilities": [],
-                        "capability_details": [],
-                        "error": "模型不存在",
-                    }))
-                    .into_response(),
-                );
-            }
-
-            let model = state
-                .get_public_global_model_by_name(model_name)
-                .await
-                .ok()
-                .flatten();
-            let Some(model) = model else {
-                return Some(
-                    Json(json!({
-                        "model": model_name,
-                        "supported_capabilities": [],
-                        "capability_details": [],
-                        "error": "模型不存在",
-                    }))
-                    .into_response(),
-                );
-            };
-
-            let supported_capabilities =
-                supported_capability_names(model.supported_capabilities.as_ref());
-            let capability_details = supported_capabilities
-                .iter()
-                .filter_map(|capability| capability_detail_by_name(capability))
-                .collect::<Vec<_>>();
-            return Some(
-                Json(json!({
-                    "model": model_name,
-                    "global_model_id": model.id,
-                    "global_model_name": model.name,
-                    "supported_capabilities": supported_capabilities,
-                    "capability_details": capability_details,
-                }))
-                .into_response(),
-            );
-        }
+            .await,
+        );
     }
 
     if decision.route_family.as_deref() == Some("system_catalog") {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs().to_string())
-            .unwrap_or_else(|_| "0".to_string());
-
-        if decision.route_kind.as_deref() == Some("health")
-            && request_context.request_path == "/health"
-        {
-            return Some(
-                Json(json!({
-                    "status": "healthy",
-                    "timestamp": timestamp,
-                    "database_pool": {
-                        "checked_out": 0,
-                        "pool_size": 0,
-                        "overflow": 0,
-                        "max_capacity": 0,
-                        "usage_rate": "0.0%",
-                        "source": "rust_frontdoor",
-                    },
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("health")
-            && request_context.request_path == "/v1/health"
-        {
-            let active_providers = state
-                .list_provider_catalog_providers(true)
-                .await
-                .map(|providers| providers.len())
-                .unwrap_or(0);
-            return Some(
-                Json(json!({
-                    "status": "ok",
-                    "timestamp": timestamp,
-                    "stats": {
-                        "active_providers": active_providers,
-                        "active_models": 0,
-                    },
-                    "dependencies": {
-                        "database": {
-                            "status": if state.has_data_backends() { "ok" } else { "degraded" },
-                        },
-                        "redis": {
-                            "status": if state.has_redis_data_backend() { "ok" } else { "degraded" },
-                        },
-                    },
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("root") && request_context.request_path == "/" {
-            let providers = state
-                .list_provider_catalog_providers(true)
-                .await
-                .ok()
-                .unwrap_or_default();
-            return Some(
-                Json(json!({
-                    "message": "AI Proxy with Modular Architecture v4.0.0",
-                    "status": "running",
-                    "current_provider": serde_json::Value::Null,
-                    "available_providers": providers.len(),
-                    "config": {},
-                    "endpoints": {
-                        "messages": "/v1/messages",
-                        "count_tokens": "/v1/messages/count_tokens",
-                        "health": "/v1/health",
-                        "providers": "/v1/providers",
-                        "test_connection": "/v1/test-connection",
-                    },
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("providers")
-            && request_context.request_path == "/v1/providers"
-        {
-            if !state.has_provider_catalog_data_reader() {
-                return None;
-            }
-            let include_models = query_param_bool(
-                request_context.request_query_string.as_deref(),
-                "include_models",
-                false,
-            );
-            let include_endpoints = query_param_bool(
-                request_context.request_query_string.as_deref(),
-                "include_endpoints",
-                false,
-            );
-            if include_models {
-                return None;
-            }
-            let providers = state
-                .list_provider_catalog_providers(true)
-                .await
-                .ok()
-                .unwrap_or_default();
-            let provider_ids = providers
-                .iter()
-                .map(|provider| provider.id.clone())
-                .collect::<Vec<_>>();
-            let endpoints = if include_endpoints {
-                state
-                    .list_provider_catalog_endpoints_by_provider_ids(&provider_ids)
-                    .await
-                    .ok()
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            return Some(
-                Json(json!({
-                    "providers": providers
-                        .into_iter()
-                        .map(|provider| {
-                            let provider_id = provider.id.clone();
-                            let mut payload = json!({
-                                "id": provider_id.clone(),
-                                "is_active": provider.is_active,
-                                "provider_priority": provider.provider_priority,
-                            });
-                            if include_endpoints {
-                                payload["endpoints"] = serde_json::Value::Array(
-                                    endpoints
-                                        .iter()
-                                        .filter(|endpoint| {
-                                            endpoint.provider_id == provider_id
-                                                && endpoint.is_active
-                                        })
-                                        .map(|endpoint| json!({
-                                            "id": endpoint.id,
-                                            "api_format": endpoint.api_format,
-                                            "is_active": endpoint.is_active,
-                                        }))
-                                        .collect(),
-                                );
-                            }
-                            payload
-                        })
-                        .collect::<Vec<_>>(),
-                }))
-                .into_response(),
-            );
-        }
-
-        if decision.route_kind.as_deref() == Some("provider_detail")
-            && request_context.request_path.starts_with("/v1/providers/")
-        {
-            let include_models = query_param_bool(
-                request_context.request_query_string.as_deref(),
-                "include_models",
-                false,
-            );
-            let include_endpoints = query_param_bool(
-                request_context.request_query_string.as_deref(),
-                "include_endpoints",
-                false,
-            );
-            if include_models {
-                return None;
-            }
-            let provider_identifier = request_context
-                .request_path
-                .trim_start_matches("/v1/providers/")
-                .trim();
-            if provider_identifier.is_empty() {
-                return None;
-            }
-            let provider = if let Ok(providers) = state
-                .read_provider_catalog_providers_by_ids(&[provider_identifier.to_string()])
-                .await
-            {
-                providers.into_iter().next()
-            } else {
-                None
-            };
-            let provider = match provider {
-                Some(provider) if provider.is_active => provider,
-                None => {
-                    return Some(
-                        (
-                            http::StatusCode::NOT_FOUND,
-                            Json(json!({ "detail": "Provider not found" })),
-                        )
-                            .into_response(),
-                    );
-                }
-                Some(_) => {
-                    return Some(
-                        (
-                            http::StatusCode::NOT_FOUND,
-                            Json(json!({ "detail": "Provider not found" })),
-                        )
-                            .into_response(),
-                    );
-                }
-            };
-            let provider_id = provider.id.clone();
-            let mut payload = json!({
-                "id": provider_id.clone(),
-                "is_active": provider.is_active,
-                "provider_priority": provider.provider_priority,
-            });
-            if include_endpoints {
-                let endpoints = state
-                    .list_provider_catalog_endpoints_by_provider_ids(std::slice::from_ref(
-                        &provider_id,
-                    ))
-                    .await
-                    .ok()
-                    .unwrap_or_default();
-                payload["endpoints"] = serde_json::Value::Array(
-                    endpoints
-                        .into_iter()
-                        .filter(|endpoint| endpoint.is_active)
-                        .map(|endpoint| {
-                            json!({
-                                "id": endpoint.id,
-                                "api_format": endpoint.api_format,
-                                "is_active": endpoint.is_active,
-                            })
-                        })
-                        .collect(),
-                );
-            }
-            return Some(Json(payload).into_response());
-        }
-
         if decision.route_kind.as_deref() == Some("test_connection")
             && request_context.request_path == "/v1/test-connection"
         {

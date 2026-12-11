@@ -329,3 +329,106 @@ async fn users_export_restores_users_groups_and_keys_into_fresh_database() {
 
     target.cleanup().await;
 }
+
+async fn provider_total(fixture: &AdminFixture) -> Value {
+    let summary = fixture
+        .admin(Method::GET, "/api/admin/providers/summary", None)
+        .await;
+    summary.body["total"].clone()
+}
+
+#[tokio::test]
+async fn data_export_round_trips_and_failed_imports_leave_no_rows_behind() {
+    let Some(source) = AdminFixture::start().await else {
+        return;
+    };
+    seed_config(&source).await;
+    let exported = source
+        .admin(Method::GET, "/api/admin/system/data/export", None)
+        .await;
+    assert_eq!(exported.status, StatusCode::OK, "{}", exported.body);
+    assert_eq!(exported.body["version"], "1.0");
+    assert_eq!(exported.body["user_data"]["version"], "1.6");
+    let document = exported.body.clone();
+    source.cleanup().await;
+
+    let Some(target) = AdminFixture::start().await else {
+        return;
+    };
+    // A user part rejected by validation stops the import before the config part writes.
+    let mut invalid = document.clone();
+    invalid["user_data"]["users"] = json!([{ "username": "bad", "role": "nonsense" }]);
+    let rejected = target
+        .admin(Method::POST, "/api/admin/system/data/import", Some(invalid))
+        .await;
+    assert_eq!(
+        rejected.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        rejected.body
+    );
+    assert_eq!(provider_total(&target).await, 0);
+
+    // A conflict only the real run sees is rolled back: rows it created are removed and the
+    // existing config it overwrote is restored. The third user matches the second by email
+    // only once the second exists, and then wants the username of an existing user.
+    let site_name = |value: &str| json!({ "value": value });
+    let original = target
+        .admin(
+            Method::PUT,
+            "/api/admin/system/configs/site_name",
+            Some(site_name("Original")),
+        )
+        .await;
+    assert!(original.status.is_success(), "{}", original.body);
+    let bob = target
+        .admin(
+            Method::POST,
+            "/api/admin/users",
+            Some(json!({ "username": "bob", "password": "TransferUser#2026", "email": "bob@transfer.local" })),
+        )
+        .await;
+    assert!(bob.status.is_success(), "{}", bob.body);
+    let user =
+        |id: &str, name: &str, email: &str| json!({ "id": id, "username": name, "email": email });
+    let mut duplicated = with_merge_mode(document.clone(), "overwrite");
+    duplicated["user_data"]["users"] = json!([
+        user("a", "twice", "twice@transfer.local"),
+        user("b", "bob", "twice@transfer.local"),
+    ]);
+    let rolled_back = target
+        .admin(
+            Method::POST,
+            "/api/admin/system/data/import",
+            Some(duplicated),
+        )
+        .await;
+    assert_eq!(
+        rolled_back.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        rolled_back.body
+    );
+    assert_eq!(provider_total(&target).await, 0);
+    let users = target
+        .admin(Method::GET, "/api/admin/users?limit=100", None)
+        .await;
+    assert!(!users.body.to_string().contains("twice"), "{}", users.body);
+    let restored = target
+        .admin(Method::GET, "/api/admin/system/configs/site_name", None)
+        .await;
+    assert_eq!(restored.body["value"], "Original", "{}", restored.body);
+
+    let imported = target
+        .admin(
+            Method::POST,
+            "/api/admin/system/data/import",
+            Some(document),
+        )
+        .await;
+    assert_eq!(imported.status, StatusCode::OK, "{}", imported.body);
+    assert_eq!(imported.body["message"], "聚合数据导入成功");
+    assert_eq!(imported.body["config"]["stats"]["providers"]["created"], 1);
+    assert_eq!(provider_total(&target).await, 1);
+    target.cleanup().await;
+}

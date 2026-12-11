@@ -5,25 +5,25 @@
         {{ title }}
       </p>
       <div
-        v-if="displayLegendItems.length > 0"
+        v-if="groups.length > 0"
         class="flex items-center gap-2 flex-wrap justify-end text-[11px]"
       >
         <div
-          v-for="item in displayLegendItems"
-          :key="item.id"
+          v-for="group in groups.slice(0, MAX_LEGEND_ITEMS)"
+          :key="group.id"
           class="flex items-center gap-1"
         >
           <div
             class="w-2.5 h-2.5 rounded-full"
-            :style="{ backgroundColor: item.color }"
+            :style="{ backgroundColor: group.color }"
           />
-          <span class="text-muted-foreground">{{ item.name }}</span>
+          <span class="text-muted-foreground">{{ group.name }}</span>
         </div>
         <span
-          v-if="hiddenLegendCount > 0"
+          v-if="groups.length > MAX_LEGEND_ITEMS"
           class="text-muted-foreground"
         >
-          +{{ hiddenLegendCount }} {{ t('site.home.section.more') }} </span>
+          +{{ groups.length - MAX_LEGEND_ITEMS }} {{ t('site.home.section.more') }} </span>
       </div>
     </div>
     <p
@@ -33,15 +33,7 @@
       {{ truncatedHint }}
     </p>
     <div
-      v-if="loading"
-      class="h-[160px] flex items-center justify-center"
-    >
-      <div class="text-sm text-muted-foreground">
-        Loading...
-      </div>
-    </div>
-    <div
-      v-else-if="hasData"
+      v-if="timelineData?.points?.length && !loading"
       class="h-[160px]"
     >
       <ScatterChart
@@ -53,21 +45,21 @@
       v-else
       class="h-[160px] flex items-center justify-center text-sm text-muted-foreground"
     >
-      {{ t('ui.noRequestIntervalData') }}
+      {{ loading ? 'Loading...' : t('ui.noRequestIntervalData') }}
     </div>
   </Card>
 </template>
 
 <script setup lang="ts">
+import { computed, ref, onMounted } from 'vue'
+import { computedAsync, useIntervalFn } from '@vueuse/core'
+import type { ChartOptions } from 'chart.js'
 import { useI18n } from '@/i18n'
-
-import type { TimeScatterChartData } from '@/components/charts/types'
-import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
-import Card from '@/components/ui/card.vue'
+import { Card } from '@/components/ui'
 import ScatterChart from '@/components/charts/ScatterChart.vue'
+import type { TimeScatterChartData } from '@/components/charts/types'
 import { cacheAnalysisApi, type IntervalTimelineResponse } from '@/api/cache'
 import { meApi } from '@/api/me'
-import type { ChartOptions } from 'chart.js'
 import { log } from '@/utils/logger'
 
 const props = withDefaults(defineProps<{
@@ -75,324 +67,124 @@ const props = withDefaults(defineProps<{
   isAdmin: boolean
   hours?: number
   refreshIntervalMs?: number
+  /** Preloaded timeline; when given, the card never fetches. */
   data?: IntervalTimelineResponse | null
 }>(), {
-  hours: 24,  // 默认当天
+  hours: 24,
   refreshIntervalMs: 30000,
   data: undefined,
 })
 
 const { t } = useI18n()
 
-const loading = ref(false)
-const timelineData = ref<IntervalTimelineResponse | null>(null)
-const primaryColor = ref('201, 100, 66')  // 默认主题色
-let loadRequestId = 0
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
-const isPageVisible = ref(typeof document === 'undefined' ? true : !document.hidden)
-
-const ADMIN_TIMELINE_LIMIT = 1500
-const USER_TIMELINE_LIMIT = 1200
-
-// 获取主题色
-function getPrimaryColor(): string {
-  if (typeof window === 'undefined') return '201, 100, 66'
-  // CSS 变量定义在 body 上，不是 documentElement
-  const body = document.body
-  const style = getComputedStyle(body)
-  const rgb = style.getPropertyValue('--color-primary-rgb').trim()
-  return rgb || '201, 100, 66'
-}
-
-onMounted(() => {
-  primaryColor.value = getPrimaryColor()
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-  }
-  void loadData()
-  scheduleNextRefresh()
-})
-
-// 预定义的颜色列表（用于区分不同用户/模型）
+const MAX_LEGEND_ITEMS = 6
+const DEFAULT_PRIMARY_RGB = '201, 100, 66'
+// Distinguishes users (admin) or models (user) when the window has more than one.
 const COLORS = [
-  'rgba(59, 130, 246, 0.7)',   // blue
-  'rgba(236, 72, 153, 0.7)',   // pink
-  'rgba(34, 197, 94, 0.7)',    // green
-  'rgba(249, 115, 22, 0.7)',   // orange
-  'rgba(168, 85, 247, 0.7)',   // purple
-  'rgba(234, 179, 8, 0.7)',    // yellow
-  'rgba(14, 165, 233, 0.7)',   // sky
-  'rgba(239, 68, 68, 0.7)',    // red
-  'rgba(20, 184, 166, 0.7)',   // teal
-  'rgba(99, 102, 241, 0.7)',   // indigo
+  'rgba(59, 130, 246, 0.7)', 'rgba(236, 72, 153, 0.7)', 'rgba(34, 197, 94, 0.7)', 'rgba(249, 115, 22, 0.7)',
+  'rgba(168, 85, 247, 0.7)', 'rgba(234, 179, 8, 0.7)', 'rgba(14, 165, 233, 0.7)', 'rgba(239, 68, 68, 0.7)',
+  'rgba(20, 184, 166, 0.7)', 'rgba(99, 102, 241, 0.7)',
 ]
 
-const hasData = computed(() =>
-  timelineData.value && timelineData.value.points && timelineData.value.points.length > 0
-)
+const loading = ref(false)
+const refreshTick = ref(0)
+const primaryColor = ref(DEFAULT_PRIMARY_RGB)
 
-// 窗口内数据量超过展示预算时后端会均匀抽样，提示用户避免误读为完整数据
+// Re-fetches whenever the window, scope or refresh tick changes; only the latest result is kept.
+const timelineData = computedAsync<IntervalTimelineResponse | null>(async () => {
+  void refreshTick.value
+  if (props.data !== undefined) return props.data
+  try {
+    return props.isAdmin
+      ? await cacheAnalysisApi.getIntervalTimeline({ hours: props.hours, include_user_info: true, limit: 1500 })
+      : await meApi.getIntervalTimeline({ hours: props.hours, limit: 1200 })
+  } catch (error) {
+    log.error('加载请求间隔时间线失败:', error)
+    return null
+  }
+}, null, loading)
+
+useIntervalFn(() => {
+  if (props.data === undefined && !document.hidden) refreshTick.value++
+}, () => props.refreshIntervalMs)
+
+/** claude-3-5-sonnet-20241022 -> Claude 3.5 Sonnet; other long names are truncated. */
+function formatModelName(model: string): string {
+  const match = model.includes('claude') ? model.match(/claude-(\d+)-(\d+)?-?(\w+)?/i) : null
+  if (match) {
+    const [, major, minor, variant] = match
+    return `Claude ${major}${minor ? `.${minor}` : ''}${variant ? ` ${variant.charAt(0).toUpperCase()}${variant.slice(1)}` : ''}`
+  }
+  return model.length > 20 ? `${model.slice(0, 17)}...` : model
+}
+
+// Window data above the display budget is sampled evenly by the backend.
 const truncatedHint = computed(() => {
   const data = timelineData.value
-  if (!data?.points?.length) return ''
-  const total = data.total_points || data.points.length
-  if (total <= data.points.length) return ''
+  const total = data?.total_points || data?.points?.length || 0
+  if (!data?.points?.length || total <= data.points.length) return ''
   return `窗口内共 ${total.toLocaleString()} 个间隔点，已均匀抽样展示 ${data.points.length.toLocaleString()} 个`
 })
 
-// 判断是否有多个分组（管理员按用户分组，普通用户按模型分组）
-const hasMultipleGroups = computed(() => {
-  if (props.isAdmin) {
-    // 管理员视图：按用户分组
-    return timelineData.value?.users && Object.keys(timelineData.value.users).length > 1
-  } else {
-    // 用户视图：按模型分组
-    return timelineData.value?.models && timelineData.value.models.length > 1
-  }
+/** Admins see one series per user, users one per model; a single group uses the theme color. */
+const groups = computed(() => {
+  const data = timelineData.value
+  const entries = props.isAdmin
+    ? Object.entries(data?.users ?? {}).map(([id, name]) => ({ id, name: name || id.slice(0, 8) }))
+    : (data?.models ?? []).map(model => ({ id: model, name: formatModelName(model) }))
+  return entries.length > 1 ? entries.map((entry, index) => ({ ...entry, color: COLORS[index % COLORS.length] })) : []
 })
 
-// 图例最多显示数量
-const MAX_LEGEND_ITEMS = 6
-
-// 图例项（管理员显示用户，普通用户显示模型）
-const legendItems = computed(() => {
-  if (props.isAdmin && timelineData.value?.users) {
-    // 管理员视图：显示用户图例
-    const users = Object.entries(timelineData.value.users)
-    if (users.length <= 1) return []
-    return users.map(([userId, username], index) => ({
-      id: userId,
-      name: username || userId.slice(0, 8),
-      color: COLORS[index % COLORS.length]
-    }))
-  } else if (timelineData.value?.models && timelineData.value.models.length > 1) {
-    // 用户视图：显示模型图例
-    return timelineData.value.models.map((model, index) => ({
-      id: model,
-      name: formatModelName(model),
-      color: COLORS[index % COLORS.length]
-    }))
-  }
-  return []
-})
-
-// 显示的图例项（限制数量）
-const displayLegendItems = computed(() => {
-  return legendItems.value.slice(0, MAX_LEGEND_ITEMS)
-})
-
-// 隐藏的图例数量
-const hiddenLegendCount = computed(() => {
-  return Math.max(0, legendItems.value.length - MAX_LEGEND_ITEMS)
-})
-
-// 格式化模型名称，使其更简洁
-function formatModelName(model: string): string {
-  // 常见的简化规则
-  if (model.includes('claude')) {
-    // claude-3-5-sonnet-20241022 -> Claude 3.5 Sonnet
-    const match = model.match(/claude-(\d+)-(\d+)?-?(\w+)?/i)
-    if (match) {
-      const major = match[1]
-      const minor = match[2]
-      const variant = match[3]
-      let name = `Claude ${major}`
-      if (minor) name += `.${minor}`
-      if (variant) name += ` ${variant.charAt(0).toUpperCase() + variant.slice(1)}`
-      return name
-    }
-  }
-  // 其他模型保持原样但截断
-  return model.length > 20 ? `${model.slice(0, 17)  }...` : model
-}
-
-// 构建图表数据
 const chartData = computed<TimeScatterChartData>(() => {
-  if (!timelineData.value?.points) {
-    return { datasets: [] }
-  }
-
-  const points = timelineData.value.points
-
-  // 管理员视图且有多个用户：按用户分组
-  if (props.isAdmin && timelineData.value.users && Object.keys(timelineData.value.users).length > 1) {
-    const userIds = Object.keys(timelineData.value.users)
-    const userColorMap: Record<string, string> = {}
-    userIds.forEach((userId, index) => {
-      userColorMap[userId] = COLORS[index % COLORS.length]
-    })
-
-    // 按用户分组数据
-    const groupedData: Record<string, Array<{ x: string; y: number }>> = {}
-    for (const point of points) {
-      const userId = point.user_id || 'unknown'
-      if (!groupedData[userId]) {
-        groupedData[userId] = []
-      }
-      groupedData[userId].push({ x: point.x, y: point.y })
+  const points = timelineData.value?.points ?? []
+  const pointStyle = { pointRadius: 3, pointHoverRadius: 5 }
+  if (groups.value.length === 0) {
+    return {
+      datasets: [{
+        label: t('ui.requestInterval'),
+        data: points.map(point => ({ x: point.x, y: point.y })),
+        backgroundColor: `rgba(${primaryColor.value}, 0.6)`,
+        borderColor: `rgba(${primaryColor.value}, 0.8)`,
+        ...pointStyle,
+      }],
     }
-
-    // 创建每个用户的 dataset
-    const datasets = Object.entries(groupedData).map(([userId, data]) => ({
-      label: timelineData.value?.users?.[userId] || userId.slice(0, 8),
-      data,
-      backgroundColor: userColorMap[userId] || 'rgba(59, 130, 246, 0.6)',
-      borderColor: userColorMap[userId] || 'rgba(59, 130, 246, 0.8)',
-      pointRadius: 3,
-      pointHoverRadius: 5,
-    }))
-
-    return { datasets }
   }
-
-  // 用户视图且有多个模型：按模型分组
-  if (!props.isAdmin && timelineData.value.models && timelineData.value.models.length > 1) {
-    const models = timelineData.value.models
-    const modelColorMap: Record<string, string> = {}
-    models.forEach((model, index) => {
-      modelColorMap[model] = COLORS[index % COLORS.length]
-    })
-
-    // 按模型分组数据
-    const groupedData: Record<string, Array<{ x: string; y: number }>> = {}
-    for (const point of points) {
-      const model = point.model || 'unknown'
-      if (!groupedData[model]) {
-        groupedData[model] = []
-      }
-      groupedData[model].push({ x: point.x, y: point.y })
-    }
-
-    // 创建每个模型的 dataset
-    const datasets = Object.entries(groupedData).map(([model, data]) => ({
-      label: formatModelName(model),
-      data,
-      backgroundColor: modelColorMap[model] || 'rgba(59, 130, 246, 0.6)',
-      borderColor: modelColorMap[model] || 'rgba(59, 130, 246, 0.8)',
-      pointRadius: 3,
-      pointHoverRadius: 5,
-    }))
-
-    return { datasets }
+  const byId = new Map(groups.value.map(group => [group.id, group]))
+  const series = new Map<string, Array<{ x: string, y: number }>>()
+  for (const point of points) {
+    const id = (props.isAdmin ? point.user_id : point.model) || 'unknown'
+    series.set(id, [...(series.get(id) ?? []), { x: point.x, y: point.y }])
   }
-
-  // 单用户或单模型：使用主题色
   return {
-    datasets: [{
-      get label() { return t('ui.requestInterval') },
-      data: points.map(p => ({ x: p.x, y: p.y })),
-      backgroundColor: `rgba(${primaryColor.value}, 0.6)`,
-      borderColor: `rgba(${primaryColor.value}, 0.8)`,
-      pointRadius: 3,
-      pointHoverRadius: 5,
-    }]
+    datasets: [...series].map(([id, data]) => ({
+      label: byId.get(id)?.name ?? (props.isAdmin ? id.slice(0, 8) : formatModelName(id)),
+      data,
+      backgroundColor: byId.get(id)?.color ?? 'rgba(59, 130, 246, 0.6)',
+      borderColor: byId.get(id)?.color ?? 'rgba(59, 130, 246, 0.8)',
+      ...pointStyle,
+    })),
   }
 })
 
 const chartOptions = computed<ChartOptions<'scatter'>>(() => ({
   plugins: {
-    legend: {
-      display: false  // 使用自定义图例
-    },
+    legend: { display: false },
     tooltip: {
       callbacks: {
         label: (context) => {
-          const point = context.raw as { x: string; y: number; _originalY?: number }
-          const realY = point._originalY ?? point.y
-          const datasetLabel = context.dataset.label || ''
-          if (hasMultipleGroups.value) {
-            return t('ui.valueValueMin', { value: datasetLabel, value2: realY.toFixed(1) })
-          }
-          return `间隔: ${realY.toFixed(1)} 分钟`
-        }
-      }
-    }
-  }
+          const point = context.raw as { y: number, _originalY?: number }
+          const minutes = (point._originalY ?? point.y).toFixed(1)
+          return groups.value.length > 0
+            ? t('ui.valueValueMin', { value: context.dataset.label || '', value2: minutes })
+            : `间隔: ${minutes} 分钟`
+        },
+      },
+    },
+  },
 }))
 
-async function loadData() {
-  const requestId = ++loadRequestId
-  if (props.data !== undefined) {
-    timelineData.value = props.data
-    loading.value = false
-    return
-  }
-  loading.value = true
-  try {
-    const limit = props.isAdmin ? ADMIN_TIMELINE_LIMIT : USER_TIMELINE_LIMIT
-    if (props.isAdmin) {
-      // 管理员：获取所有用户数据（按比例采样）
-      const data = await cacheAnalysisApi.getIntervalTimeline({
-        hours: props.hours,
-        include_user_info: true,
-        limit,
-      })
-      if (requestId !== loadRequestId) return
-      timelineData.value = data
-    } else {
-      // 普通用户：获取自己的数据
-      const data = await meApi.getIntervalTimeline({
-        hours: props.hours,
-        limit,
-      })
-      if (requestId !== loadRequestId) return
-      timelineData.value = data
-    }
-  } catch (error) {
-    if (requestId !== loadRequestId) return
-    log.error('加载请求间隔时间线失败:', error)
-    timelineData.value = null
-  } finally {
-    if (requestId === loadRequestId) {
-      loading.value = false
-    }
-  }
-}
-
-function stopRefreshTimer() {
-  if (refreshTimer) {
-    clearTimeout(refreshTimer)
-    refreshTimer = null
-  }
-}
-
-function scheduleNextRefresh() {
-  if (props.data !== undefined) return
-  if (refreshTimer) return
-  if (!isPageVisible.value) return
-  if (!props.refreshIntervalMs || props.refreshIntervalMs <= 0) return
-  refreshTimer = setTimeout(async () => {
-    refreshTimer = null
-    await loadData()
-    scheduleNextRefresh()
-  }, props.refreshIntervalMs)
-}
-
-function handleVisibilityChange() {
-  isPageVisible.value = !document.hidden
-  if (!isPageVisible.value) {
-    stopRefreshTimer()
-    return
-  }
-  if (!props.refreshIntervalMs || props.refreshIntervalMs <= 0) {
-    return
-  }
-  void loadData()
-  scheduleNextRefresh()
-}
-
-watch([() => props.hours, () => props.isAdmin, () => props.data], () => {
-  void loadData()
-  stopRefreshTimer()
-  scheduleNextRefresh()
+onMounted(() => {
+  // The theme variables are defined on body, not documentElement.
+  primaryColor.value = getComputedStyle(document.body).getPropertyValue('--color-primary-rgb').trim() || DEFAULT_PRIMARY_RGB
 })
-
-onBeforeUnmount(() => {
-  loadRequestId++
-  if (typeof document !== 'undefined') {
-    document.removeEventListener('visibilitychange', handleVisibilityChange)
-  }
-  stopRefreshTimer()
-})
-
 </script>

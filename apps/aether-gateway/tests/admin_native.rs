@@ -1252,3 +1252,372 @@ async fn providers_endpoints_and_observability_routes() {
 
     fixture.cleanup().await;
 }
+
+fn is_rfc3339_secs(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.len() == 20 && text.ends_with('Z'))
+}
+
+#[tokio::test]
+async fn rewritten_domains_keep_their_json_contracts() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+
+    // Wallets: the bootstrap admin owns one.
+    let list = fixture.admin(Method::GET, "/api/admin/wallets", None).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let wallet = list.body["items"][0].clone();
+    assert_eq!(wallet["owner_type"], "user");
+    assert_eq!(wallet["owner_name"], "native_admin");
+    assert!(wallet["unlimited"].is_boolean() && wallet["balance"].is_number());
+    assert!(is_rfc3339_secs(&wallet["created_at"]) && is_rfc3339_secs(&wallet["updated_at"]));
+    let path = format!("/api/admin/wallets/{}", wallet["id"].as_str().unwrap());
+    let detail = fixture.admin(Method::GET, &path, None).await;
+    assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
+    assert_eq!(detail.body["created_at"], Value::Null);
+    assert_eq!(detail.body["owner_name"], "native_admin");
+    let adjusted = fixture
+        .admin(
+            Method::POST,
+            &format!("{path}/adjust"),
+            Some(json!({ "amount_usd": 2.5 })),
+        )
+        .await;
+    assert_eq!(adjusted.status, StatusCode::OK, "{}", adjusted.body);
+    assert_eq!(
+        adjusted.body["wallet"]["balance"].as_f64(),
+        wallet["balance"].as_f64().map(|balance| balance + 2.5)
+    );
+
+    // Announcements: admin create echoes the public view.
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/announcements",
+            Some(json!({ "title": "t", "content": "c", "type": "info", "requires_ack": true })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    assert_eq!(created.body["type"], "info");
+    assert_eq!(created.body["author"]["username"], "native_admin");
+    assert_eq!(created.body["start_time"], Value::Null);
+    assert!(is_rfc3339_secs(&created.body["created_at"]));
+    let id = created.body["id"].as_str().unwrap().to_string();
+    let missing_update = fixture
+        .admin(
+            Method::PUT,
+            "/api/announcements/missing",
+            Some(json!({ "title": "x" })),
+        )
+        .await;
+    assert_eq!(missing_update.status, StatusCode::SERVICE_UNAVAILABLE);
+    let public = send(
+        &fixture.router,
+        Method::GET,
+        &format!("/api/announcements/{id}"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(public.status, StatusCode::OK, "{}", public.body);
+    assert_eq!(public.body["requires_ack"], true);
+    let bad_limit = send(
+        &fixture.router,
+        Method::GET,
+        "/api/announcements?limit=0",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(bad_limit.body["detail"], "limit must be between 1 and 100");
+
+    // Tasks: list items carry presence flags, never payloads.
+    let tasks = fixture
+        .admin(Method::GET, "/api/admin/tasks?page_size=abc", None)
+        .await;
+    assert_eq!(tasks.status, StatusCode::OK, "{}", tasks.body);
+    assert_eq!(tasks.body["page_size"], 20);
+    for item in tasks.body["items"].as_array().unwrap() {
+        assert!(item["has_payload"].is_boolean() && item.get("payload").is_none());
+    }
+    let stats = fixture
+        .admin(Method::GET, "/api/admin/tasks/stats", None)
+        .await;
+    assert!(stats.body["by_status"].is_object() && stats.body["total"].is_number());
+
+    // Management tokens: admin view includes the owner, never the hash.
+    fixture.management_token(&["admin:wallets:read"]).await;
+    let tokens = fixture
+        .admin(Method::GET, "/api/admin/management-tokens", None)
+        .await;
+    let token = &tokens.body["items"][0];
+    assert_eq!(token["user"]["username"], "native_admin");
+    assert!(token["token_display"]
+        .as_str()
+        .is_some_and(|d| d.ends_with("...****")));
+    assert_eq!(token["permission_mode"], "read_only");
+    assert!(token.get("token_prefix").is_none() && token.get("token_hash").is_none());
+    assert_eq!(token["expires_at"], Value::Null);
+    assert!(is_rfc3339_secs(&token["created_at"]));
+
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn provider_catalog_contracts_and_secret_handling() {
+    let Some(f) = AdminFixture::start().await else {
+        return;
+    };
+    let id = |reply: &common::Reply| reply.body["id"].as_str().unwrap_or_default().to_string();
+
+    // Providers: validation messages and the summary view after an update.
+    let provider = f
+        .admin(
+            Method::POST,
+            "/api/admin/providers/",
+            Some(json!({ "name": "p1", "request_timeout": "30", "failover_rules": {"rules": []} })),
+        )
+        .await;
+    assert_eq!(
+        provider.body["message"], "提供商创建成功",
+        "{}",
+        provider.body
+    );
+    let p = id(&provider);
+    for (body, detail) in [
+        (json!({"name": "p1"}), "提供商名称 'p1' 已存在"),
+        (json!({"name": "  "}), "name 为必填字段"),
+        (json!({}), "请求体必须是合法的 JSON 对象"),
+        (
+            json!({"name": "px", "request_timeout": -1}),
+            "request_timeout 必须是 1 到",
+        ),
+    ] {
+        let reply = f
+            .admin(Method::POST, "/api/admin/providers/", Some(body))
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let text = reply.body["detail"].as_str().unwrap_or_default();
+        assert!(text.starts_with(detail), "{}", reply.body);
+    }
+    let summary = f
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/providers/{p}"),
+            Some(json!({"description": "d2"})),
+        )
+        .await;
+    assert_eq!(summary.body["description"], "d2");
+    assert_eq!(summary.body["request_timeout"], 30.0);
+    assert_eq!(summary.body["failover_rules"], json!({"rules": []}));
+    assert!(is_rfc3339_secs(&summary.body["created_at"]));
+    let missing = f
+        .admin(Method::PATCH, "/api/admin/providers/nope", Some(json!({})))
+        .await;
+    assert_eq!(missing.body["detail"], "Provider nope 不存在");
+
+    // Endpoints: secret header values are masked in views and revealed only on demand.
+    let endpoint = f
+        .admin(
+            Method::POST,
+            &format!("/api/admin/endpoints/providers/{p}/endpoints"),
+            Some(json!({
+                "provider_id": p, "api_format": "openai:chat", "base_url": "https://api.example.com/",
+                "header_rules": [{"action": "set", "key": "X-A", "value": "header-secret"}]
+            })),
+        )
+        .await;
+    assert_eq!(endpoint.body["base_url"], "https://api.example.com");
+    assert_eq!(endpoint.body["header_rules"][0]["value"], "***");
+    let e = id(&endpoint);
+    let reveal_rules = format!("/api/admin/endpoints/{e}/rules/reveal");
+    let revealed = f.admin(Method::GET, &reveal_rules, None).await;
+    assert_eq!(revealed.body["header_rules"][0]["value"], "header-secret");
+    assert_eq!(revealed.headers["cache-control"], "no-store");
+    let masked_rules = json!({ "header_rules": endpoint.body["header_rules"] });
+    let kept = f
+        .admin(
+            Method::PUT,
+            &format!("/api/admin/endpoints/{e}"),
+            Some(masked_rules),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let revealed = f.admin(Method::GET, &reveal_rules, None).await;
+    assert_eq!(revealed.body["header_rules"][0]["value"], "header-secret");
+    let defaults = f
+        .admin(
+            Method::GET,
+            "/api/admin/endpoints/defaults/bad/body-rules",
+            None,
+        )
+        .await;
+    assert_eq!(defaults.body["detail"], "无效的 api_format: bad");
+
+    // Keys: sealed secrets, masked views, duplicate detection and plaintext reveal.
+    let keys = format!("/api/admin/endpoints/providers/{p}/keys");
+    let new_key = |name: &str| json!({ "name": name, "api_key": "sk-test-1234567890abcdef", "api_formats": ["openai:chat"] });
+    let key = f.admin(Method::POST, &keys, Some(new_key("k1"))).await;
+    assert_eq!(
+        key.body["api_key_masked"], "sk-test-***cdef",
+        "{}",
+        key.body
+    );
+    assert!(!key.body.to_string().contains("1234567890abcdef"));
+    let k = id(&key);
+    let duplicate = f.admin(Method::POST, &keys, Some(new_key("k2"))).await;
+    assert_eq!(
+        duplicate.body["detail"],
+        "该 API Key 已存在于当前 Provider 中（名称: k1）"
+    );
+    let reveal = f
+        .admin(
+            Method::GET,
+            &format!("/api/admin/endpoints/keys/{k}/reveal"),
+            None,
+        )
+        .await;
+    assert_eq!(reveal.body["api_key"], "sk-test-1234567890abcdef");
+    assert_eq!(reveal.headers["cache-control"], "no-store");
+    let page = f
+        .admin(Method::GET, &format!("{keys}?page=1&page_size=1"), None)
+        .await;
+    assert_eq!(page.body["total"], 1, "{}", page.body);
+    let bad_page = f.admin(Method::GET, &format!("{keys}?page=0"), None).await;
+    assert_eq!(
+        bad_page.body["detail"],
+        "page must be an integer between 1 and 10000"
+    );
+
+    // Global and provider models: effective pricing, batch semantics and routing.
+    let gm = f
+        .admin(
+            Method::POST,
+            "/api/admin/models/global",
+            Some(json!({
+                "name": "gpt-4o", "display_name": "GPT-4o",
+                "default_tiered_pricing": {"tiers": [{"up_to": null, "input_price_per_1m": 2.5, "output_price_per_1m": 10}]}
+            })),
+        )
+        .await;
+    assert_eq!(gm.status, StatusCode::CREATED, "{}", gm.body);
+    let g = id(&gm);
+    let embedding = f
+        .admin(
+            Method::POST,
+            "/api/admin/models/global",
+            Some(json!({ "name": "emb", "display_name": "E", "supported_capabilities": ["embedding"] })),
+        )
+        .await;
+    let detail = embedding.body["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("embedding global model requires"),
+        "{detail}"
+    );
+    let models = format!("/api/admin/providers/{p}/models");
+    let pm = f
+        .admin(
+            Method::POST,
+            &models,
+            Some(json!({ "provider_model_name": "gpt-4o-2024", "global_model_id": g, "price_per_request": "0.01" })),
+        )
+        .await;
+    assert_eq!(pm.body["effective_input_price"], 2.5, "{}", pm.body);
+    assert_eq!(pm.body["price_per_request"], 0.01);
+    let batch = f
+        .admin(
+            Method::POST,
+            &format!("{models}/batch"),
+            Some(json!([
+                {"provider_model_name": "gpt-4o-2024", "global_model_id": g},
+                {"provider_model_name": "other", "global_model_id": g}
+            ])),
+        )
+        .await;
+    assert_eq!(
+        batch.body.as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        batch.body
+    );
+    let routing = f
+        .admin(
+            Method::GET,
+            &format!("/api/admin/models/global/{g}/routing"),
+            None,
+        )
+        .await;
+    let first_key = &routing.body["providers"][0]["endpoints"][0]["keys"][0];
+    assert_eq!(
+        first_key["masked_key"], "sk-test-***cdef",
+        "{}",
+        routing.body
+    );
+    let detail = f
+        .admin(Method::GET, &format!("/api/admin/models/global/{g}"), None)
+        .await;
+    assert_eq!(detail.body["price_range"]["min_input"], 2.5);
+    assert_eq!(detail.body["total_models"], 2);
+
+    // Public catalog views.
+    let public = send(&f.router, Method::GET, "/api/public/models", &[], None).await;
+    assert_eq!(public.status, StatusCode::OK);
+    let search = send(
+        &f.router,
+        Method::GET,
+        "/api/public/search/models",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(search.body["detail"], "Route not found");
+    let caps = send(
+        &f.router,
+        Method::GET,
+        "/api/capabilities/model/missing",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(caps.body["error"], "模型不存在");
+    let v1 = send(
+        &f.router,
+        Method::GET,
+        &format!("/v1/providers/{p}?include_endpoints=true"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        v1.body["endpoints"][0]["api_format"], "openai:chat",
+        "{}",
+        v1.body
+    );
+
+    // Deleting a provider runs as a background task that removes everything.
+    let task = f
+        .admin(Method::DELETE, &format!("/api/admin/providers/{p}"), None)
+        .await;
+    let task_id = task.body["task_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let mut status = Value::Null;
+    for _ in 0..100 {
+        let path = format!("/api/admin/providers/{p}/delete-task/{task_id}");
+        status = f.admin(Method::GET, &path, None).await.body["status"].clone();
+        if status == "completed" || status == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, "completed");
+    let gone = f
+        .admin(Method::GET, &format!("/api/admin/endpoints/{e}"), None)
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+
+    f.cleanup().await;
+}

@@ -1,113 +1,60 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ALL_REQUESTS_SCOPE_VALUE,
-  COMPACT_REQUEST_SCOPE_VALUE,
-  formatModelMappingEndpointLabel,
-  formatModelMappingRequestScope,
-  modelMappingEndpointScopeSupportsSessionCompaction,
-  modelMappingOperationsKey,
-  modelMappingOperationsFromScopeValue,
-  modelMappingRequestScopeOptions,
-  modelMappingRequestScopeValue,
-  normalizeModelMappingOperations,
+  formatEndpointLabel, formatRequestScope, groupAliases, normalizeOperations, operationsKey, requestScopeOptions,
+  supportsSessionCompaction, withoutAliasGroup,
 } from '../modelMappingScope'
+import { makeEndpoint, makeModel } from '../../components/__tests__/modelFixtures'
 
 describe('model mapping request scope', () => {
-  it('represents an omitted operation filter as all requests', () => {
-    expect(modelMappingRequestScopeValue(undefined)).toBe(ALL_REQUESTS_SCOPE_VALUE)
-    expect(modelMappingOperationsFromScopeValue(ALL_REQUESTS_SCOPE_VALUE)).toBeUndefined()
-    expect(formatModelMappingRequestScope(undefined)).toBe('所有请求')
+  it.each([
+    [undefined, '所有请求'],
+    [['compact'], '仅会话压缩'],
+    [['future_operation', 'compact'], '仅匹配：future_operation, compact'],
+  ])('formats %o as %s', (operations, label) => {
+    expect(formatRequestScope(operations)).toBe(label)
   })
 
-  it('round-trips the compact operation as a dedicated request scope', () => {
-    expect(modelMappingRequestScopeValue(['compact'])).toBe(COMPACT_REQUEST_SCOPE_VALUE)
-    expect(modelMappingOperationsFromScopeValue(COMPACT_REQUEST_SCOPE_VALUE)).toEqual(['compact'])
-    expect(formatModelMappingRequestScope(['compact'])).toBe('仅会话压缩')
+  it('normalizes operations using backend matching semantics', () => {
+    expect(normalizeOperations([' Compact ', 'compact', '', 'SEARCH'])).toEqual(['compact', 'search'])
+    expect(operationsKey(['SEARCH', ' compact ', 'Compact'])).toBe('compact,search')
   })
 
-  it('normalizes operation values using the backend matching semantics', () => {
-    expect(normalizeModelMappingOperations([' Compact ', 'compact', '', 'SEARCH'])).toEqual([
-      'compact',
-      'search',
-    ])
-    expect(modelMappingOperationsKey(['SEARCH', ' compact ', 'Compact'])).toBe('compact,search')
-  })
-
-  it('preserves an unknown operation scope while editing', () => {
-    const operations = ['future_operation', 'compact']
-    const value = modelMappingRequestScopeValue(operations)
-    const options = modelMappingRequestScopeOptions(
-      operations,
-      { sessionCompaction: true },
-    )
-
-    expect(modelMappingOperationsFromScopeValue(value)).toEqual(operations)
-    expect(options).toContainEqual({ value, label: '仅匹配：future_operation, compact' })
-  })
-
-  it('offers compact scope only when the selected endpoint scope supports it', () => {
-    expect(modelMappingRequestScopeOptions(undefined, { sessionCompaction: false }))
-      .toEqual([{ value: ALL_REQUESTS_SCOPE_VALUE, label: '所有请求' }])
-    expect(modelMappingRequestScopeOptions(undefined, { sessionCompaction: true }))
-      .toContainEqual({ value: COMPACT_REQUEST_SCOPE_VALUE, label: '仅会话压缩' })
+  it('offers compact only when available and keeps an unknown saved scope selectable', () => {
+    const labels = (ops: string[] | undefined, compact: boolean) => requestScopeOptions(ops, compact).map(option => option.label)
+    expect(labels(undefined, false)).toEqual(['所有请求'])
+    expect(labels(undefined, true)).toEqual(['所有请求', '仅会话压缩'])
+    expect(labels(['compact'], false)).toEqual(['所有请求'])
+    expect(labels(['future_operation'], false)).toEqual(['所有请求', '仅匹配：future_operation'])
   })
 
   it('requires every explicitly selected endpoint to use OpenAI Responses', () => {
-    const responsesEndpoint = {
-      id: 'responses',
-      api_format: 'OPENAI_RESPONSES',
-      base_url: 'https://api.example.com/v1',
-      is_active: true,
-    }
-    const chatEndpoint = {
-      id: 'chat',
-      api_format: 'openai:chat',
-      base_url: 'https://api.example.com/v1',
-      is_active: true,
-    }
-
-    expect(modelMappingEndpointScopeSupportsSessionCompaction(
-      undefined,
-      [responsesEndpoint, chatEndpoint],
-    )).toBe(false)
-    expect(modelMappingEndpointScopeSupportsSessionCompaction(
-      [responsesEndpoint.id],
-      [responsesEndpoint, chatEndpoint],
-    )).toBe(true)
-    expect(modelMappingEndpointScopeSupportsSessionCompaction(
-      [responsesEndpoint.id, chatEndpoint.id],
-      [responsesEndpoint, chatEndpoint],
-    )).toBe(false)
-  })
-
-  it('rejects malformed scope values without constructing operations', () => {
-    expect(modelMappingOperationsFromScopeValue('compact')).toBeUndefined()
-    expect(modelMappingOperationsFromScopeValue('{"compact":true}')).toBeUndefined()
+    const endpoints = [makeEndpoint('responses', 'OPENAI_RESPONSES'), makeEndpoint('chat', 'openai:chat')]
+    expect(supportsSessionCompaction(undefined, endpoints)).toBe(false)
+    expect(supportsSessionCompaction(['responses'], endpoints)).toBe(true)
+    expect(supportsSessionCompaction(['responses', 'chat'], endpoints)).toBe(false)
   })
 
   it('disambiguates endpoints that share an API format', () => {
     const endpoints = [
-      {
-        id: 'endpoint-1',
-        api_format: 'openai:responses',
-        base_url: 'https://api.example.com/v1',
-        is_active: true,
-      },
-      {
-        id: 'endpoint-2',
-        api_format: 'openai:responses',
-        base_url: 'https://backup.example.com/v1',
-        custom_path: '/backend-api/codex/responses',
-        is_active: false,
-      },
+      makeEndpoint('endpoint-1', 'openai:responses'),
+      makeEndpoint('endpoint-2', 'openai:responses', { base_url: 'https://backup.example.com/v1', custom_path: '/backend-api/codex/responses', is_active: false }),
     ]
+    expect(formatEndpointLabel(endpoints[0], endpoints)).toBe('OpenAI Responses · api.example.com/v1')
+    expect(formatEndpointLabel(endpoints[1], endpoints)).toBe('OpenAI Responses · backup.example.com/backend-api/codex/responses（停用）')
+  })
 
-    expect(formatModelMappingEndpointLabel(endpoints[0], endpoints)).toBe(
-      'OpenAI Responses · api.example.com/v1',
-    )
-    expect(formatModelMappingEndpointLabel(endpoints[1], endpoints)).toBe(
-      'OpenAI Responses · backup.example.com/backend-api/codex/responses（停用）',
-    )
+  it('groups exact aliases by normalized scope and removes exactly one group', () => {
+    const model = makeModel({
+      provider_model_mappings: [
+        { name: 'b', priority: 2, operations: ['Compact'] },
+        { name: 'a', priority: 1, operations: ['compact'] },
+        { name: 'c', priority: 1, endpoint_ids: ['e1'] },
+      ],
+    })
+    const groups = groupAliases([model])
+    expect(groups.map(group => group.aliases.map(alias => alias.name))).toEqual([['a', 'b'], ['c']])
+    expect(groups[0].operations).toEqual(['compact'])
+    expect(withoutAliasGroup(model.provider_model_mappings ?? [], groups[0]).map(alias => alias.name)).toEqual(['c'])
   })
 })

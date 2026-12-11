@@ -4,9 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::task_engine::{RetryPolicy, TaskDefinition, TaskKind};
 pub(crate) use crate::task_engine::{TaskSupervisor, TaskSupervisorMetrics};
 use aether_common::runtime::task::spawn_named;
-use aether_db::repository::background_tasks::{
-    BackgroundTaskKind, BackgroundTaskStatus, StoredBackgroundTaskRun, UpsertBackgroundTaskEvent,
-    UpsertBackgroundTaskRun,
+use aether_db::background_tasks::{
+    BackgroundTaskEvent, BackgroundTaskKind, BackgroundTaskRun, BackgroundTaskStatus,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -53,9 +52,9 @@ fn build_worker_boot_run(
     task_key: &str,
     kind: BackgroundTaskKind,
     trigger: &str,
-    now: u64,
-) -> UpsertBackgroundTaskRun {
-    UpsertBackgroundTaskRun {
+    now: i64,
+) -> BackgroundTaskRun {
+    BackgroundTaskRun {
         id: build_worker_boot_run_id(task_key),
         task_key: task_key.to_string(),
         kind,
@@ -237,11 +236,10 @@ pub(crate) fn task_cancel_kv_key(run_id: &str) -> String {
     format!("task_runtime:run:{run_id}:cancel")
 }
 
-pub(crate) fn now_unix_secs() -> u64 {
+pub(crate) fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default()
+        .map_or(0, |duration| duration.as_secs() as i64)
 }
 
 pub(crate) fn spawn_fire_and_forget<F>(task_name: &'static str, future: F) -> JoinHandle<()>
@@ -251,81 +249,50 @@ where
     spawn_named(task_name, future)
 }
 
-fn stored_run_to_upsert(run: StoredBackgroundTaskRun) -> UpsertBackgroundTaskRun {
-    UpsertBackgroundTaskRun {
-        id: run.id,
-        task_key: run.task_key,
-        kind: run.kind,
-        trigger: run.trigger,
-        status: run.status,
-        attempt: run.attempt,
-        max_attempts: run.max_attempts,
-        owner_instance: run.owner_instance,
-        progress_percent: run.progress_percent,
-        progress_message: run.progress_message,
-        payload_json: run.payload_json,
-        result_json: run.result_json,
-        error_message: run.error_message,
-        cancel_requested: run.cancel_requested,
-        created_by: run.created_by,
-        created_at_unix_secs: run.created_at_unix_secs,
-        started_at_unix_secs: run.started_at_unix_secs,
-        finished_at_unix_secs: run.finished_at_unix_secs,
-        updated_at_unix_secs: run.updated_at_unix_secs,
+/// Persists a run; returns whether it was written.
+pub(crate) async fn upsert_run_with_logging(app: &AppState, run: &BackgroundTaskRun) -> bool {
+    let Some(db) = app.pg() else {
+        return false;
+    };
+    let written = db.background_tasks().upsert_run(run).await.is_ok();
+    if !written {
+        warn!(
+            error_category = "task_run_persistence_failed",
+            "failed to upsert background task run"
+        );
     }
+    written
 }
 
-pub(crate) async fn upsert_run_with_logging(
-    app: &AppState,
-    run: UpsertBackgroundTaskRun,
-) -> Option<StoredBackgroundTaskRun> {
-    match app.upsert_background_task_run(run).await {
-        Ok(result) => result,
-        Err(_) => {
-            warn!(
-                error_category = "task_run_persistence_failed",
-                "failed to upsert background task run"
-            );
-            None
-        }
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn update_run_status(
     app: &AppState,
     run_id: &str,
     status: BackgroundTaskStatus,
-    progress_percent: Option<u16>,
+    progress_percent: Option<i32>,
     progress_message: Option<String>,
     result_json: Option<Value>,
     error_message: Option<String>,
-    started_at_unix_secs: Option<u64>,
-    finished_at_unix_secs: Option<u64>,
-) -> Option<StoredBackgroundTaskRun> {
-    let Some(mut existing) = app.find_background_task_run(run_id).await.ok().flatten() else {
-        return None;
+    started_at_unix_secs: Option<i64>,
+    finished_at_unix_secs: Option<i64>,
+) {
+    let Some(db) = app.pg() else {
+        return;
     };
-    existing.status = status;
+    let Ok(Some(mut run)) = db.background_tasks().find_run(run_id).await else {
+        return;
+    };
+    run.status = status;
     if let Some(progress_percent) = progress_percent {
-        existing.progress_percent = progress_percent.min(100);
+        run.progress_percent = progress_percent.min(100);
     }
-    if let Some(progress_message) = progress_message {
-        existing.progress_message = Some(progress_message);
-    }
-    if result_json.is_some() {
-        existing.result_json = result_json;
-    }
-    if error_message.is_some() {
-        existing.error_message = error_message;
-    }
-    if started_at_unix_secs.is_some() {
-        existing.started_at_unix_secs = started_at_unix_secs;
-    }
-    if finished_at_unix_secs.is_some() {
-        existing.finished_at_unix_secs = finished_at_unix_secs;
-    }
-    existing.updated_at_unix_secs = now_unix_secs();
-    upsert_run_with_logging(app, stored_run_to_upsert(existing)).await
+    run.progress_message = progress_message.or(run.progress_message);
+    run.result_json = result_json.or(run.result_json);
+    run.error_message = error_message.or(run.error_message);
+    run.started_at_unix_secs = started_at_unix_secs.or(run.started_at_unix_secs);
+    run.finished_at_unix_secs = finished_at_unix_secs.or(run.finished_at_unix_secs);
+    run.updated_at_unix_secs = now_unix_secs();
+    upsert_run_with_logging(app, &run).await;
 }
 
 pub(crate) async fn append_event_with_logging(
@@ -335,7 +302,10 @@ pub(crate) async fn append_event_with_logging(
     message: &str,
     payload_json: Option<Value>,
 ) {
-    let event = UpsertBackgroundTaskEvent {
+    let Some(db) = app.pg() else {
+        return;
+    };
+    let event = BackgroundTaskEvent {
         id: Uuid::new_v4().to_string(),
         run_id: run_id.to_string(),
         event_type: event_type.to_string(),
@@ -343,7 +313,7 @@ pub(crate) async fn append_event_with_logging(
         payload_json,
         created_at_unix_secs: now_unix_secs(),
     };
-    if app.upsert_background_task_event(event).await.is_err() {
+    if db.background_tasks().upsert_event(&event).await.is_err() {
         warn!(
             error_category = "task_event_persistence_failed",
             run_id = %run_id,
@@ -363,7 +333,7 @@ pub(crate) fn spawn_record_worker_boot(
         let gateway_instance_id = app.gateway_instance_id().to_string();
         let run = build_worker_boot_run(task_key, kind, trigger, now);
         let run_id = run.id.clone();
-        if upsert_run_with_logging(&app, run).await.is_none() {
+        if !upsert_run_with_logging(&app, &run).await {
             return;
         }
         append_event_with_logging(
@@ -417,10 +387,9 @@ pub(crate) async fn submit_provider_delete_task(
     let run_id = task_id.clone();
     let created_at = now_unix_secs();
     let max_attempts = task_definition(TASK_KEY_PROVIDER_DELETE)
-        .map(|item| item.retry_policy.max_attempts)
-        .unwrap_or(1);
-    if state.has_background_task_data_writer() {
-        let run = UpsertBackgroundTaskRun {
+        .map_or(1, |item| item.retry_policy.max_attempts as i32);
+    if state.pg().is_some() {
+        let run = BackgroundTaskRun {
             id: run_id.clone(),
             task_key: TASK_KEY_PROVIDER_DELETE.to_string(),
             kind: BackgroundTaskKind::OnDemand,
@@ -441,7 +410,7 @@ pub(crate) async fn submit_provider_delete_task(
             finished_at_unix_secs: None,
             updated_at_unix_secs: created_at,
         };
-        let _ = upsert_run_with_logging(&app, run).await;
+        upsert_run_with_logging(&app, &run).await;
         append_event_with_logging(
             &app,
             &run_id,
@@ -473,7 +442,7 @@ pub(crate) async fn submit_provider_delete_task(
                 deleted_endpoints: 0,
                 message: "provider delete skipped: another node is running this task".to_string(),
             });
-            let _ = update_run_status(
+            update_run_status(
                 &app,
                 &run_id,
                 BackgroundTaskStatus::Skipped,
@@ -497,7 +466,7 @@ pub(crate) async fn submit_provider_delete_task(
         }
 
         let started_at = now_unix_secs();
-        let _ = update_run_status(
+        update_run_status(
             &app,
             &run_id,
             BackgroundTaskStatus::Running,
@@ -523,7 +492,7 @@ pub(crate) async fn submit_provider_delete_task(
             .await;
         match result {
             Ok(task_state) => {
-                let _ = update_run_status(
+                update_run_status(
                     &app,
                     &run_id,
                     BackgroundTaskStatus::Succeeded,
@@ -570,7 +539,7 @@ pub(crate) async fn submit_provider_delete_task(
                     deleted_endpoints: 0,
                     message: "provider delete failed".to_string(),
                 });
-                let _ = update_run_status(
+                update_run_status(
                     &app,
                     &run_id,
                     BackgroundTaskStatus::Failed,
@@ -612,9 +581,7 @@ mod worker_boot_run_id_tests {
         BACKGROUND_TASK_RUN_ID_MAX_BYTES,
     };
     use crate::{data::GatewayDataState, AppState};
-    use aether_db::repository::background_tasks::{
-        BackgroundTaskKind, BackgroundTaskListQuery, BackgroundTaskStatus,
-    };
+    use aether_db::background_tasks::{BackgroundTaskKind, BackgroundTaskStatus};
 
     #[test]
     fn worker_boot_run_id_is_keyed_only_by_task() {

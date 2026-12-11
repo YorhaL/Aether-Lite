@@ -264,7 +264,7 @@ pub(crate) async fn attach_routing_policy_to_local_requested_model_input(
     } else {
         None
     };
-    let selected_group = match state.routing_group_read_repository() {
+    let selected_group = match state.routing_groups().cloned() {
         Some(repository) => {
             // Explicit non-default groups are authorized against principal
             // bindings, so both selection and its cache key must retain the
@@ -274,14 +274,11 @@ pub(crate) async fn attach_routing_policy_to_local_requested_model_input(
                 if explicit_group.is_some() || preferred_group.is_some() {
                     true
                 } else {
-                    repository
-                        .has_any_routing_group_binding()
-                        .await
-                        .map_err(|error| {
-                            routing_selection_error(GatewayRoutingSelectionError::Repository(
-                                error.to_string(),
-                            ))
-                        })?
+                    repository.has_any_binding().await.map_err(|error| {
+                        routing_selection_error(GatewayRoutingSelectionError::Repository(
+                            error.to_string(),
+                        ))
+                    })?
                 };
             let user_group_ids = if principal_context_required {
                 let user_groups_lookup_started_at = std::time::Instant::now();

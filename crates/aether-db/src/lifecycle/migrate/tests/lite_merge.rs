@@ -102,17 +102,16 @@ async fn lite_postgres_upgrade_policy_cas_and_batch_replay() {
     query("INSERT INTO users (id,username,email_verified,role) VALUES ('admin','admin',true,'admin'),('member','member',true,'user')").execute(&pool).await.unwrap();
     query("INSERT INTO wallets (id,user_id,balance,created_at,updated_at) VALUES ('wallet','member',10,now(),now())").execute(&pool).await.unwrap();
     verify_batch(&SqlxWalletRepository::new(pool.clone())).await;
-    let page = SqlxWalletRepository::new(pool.clone())
-        .list_admin_wallets(&AdminWalletListQuery {
-            user_id: Some("member".into()),
-            status: None,
-            owner_type: Some("user".into()),
-            offset: 0,
-            limit: 10,
-        })
+    let filter = AdminWalletFilter {
+        user_id: Some("member".into()),
+        owner_type: Some("user".into()),
+        ..Default::default()
+    };
+    let (_, total) = SqlxWalletRepository::new(pool.clone())
+        .list_admin(&filter, 10, 0)
         .await
         .unwrap();
-    assert_eq!(page.total, 1);
+    assert_eq!(total, 1);
     verify_atomic_key_update(&pool).await;
     let policies = PostgresAdmissionPolicyRepository::new(pool.clone());
     let scope = AdmissionPolicyScope {

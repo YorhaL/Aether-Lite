@@ -23,30 +23,24 @@
       >{{ formatCurrency(record.actual_cost ?? 0) }}</span>
     </template>
     <span
-      v-else-if="record.usage_available === false"
-      data-usage-unavailable="cost"
-      class="text-muted-foreground"
-      :class="compact ? 'text-sm font-medium leading-5' : ''"
-      :title="t('ui.theUpstreamDidNotProvideVerifiableTokenOrCostUsage')"
-    >{{ t('ui.unavailable460b357') }}</span>
-    <span
       v-else
-      data-usage-unpriced="cost"
+      :data-usage-unavailable="record.usage_available === false ? 'cost' : undefined"
+      :data-usage-unpriced="record.usage_available === false ? undefined : 'cost'"
       class="text-muted-foreground"
-      :class="compact ? 'text-sm font-medium leading-5' : ''"
-      :title="t('ui.tokenUsageIsVerifiedButTheCurrentPricingRulesDo')"
-    >{{ t('ui.unpriced') }}</span>
+      :class="{ 'text-sm font-medium leading-5': compact }"
+      :title="record.usage_available === false ? t('ui.theUpstreamDidNotProvideVerifiableTokenOrCostUsage') : t('ui.tokenUsageIsVerifiedButTheCurrentPricingRulesDo')"
+    >{{ record.usage_available === false ? t('ui.unavailable460b357') : t('ui.unpriced') }}</span>
   </div>
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-
 import { computed } from 'vue'
-import type { UsageRecord } from '../types'
+import { useI18n } from '@/i18n'
 import { formatCurrency } from '@/utils/format'
+import type { UsageRecord } from '../types'
 import { resolveUsageBilling } from '../utils/usageBilling'
 
+/** Base cost, the routing-group charge and (admins only) the provider Key cost. */
 const props = defineProps<{
   record: UsageRecord
   showActualCost: boolean
@@ -56,9 +50,9 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const billing = computed(() => resolveUsageBilling(props.record))
-const showKeyCost = computed(() => props.showActualCost
-  && typeof props.record.actual_cost === 'number' && Number.isFinite(props.record.actual_cost)
-  && typeof props.record.rate_multiplier === 'number' && Number.isFinite(props.record.rate_multiplier)
-  && props.record.rate_multiplier >= 0 && props.record.rate_multiplier !== 1)
-
+// The provider Key cost only matters to admins when its multiplier differs from 1.
+const showKeyCost = computed(() => {
+  const { actual_cost: keyCost, rate_multiplier: multiplier } = props.record
+  return props.showActualCost && Number.isFinite(keyCost) && multiplier != null && Number.isFinite(multiplier) && multiplier >= 0 && multiplier !== 1
+})
 </script>

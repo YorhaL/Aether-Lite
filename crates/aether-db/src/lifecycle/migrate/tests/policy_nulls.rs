@@ -1,7 +1,5 @@
 use crate::contracts::repository::auth::AuthApiKeyLookupKey;
-use crate::postgres::{
-    SqlxAuthApiKeySnapshotReadRepository, SqlxManagementTokenRepository, SqlxUserReadRepository,
-};
+use crate::postgres::{SqlxAuthApiKeySnapshotReadRepository, SqlxUserReadRepository};
 use serde_json::{json, Value};
 use sqlx::{
     migrate::Migrate, postgres::PgPoolOptions, query, query_scalar, Connection, PgConnection,
@@ -277,7 +275,7 @@ VALUES (
 
     let auth_repository = SqlxAuthApiKeySnapshotReadRepository::new(pool.clone());
     let users_repository = SqlxUserReadRepository::new(pool.clone());
-    let tokens_repository = SqlxManagementTokenRepository::new(pool.clone());
+    let tokens_repository = crate::management_tokens::ManagementTokens::new(pool.clone());
     let api_key_error = auth_repository
         .find_api_key_snapshot(AuthApiKeyLookupKey::ApiKeyId("legacy-policy-key"))
         .await
@@ -298,12 +296,12 @@ VALUES (
         .to_string()
         .contains("user_groups.allowed_providers contains JSON null"));
     let legacy_token = tokens_repository
-        .get_management_token_with_user("legacy-policy-token")
+        .find("legacy-policy-token")
         .await
         .expect("legacy management token should be readable")
         .expect("legacy management token should exist");
-    assert_eq!(legacy_token.token.allowed_ips, Some(Value::Null));
-    assert_eq!(legacy_token.token.permissions, Some(Value::Null));
+    assert_eq!(legacy_token.allowed_ips, Some(Value::Null));
+    assert_eq!(legacy_token.permissions, Some(Value::Null));
 
     let pending = prepare_database_for_startup(&pool)
         .await
@@ -354,23 +352,20 @@ VALUES (
     assert_eq!(group.allowed_models_mode, "inherit");
 
     let legacy_token = tokens_repository
-        .get_management_token_with_user("legacy-policy-token")
+        .find("legacy-policy-token")
         .await
         .expect("upgraded management token should decode")
         .expect("upgraded management token should still exist");
-    assert!(legacy_token.token.allowed_ips.is_none());
-    assert!(legacy_token.token.permissions.is_none());
+    assert!(legacy_token.allowed_ips.is_none());
+    assert!(legacy_token.permissions.is_none());
     let restricted_token = tokens_repository
-        .get_management_token_with_user("restricted-policy-token")
+        .find("restricted-policy-token")
         .await
         .expect("restricted management token should decode")
         .expect("restricted management token should still exist");
+    assert_eq!(restricted_token.allowed_ips, Some(json!(["127.0.0.1"])));
     assert_eq!(
-        restricted_token.token.allowed_ips,
-        Some(json!(["127.0.0.1"]))
-    );
-    assert_eq!(
-        restricted_token.token.permissions,
+        restricted_token.permissions,
         Some(json!(["admin:users:read"]))
     );
 

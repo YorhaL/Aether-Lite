@@ -201,3 +201,118 @@ async fn public_catalog_and_announcements_are_anonymous() {
     assert_ne!(wrong_method.status, StatusCode::METHOD_NOT_ALLOWED);
     fixture.cleanup().await;
 }
+
+#[tokio::test]
+async fn user_announcement_read_state_and_own_management_tokens() {
+    let Some(fixture) = AdminFixture::start().await else {
+        return;
+    };
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/announcements",
+            Some(json!({ "title": "t", "content": "c", "type": "info", "requires_ack": true })),
+        )
+        .await;
+    let id = created.body["id"].as_str().expect("id").to_string();
+
+    let anonymous = send(
+        &fixture.router,
+        Method::GET,
+        "/api/announcements/users/me",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    let page = fixture
+        .admin(Method::GET, "/api/announcements/users/me?limit=5", None)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(
+        (
+            page.body["total"].clone(),
+            page.body["unread_count"].clone(),
+            page.body["limit"].clone()
+        ),
+        (json!(1), json!(1), json!(5))
+    );
+    assert_eq!(page.body["items"][0]["is_read"], false);
+    let rejected = fixture
+        .admin(Method::GET, "/api/announcements/users/me?foo=1", None)
+        .await;
+    assert_eq!(
+        rejected.body["detail"],
+        "unsupported announcement query parameter: foo"
+    );
+    let required = fixture
+        .admin(
+            Method::GET,
+            "/api/announcements/users/me/required-unread",
+            None,
+        )
+        .await;
+    assert_eq!(required.body["total"], 1);
+    let read = fixture
+        .admin(
+            Method::PATCH,
+            &format!("/api/announcements/{id}/read-status"),
+            None,
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    let unread = fixture
+        .admin(
+            Method::GET,
+            "/api/announcements/users/me/unread-count",
+            None,
+        )
+        .await;
+    assert_eq!(unread.body["unread_count"], 0);
+    let read_all = fixture
+        .admin(Method::POST, "/api/announcements/read-all", None)
+        .await;
+    assert_eq!(read_all.body["message"], "已全部标记为已读");
+
+    // Self-service tokens: no owner in the view, quota reported, duplicates rejected.
+    let created = fixture
+        .admin(
+            Method::POST,
+            "/api/me/management-tokens",
+            Some(json!({ "name": "mine", "permissions": ["admin:wallets:read"] })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.headers["pragma"], "no-cache");
+    assert!(created.body["data"].get("user").is_none());
+    let token_id = created.body["data"]["id"].as_str().expect("id").to_string();
+    let duplicate = fixture
+        .admin(
+            Method::POST,
+            "/api/me/management-tokens",
+            Some(json!({ "name": "mine" })),
+        )
+        .await;
+    assert_eq!(duplicate.status, StatusCode::BAD_REQUEST);
+    assert_eq!(duplicate.body["detail"], "已存在名为 'mine' 的 Token");
+    let list = fixture
+        .admin(Method::GET, "/api/me/management-tokens", None)
+        .await;
+    assert_eq!(list.body["quota"]["used"], 1);
+    let cleared = fixture
+        .admin(
+            Method::PUT,
+            &format!("/api/me/management-tokens/{token_id}"),
+            Some(json!({ "description": "", "expires_at": "2999-01-01T00:00:00" })),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(cleared.body["data"]["description"], serde_json::Value::Null);
+    assert_eq!(cleared.body["data"]["expires_at"], "2999-01-01T00:00:00Z");
+    let missing = fixture
+        .admin(Method::GET, "/api/me/management-tokens/missing", None)
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.body["detail"], "Management Token 不存在");
+    fixture.cleanup().await;
+}

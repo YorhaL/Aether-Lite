@@ -1,14 +1,11 @@
 use super::StoredAuthApiKeyExportRecord;
 use super::{
-    AuthApiKeyLookupKey, CreateManagementTokenRecord, DataLayerError,
-    GatewayAuthApiKeyExportRecord, GatewayAuthApiKeySnapshot, GatewayDataState, GatewayUserGroup,
-    ManagementTokenCounterDelta, ManagementTokenListQuery, RegenerateManagementTokenSecret,
-    StoredAuthApiKeySnapshot, StoredManagementToken, StoredManagementTokenListPage,
-    StoredManagementTokenWithUser, StoredOAuthProviderConfig, StoredUserAuthRecord,
-    StoredUserOAuthLinkSummary, StoredUserPreferenceRecord, StoredUserSessionRecord,
-    StoredWalletSnapshot, UpdateManagementTokenRecord, UpsertOAuthProviderConfigRecord,
+    AuthApiKeyLookupKey, DataLayerError, GatewayAuthApiKeyExportRecord, GatewayAuthApiKeySnapshot,
+    GatewayDataState, GatewayUserGroup, ManagementTokenCounterDelta, StoredAuthApiKeySnapshot,
+    StoredOAuthProviderConfig, StoredUserAuthRecord, StoredUserOAuthLinkSummary,
+    StoredUserPreferenceRecord, StoredUserSessionRecord, StoredWalletSnapshot,
+    UpsertOAuthProviderConfigRecord,
 };
-use crate::LocalMutationOutcome;
 use aether_db::backend::PrivacyDataState;
 use aether_db::repository::auth::ResolvedAuthApiKeySnapshotReader;
 use aether_db::repository::users::BindUserOAuthLinkOutcome;
@@ -22,12 +19,6 @@ pub(crate) struct GatewayUserEffectiveListPolicies {
     pub(crate) allowed_providers: Option<Vec<String>>,
     pub(crate) allowed_api_formats: Option<Vec<String>>,
     pub(crate) allowed_models: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct GatewayUserGroupPolicySets {
-    pub(crate) assigned_groups: Vec<GatewayUserGroup>,
-    pub(crate) effective_groups: Vec<GatewayUserGroup>,
 }
 
 impl GatewayDataState {
@@ -425,47 +416,11 @@ impl GatewayDataState {
         }
     }
 
-    fn map_opt_mutation<T>(
-        result: Result<Option<T>, DataLayerError>,
-    ) -> Result<LocalMutationOutcome<T>, DataLayerError> {
-        match result {
-            Ok(Some(value)) => Ok(LocalMutationOutcome::Applied(value)),
-            Ok(None) => Ok(LocalMutationOutcome::NotFound),
-            Err(DataLayerError::InvalidInput(detail)) => Ok(LocalMutationOutcome::Invalid(detail)),
-            Err(err) => Err(err),
-        }
-    }
-
-    pub(crate) async fn create_management_token(
-        &self,
-        record: &CreateManagementTokenRecord,
-    ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        let Some(pg) = self.pg() else {
-            return Ok(LocalMutationOutcome::Unavailable);
-        };
-        Self::map_opt_mutation(
-            pg.management_tokens()
-                .create_management_token(record)
-                .await
-                .map(Some),
-        )
-    }
-
-    pub(crate) async fn update_management_token(
-        &self,
-        record: &UpdateManagementTokenRecord,
-    ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        let Some(pg) = self.pg() else {
-            return Ok(LocalMutationOutcome::Unavailable);
-        };
-        Self::map_opt_mutation(pg.management_tokens().update_management_token(record).await)
-    }
-
     pub(crate) async fn record_management_token_usage(
         &self,
         token_id: &str,
         last_used_ip: Option<&str>,
-    ) -> Result<Option<StoredManagementToken>, DataLayerError> {
+    ) -> Result<(), DataLayerError> {
         if let Some(pg) = self.pg() {
             let enqueued = pg
                 .usage()
@@ -476,29 +431,13 @@ impl GatewayDataState {
                     last_used_ip: last_used_ip.map(ToOwned::to_owned),
                 })
                 .await?;
-            if enqueued {
-                return Ok(None);
+            if !enqueued {
+                pg.management_tokens()
+                    .record_usage(token_id, last_used_ip)
+                    .await?;
             }
-            return pg
-                .management_tokens()
-                .record_management_token_usage(token_id, last_used_ip)
-                .await;
         }
-        Ok(None)
-    }
-
-    pub(crate) async fn regenerate_management_token_secret(
-        &self,
-        mutation: &RegenerateManagementTokenSecret,
-    ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        let Some(pg) = self.pg() else {
-            return Ok(LocalMutationOutcome::Unavailable);
-        };
-        Self::map_opt_mutation(
-            pg.management_tokens()
-                .regenerate_management_token_secret(mutation)
-                .await,
-        )
+        Ok(())
     }
 
     pub(crate) async fn read_auth_api_key_feature_settings(
@@ -830,81 +769,40 @@ impl GatewayDataState {
         Ok(groups)
     }
 
-    pub(crate) async fn user_group_policy_sets_for_user(
-        &self,
-        user_id: &str,
-    ) -> Result<GatewayUserGroupPolicySets, DataLayerError> {
-        Ok(self
-            .user_group_policy_sets_for_users(&[user_id.to_string()])
-            .await?
-            .remove(user_id)
-            .unwrap_or_default())
-    }
-
-    pub(crate) async fn user_group_policy_sets_for_users(
+    /// Each user's groups (with admission limits), sorted by name.
+    pub(crate) async fn user_groups_for_users(
         &self,
         user_ids: &[String],
-    ) -> Result<std::collections::BTreeMap<String, GatewayUserGroupPolicySets>, DataLayerError>
-    {
-        let mut group_ids_by_user = user_ids
-            .iter()
-            .cloned()
-            .map(|user_id| (user_id, std::collections::BTreeSet::new()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        if user_ids.is_empty() {
-            return Ok(std::collections::BTreeMap::new());
-        }
+    ) -> Result<std::collections::BTreeMap<String, Vec<GatewayUserGroup>>, DataLayerError> {
+        let mut by_user: std::collections::BTreeMap<String, Vec<GatewayUserGroup>> =
+            user_ids.iter().map(|id| (id.clone(), Vec::new())).collect();
         let Some(repository) = self.pg().map(aether_db::PostgresBackend::users) else {
-            return Ok(group_ids_by_user
-                .into_keys()
-                .map(|user_id| (user_id, GatewayUserGroupPolicySets::default()))
-                .collect());
+            return Ok(by_user);
         };
-
-        for membership in repository
+        if user_ids.is_empty() {
+            return Ok(by_user);
+        }
+        let memberships = repository
             .list_user_group_memberships_by_user_ids(user_ids)
-            .await?
-        {
-            if let Some(group_ids) = group_ids_by_user.get_mut(&membership.user_id) {
-                group_ids.insert(membership.group_id);
+            .await?;
+        let group_ids: std::collections::BTreeSet<String> =
+            memberships.iter().map(|m| m.group_id.clone()).collect();
+        let group_ids: Vec<String> = group_ids.into_iter().collect();
+        let groups = self
+            .enrich_user_groups(repository.list_user_groups_by_ids(&group_ids).await?)
+            .await?;
+        for membership in memberships {
+            let group = groups.iter().find(|g| g.id == membership.group_id);
+            if let (Some(list), Some(group)) = (by_user.get_mut(&membership.user_id), group) {
+                if !list.iter().any(|g| g.id == group.id) {
+                    list.push(group.clone());
+                }
             }
         }
-
-        let all_group_ids = group_ids_by_user
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        let groups_by_id = self
-            .enrich_user_groups(repository.list_user_groups_by_ids(&all_group_ids).await?)
-            .await?
-            .into_iter()
-            .map(|group| (group.id.clone(), group))
-            .collect::<std::collections::BTreeMap<_, _>>();
-
-        Ok(group_ids_by_user
-            .into_iter()
-            .map(|(user_id, group_ids)| {
-                let mut groups = group_ids
-                    .into_iter()
-                    .filter_map(|group_id| groups_by_id.get(&group_id).cloned())
-                    .collect::<Vec<_>>();
-                groups.sort_by(|left, right| {
-                    left.name
-                        .cmp(&right.name)
-                        .then_with(|| left.id.cmp(&right.id))
-                });
-                (
-                    user_id,
-                    GatewayUserGroupPolicySets {
-                        assigned_groups: groups.clone(),
-                        effective_groups: groups,
-                    },
-                )
-            })
-            .collect())
+        for list in by_user.values_mut() {
+            list.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        }
+        Ok(by_user)
     }
 }
 
@@ -1069,29 +967,6 @@ impl GatewayDataState {
 }
 
 impl GatewayDataState {
-    pub(crate) async fn regenerate_management_token_secret_for_user(
-        &self,
-        mutation: &RegenerateManagementTokenSecret,
-        user_id: &str,
-    ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        match self.pg().map(aether_db::PostgresBackend::management_tokens) {
-            Some(repository) => match repository
-                .regenerate_management_token_secret_for_user(mutation, user_id)
-                .await
-            {
-                Ok(Some(token)) => Ok(LocalMutationOutcome::Applied(token)),
-                Ok(None) => Ok(LocalMutationOutcome::NotFound),
-                Err(DataLayerError::InvalidInput(detail)) => {
-                    Ok(LocalMutationOutcome::Invalid(detail))
-                }
-                Err(err) => Err(err),
-            },
-            None => Ok(LocalMutationOutcome::Unavailable),
-        }
-    }
-}
-
-impl GatewayDataState {
     pub(crate) async fn register_local_auth_user_with_wallet_outcome(
         &self,
         email: Option<String>,
@@ -1177,23 +1052,6 @@ impl GatewayDataState {
 }
 
 impl GatewayDataState {
-    pub(crate) async fn update_management_token_for_user(
-        &self,
-        record: &UpdateManagementTokenRecord,
-        user_id: &str,
-    ) -> Result<LocalMutationOutcome<StoredManagementToken>, DataLayerError> {
-        let Some(pg) = self.pg() else {
-            return Ok(LocalMutationOutcome::Unavailable);
-        };
-        Self::map_opt_mutation(
-            pg.management_tokens()
-                .update_management_token_for_user(record, user_id)
-                .await,
-        )
-    }
-}
-
-impl GatewayDataState {
     pub(crate) async fn update_user_api_key_basic_if_unlocked(
         &self,
         record: aether_db::repository::auth::UpdateUserApiKeyBasicRecord,
@@ -1220,25 +1078,9 @@ impl GatewayDataState {
         let Some(repository) = self.pg().map(aether_db::PostgresBackend::auth_api_keys) else {
             return Ok(None);
         };
-        let id = record.api_key_id.clone();
-        let updated = if self.postgres.is_some() {
-            repository
-                .update_user_api_key_with_admission_if_unlocked(record, &document)
-                .await?
-        } else {
-            let updated = repository
-                .update_user_api_key_basic_if_unlocked(record)
-                .await?;
-            if updated.is_some() {
-                self.store_scoped_admission_document(
-                    aether_db::repository::admission::AdmissionScopeKind::ApiKey,
-                    &id,
-                    &document,
-                )
-                .await?;
-            }
-            updated
-        };
+        let updated = repository
+            .update_user_api_key_with_admission_if_unlocked(record, &document)
+            .await?;
         self.enrich_optional_api_key_export_record(updated).await
     }
 }
@@ -1368,70 +1210,29 @@ impl GatewayDataState {
             ));
         }
 
-        let database_backend_has_atomic_guard = self.postgres.is_some();
-        let wallet_removed = if let Some(wallet_id) = wallet_id {
-            let removed = self
+        let Some(pg) = self.pg() else {
+            return Ok(false);
+        };
+        if let Some(wallet_id) = wallet_id {
+            if !self
                 .delete_provisional_auth_user_wallet(wallet_id, user_id)
-                .await?;
-            if !removed {
-                // The caller supplied an ownership token for a specific
-                // wallet. If that row still exists, an owner-only lookup is
-                // not enough to justify deleting the user: the row may be
-                // funded, attached to another owner, or simply ineligible
-                // for provisional cleanup.
-                let exact_wallet_exists = match self.pg().map(aether_db::PostgresBackend::wallets) {
-                    Some(repository) => repository
-                        .find(aether_db::repository::wallet::WalletLookupKey::WalletId(
-                            wallet_id,
-                        ))
-                        .await?
-                        .is_some(),
-                    None => self.pg().is_some(),
-                };
-                if exact_wallet_exists {
-                    return Err(DataLayerError::UnexpectedValue(format!(
-                        "refusing to delete provisional auth user {user_id}: supplied wallet still exists"
-                    )));
-                }
-                let wallet_exists = self.wallet_exists_for_user_or_api_key(user_id).await?;
-                if wallet_exists {
+                .await?
+            {
+                // The supplied wallet survived provisional cleanup: it may be
+                // funded or owned elsewhere, so the user must stay too.
+                let wallets = pg.wallets();
+                let lookup = aether_db::repository::wallet::WalletLookupKey::WalletId(wallet_id);
+                if wallets.find(lookup).await?.is_some()
+                    || self.wallet_exists_for_user_or_api_key(user_id).await?
+                {
                     return Err(DataLayerError::UnexpectedValue(format!(
                         "refusing to delete provisional auth user {user_id}: wallet is not eligible for rollback"
                     )));
                 }
             }
-            // Removing the supplied wallet does not prove that it was the
-            // user's only financial reference. Check again before falling
-            // through to the user deletion path when no SQL atomic guard is
-            // available (notably in-memory/test repositories).
-            if removed && !database_backend_has_atomic_guard {
-                if self.wallet_exists_for_user_or_api_key(user_id).await? {
-                    return Err(DataLayerError::UnexpectedValue(format!(
-                        "refusing to delete provisional auth user {user_id}: another wallet reference exists"
-                    )));
-                }
-            }
-            removed
-        } else if database_backend_has_atomic_guard {
-            // The SQL user repository performs the wallet-absence check in the
-            // same transaction as deletion.  A separate read here would
-            // reintroduce the provisioning TOCTOU race.
-            false
-        } else {
-            let wallet_exists = self.wallet_exists_for_user_or_api_key(user_id).await?;
-            if wallet_exists {
-                return Err(DataLayerError::UnexpectedValue(format!(
-                    "refusing to delete provisional auth user {user_id}: wallet ownership is unknown"
-                )));
-            }
-            false
-        };
-        let _ = wallet_removed;
-        if database_backend_has_atomic_guard {
-            self.delete_local_auth_user_if_wallet_absent(user_id).await
-        } else {
-            self.delete_local_auth_user(user_id).await
         }
+        // The guarded delete re-checks wallet absence in its own transaction.
+        self.delete_local_auth_user_if_wallet_absent(user_id).await
     }
 }
 
@@ -1444,52 +1245,24 @@ impl GatewayDataState {
         &self,
         user_id: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(repository) = self.pg().map(aether_db::PostgresBackend::wallets) else {
-            // A writer without a reader cannot prove wallet absence. Preserve
-            // the existing conservative behavior used by rollback callers.
-            return Ok(self.pg().is_some());
+        let Some(wallets) = self.pg().map(aether_db::PostgresBackend::wallets) else {
+            return Ok(false);
         };
-
-        if repository
-            .find(aether_db::repository::wallet::WalletLookupKey::UserId(
-                user_id,
-            ))
-            .await?
-            .is_some()
-        {
+        let lookup = aether_db::repository::wallet::WalletLookupKey::UserId(user_id);
+        if wallets.find(lookup).await?.is_some() {
             return Ok(true);
         }
-
-        if self.has_auth_api_key_reader() {
-            let user_ids = vec![user_id.to_string()];
-            let api_key_ids = self
-                .list_auth_api_key_export_records_by_user_ids(&user_ids)
+        let key_ids: Vec<String> = self
+            .list_auth_api_key_export_records_by_user_ids(&[user_id.to_string()])
+            .await?
+            .into_iter()
+            .map(|record| record.api_key_id.clone())
+            .collect();
+        Ok(!key_ids.is_empty()
+            && !wallets
+                .list_wallets_by_api_key_ids(&key_ids)
                 .await?
-                .into_iter()
-                .map(|record| record.api_key_id.clone())
-                .collect::<Vec<_>>();
-            if api_key_ids.is_empty() {
-                return Ok(false);
-            }
-            return Ok(!repository
-                .list_wallets_by_api_key_ids(&api_key_ids)
-                .await?
-                .is_empty());
-        }
-
-        // Without an auth-key reader, inspect the wallet owner type directly.
-        // A single-row page is enough to establish that an API-key wallet
-        // exists while avoiding an unbounded read during error compensation.
-        let page = repository
-            .list_admin_wallets(&aether_db::repository::wallet::AdminWalletListQuery {
-                user_id: None,
-                status: None,
-                owner_type: Some("api_key".to_string()),
-                limit: 1,
-                offset: 0,
-            })
-            .await?;
-        Ok(page.total > 0)
+                .is_empty())
     }
 }
 
@@ -1499,20 +1272,16 @@ pg_delegate! {
     find_user_auth_by_id(user_id: &str) -> Option<StoredUserAuthRecord> => users.find_user_auth_by_id(user_id) else Ok(None);
     find_user_auth_by_identifier(identifier: &str) -> Option<StoredUserAuthRecord> => users.find_user_auth_by_identifier(identifier) else Ok(None);
     list_user_group_members(group_id: &str) -> Vec<aether_db::repository::users::StoredUserGroupMember> => users.list_user_group_members(group_id) else Ok(Vec::new());
-    replace_user_group_members(group_id: &str, user_ids: &[String]) -> Vec<aether_db::repository::users::StoredUserGroupMember> => users.replace_user_group_members(group_id, user_ids) else Ok(Vec::new());
     list_user_group_memberships_by_user_ids(user_ids: &[String]) -> Vec<aether_db::repository::users::StoredUserGroupMembership> => users.list_user_group_memberships_by_user_ids(user_ids) else Ok(Vec::new());
     add_user_to_group(group_id: &str, user_id: &str) -> bool => users.add_user_to_group(group_id, user_id) else Ok(false);
     list_user_oauth_links(user_id: &str) -> Vec<StoredUserOAuthLinkSummary> => users.list_user_oauth_links(user_id) else Ok(Vec::new());
     create_oauth_auth_user(email: Option<String>, email_verified: bool, username: String, created_at: chrono::DateTime<chrono::Utc>) -> Option<StoredUserAuthRecord> => users.create_oauth_auth_user(email, email_verified, username, created_at) else Ok(None);
-    read_user_preferences(user_id: &str) -> Option<StoredUserPreferenceRecord> => users.read_user_preferences(user_id) else Ok(None);
     write_user_preferences(preferences: &StoredUserPreferenceRecord) -> Option<StoredUserPreferenceRecord> => users.write_user_preferences(preferences) else Ok(None);
     find_user_session(user_id: &str, session_id: &str) -> Option<StoredUserSessionRecord> => users.find_user_session(user_id, session_id) else Ok(None);
-    list_user_sessions(user_id: &str) -> Vec<StoredUserSessionRecord> => users.list_user_sessions(user_id) else Ok(Vec::new());
     create_user_session(session: &StoredUserSessionRecord) -> Option<StoredUserSessionRecord> => users.create_user_session(session) else Ok(None);
     update_user_model_capability_settings(user_id: &str, settings: Option<serde_json::Value>) -> Option<serde_json::Value> => users.update_user_model_capability_settings(user_id, settings) else Ok(None);
     update_user_feature_settings(user_id: &str, settings: Option<serde_json::Value>) -> Option<serde_json::Value> => users.update_user_feature_settings(user_id, settings) else Ok(None);
     update_local_auth_user_profile(user_id: &str, email_present: bool, email: Option<String>, email_verified: Option<bool>, username: Option<String>) -> Option<StoredUserAuthRecord> => users.update_local_auth_user_profile(user_id, email_present, email, email_verified, username) else Ok(None);
-    #[allow(dead_code)]
     create_local_auth_user(email: Option<String>, email_verified: bool, username: String, password_hash: String) -> Option<StoredUserAuthRecord> => users.create_local_auth_user(email, email_verified, username, password_hash) else Ok(None);
     touch_auth_user_last_login(user_id: &str, logged_in_at: chrono::DateTime<chrono::Utc>) -> bool => users.touch_auth_user_last_login(user_id, logged_in_at) else Ok(false);
     #[allow(dead_code)]
@@ -1526,27 +1295,18 @@ pg_delegate! {
     update_auth_api_key_wallet_snapshot(api_key_id: &str, balance: f64, limit_mode: &str, currency: &str, status: &str, total_consumed: f64, updated_at_unix_secs: Option<u64>) -> Option<StoredWalletSnapshot> => wallets.update_auth_api_key_wallet_snapshot(api_key_id, balance, limit_mode, currency, status, total_consumed, updated_at_unix_secs) else Ok(None);
     count_active_admin_users() -> u64 => users.count_active_admin_users() else Ok(0);
     touch_user_session(user_id: &str, session_id: &str, touched_at: chrono::DateTime<chrono::Utc>, ip_address: Option<&str>, user_agent: Option<&str>) -> bool => users.touch_user_session(user_id, session_id, touched_at, ip_address, user_agent) else Ok(false);
-    update_user_session_device_label(user_id: &str, session_id: &str, device_label: &str, updated_at: chrono::DateTime<chrono::Utc>) -> bool => users.update_user_session_device_label(user_id, session_id, device_label, updated_at) else Ok(false);
     #[allow(clippy::too_many_arguments)]
     rotate_user_session_refresh_token(user_id: &str, session_id: &str, previous_refresh_token_hash: &str, next_refresh_token_hash: &str, rotated_at: chrono::DateTime<chrono::Utc>, expires_at: chrono::DateTime<chrono::Utc>, ip_address: Option<&str>, user_agent: Option<&str>) -> bool => users.rotate_user_session_refresh_token(user_id, session_id, previous_refresh_token_hash, next_refresh_token_hash, rotated_at, expires_at, ip_address, user_agent) else Ok(false);
     revoke_user_session(user_id: &str, session_id: &str, revoked_at: chrono::DateTime<chrono::Utc>, reason: &str) -> bool => users.revoke_user_session(user_id, session_id, revoked_at, reason) else Ok(false);
-    revoke_all_user_sessions(user_id: &str, revoked_at: chrono::DateTime<chrono::Utc>, reason: &str) -> u64 => users.revoke_all_user_sessions(user_id, revoked_at, reason) else Ok(0);
     list_oauth_provider_configs() -> Vec<StoredOAuthProviderConfig> => oauth_providers.list_oauth_provider_configs() else Ok(Vec::new());
     get_oauth_provider_config(provider_type: &str) -> Option<StoredOAuthProviderConfig> => oauth_providers.get_oauth_provider_config(provider_type) else Ok(None);
     count_locked_users_if_oauth_provider_disabled(provider_type: &str) -> usize => oauth_providers.count_locked_users_if_provider_disabled(provider_type, false) else Ok(0);
-    list_management_tokens(query: &ManagementTokenListQuery) -> StoredManagementTokenListPage => management_tokens.list_management_tokens(query) else Ok(StoredManagementTokenListPage { items: Vec::new(), total: 0, });
-    get_management_token_with_user(token_id: &str) -> Option<StoredManagementTokenWithUser> => management_tokens.get_management_token_with_user(token_id) else Ok(None);
-    get_management_token_with_user_by_hash(token_hash: &str) -> Option<StoredManagementTokenWithUser> => management_tokens.get_management_token_with_user_by_hash(token_hash) else Ok(None);
-    delete_management_token(token_id: &str) -> bool => management_tokens.delete_management_token(token_id) else Ok(false);
-    set_management_token_active(token_id: &str, is_active: bool) -> Option<StoredManagementToken> => management_tokens.set_management_token_active(token_id, is_active) else Ok(None);
     set_user_api_key_locked(user_id: &str, api_key_id: &str, is_locked: bool) -> bool => auth_api_keys.set_user_api_key_locked(user_id, api_key_id, is_locked) else Ok(false);
     #[allow(clippy::too_many_arguments)]
     bind_user_oauth_link(user_id: &str, provider_type: &str, provider_user_id: &str, provider_username: Option<&str>, provider_email: Option<&str>, extra_data: Option<serde_json::Value>, linked_at: chrono::DateTime<chrono::Utc>, provider_enabled_snapshot: bool, session_expectation: Option<&BindUserOAuthLinkSessionExpectation>) -> BindUserOAuthLinkOutcome => users.bind_user_oauth_link_if_provider_enabled(user_id, provider_type, provider_user_id, provider_username, provider_email, extra_data, linked_at, provider_enabled_snapshot, session_expectation) else Ok(BindUserOAuthLinkOutcome::UserNotFound);
-    change_local_auth_password_and_revoke_sessions(user_id: &str, current_session_id: &str, expected_password_hash: Option<&str>, next_password_hash: String, changed_at: chrono::DateTime<chrono::Utc>) -> bool => users.change_local_auth_password_and_revoke_sessions(user_id, current_session_id, expected_password_hash, next_password_hash, changed_at) else Ok(false);
     compare_and_swap_api_key_ciphertext(mutation: &aether_db::repository::auth::CompareAndSwapAuthApiKeyCiphertext) -> bool => auth_api_keys.compare_and_swap_api_key_ciphertext(mutation) else Ok(false);
     compare_and_swap_oauth_provider_client_secret(provider_type: &str, expected: &str, replacement: &str) -> bool => oauth_providers.compare_and_swap_oauth_provider_client_secret(provider_type, expected, replacement) else Ok(false);
     create_user_session_if_password_matches(session: &StoredUserSessionRecord, expected_password_hash: &str) -> Option<StoredUserSessionRecord> => users.create_user_session_if_password_matches(session, expected_password_hash) else Ok(None);
-    delete_management_token_for_user(token_id: &str, user_id: &str) -> bool => management_tokens.delete_management_token_for_user(token_id, user_id) else Ok(false);
     has_oauth_links_for_provider(provider_type: &str) -> bool => users.has_oauth_links_for_provider(provider_type) else Ok(false);
     reset_local_auth_user_password_and_revoke_sessions(user_id: &str, password_hash: String, changed_at: chrono::DateTime<chrono::Utc>) -> bool => users.reset_local_auth_user_password_and_revoke_sessions(user_id, password_hash, changed_at) else Ok(false);
     restore_api_key_if_matches(expected: &StoredAuthApiKeyExportRecord, restored: &StoredAuthApiKeyExportRecord) -> bool => auth_api_keys.restore_api_key_if_matches(expected, restored) else Ok(false);
@@ -1555,7 +1315,6 @@ pg_delegate! {
     restore_local_auth_user_state_if_matches(expected_auth: &aether_db::repository::users::StoredUserAuthRecord, restored_auth: &aether_db::repository::users::StoredUserAuthRecord, expected_export: &aether_db::repository::users::StoredUserExportRow, restored_export: &aether_db::repository::users::StoredUserExportRow, expected_model_capability_settings: Option<&serde_json::Value>, restored_model_capability_settings: Option<serde_json::Value>, expected_feature_settings: Option<&serde_json::Value>, restored_feature_settings: Option<serde_json::Value>) -> bool => users.restore_local_auth_user_state_if_matches(expected_auth, restored_auth, expected_export, restored_export, expected_model_capability_settings, restored_model_capability_settings, expected_feature_settings, restored_feature_settings) else Ok(false);
     restore_user_group_if_matches(expected: &aether_db::repository::users::StoredUserGroup, restored: &aether_db::repository::users::StoredUserGroup) -> bool => users.restore_user_group_if_matches(expected, restored) else Ok(false);
     restore_user_groups_if_matches(user_id: &str, expected_group_ids: &[String], restored_group_ids: &[String]) -> bool => users.restore_user_groups_if_matches(user_id, expected_group_ids, restored_group_ids) else Ok(false);
-    set_management_token_active_for_user(token_id: &str, user_id: &str, is_active: bool) -> Option<StoredManagementToken> => management_tokens.set_management_token_active_for_user(token_id, user_id, is_active) else Ok(None);
     set_user_api_key_active_if_unlocked(user_id: &str, api_key_id: &str, is_active: bool) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_active_if_unlocked(user_id, api_key_id, is_active) else Ok(None);
     set_user_api_key_allowed_providers_if_unlocked(user_id: &str, api_key_id: &str, allowed_providers: Option<Vec<String>>) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_allowed_providers_if_unlocked(user_id, api_key_id, allowed_providers) else Ok(None);
     set_user_api_key_force_capabilities_if_unlocked(user_id: &str, api_key_id: &str, force_capabilities: Option<serde_json::Value>) -> Option<StoredAuthApiKeyExportRecord> => auth_api_keys.set_user_api_key_force_capabilities_if_unlocked(user_id, api_key_id, force_capabilities) else Ok(None);

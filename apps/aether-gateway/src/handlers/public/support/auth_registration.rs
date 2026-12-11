@@ -13,7 +13,11 @@ use super::{
     AUTH_REGISTER_RATE_LIMIT, AUTH_SEND_VERIFICATION_RATE_LIMIT,
     AUTH_VERIFICATION_STATUS_RATE_LIMIT, AUTH_VERIFY_EMAIL_RATE_LIMIT,
 };
-use axum::response::IntoResponse;
+use crate::api::http::ApiError;
+use crate::api::me::{UserError, UserResult};
+use crate::api::public::{PublicContext, PublicRouteSpec, PublicRoutes};
+use axum::extract::State;
+use axum::routing::MethodFilter as M;
 use serde::Deserialize;
 use std::net::IpAddr;
 
@@ -21,15 +25,6 @@ const AUTH_REGISTRATION_STORAGE_UNAVAILABLE_DETAIL: &str = "注册数据存储�
 const AUTH_REGISTRATION_UNAVAILABLE_DETAIL: &str = "注册暂不可用，请稍后重试";
 const AUTH_REGISTRATION_IDENTITY_UNAVAILABLE_DETAIL: &str = "无法使用该注册信息";
 const AUTH_VERIFICATION_UNAVAILABLE_DETAIL: &str = "邮箱验证暂不可用，请稍后重试";
-
-fn build_auth_internal_error_response(
-    event_name: &'static str,
-    _err: &GatewayError,
-    detail: &'static str,
-) -> Response<Body> {
-    tracing::warn!(event_name, "public authentication request failed");
-    build_auth_error_response(http::StatusCode::INTERNAL_SERVER_ERROR, detail, false)
-}
 
 #[derive(Deserialize)]
 struct AuthRegisterRequest {
@@ -116,48 +111,6 @@ fn validate_auth_register_username(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-pub(crate) fn validate_auth_register_password(password: &str, policy: &str) -> Result<(), String> {
-    if password.is_empty() {
-        return Err("密码不能为空".to_string());
-    }
-    if password.as_bytes().len() > 72 {
-        return Err("密码长度不能超过72字节".to_string());
-    }
-    let min_len = if matches!(policy, "medium" | "strong") {
-        8
-    } else {
-        6
-    };
-    if password.chars().count() < min_len {
-        return Err(format!("密码长度至少为{min_len}个字符"));
-    }
-    if policy == "medium" {
-        if !password.chars().any(|ch| ch.is_ascii_alphabetic()) {
-            return Err("密码必须包含至少一个字母".to_string());
-        }
-        if !password.chars().any(|ch| ch.is_ascii_digit()) {
-            return Err("密码必须包含至少一个数字".to_string());
-        }
-    } else if policy == "strong" {
-        if !password.chars().any(|ch| ch.is_ascii_uppercase()) {
-            return Err("密码必须包含至少一个大写字母".to_string());
-        }
-        if !password.chars().any(|ch| ch.is_ascii_lowercase()) {
-            return Err("密码必须包含至少一个小写字母".to_string());
-        }
-        if !password.chars().any(|ch| ch.is_ascii_digit()) {
-            return Err("密码必须包含至少一个数字".to_string());
-        }
-        if !password
-            .chars()
-            .any(|ch| r#"!@#$%^&*()_+-=[]{};:'",.<>?/\|`~"#.contains(ch))
-        {
-            return Err("密码必须包含至少一个特殊字符".to_string());
-        }
-    }
-    Ok(())
-}
-
 struct RegistrationPrivacyPolicySettings {
     enabled: bool,
     version: String,
@@ -175,16 +128,6 @@ async fn read_registration_privacy_policy_settings(
     Ok(RegistrationPrivacyPolicySettings {
         enabled: system_config_bool(enabled.as_ref(), false),
         version: system_config_string(version.as_ref()).unwrap_or_else(|| "1".to_string()),
-    })
-}
-
-pub(crate) async fn auth_password_policy_level(state: &AppState) -> Result<String, GatewayError> {
-    let config = state
-        .read_system_config_json_value("password_policy_level")
-        .await?;
-    Ok(match system_config_string(config.as_ref()) {
-        Some(value) if matches!(value.as_str(), "weak" | "medium" | "strong") => value,
-        _ => "weak".to_string(),
     })
 }
 
@@ -224,525 +167,285 @@ async fn validate_auth_email_suffix(
     Ok(Ok(()))
 }
 
-pub(super) async fn handle_auth_send_verification_code(
-    state: &AppState,
-    headers: &http::HeaderMap,
-    client_ip: IpAddr,
-    request_body: Option<&axum::body::Bytes>,
-) -> Response<Body> {
-    if let Err(response) =
-        enforce_auth_ip_rate_limit(state, AUTH_SEND_VERIFICATION_RATE_LIMIT, client_ip).await
-    {
-        return response;
+pub(crate) fn routes(routes: PublicRoutes) -> PublicRoutes {
+    let auth = |kind| PublicRouteSpec::new("auth", kind, "user:auth");
+    routes
+        .handle(
+            M::POST,
+            "/api/auth/send-verification-code",
+            auth("send_verification_code"),
+            send_verification_code,
+        )
+        .handle(M::POST, "/api/auth/register", auth("register"), register)
+        .handle(
+            M::POST,
+            "/api/auth/verify-email",
+            auth("verify_email"),
+            verify_email,
+        )
+        .handle(
+            M::POST,
+            "/api/auth/verification-status",
+            auth("verification_status"),
+            verification_status,
+        )
+}
+
+fn client_ip(context: &PublicContext) -> IpAddr {
+    let ip = context
+        .0
+        .client_ip
+        .as_deref()
+        .and_then(|ip| ip.parse().ok());
+    ip.unwrap_or(IpAddr::from([0, 0, 0, 0]))
+}
+
+fn fail(status: http::StatusCode, detail: impl Into<std::borrow::Cow<'static, str>>) -> UserError {
+    UserError::from(ApiError::Detail(status, detail.into()))
+}
+
+fn invalid(detail: impl Into<std::borrow::Cow<'static, str>>) -> UserError {
+    fail(http::StatusCode::BAD_REQUEST, detail)
+}
+
+/// Rejections already rendered as responses (rate limits).
+fn rejected(response: Response<Body>) -> UserError {
+    UserError::from(ApiError::Response(response))
+}
+
+/// A JSON body; `missing`/`malformed` are the details for an empty or bad one.
+fn parse<T: serde::de::DeserializeOwned>(
+    body: &[u8],
+    missing: &'static str,
+    malformed: &'static str,
+) -> UserResult<T> {
+    if body.is_empty() {
+        return Err(invalid(missing));
     }
-    let Some(request_body) = request_body else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "请求数据验证失败", false);
-    };
-    let payload = match serde_json::from_slice::<AuthEmailRequest>(request_body) {
-        Ok(value) => value,
-        Err(_) => {
-            return build_auth_error_response(
-                http::StatusCode::BAD_REQUEST,
-                "请求数据验证失败",
-                false,
-            );
-        }
-    };
-    let Some(email) = normalize_auth_email(&payload.email) else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "邮箱格式无效", false);
-    };
-    if let Err(response) =
-        enforce_auth_identity_rate_limit(state, AUTH_SEND_VERIFICATION_RATE_LIMIT, &email).await
-    {
-        return response;
-    }
+    serde_json::from_slice(body).map_err(|_| invalid(malformed))
+}
 
-    match validate_auth_email_suffix(state, &email).await {
-        Ok(Ok(())) => {}
-        Ok(Err(detail)) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
-        }
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_send_verification_email_policy_lookup_failed",
-                &err,
-                AUTH_VERIFICATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    }
+type Instant = Option<chrono::DateTime<chrono::Utc>>;
 
-    let smtp_config = match read_auth_smtp_config(state).await {
-        Ok(Some(value)) => value,
-        Ok(None) => {
-            return build_auth_error_response(
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                "发送验证码失败，请稍后重试",
-                false,
-            );
-        }
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_send_verification_smtp_lookup_failed",
-                &err,
-                AUTH_VERIFICATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
+/// When a pending code was issued and when it expires.
+fn code_window(created_at: &str) -> (Instant, Instant) {
+    let created = chrono::DateTime::parse_from_rfc3339(created_at)
+        .ok()
+        .map(|value| value.with_timezone(&chrono::Utc));
+    let expires =
+        created.map(|at| at + chrono::Duration::minutes(auth_verification_code_expire_minutes()));
+    (created, expires)
+}
 
-    let now = auth_now();
-    if let Ok(Some(stored)) = read_auth_email_verification_code(state, &email).await {
-        let created_at = chrono::DateTime::parse_from_rfc3339(&stored.created_at)
-            .ok()
-            .map(|value| value.with_timezone(&chrono::Utc));
-        let expires_at = created_at.map(|value| {
-            value + chrono::Duration::minutes(auth_verification_code_expire_minutes())
-        });
-        if expires_at.is_some_and(|value| value <= now) {
-            let _ = clear_auth_email_pending_code(state, &email).await;
-        } else if let Some(created_at) = created_at {
-            let elapsed = now.signed_duration_since(created_at).num_seconds();
-            let remaining = auth_verification_send_cooldown_seconds() - elapsed;
-            if remaining > 0 {
-                return build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    format!("请在 {remaining} 秒后重试"),
-                    false,
-                );
-            }
-        }
-    }
-
-    let expire_minutes = auth_verification_code_expire_minutes();
-    let code = generate_auth_verification_code();
-    let verification_token = generate_auth_verification_token();
-    let email_message =
-        match build_auth_verification_email(state, &email, &code, expire_minutes).await {
-            Ok(value) => value,
-            Err(err) => {
-                return build_auth_internal_error_response(
-                    "auth_verification_email_render_failed",
-                    &err,
-                    AUTH_VERIFICATION_UNAVAILABLE_DETAIL,
-                );
-            }
-        };
-
-    if let Err(err) = store_auth_email_verification_code(
-        state,
-        &email,
-        &code,
-        &verification_token,
-        now,
-        u64::try_from(expire_minutes.saturating_mul(60)).unwrap_or(300),
-    )
-    .await
-    {
-        return build_auth_internal_error_response(
-            "auth_verification_challenge_store_failed",
-            &err,
-            AUTH_VERIFICATION_UNAVAILABLE_DETAIL,
-        );
-    }
-
-    if let Err(err) = send_auth_email(state, smtp_config, email_message).await {
-        tracing::warn!(
-            event_name = "auth_verification_email_send_failed",
-            error = %crate::error::redact_error_debug(&err),
-            "failed to send authentication verification email"
-        );
-        let _ = clear_auth_email_pending_code(state, &email).await;
-        return build_auth_error_response(
+async fn send_verification_code(
+    State(state): State<AppState>,
+    context: PublicContext,
+    body: axum::body::Bytes,
+) -> UserResult<Response<Body>> {
+    let limit = AUTH_SEND_VERIFICATION_RATE_LIMIT;
+    let ip = client_ip(&context);
+    enforce_auth_ip_rate_limit(&state, limit, ip)
+        .await
+        .map_err(rejected)?;
+    let body: AuthEmailRequest = parse(&body, "请求数据验证失败", "请求数据验证失败")?;
+    let email = normalize_auth_email(&body.email).ok_or_else(|| invalid("邮箱格式无效"))?;
+    enforce_auth_identity_rate_limit(&state, limit, &email)
+        .await
+        .map_err(rejected)?;
+    validate_auth_email_suffix(&state, &email)
+        .await?
+        .map_err(invalid)?;
+    let send_failed = || {
+        fail(
             http::StatusCode::INTERNAL_SERVER_ERROR,
             "发送验证码失败，请稍后重试",
-            false,
-        );
+        )
+    };
+    let smtp = read_auth_smtp_config(&state)
+        .await?
+        .ok_or_else(send_failed)?;
+    let now = auth_now();
+    if let Ok(Some(stored)) = read_auth_email_verification_code(&state, &email).await {
+        match code_window(&stored.created_at) {
+            (_, Some(expires)) if expires <= now => {
+                let _ = clear_auth_email_pending_code(&state, &email).await;
+            }
+            (Some(created), _) => {
+                let elapsed = now.signed_duration_since(created).num_seconds();
+                let remaining = auth_verification_send_cooldown_seconds() - elapsed;
+                if remaining > 0 {
+                    return Err(invalid(format!("请在 {remaining} 秒后重试")));
+                }
+            }
+            _ => {}
+        }
     }
-
-    mark_sensitive_response_no_store(build_auth_json_response(
+    let minutes = auth_verification_code_expire_minutes();
+    let code = generate_auth_verification_code();
+    let token = generate_auth_verification_token();
+    let message = build_auth_verification_email(&state, &email, &code, minutes).await?;
+    let ttl = u64::try_from(minutes.saturating_mul(60)).unwrap_or(300);
+    store_auth_email_verification_code(&state, &email, &code, &token, now, ttl).await?;
+    if let Err(error) = send_auth_email(&state, smtp, message).await {
+        tracing::warn!(
+            event_name = "auth_verification_email_send_failed",
+            error = %crate::error::redact_error_debug(&error),
+            "failed to send authentication verification email"
+        );
+        let _ = clear_auth_email_pending_code(&state, &email).await;
+        return Err(send_failed());
+    }
+    Ok(mark_sensitive_response_no_store(build_auth_json_response(
         http::StatusCode::OK,
         json!({
             "message": "验证码已发送，请查收邮件",
             "success": true,
-            "expire_minutes": expire_minutes,
-            "verification_token": verification_token,
+            "expire_minutes": minutes,
+            "verification_token": token,
         }),
         None,
-    ))
+    )))
 }
 
-pub(super) async fn handle_auth_register(
-    state: &AppState,
-    headers: &http::HeaderMap,
-    client_ip: IpAddr,
-    request_body: Option<&axum::body::Bytes>,
-) -> Response<Body> {
-    if let Err(response) =
-        enforce_auth_ip_rate_limit(state, AUTH_REGISTER_RATE_LIMIT, client_ip).await
-    {
-        return response;
-    }
-    let Some(request_body) = request_body else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "缺少请求体", false);
-    };
-    let payload = match serde_json::from_slice::<AuthRegisterRequest>(request_body) {
-        Ok(value) => value,
-        Err(_) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, "输入验证失败", false)
-        }
-    };
-    let email = match normalize_auth_optional_email(payload.email.as_deref()) {
-        Ok(value) => value,
-        Err(detail) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
-        }
-    };
-    let username = match validate_auth_register_username(&payload.username) {
-        Ok(value) => value,
-        Err(detail) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
-        }
-    };
+async fn config_flag(state: &AppState, key: &str) -> Result<bool, GatewayError> {
+    let value = state.read_system_config_json_value(key).await?;
+    Ok(system_config_bool(value.as_ref(), false))
+}
+
+async fn register(
+    State(state): State<AppState>,
+    context: PublicContext,
+    body: axum::body::Bytes,
+) -> UserResult<Response<Body>> {
+    let limit = AUTH_REGISTER_RATE_LIMIT;
+    let ip = client_ip(&context);
+    enforce_auth_ip_rate_limit(&state, limit, ip)
+        .await
+        .map_err(rejected)?;
+    let body: AuthRegisterRequest = parse(&body, "缺少请求体", "输入验证失败")?;
+    let email = normalize_auth_optional_email(body.email.as_deref()).map_err(invalid)?;
+    let username = validate_auth_register_username(&body.username).map_err(invalid)?;
     if let Some(email) = email.as_deref() {
-        if let Err(response) =
-            enforce_auth_identity_rate_limit(state, AUTH_REGISTER_RATE_LIMIT, email).await
-        {
-            return response;
-        }
+        enforce_auth_identity_rate_limit(&state, limit, email)
+            .await
+            .map_err(rejected)?;
     }
-    let username_rate_limit_identity = format!("username:{}", username.to_ascii_lowercase());
-    if let Err(response) = enforce_auth_identity_rate_limit(
-        state,
-        AUTH_REGISTER_RATE_LIMIT,
-        &username_rate_limit_identity,
-    )
-    .await
-    {
-        return response;
-    }
-    let password_policy = match auth_password_policy_level(state).await {
-        Ok(value) => value,
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_password_policy_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
-    if let Err(detail) = validate_auth_register_password(&payload.password, &password_policy) {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
-    }
-
-    let enable_registration = match state
-        .read_system_config_json_value("enable_registration")
+    let username_identity = format!("username:{}", username.to_ascii_lowercase());
+    enforce_auth_identity_rate_limit(&state, limit, &username_identity)
         .await
-    {
-        Ok(value) => system_config_bool(value.as_ref(), false),
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_enabled_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
-    if !enable_registration {
-        return build_auth_error_response(http::StatusCode::FORBIDDEN, "系统暂不开放注册", false);
+        .map_err(rejected)?;
+    let policy = crate::api::admin::users::password_policy(&state).await?;
+    crate::api::admin::users::validate_password(&body.password, &policy).map_err(invalid)?;
+    if !config_flag(&state, "enable_registration").await? {
+        return Err(fail(http::StatusCode::FORBIDDEN, "系统暂不开放注册"));
     }
-    let privacy_policy = match read_registration_privacy_policy_settings(state).await {
-        Ok(value) => value,
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_privacy_policy_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
-    if privacy_policy.enabled {
-        let accepted = payload.privacy_policy_accepted.unwrap_or(false);
-        let accepted_version = payload
-            .privacy_policy_version
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or_default();
-        if !accepted || accepted_version != privacy_policy.version {
-            return build_auth_error_response(
-                http::StatusCode::BAD_REQUEST,
-                "请先阅读并同意当前版本的隐私政策",
-                false,
-            );
-        }
-    }
-
-    let email_configured = match auth_registration_email_configured(state).await {
-        Ok(value) => value,
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_email_configuration_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
-    let require_verification = match state
-        .read_system_config_json_value("require_email_verification")
-        .await
+    let privacy = read_registration_privacy_policy_settings(&state).await?;
+    let accepted = body.privacy_policy_version.as_deref().map(str::trim);
+    if privacy.enabled
+        && (body.privacy_policy_accepted != Some(true)
+            || accepted.unwrap_or_default() != privacy.version)
     {
-        Ok(value) => system_config_bool(value.as_ref(), false),
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_verification_policy_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
+        return Err(invalid("请先阅读并同意当前版本的隐私政策"));
+    }
+    let email_configured = auth_registration_email_configured(&state).await?;
+    let require_verification = config_flag(&state, "require_email_verification").await?;
     if require_verification && !email_configured {
         tracing::error!(
             event_name = "auth_registration_verification_channel_unavailable",
             "email verification is required but SMTP delivery is not configured"
         );
-        return build_auth_error_response(
+        return Err(fail(
             http::StatusCode::SERVICE_UNAVAILABLE,
             AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            false,
-        );
+        ));
     }
-
-    if require_verification && email.is_none() {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "系统要求邮箱验证，请填写邮箱",
-            false,
-        );
-    }
-    let email_verification_token = payload
+    let token = body
         .email_verification_token
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if require_verification && email_verification_token.is_none() {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "请先完成邮箱验证。请发送验证码并验证后再注册。",
-            false,
-        );
-    }
+    // Proof of a verified email, required when verification is on.
+    let proof = match (require_verification, email.as_deref(), token) {
+        (false, _, _) => None,
+        (true, None, _) => return Err(invalid("系统要求邮箱验证，请填写邮箱")),
+        (true, Some(_), None) => {
+            return Err(invalid("请先完成邮箱验证。请发送验证码并验证后再注册。"))
+        }
+        (true, Some(email), Some(token)) => Some((email, token)),
+    };
+    let taken = || invalid(AUTH_REGISTRATION_IDENTITY_UNAVAILABLE_DETAIL);
+    let users = state.db()?.users();
     if let Some(email) = email.as_deref() {
-        match validate_auth_email_suffix(state, email).await {
-            Ok(Ok(())) => {}
-            Ok(Err(detail)) => {
-                return build_auth_error_response(http::StatusCode::BAD_REQUEST, detail, false);
-            }
-            Err(err) => {
-                return build_auth_internal_error_response(
-                    "auth_registration_email_policy_lookup_failed",
-                    &err,
-                    AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-                );
+        validate_auth_email_suffix(&state, email)
+            .await?
+            .map_err(invalid)?;
+        if let Some((email, token)) = proof {
+            if !auth_email_is_verified(&state, email, token).await? {
+                return Err(invalid("邮箱验证凭据无效或已过期，请重新验证"));
             }
         }
-        if require_verification {
-            let verification_token = email_verification_token
-                .expect("verified registration requires verification token");
-            match auth_email_is_verified(state, email, verification_token).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    return build_auth_error_response(
-                        http::StatusCode::BAD_REQUEST,
-                        "邮箱验证凭据无效或已过期，请重新验证",
-                        false,
-                    );
-                }
-                Err(err) => {
-                    return build_auth_internal_error_response(
-                        "auth_registration_proof_lookup_failed",
-                        &err,
-                        AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-                    );
-                }
-            }
-        }
-        match state.find_user_auth_by_identifier(email).await {
-            Ok(Some(_)) => {
-                return build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    AUTH_REGISTRATION_IDENTITY_UNAVAILABLE_DETAIL,
-                    false,
-                );
-            }
-            Ok(None) => {}
-            Err(err) => {
-                return build_auth_internal_error_response(
-                    "auth_registration_email_lookup_failed",
-                    &err,
-                    AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-                );
-            }
+        if users.find_user_auth_by_identifier(email).await?.is_some() {
+            return Err(taken());
         }
     }
-    match state.find_user_auth_by_identifier(&username).await {
-        Ok(Some(_)) => {
-            return build_auth_error_response(
-                http::StatusCode::BAD_REQUEST,
-                AUTH_REGISTRATION_IDENTITY_UNAVAILABLE_DETAIL,
-                false,
-            );
-        }
-        Ok(None) => {}
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_username_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    }
-
-    let password_hash = match bcrypt::hash(&payload.password, bcrypt::DEFAULT_COST) {
-        Ok(value) => value,
-        Err(_) => {
-            return build_auth_error_response(
-                http::StatusCode::BAD_REQUEST,
-                "密码长度不能超过72字节",
-                false,
-            );
-        }
-    };
-    let initial_balance = match state
-        .read_system_config_json_value("default_user_initial_balance_usd")
-        .await
+    if users
+        .find_user_auth_by_identifier(&username)
+        .await?
+        .is_some()
     {
-        Ok(value) => system_config_f64(value.as_ref(), 10.0),
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_initial_balance_lookup_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    };
-    if require_verification {
-        let email = email
-            .as_deref()
-            .expect("verified registration requires email");
-        let verification_token =
-            email_verification_token.expect("verified registration requires verification token");
-        match consume_auth_email_registration_proof(state, email, verification_token).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    "邮箱验证凭据无效或已过期，请重新验证",
-                    false,
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    event_name = "auth_email_registration_proof_consume_failed",
-                    error = %crate::error::redact_error_debug(&err),
-                    "failed to consume email registration proof"
-                );
-                return build_auth_error_response(
-                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "注册暂不可用，请稍后重试",
-                    false,
-                );
-            }
+        return Err(taken());
+    }
+    let password_hash = bcrypt::hash(&body.password, bcrypt::DEFAULT_COST)
+        .map_err(|_| invalid("密码长度不能超过72字节"))?;
+    let balance = state
+        .read_system_config_json_value("default_user_initial_balance_usd")
+        .await?;
+    let balance = system_config_f64(balance.as_ref(), 10.0);
+    if let Some((email, token)) = proof {
+        if !consume_auth_email_registration_proof(&state, email, token).await? {
+            return Err(invalid("邮箱验证凭据无效或已过期，请重新验证"));
         }
     }
-    let registration = state
+    let registered = state
+        .data
         .register_local_auth_user_with_wallet_outcome(
             email.clone(),
-            require_verification && email.is_some(),
-            username.clone(),
+            proof.is_some(),
+            username,
             password_hash,
-            initial_balance,
+            balance,
             false,
         )
-        .await;
-    let Some((user, wallet, wallet_created)) = (match registration {
-        Ok(value) => value,
-        Err(GatewayError::Client { status, message }) => {
-            return if matches!(message.as_str(), "邀请码无效" | "不能使用自己的邀请码注册")
-            {
-                (
-                    status,
-                    axum::Json(json!({"detail":message,"code":"INVITE_INVALID"})),
-                )
-                    .into_response()
-            } else {
-                build_auth_error_response(status, message, false)
-            };
-        }
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_registration_create_user_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
-        }
-    }) else {
-        return build_auth_error_response(
+        .await?;
+    let storage_unavailable = || {
+        fail(
             http::StatusCode::SERVICE_UNAVAILABLE,
             AUTH_REGISTRATION_STORAGE_UNAVAILABLE_DETAIL,
-            false,
-        );
+        )
     };
-    let owned_wallet_id = wallet_created.then(|| wallet.id.clone());
-    {
-        if let Err(err) = state
+    let (user, wallet, wallet_created) = registered.ok_or_else(storage_unavailable)?;
+    let owned_wallet = wallet_created.then_some(wallet.id.as_str());
+    let finished = async {
+        state
             .assign_default_group_to_self_registered_user(&user.id)
-            .await
+            .await?;
+        if privacy.enabled
+            && !state
+                .record_user_privacy_policy_acceptance(&user.id, &privacy.version)
+                .await?
         {
-            let _ = state
-                .rollback_provisional_auth_user_with_wallet(&user.id, owned_wallet_id.as_deref())
-                .await;
-            return build_auth_internal_error_response(
-                "auth_registration_default_group_assignment_failed",
-                &err,
-                AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-            );
+            return Err(storage_unavailable());
         }
-        if privacy_policy.enabled {
-            match state
-                .record_user_privacy_policy_acceptance(&user.id, &privacy_policy.version)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    let _ = state
-                        .rollback_provisional_auth_user_with_wallet(
-                            &user.id,
-                            owned_wallet_id.as_deref(),
-                        )
-                        .await;
-                    return build_auth_error_response(
-                        http::StatusCode::SERVICE_UNAVAILABLE,
-                        AUTH_REGISTRATION_STORAGE_UNAVAILABLE_DETAIL,
-                        false,
-                    );
-                }
-                Err(err) => {
-                    let _ = state
-                        .rollback_provisional_auth_user_with_wallet(
-                            &user.id,
-                            owned_wallet_id.as_deref(),
-                        )
-                        .await;
-                    return build_auth_internal_error_response(
-                        "auth_registration_privacy_policy_record_failed",
-                        &GatewayError::from(err),
-                        AUTH_REGISTRATION_UNAVAILABLE_DETAIL,
-                    );
-                }
-            }
-        }
+        Ok::<_, UserError>(())
+    };
+    if let Err(error) = finished.await {
+        let _ = state
+            .rollback_provisional_auth_user_with_wallet(&user.id, owned_wallet)
+            .await;
+        return Err(error);
     }
-    // 账户、邀请关系和奖励义务已同事务提交；入账失败只能重试，不能删除账户。
-
-    build_auth_json_response(
+    state.invalidate_auth_context_cache();
+    Ok(build_auth_json_response(
         http::StatusCode::OK,
         json!({
             "user_id": user.id,
@@ -751,262 +454,166 @@ pub(super) async fn handle_auth_register(
             "message": "注册成功",
         }),
         None,
-    )
+    ))
 }
 
-pub(super) async fn handle_auth_verify_email(
-    state: &AppState,
-    client_ip: IpAddr,
-    request_body: Option<&axum::body::Bytes>,
-) -> Response<Body> {
-    if let Err(response) =
-        enforce_auth_ip_rate_limit(state, AUTH_VERIFY_EMAIL_RATE_LIMIT, client_ip).await
-    {
-        return response;
+async fn verify_email(
+    State(state): State<AppState>,
+    context: PublicContext,
+    body: axum::body::Bytes,
+) -> UserResult<Response<Body>> {
+    let limit = AUTH_VERIFY_EMAIL_RATE_LIMIT;
+    let ip = client_ip(&context);
+    enforce_auth_ip_rate_limit(&state, limit, ip)
+        .await
+        .map_err(rejected)?;
+    let body: AuthVerifyEmailRequest = parse(&body, "缺少请求体", "输入验证失败")?;
+    let email = normalize_auth_email(&body.email).ok_or_else(|| invalid("邮箱格式无效"))?;
+    enforce_auth_identity_rate_limit(&state, limit, &email)
+        .await
+        .map_err(rejected)?;
+    let expired = || invalid("验证会话无效或已过期");
+    let (code, token) = (body.code.trim(), body.verification_token.trim());
+    if token.is_empty() {
+        return Err(expired());
     }
-    let Some(request_body) = request_body else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "缺少请求体", false);
-    };
-    let payload = match serde_json::from_slice::<AuthVerifyEmailRequest>(request_body) {
-        Ok(value) => value,
-        Err(_) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, "输入验证失败", false)
-        }
-    };
-    let Some(email) = normalize_auth_email(&payload.email) else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "邮箱格式无效", false);
-    };
-    if let Err(response) =
-        enforce_auth_identity_rate_limit(state, AUTH_VERIFY_EMAIL_RATE_LIMIT, &email).await
-    {
-        return response;
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("验证码必须是6位数字"));
     }
-    let code = payload.code.trim();
-    let verification_token = payload.verification_token.trim();
-    if verification_token.is_empty() {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
+    let pending = read_auth_email_verification_code(&state, &email)
+        .await?
+        .filter(|pending| super::auth_verification_token_matches(pending, token))
+        .ok_or_else(expired)?;
+    let (_, expires) = code_window(&pending.created_at);
+    if expires.is_some_and(|at| at <= auth_now()) {
+        let _ = clear_auth_email_pending_code(&state, &email).await;
+        return Err(expired());
     }
-    if code.len() != 6 || !code.chars().all(|ch| ch.is_ascii_digit()) {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证码必须是6位数字",
-            false,
-        );
-    }
-    let pending = match read_auth_email_verification_code(state, &email).await {
-        Ok(value) => value,
-        Err(err) => {
-            return build_auth_internal_error_response(
-                "auth_verification_challenge_lookup_failed",
-                &err,
-                AUTH_VERIFICATION_UNAVAILABLE_DETAIL,
-            )
-        }
-    };
-    let Some(pending) = pending else {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
-    };
-    if !super::auth_verification_token_matches(&pending, verification_token) {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
-    }
-    let created_at = chrono::DateTime::parse_from_rfc3339(&pending.created_at)
-        .ok()
-        .map(|value| value.with_timezone(&chrono::Utc));
-    let expires_at = created_at
-        .map(|value| value + chrono::Duration::minutes(auth_verification_code_expire_minutes()));
-    if expires_at.is_some_and(|value| value <= auth_now()) {
-        let _ = clear_auth_email_pending_code(state, &email).await;
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
-    }
-    if !super::auth_verification_code_matches(&pending, verification_token, code) {
-        let challenge_ttl_seconds = expires_at
-            .map(|value| value.signed_duration_since(auth_now()).num_seconds().max(1) as u64)
-            .unwrap_or_else(|| {
-                u64::try_from(auth_verification_code_expire_minutes().saturating_mul(60))
-                    .unwrap_or(300)
-                    .max(1)
-            });
-        match record_auth_verification_failure(
-            state,
+    if !super::auth_verification_code_matches(&pending, token, code) {
+        let default_ttl = u64::try_from(auth_verification_code_expire_minutes().saturating_mul(60));
+        let ttl = expires
+            .map(|at| {
+                let secs = at.signed_duration_since(auth_now()).num_seconds();
+                secs.max(1).unsigned_abs()
+            })
+            .unwrap_or_else(|| default_ttl.unwrap_or(300).max(1));
+        let decision = record_auth_verification_failure(
+            &state,
             &email,
             &pending.created_at,
             &pending.code_hash,
-            challenge_ttl_seconds,
+            ttl,
         )
-        .await
-        {
-            Ok(AuthVerificationFailureDecision::Incorrect) => {
-                return build_auth_error_response(
-                    http::StatusCode::BAD_REQUEST,
-                    "验证码错误",
-                    false,
-                );
-            }
+        .await;
+        return Err(match decision {
+            Ok(AuthVerificationFailureDecision::Incorrect) => invalid("验证码错误"),
             Ok(AuthVerificationFailureDecision::Exhausted { retry_after }) => {
-                // The counter and pending challenge use different runtime structures. The
-                // counter transition is atomic; invalidating the challenge is best-effort.
-                let _ = clear_auth_email_pending_code(state, &email).await;
-                return build_auth_rate_limited_response(
+                // The failure counter is atomic; clearing the challenge is best-effort.
+                let _ = clear_auth_email_pending_code(&state, &email).await;
+                rejected(build_auth_rate_limited_response(
                     "验证码尝试次数过多，请重新获取",
                     retry_after,
-                );
+                ))
             }
             Err(response) => {
-                let _ = clear_auth_email_pending_code(state, &email).await;
-                return response;
+                let _ = clear_auth_email_pending_code(&state, &email).await;
+                rejected(response)
             }
-        }
+        });
     }
-    let consumed = match consume_auth_email_verification_code(state, &email).await {
-        Ok(Some(consumed))
-            if consumed.code_hash == pending.code_hash
-                && super::auth_verification_token_matches(&consumed, verification_token) =>
-        {
-            true
+    let consumed = match consume_auth_email_verification_code(&state, &email).await {
+        Ok(Some(consumed)) => {
+            consumed.code_hash == pending.code_hash
+                && super::auth_verification_token_matches(&consumed, token)
         }
-        Ok(_) => false,
-        Err(err) => {
+        Ok(None) => false,
+        Err(error) => {
             tracing::warn!(
                 event_name = "auth_email_verification_consume_failed",
-                error = %crate::error::redact_error_debug(&err),
+                error = %crate::error::redact_error_debug(&error),
                 "failed to consume email verification challenge"
             );
             false
         }
     };
-    if !consumed
-        || match mark_auth_email_verified(state, &email, verification_token).await {
-            Ok(true) => false,
-            Ok(false) => true,
-            Err(err) => {
+    let marked = consumed
+        && mark_auth_email_verified(&state, &email, token)
+            .await
+            .unwrap_or_else(|error| {
                 tracing::warn!(
                     event_name = "auth_registration_proof_store_failed",
-                    error = %crate::error::redact_error_debug(&err),
+                    error = %crate::error::redact_error_debug(&error),
                     "failed to store email registration proof"
                 );
-                true
-            }
-        }
-    {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
+                false
+            });
+    if !marked {
+        return Err(expired());
     }
-    build_auth_json_response(
+    Ok(build_auth_json_response(
         http::StatusCode::OK,
         json!({ "message": "邮箱验证成功", "success": true }),
         None,
-    )
+    ))
 }
 
-pub(super) async fn handle_auth_verification_status(
-    state: &AppState,
-    client_ip: IpAddr,
-    request_body: Option<&axum::body::Bytes>,
-) -> Response<Body> {
-    if let Err(response) =
-        enforce_auth_ip_rate_limit(state, AUTH_VERIFICATION_STATUS_RATE_LIMIT, client_ip).await
-    {
-        return response;
+async fn verification_status(
+    State(state): State<AppState>,
+    context: PublicContext,
+    body: axum::body::Bytes,
+) -> UserResult<Response<Body>> {
+    let limit = AUTH_VERIFICATION_STATUS_RATE_LIMIT;
+    let ip = client_ip(&context);
+    enforce_auth_ip_rate_limit(&state, limit, ip)
+        .await
+        .map_err(rejected)?;
+    let body: AuthVerificationStatusRequest = parse(&body, "缺少请求体", "输入验证失败")?;
+    let email = normalize_auth_email(&body.email).ok_or_else(|| invalid("邮箱格式无效"))?;
+    let token = body.verification_token.trim();
+    if token.is_empty() {
+        return Err(invalid("验证会话无效或已过期"));
     }
-    let Some(request_body) = request_body else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "缺少请求体", false);
-    };
-    let payload = match serde_json::from_slice::<AuthVerificationStatusRequest>(request_body) {
-        Ok(value) => value,
-        Err(_) => {
-            return build_auth_error_response(http::StatusCode::BAD_REQUEST, "输入验证失败", false)
-        }
-    };
-    let Some(email) = normalize_auth_email(&payload.email) else {
-        return build_auth_error_response(http::StatusCode::BAD_REQUEST, "邮箱格式无效", false);
-    };
-    let verification_token = payload.verification_token.trim();
-    if verification_token.is_empty() {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
-    }
-    if let Err(response) =
-        enforce_auth_identity_rate_limit(state, AUTH_VERIFICATION_STATUS_RATE_LIMIT, &email).await
-    {
-        return response;
-    }
-    let pending = read_auth_email_verification_code(state, &email)
+    enforce_auth_identity_rate_limit(&state, limit, &email)
+        .await
+        .map_err(rejected)?;
+    let pending = read_auth_email_verification_code(&state, &email)
         .await
         .ok()
-        .flatten();
-    let pending = pending
-        .filter(|pending| super::auth_verification_token_matches(pending, verification_token));
-    let is_verified = auth_email_is_verified(state, &email, verification_token)
+        .flatten()
+        .filter(|pending| super::auth_verification_token_matches(pending, token));
+    let is_verified = auth_email_is_verified(&state, &email, token)
         .await
         .unwrap_or(false);
     if pending.is_none() && !is_verified {
-        return build_auth_error_response(
-            http::StatusCode::BAD_REQUEST,
-            "验证会话无效或已过期",
-            false,
-        );
+        return Err(invalid("验证会话无效或已过期"));
     }
     let now = auth_now();
-    let (has_pending_code, cooldown_remaining, code_expires_in) = if let Some(pending) = pending {
-        let created_at = chrono::DateTime::parse_from_rfc3339(&pending.created_at)
-            .ok()
-            .map(|value| value.with_timezone(&chrono::Utc));
-        let expires_at = created_at.map(|value| {
-            value + chrono::Duration::minutes(auth_verification_code_expire_minutes())
-        });
-        if expires_at.is_some_and(|value| value <= now) {
-            let _ = clear_auth_email_pending_code(state, &email).await;
+    let positive = |secs: i64| (secs > 0).then(|| i32::try_from(secs).ok()).flatten();
+    let window = pending.as_ref().map(|p| code_window(&p.created_at));
+    let (has_pending, cooldown, expires_in) = match window {
+        Some((_, Some(expires))) if expires <= now => {
+            let _ = clear_auth_email_pending_code(&state, &email).await;
             (false, None, None)
-        } else {
-            let cooldown_remaining = created_at.and_then(|value| {
-                let elapsed = now.signed_duration_since(value).num_seconds();
-                let remaining = auth_verification_send_cooldown_seconds() - elapsed;
-                (remaining > 0)
-                    .then_some(i32::try_from(remaining).ok())
-                    .flatten()
-            });
-            let code_expires_in = expires_at.and_then(|value| {
-                let remaining = value.signed_duration_since(now).num_seconds();
-                (remaining > 0)
-                    .then_some(i32::try_from(remaining).ok())
-                    .flatten()
-            });
-            (true, cooldown_remaining, code_expires_in)
         }
-    } else {
-        (false, None, None)
+        Some((created, expires)) => (
+            true,
+            created.and_then(|at| {
+                let elapsed = now.signed_duration_since(at).num_seconds();
+                positive(auth_verification_send_cooldown_seconds() - elapsed)
+            }),
+            expires.and_then(|at| positive(at.signed_duration_since(now).num_seconds())),
+        ),
+        None => (false, None, None),
     };
-    build_auth_json_response(
+    Ok(build_auth_json_response(
         http::StatusCode::OK,
         json!({
             "email": email,
-            "has_pending_code": has_pending_code,
+            "has_pending_code": has_pending,
             "is_verified": is_verified,
-            "cooldown_remaining": cooldown_remaining,
-            "code_expires_in": code_expires_in,
+            "cooldown_remaining": cooldown,
+            "code_expires_in": expires_in,
         }),
         None,
-    )
+    ))
 }

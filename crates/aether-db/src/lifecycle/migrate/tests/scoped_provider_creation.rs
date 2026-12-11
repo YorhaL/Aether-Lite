@@ -1,10 +1,6 @@
 use super::*;
-use crate::contracts::repository::{
-    provider_catalog::StoredProviderCatalogProvider,
-    routing_profiles::{
-        CreateRoutingGroupRecord, RoutingGroupReadRepository, UpdateRoutingGroupRecord,
-    },
-};
+use crate::contracts::repository::provider_catalog::StoredProviderCatalogProvider;
+use crate::postgres::routing_groups::{GroupPatch, RoutingGroup, RoutingGroups};
 use serde_json::json;
 
 #[tokio::test]
@@ -17,13 +13,12 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
     };
     let pool = PgPool::connect(server.database_url()).await.unwrap();
     prepare_and_apply_clean_postgres_database(&pool).await;
-    let groups =
-        crate::repository::routing_profiles::PostgresRoutingGroupRepository::new(pool.clone());
+    let groups = RoutingGroups::new(pool.clone());
     let providers =
         crate::repository::provider_catalog::SqlxProviderCatalogReadRepository::new(pool.clone());
     for id in ["selected", "other"] {
         groups
-            .create_routing_group(CreateRoutingGroupRecord {
+            .create_group(&RoutingGroup {
                 id: id.into(),
                 name: id.into(),
                 description: None,
@@ -52,7 +47,7 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
         0
     );
     assert!(groups
-        .list_routing_groups()
+        .list_groups()
         .await
         .unwrap()
         .iter()
@@ -62,7 +57,7 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
         .create_provider_in_routing_group(&provider, None, "selected")
         .await
         .unwrap();
-    let before = groups.list_routing_groups().await.unwrap();
+    let before = groups.list_groups().await.unwrap();
     for group in &before {
         assert_eq!(group.version, if group.id == "selected" { 1 } else { 2 });
         assert_eq!(
@@ -80,11 +75,11 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
         .create_provider_in_routing_group(&provider, Some(0), "other")
         .await
         .is_err());
-    assert_eq!(groups.list_routing_groups().await.unwrap(), before);
+    assert_eq!(groups.list_groups().await.unwrap(), before);
     assert!(groups
-        .update_routing_group(
+        .update_group(
             "other",
-            UpdateRoutingGroupRecord {
+            GroupPatch {
                 expected_version: Some(1),
                 config_json: Some(json!({"disabled_providers": []})),
                 ..Default::default()
@@ -92,15 +87,15 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
         )
         .await
         .is_err());
-    assert_eq!(groups.list_routing_groups().await.unwrap(), before);
+    assert_eq!(groups.list_groups().await.unwrap(), before);
 
     let concurrent_provider =
         StoredProviderCatalogProvider::new("concurrent".into(), "concurrent".into(), None).unwrap();
     let (created, edited) = tokio::join!(
         providers.create_provider_in_routing_group(&concurrent_provider, None, "selected"),
-        groups.update_routing_group(
+        groups.update_group(
             "other",
-            UpdateRoutingGroupRecord {
+            GroupPatch {
                 expected_version: Some(2),
                 config_json: Some(json!({"disabled_providers": ["new"]})),
                 ..Default::default()
@@ -109,7 +104,7 @@ async fn postgres_scoped_provider_creation_rolls_back_and_serializes_group_saves
     );
     created.unwrap();
     let other = groups
-        .list_routing_groups()
+        .list_groups()
         .await
         .unwrap()
         .into_iter()

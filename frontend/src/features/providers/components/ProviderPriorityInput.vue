@@ -12,24 +12,24 @@
       v-model="draft"
       type="number"
       min="0"
-      max="2147483647"
+      :max="MAX"
       step="1"
       :disabled="disabled"
-      :aria-label="t('ui.priorityOfValueWithinTheGroup', { name: providerName })"
+      :aria-label="label"
       class="h-7 w-14 rounded border border-input bg-background px-1 text-center text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      @blur="finishEdit(false)"
-      @keydown.enter.prevent="finishEdit(true)"
-      @keydown.esc.prevent="cancelEdit(true)"
+      @blur="finish(false)"
+      @keydown.enter.prevent="finish(true)"
+      @keydown.esc.prevent="cancel(true)"
     >
     <button
       v-else
       ref="buttonRef"
       type="button"
       :disabled="disabled"
-      :aria-label="t('ui.priorityOfValueWithinTheGroup', { name: providerName })"
+      :aria-label="label"
       :title="t('ui.clickToChangePriority')"
       class="min-h-7 min-w-6 rounded px-1 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
-      @click="startEdit"
+      @click="start"
     >
       {{ priority }}
     </button>
@@ -37,20 +37,20 @@
 </template>
 
 <script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from '@/i18n'
-
-import { nextTick, ref, watch } from 'vue'
 
 const props = defineProps<{ providerName: string; priority: number; disabled?: boolean; editContext?: string }>()
 const emit = defineEmits<{ 'update:priority': [value: number] }>()
-
+const MAX = 2147483647
 const { t } = useI18n()
+const label = computed(() => t('ui.priorityOfValueWithinTheGroup', { name: props.providerName }))
 const editing = ref(false)
 const draft = ref<string | number>('')
 const inputRef = ref<HTMLInputElement | null>(null)
 const buttonRef = ref<HTMLButtonElement | null>(null)
 
-async function startEdit() {
+async function start() {
   if (props.disabled) return
   draft.value = String(props.priority)
   editing.value = true
@@ -59,25 +59,22 @@ async function startEdit() {
   inputRef.value?.select()
 }
 
-async function cancelEdit(restoreFocus = false) {
+async function cancel(restoreFocus = false) {
   editing.value = false
-  draft.value = String(props.priority)
-  if (restoreFocus) {
-    await nextTick()
-    buttonRef.value?.focus({ preventScroll: true })
-  }
+  if (!restoreFocus) return
+  await nextTick()
+  buttonRef.value?.focus({ preventScroll: true })
 }
 
-function finishEdit(restoreFocus: boolean) {
+function finish(restoreFocus: boolean) {
   if (!editing.value) return
   const value = String(draft.value).trim() === '' ? NaN : Number(draft.value)
-  const valid = !props.disabled && Number.isInteger(value) && value >= 0 && value <= 2147483647
-  void cancelEdit(restoreFocus)
-  if (valid && value !== props.priority) {
+  void cancel(restoreFocus)
+  if (!props.disabled && Number.isInteger(value) && value >= 0 && value <= MAX && value !== props.priority) {
     emit('update:priority', value)
   }
 }
 
-watch(() => [props.priority, props.disabled, props.editContext], () => { void cancelEdit() }, { flush: 'sync' })
-
+// A new priority, lock state or editing context discards any unfinished draft.
+watch(() => [props.priority, props.disabled, props.editContext], () => { void cancel() }, { flush: 'sync' })
 </script>

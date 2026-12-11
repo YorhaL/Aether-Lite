@@ -15,9 +15,7 @@ const SMTP_PASSWORD_BOUND_PURPOSE_V3: &str = "smtp-password-bound-v3";
 const RUNTIME_SECRET_ENVELOPE_FAMILY_PREFIX: &str = "aether-runtime-secret-";
 
 fn system_config_secret_purpose(key: &str) -> String {
-    let key = crate::api::admin::system::settings::model::normalize_admin_system_config_key(
-        &key.trim().to_ascii_lowercase(),
-    );
+    let key = crate::api::admin::system::settings::normalize_key(&key.trim().to_ascii_lowercase());
     format!(
         "{SYSTEM_CONFIG_SECRET_BOUND_PURPOSE_VERSION}\0key-bytes={}\0{key}",
         key.len()
@@ -312,31 +310,19 @@ fn system_config_secret_error(message: &str) -> GatewayError {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decrypt_or_migrate_smtp_password, decrypt_or_migrate_system_config_secret,
-        decrypt_or_migrate_system_config_secret_with_before_compare, decrypt_system_config_secret,
-        encrypt_smtp_password, encrypt_system_config_secret, smtp_password_binding,
-        SMTP_PASSWORD_V3_PREFIX, SYSTEM_CONFIG_SECRET_V2_PREFIX,
-    };
+    use super::*;
     use crate::data::GatewayDataState;
-    use crate::AppState;
     use aether_common::crypto::{encrypt_fernet_plaintext, DEVELOPMENT_ENCRYPTION_KEY};
     use futures_util::future::join_all;
     use serde_json::json;
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use tokio::sync::Barrier;
 
-    const TEST_KEY: &str = "smtp_password";
-    const TEST_SECRET: &str = "legacy-plaintext-password";
+    const KEY: &str = "smtp_password";
+    const SECRET: &str = "legacy-plaintext-password";
 
-    fn state_with_stored_secret(value: &str) -> AppState {
-        state_with_named_stored_secret(TEST_KEY, value)
-    }
-
-    fn state_with_named_stored_secret(key: &str, value: &str) -> AppState {
+    fn state_with(key: &str, value: &str) -> AppState {
         let data = GatewayDataState::disabled()
             .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY)
             .with_system_config_values_for_tests([(key.to_string(), json!(value))]);
@@ -345,414 +331,229 @@ mod tests {
         state
     }
 
+    fn fernet(key: &str, plaintext: &str) -> String {
+        encrypt_fernet_plaintext(key, plaintext).expect("fixture should encrypt")
+    }
+
+    async fn stored(state: &AppState, key: &str) -> String {
+        let value = state
+            .read_system_config_json_value_strong(key)
+            .await
+            .expect("config reads");
+        value
+            .and_then(|value| value.as_str().map(ToOwned::to_owned))
+            .expect("string value")
+    }
+
+    fn binding(host: &str, port: u16, user: &str, tls: bool, ssl: bool) -> SmtpPasswordBinding {
+        smtp_password_binding(host, port, Some(user), tls, ssl).expect("binding builds")
+    }
+
+    fn ops_binding() -> SmtpPasswordBinding {
+        binding("smtp.example.com", 587, "ops@example.com", true, false)
+    }
+
     #[tokio::test]
     async fn smtp_password_migrates_legacy_formats_to_bound_v3() {
-        let binding = smtp_password_binding(
-            "smtp.example.com",
-            587,
-            Some("ops@example.com"),
-            true,
-            false,
-        )
-        .expect("SMTP binding should build");
-        let fixture_state = state_with_stored_secret(TEST_SECRET);
-        let legacy_values = [
-            TEST_SECRET.to_string(),
-            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, TEST_SECRET)
-                .expect("legacy SMTP password should encrypt"),
-            encrypt_system_config_secret(&fixture_state, TEST_KEY, TEST_SECRET)
-                .expect("v2 SMTP password should encrypt"),
-        ];
-
-        for legacy in legacy_values {
-            let state = state_with_stored_secret(&legacy);
-            let plaintext = decrypt_or_migrate_smtp_password(&state, &binding, legacy.clone())
-                .await
-                .expect("legacy SMTP password should migrate");
-            assert_eq!(plaintext, TEST_SECRET);
-            let migrated = state
-                .read_system_config_json_value_strong(TEST_KEY)
-                .await
-                .expect("SMTP password should read")
-                .and_then(|value| value.as_str().map(ToOwned::to_owned))
-                .expect("SMTP password should be a string");
-            assert!(migrated.starts_with(SMTP_PASSWORD_V3_PREFIX));
-            assert_ne!(migrated, legacy);
-            assert_eq!(
-                decrypt_or_migrate_smtp_password(&state, &binding, migrated.clone())
-                    .await
-                    .expect("migrated SMTP password should decrypt"),
-                TEST_SECRET
-            );
-            assert_eq!(
-                state
-                    .read_system_config_json_value_strong(TEST_KEY)
-                    .await
-                    .unwrap(),
-                Some(json!(migrated))
-            );
+        let v2 =
+            encrypt_system_config_secret(&state_with(KEY, SECRET), KEY, SECRET).expect("v2 seals");
+        for legacy in [
+            SECRET.to_string(),
+            fernet(DEVELOPMENT_ENCRYPTION_KEY, SECRET),
+            v2,
+        ] {
+            let state = state_with(KEY, &legacy);
+            let plaintext =
+                decrypt_or_migrate_smtp_password(&state, &ops_binding(), legacy.clone()).await;
+            assert_eq!(plaintext.expect("legacy password migrates"), SECRET);
+            let migrated = stored(&state, KEY).await;
+            assert!(migrated.starts_with(SMTP_PASSWORD_V3_PREFIX) && migrated != legacy);
+            let reopened =
+                decrypt_or_migrate_smtp_password(&state, &ops_binding(), migrated.clone()).await;
+            assert_eq!(reopened.expect("v3 opens"), SECRET);
+            assert_eq!(stored(&state, KEY).await, migrated, "v3 is not rewritten");
         }
     }
 
     #[tokio::test]
     async fn smtp_password_rejects_invalid_ciphertext_without_rewriting() {
-        let binding = smtp_password_binding(
-            "smtp.example.com",
-            587,
-            Some("ops@example.com"),
-            true,
-            false,
-        )
-        .expect("SMTP binding should build");
-        let fixture_state = state_with_stored_secret(TEST_SECRET);
-        let mut tampered = encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, TEST_SECRET)
-            .expect("legacy SMTP password should encrypt");
+        let mut tampered = fernet(DEVELOPMENT_ENCRYPTION_KEY, SECRET);
         tampered.replace_range(tampered.len() - 2.., "AA");
-        let invalid_values = [
+        let wrong_purpose =
+            encrypt_system_config_secret(&state_with(KEY, SECRET), "other_secret", SECRET);
+        let invalid = [
             tampered,
-            encrypt_fernet_plaintext("unavailable-historical-key", TEST_SECRET)
-                .expect("wrong-key SMTP password should encrypt"),
-            encrypt_system_config_secret(&fixture_state, "other_secret", TEST_SECRET)
-                .expect("wrong-purpose secret should encrypt"),
-            "aether-system-config-secret-v2:invalid".to_string(),
-            "aether-smtp-password-v3:invalid".to_string(),
-            "aether-runtime-secret-v1:invalid".to_string(),
-            "aether-unknown-secret-v4:invalid".to_string(),
+            fernet("unavailable-historical-key", SECRET),
+            wrong_purpose.expect("seals"),
+            "aether-system-config-secret-v2:invalid".into(),
+            "aether-smtp-password-v3:invalid".into(),
+            "aether-runtime-secret-v1:invalid".into(),
+            "aether-unknown-secret-v4:invalid".into(),
         ];
-
-        for stored in invalid_values {
-            let state = state_with_stored_secret(&stored);
-            let error = decrypt_or_migrate_smtp_password(&state, &binding, stored.clone())
-                .await
-                .expect_err("invalid ciphertext must not become an SMTP password");
+        for value in invalid {
+            let state = state_with(KEY, &value);
+            let error =
+                decrypt_or_migrate_smtp_password(&state, &ops_binding(), value.clone()).await;
+            let error = error.expect_err("invalid ciphertext must not become a password");
             assert_eq!(
                 error.into_message(),
                 "stored SMTP password cannot be decrypted"
             );
-            assert_eq!(
-                state
-                    .read_system_config_json_value_strong(TEST_KEY)
-                    .await
-                    .unwrap(),
-                Some(json!(stored))
-            );
+            assert_eq!(stored(&state, KEY).await, value);
         }
     }
 
     #[tokio::test]
     async fn smtp_password_v3_rejects_changed_transport_binding() {
-        let binding = smtp_password_binding(
-            "smtp.example.com",
-            587,
-            Some("ops@example.com"),
-            true,
-            false,
-        )
-        .expect("SMTP binding should build");
-        let stored = encrypt_smtp_password(
-            &state_with_stored_secret(TEST_SECRET),
-            &binding,
-            TEST_SECRET,
-        )
-        .expect("SMTP password should encrypt");
-        let state = state_with_stored_secret(&stored);
-        for changed_binding in [
-            smtp_password_binding(
-                "other.example.com",
-                587,
-                Some("ops@example.com"),
-                true,
-                false,
-            ),
-            smtp_password_binding(
-                "smtp.example.com",
-                465,
-                Some("ops@example.com"),
-                true,
-                false,
-            ),
-            smtp_password_binding(
-                "smtp.example.com",
-                587,
-                Some("other@example.com"),
-                true,
-                false,
-            ),
-            smtp_password_binding(
-                "smtp.example.com",
-                587,
-                Some("ops@example.com"),
-                false,
-                false,
-            ),
-            smtp_password_binding("smtp.example.com", 587, Some("ops@example.com"), true, true),
+        let sealed =
+            encrypt_smtp_password(&state_with(KEY, SECRET), &ops_binding(), SECRET).expect("seals");
+        let state = state_with(KEY, &sealed);
+        for changed in [
+            binding("other.example.com", 587, "ops@example.com", true, false),
+            binding("smtp.example.com", 465, "ops@example.com", true, false),
+            binding("smtp.example.com", 587, "other@example.com", true, false),
+            binding("smtp.example.com", 587, "ops@example.com", false, false),
+            binding("smtp.example.com", 587, "ops@example.com", true, true),
         ] {
-            assert!(decrypt_or_migrate_smtp_password(
-                &state,
-                &changed_binding.expect("changed binding should build"),
-                stored.clone(),
-            )
-            .await
-            .is_err());
-        }
-        assert_eq!(
-            state
-                .read_system_config_json_value_strong(TEST_KEY)
-                .await
-                .unwrap(),
-            Some(json!(stored))
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_plaintext_secret_is_lazily_migrated() {
-        let state = state_with_stored_secret(TEST_SECRET);
-
-        let plaintext =
-            decrypt_or_migrate_system_config_secret(&state, TEST_KEY, TEST_SECRET.to_string())
-                .await
-                .expect("legacy secret should migrate");
-        assert_eq!(plaintext, TEST_SECRET);
-
-        let stored = state
-            .read_system_config_json_value_strong(TEST_KEY)
-            .await
-            .expect("stored secret should read")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-            .expect("stored secret should be a string");
-        assert_ne!(stored, TEST_SECRET);
-        assert!(stored.starts_with(SYSTEM_CONFIG_SECRET_V2_PREFIX));
-        assert_eq!(
-            decrypt_system_config_secret(&state, TEST_KEY, &stored)
-                .expect("migrated secret should decrypt"),
-            TEST_SECRET
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_secret_migration_compares_the_untrimmed_stored_value() {
-        let stored_raw = format!("  {TEST_SECRET}  ");
-        let state = state_with_stored_secret(&stored_raw);
-
-        let plaintext =
-            decrypt_or_migrate_system_config_secret(&state, TEST_KEY, TEST_SECRET.to_string())
-                .await
-                .expect("whitespace-wrapped legacy secret should migrate");
-        assert_eq!(plaintext, TEST_SECRET);
-
-        let stored = state
-            .read_system_config_json_value_strong(TEST_KEY)
-            .await
-            .expect("stored secret should read")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-            .expect("stored secret should be a string");
-        assert_eq!(
-            decrypt_system_config_secret(&state, TEST_KEY, &stored).as_deref(),
-            Some(TEST_SECRET)
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_legacy_reads_do_not_double_encrypt() {
-        let state = state_with_stored_secret(TEST_SECRET);
-        let reads = (0..16).map(|_| {
-            decrypt_or_migrate_system_config_secret(&state, TEST_KEY, TEST_SECRET.to_string())
-        });
-        for result in join_all(reads).await {
-            assert_eq!(
-                result.expect("concurrent migration should succeed"),
-                TEST_SECRET
+            assert!(
+                decrypt_or_migrate_smtp_password(&state, &changed, sealed.clone())
+                    .await
+                    .is_err()
             );
         }
+        assert_eq!(stored(&state, KEY).await, sealed);
+    }
 
-        let stored = state
-            .read_system_config_json_value_strong(TEST_KEY)
-            .await
-            .expect("stored secret should read")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-            .expect("stored secret should be a string");
-        assert_eq!(
-            decrypt_system_config_secret(&state, TEST_KEY, &stored)
-                .expect("migrated secret should decrypt exactly once"),
-            TEST_SECRET
-        );
+    #[tokio::test]
+    async fn legacy_secrets_migrate_once_to_v2_even_when_read_concurrently() {
+        for raw in [SECRET.to_string(), format!("  {SECRET}  ")] {
+            let state = state_with(KEY, &raw);
+            let reads =
+                (0..16).map(|_| decrypt_or_migrate_system_config_secret(&state, KEY, raw.clone()));
+            for result in join_all(reads).await {
+                assert_eq!(result.expect("legacy secret migrates"), SECRET);
+            }
+            let migrated = stored(&state, KEY).await;
+            assert!(migrated.starts_with(SYSTEM_CONFIG_SECRET_V2_PREFIX));
+            assert_eq!(
+                decrypt_system_config_secret(&state, KEY, &migrated).as_deref(),
+                Some(SECRET)
+            );
+        }
     }
 
     #[tokio::test]
     async fn stale_cached_ciphertext_does_not_bypass_strong_read() {
-        let stale =
-            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, "credential-before-rotation")
-                .expect("stale fixture should encrypt");
-        let current =
-            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, "credential-after-rotation")
-                .expect("current fixture should encrypt");
-        let state = state_with_stored_secret(&current);
-
-        let plaintext = decrypt_or_migrate_system_config_secret(&state, TEST_KEY, stale)
-            .await
-            .expect("strong read should use the rotated credential");
-
-        assert_eq!(plaintext, "credential-after-rotation");
-        let stored = state
-            .read_system_config_json_value_strong(TEST_KEY)
-            .await
-            .expect("stored secret should read")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-            .expect("stored secret should be a string");
-        assert_ne!(stored, current);
+        let current = fernet(DEVELOPMENT_ENCRYPTION_KEY, "credential-after-rotation");
+        let state = state_with(KEY, &current);
+        let stale = fernet(DEVELOPMENT_ENCRYPTION_KEY, "credential-before-rotation");
+        let plaintext = decrypt_or_migrate_system_config_secret(&state, KEY, stale).await;
         assert_eq!(
-            decrypt_system_config_secret(&state, TEST_KEY, &stored).as_deref(),
+            plaintext.expect("uses the stored value"),
+            "credential-after-rotation"
+        );
+        let migrated = stored(&state, KEY).await;
+        assert_ne!(migrated, current);
+        assert_eq!(
+            decrypt_system_config_secret(&state, KEY, &migrated).as_deref(),
             Some("credential-after-rotation")
         );
     }
 
     #[tokio::test]
     async fn administrator_rotation_wins_race_with_plaintext_migration() {
-        let state = state_with_stored_secret(TEST_SECRET);
-        let rotated_plaintext = "credential-after-administrator-rotation";
-        let rotated_ciphertext =
-            encrypt_fernet_plaintext(DEVELOPMENT_ENCRYPTION_KEY, rotated_plaintext)
-                .expect("rotated fixture should encrypt");
-        let reached_compare = Arc::new(Barrier::new(2));
-        let resume_compare = Arc::new(Barrier::new(2));
-        let first_compare = Arc::new(AtomicBool::new(true));
-        let migration_reached_compare = Arc::clone(&reached_compare);
-        let migration_resume_compare = Arc::clone(&resume_compare);
-        let migration_first_compare = Arc::clone(&first_compare);
-
+        let state = state_with(KEY, SECRET);
+        let rotated = "credential-after-administrator-rotation";
+        let rotated_ciphertext = fernet(DEVELOPMENT_ENCRYPTION_KEY, rotated);
+        let (reached, resume) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let first = Arc::new(AtomicBool::new(true));
+        let (reached_in, resume_in) = (Arc::clone(&reached), Arc::clone(&resume));
         let migration = decrypt_or_migrate_system_config_secret_with_before_compare(
             &state,
-            TEST_KEY,
-            TEST_SECRET.to_string(),
+            KEY,
+            SECRET.to_string(),
             move || {
-                let reached_compare = Arc::clone(&migration_reached_compare);
-                let resume_compare = Arc::clone(&migration_resume_compare);
-                let first_compare = Arc::clone(&migration_first_compare);
+                let (reached, resume) = (Arc::clone(&reached_in), Arc::clone(&resume_in));
+                let first = Arc::clone(&first);
                 async move {
-                    if first_compare.swap(false, Ordering::SeqCst) {
-                        reached_compare.wait().await;
-                        resume_compare.wait().await;
+                    if first.swap(false, Ordering::SeqCst) {
+                        reached.wait().await;
+                        resume.wait().await;
                     }
                 }
             },
         );
         let rotation = async {
-            reached_compare.wait().await;
-            state
-                .upsert_system_config_json_value(TEST_KEY, &json!(rotated_ciphertext.clone()), None)
-                .await
-                .expect("administrator rotation should persist");
-            resume_compare.wait().await;
+            reached.wait().await;
+            let value = json!(rotated_ciphertext);
+            let write = state.upsert_system_config_json_value(KEY, &value, None);
+            write.await.expect("rotation persists");
+            resume.wait().await;
         };
-
-        let (migration_result, ()) = tokio::join!(migration, rotation);
+        let (migrated, ()) = tokio::join!(migration, rotation);
         assert_eq!(
-            migration_result.expect("migration should retry against the rotated value"),
-            rotated_plaintext
+            migrated.expect("migration retries against the rotation"),
+            rotated
         );
-        let stored = state
-            .read_system_config_json_value_strong(TEST_KEY)
-            .await
-            .expect("stored secret should read")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-            .expect("stored secret should be a string");
-        assert_ne!(stored, rotated_ciphertext);
+        let stored_value = stored(&state, KEY).await;
+        assert_ne!(stored_value, rotated_ciphertext);
         assert_eq!(
-            decrypt_system_config_secret(&state, TEST_KEY, &stored).as_deref(),
-            Some(rotated_plaintext)
+            decrypt_system_config_secret(&state, KEY, &stored_value).as_deref(),
+            Some(rotated)
         );
     }
 
     #[tokio::test]
     async fn failed_compare_and_set_invalidates_cached_system_config_value() {
-        let data = Arc::new(
-            GatewayDataState::disabled()
-                .with_encryption_key_for_tests(DEVELOPMENT_ENCRYPTION_KEY)
-                .with_system_config_values_for_tests([(
-                    TEST_KEY.to_string(),
-                    json!("value-cached-on-this-node"),
-                )]),
-        );
-        let mut state = AppState::new().expect("gateway state should build");
-        state.replace_data_state(Arc::clone(&data));
-        assert_eq!(
-            state
-                .read_system_config_json_value(TEST_KEY)
-                .await
-                .expect("initial config should cache"),
-            Some(json!("value-cached-on-this-node"))
-        );
-
-        data.upsert_system_config_value(TEST_KEY, &json!("value-rotated-by-another-node"), None)
+        let state = state_with(KEY, "value-cached-on-this-node");
+        let read = state
+            .read_system_config_json_value(KEY)
             .await
-            .expect("simulated remote rotation should persist");
-        assert!(!state
-            .compare_and_set_system_config_string_value(
-                TEST_KEY,
-                "value-cached-on-this-node",
-                "stale-migration-replacement",
-            )
+            .expect("reads");
+        assert_eq!(read, Some(json!("value-cached-on-this-node")));
+        let value = json!("rotated-elsewhere");
+        let rotation = state.data.upsert_system_config_entry(KEY, &value, None);
+        rotation.await.expect("rotation persists");
+        let swapped = state
+            .compare_and_set_system_config_string_value(KEY, "value-cached-on-this-node", "stale")
             .await
-            .expect("stale compare-and-set should complete"));
-
-        assert_eq!(
-            state
-                .read_system_config_json_value(TEST_KEY)
-                .await
-                .expect("config should reload after failed compare-and-set"),
-            Some(json!("value-rotated-by-another-node"))
-        );
+            .expect("compare-and-set completes");
+        assert!(!swapped);
+        let read = state
+            .read_system_config_json_value(KEY)
+            .await
+            .expect("reads");
+        assert_eq!(read, Some(json!("rotated-elsewhere")));
     }
 
     #[tokio::test]
     async fn undecryptable_fernet_secret_fails_without_plaintext_fallback() {
-        let ciphertext = encrypt_fernet_plaintext("unavailable-historical-key", TEST_SECRET)
-            .expect("fixture should encrypt");
-        let state = state_with_stored_secret(&ciphertext);
-
-        let error = decrypt_or_migrate_system_config_secret(&state, TEST_KEY, ciphertext.clone())
-            .await
-            .expect_err("unknown Fernet ciphertext must fail closed");
-        let error_text = error.into_message();
-        assert!(!error_text.contains(TEST_SECRET));
-        assert!(!error_text.contains(&ciphertext));
-        assert_eq!(
-            state
-                .read_system_config_json_value_strong(TEST_KEY)
-                .await
-                .expect("stored secret should read"),
-            Some(json!(ciphertext))
-        );
+        let ciphertext = fernet("unavailable-historical-key", SECRET);
+        let state = state_with(KEY, &ciphertext);
+        let error = decrypt_or_migrate_system_config_secret(&state, KEY, ciphertext.clone()).await;
+        let message = error
+            .expect_err("unknown Fernet ciphertext fails closed")
+            .into_message();
+        assert!(!message.contains(SECRET) && !message.contains(&ciphertext));
+        assert_eq!(stored(&state, KEY).await, ciphertext);
     }
 
     #[tokio::test]
     async fn system_config_secret_ciphertext_is_bound_to_its_config_key() {
-        let sealed = encrypt_system_config_secret(
-            &state_with_stored_secret(TEST_SECRET),
-            TEST_KEY,
-            TEST_SECRET,
-        )
-        .expect("system config secret should seal");
-        let state = state_with_stored_secret(&sealed);
-
-        assert_eq!(
-            decrypt_or_migrate_system_config_secret(&state, TEST_KEY, sealed.clone(),)
-                .await
-                .expect("matching system config secret should open"),
-            TEST_SECRET
-        );
-        let wrong_key = "other_secret_key";
-        let wrong_state = state_with_named_stored_secret(wrong_key, &sealed);
-        let wrong_key_error =
-            decrypt_or_migrate_system_config_secret(&wrong_state, wrong_key, sealed.clone())
-                .await
-                .expect_err("copied system config secret must fail closed");
-        assert!(wrong_key_error
-            .into_message()
-            .contains("cannot be decrypted"));
-        assert_eq!(
-            decrypt_system_config_secret(&state, "SMTP_PASSWORD", &sealed).as_deref(),
-            Some(TEST_SECRET)
-        );
+        let sealed =
+            encrypt_system_config_secret(&state_with(KEY, SECRET), KEY, SECRET).expect("seals");
+        let state = state_with(KEY, &sealed);
+        let opened = decrypt_or_migrate_system_config_secret(&state, KEY, sealed.clone()).await;
+        assert_eq!(opened.expect("matching key opens"), SECRET);
+        let other = state_with("other_secret_key", &sealed);
+        let error =
+            decrypt_or_migrate_system_config_secret(&other, "other_secret_key", sealed.clone())
+                .await;
+        let message = error
+            .expect_err("copied secret fails closed")
+            .into_message();
+        assert!(message.contains("cannot be decrypted"));
+        let opened = decrypt_system_config_secret(&state, "SMTP_PASSWORD", &sealed);
+        assert_eq!(opened.as_deref(), Some(SECRET));
     }
 }

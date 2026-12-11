@@ -1,740 +1,475 @@
-use super::export_providers::build_admin_system_export_providers_payload;
-use super::export_support::{
-    project_admin_system_export_json, project_admin_system_export_optional_url,
-    project_admin_system_export_url, ADMIN_SYSTEM_EXPORT_PAGE_LIMIT,
-};
-use super::ADMIN_SYSTEM_DATA_EXPORT_VERSION;
-use crate::api::admin::system::settings::configs::is_sensitive_admin_system_config_key;
-use crate::api::admin::system::transfer::{
-    serialize_admin_system_users_export_wallet, AdminSystemConfigDocument, AdminSystemConfigEntry,
-    AdminSystemConfigGlobalModel, AdminSystemConfigOAuthProvider,
-    ADMIN_SYSTEM_CONFIG_EXPORT_VERSION, ADMIN_SYSTEM_USERS_EXPORT_VERSION,
-};
-use crate::handlers::shared::{
-    decrypt_or_migrate_auth_api_key_secret,
-    decrypt_or_migrate_identity_oauth_provider_client_secret, decrypt_or_migrate_smtp_password,
-    decrypt_or_migrate_system_config_secret, smtp_password_binding, system_config_bool,
-    system_config_string, unix_secs_to_rfc3339,
-};
-use crate::AppState;
-use crate::GatewayError;
+//! Interactive exports. Credentials never leave the gateway: secrets are redacted,
+//! provider keys / API keys / OAuth providers are exported disabled, and every
+//! credential-bearing record is marked `credential_state=not_exported`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
 use aether_db::repository::global_models::{
     AdminGlobalModelListQuery, AdminProviderModelListQuery, StoredAdminGlobalModel,
     StoredAdminProviderModel,
 };
 use chrono::Utc;
-use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::{json, Map, Value};
 
-pub(crate) const ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED: &str = "not_exported";
-const ADMIN_SYSTEM_USERS_RECOVERY_EXPORT_VERSION: &str = "1.5";
+use super::document::*;
+use crate::api::admin::provider::redaction::{
+    admin_secret_safe_body_rules, admin_secret_safe_header_rules, admin_secret_safe_json,
+    admin_secret_safe_url,
+};
+use crate::api::admin::system::settings;
+use crate::api::ai::admin_endpoint_signature_parts;
+use crate::api::http::ApiResult;
+use crate::handlers::shared::unix_secs_to_rfc3339;
+use crate::{AppState, GatewayError};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SystemExportMode {
-    InteractiveDownload,
-    RecoveryBackup,
-    /// Internal checkpoint used by aggregate imports. It keeps operational enabled/disabled
-    /// flags while retaining the interactive export's credential redaction guarantees.
-    RollbackCheckpoint,
+const PAGE: usize = 1_000;
+
+/// Config keys that are not secrets themselves but identify one (e.g. the SMTP login).
+pub(super) fn is_private_config_key(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case("smtp_user")
 }
 
-impl SystemExportMode {
-    pub(crate) fn credentials_are_exported(self) -> bool {
-        self == Self::RecoveryBackup
-    }
+fn redact(value: Option<&Value>) -> Option<Value> {
+    value.map(|value| admin_secret_safe_json(Some(value)))
+}
 
-    pub(crate) fn preserves_active_state(self) -> bool {
-        matches!(self, Self::RecoveryBackup | Self::RollbackCheckpoint)
-    }
+fn redact_url(value: Option<&str>) -> Option<String> {
+    value.and_then(|value| {
+        admin_secret_safe_url(Some(value))
+            .as_str()
+            .map(ToOwned::to_owned)
+    })
+}
 
-    pub(crate) fn credential_state(self) -> Option<String> {
-        (!self.credentials_are_exported())
-            .then(|| ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED.to_string())
-    }
+fn strings(value: Option<&Value>) -> Option<Vec<String>> {
+    value.and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect()
+    })
+}
 
-    fn users_export_version(self) -> &'static str {
-        if self.credentials_are_exported() {
-            ADMIN_SYSTEM_USERS_RECOVERY_EXPORT_VERSION
-        } else {
-            ADMIN_SYSTEM_USERS_EXPORT_VERSION
+fn format_signature(value: &str) -> Option<String> {
+    admin_endpoint_signature_parts(value.trim()).map(|(signature, _, _)| signature.to_string())
+}
+
+pub(super) async fn all_global_models(
+    state: &AppState,
+) -> Result<Vec<StoredAdminGlobalModel>, GatewayError> {
+    let mut models = Vec::new();
+    loop {
+        let query = AdminGlobalModelListQuery {
+            offset: models.len(),
+            limit: PAGE,
+            is_active: None,
+            search: None,
+        };
+        let page = state.list_admin_global_models(&query).await?;
+        let done = page.items.is_empty() || models.len() + page.items.len() >= page.total;
+        models.extend(page.items);
+        if done {
+            return Ok(models);
         }
     }
 }
 
-impl AppState {
-    pub(crate) async fn list_all_admin_global_models_for_system_transfer(
-        &self,
-    ) -> Result<Vec<StoredAdminGlobalModel>, GatewayError> {
-        self.list_all_admin_global_models_for_system_transfer_with_page_limit(
-            ADMIN_SYSTEM_EXPORT_PAGE_LIMIT,
-        )
-        .await
+pub(super) async fn all_provider_models(
+    state: &AppState,
+    provider_id: &str,
+) -> Result<Vec<StoredAdminProviderModel>, GatewayError> {
+    let mut models = Vec::new();
+    loop {
+        let query = AdminProviderModelListQuery {
+            provider_id: provider_id.to_string(),
+            is_active: None,
+            offset: models.len(),
+            limit: PAGE,
+        };
+        let page = state.list_admin_provider_models(&query).await?;
+        let done = page.len() < PAGE;
+        models.extend(page);
+        if done {
+            return Ok(models);
+        }
+    }
+}
+
+pub(super) async fn export_config(state: &AppState) -> ApiResult<Value> {
+    let global_models = all_global_models(state).await?;
+    let model_names = global_models
+        .iter()
+        .map(|model| (model.id.clone(), model.name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let global_models = global_models
+        .into_iter()
+        .map(|model| GlobalModel {
+            name: model.name,
+            display_name: model.display_name,
+            usage_count: u64::try_from(model.usage_count).ok(),
+            default_price_per_request: model.default_price_per_request,
+            default_tiered_pricing: redact(model.default_tiered_pricing.as_ref()),
+            supported_capabilities: strings(model.supported_capabilities.as_ref()),
+            config: redact(model.config.as_ref()),
+            is_active: model.is_active,
+        })
+        .collect();
+
+    let system_configs = settings::list_entries(state)
+        .await?
+        .into_iter()
+        .filter(|entry| !settings::is_sensitive(&entry.key) && !is_private_config_key(&entry.key))
+        .map(|entry| ConfigEntry {
+            value: redact(Some(&entry.value)).unwrap_or(Value::Null),
+            key: entry.key,
+            description: entry.description,
+        })
+        .collect();
+
+    let oauth_providers = state
+        .list_oauth_provider_configs()
+        .await?
+        .into_iter()
+        .map(|provider| OAuthProvider {
+            provider_type: provider.provider_type,
+            display_name: provider.display_name,
+            client_id: provider.client_id,
+            client_secret: None,
+            authorization_url_override: redact_url(provider.authorization_url_override.as_deref()),
+            token_url_override: redact_url(provider.token_url_override.as_deref()),
+            userinfo_url_override: redact_url(provider.userinfo_url_override.as_deref()),
+            scopes: provider.scopes,
+            redirect_uri: redact_url(Some(&provider.redirect_uri)).unwrap_or_default(),
+            frontend_callback_url: redact_url(Some(&provider.frontend_callback_url))
+                .unwrap_or_default(),
+            attribute_mapping: redact(provider.attribute_mapping.as_ref()),
+            extra_config: redact(provider.extra_config.as_ref()),
+            is_enabled: false,
+        })
+        .collect();
+
+    let document = ConfigDocument {
+        version: CONFIG_VERSION.to_string(),
+        exported_at: Utc::now().to_rfc3339(),
+        credential_state: Some(NOT_EXPORTED.to_string()),
+        global_models,
+        providers: export_providers(state, &model_names).await?,
+        oauth_providers,
+        system_configs,
+    };
+    Ok(
+        serde_json::to_value(document)
+            .map_err(|error| GatewayError::Internal(error.to_string()))?,
+    )
+}
+
+async fn export_providers(
+    state: &AppState,
+    model_names: &BTreeMap<String, String>,
+) -> Result<Vec<Provider>, GatewayError> {
+    let providers = state.list_provider_catalog_providers(false).await?;
+    let ids = providers
+        .iter()
+        .map(|provider| provider.id.clone())
+        .collect::<Vec<_>>();
+    let mut endpoints = BTreeMap::<String, Vec<_>>::new();
+    for endpoint in state
+        .list_provider_catalog_endpoints_by_provider_ids(&ids)
+        .await?
+    {
+        endpoints
+            .entry(endpoint.provider_id.clone())
+            .or_default()
+            .push(endpoint);
+    }
+    let mut keys = BTreeMap::<String, Vec<_>>::new();
+    for key in state
+        .list_provider_catalog_keys_by_provider_ids(&ids)
+        .await?
+    {
+        keys.entry(key.provider_id.clone()).or_default().push(key);
     }
 
-    async fn list_all_admin_global_models_for_system_transfer_with_page_limit(
-        &self,
-        page_limit: usize,
-    ) -> Result<Vec<StoredAdminGlobalModel>, GatewayError> {
-        if page_limit == 0 {
-            return Err(GatewayError::Internal(
-                "system transfer global-model page size must be positive".to_string(),
-            ));
-        }
-
-        let first = self
-            .scan_admin_global_models_for_system_transfer(page_limit)
-            .await?;
-        let second = self
-            .scan_admin_global_models_for_system_transfer(page_limit)
-            .await?;
-        if first != second {
-            return Err(GatewayError::Internal(
-                "global-model catalog changed while building system transfer; retry".to_string(),
-            ));
-        }
-        Ok(second)
-    }
-
-    async fn scan_admin_global_models_for_system_transfer(
-        &self,
-        page_limit: usize,
-    ) -> Result<Vec<StoredAdminGlobalModel>, GatewayError> {
-        let mut models = Vec::new();
-        let mut seen_ids = BTreeSet::new();
-        let mut expected_total = None;
-        let mut offset = 0_usize;
-        loop {
-            let page = self
-                .list_admin_global_models(&AdminGlobalModelListQuery {
-                    offset,
-                    limit: page_limit,
-                    is_active: None,
-                    search: None,
-                })
-                .await?;
-            let total = *expected_total.get_or_insert(page.total);
-            if page.total != total {
-                return Err(GatewayError::Internal(
-                    "global-model catalog changed while building system transfer; retry"
-                        .to_string(),
-                ));
-            }
-            let page_len = page.items.len();
-            if page_len == 0 {
-                if offset == total {
-                    break;
-                }
-                return Err(GatewayError::Internal(
-                    "global-model catalog pagination ended before the advertised total".to_string(),
-                ));
-            }
-            for model in page.items {
-                if !seen_ids.insert(model.id.clone()) {
-                    return Err(GatewayError::Internal(
-                        "global-model catalog changed while building system transfer; retry"
-                            .to_string(),
-                    ));
-                }
-                models.push(model);
-            }
-            offset = offset.checked_add(page_len).ok_or_else(|| {
-                GatewayError::Internal("global-model catalog pagination overflow".to_string())
-            })?;
-            if offset >= total {
-                if offset != total {
-                    return Err(GatewayError::Internal(
-                        "global-model catalog returned more rows than its advertised total"
-                            .to_string(),
-                    ));
-                }
-                break;
-            }
-        }
-        Ok(models)
-    }
-
-    pub(crate) async fn list_all_admin_provider_models_for_system_transfer(
-        &self,
-        provider_id: &str,
-    ) -> Result<Vec<StoredAdminProviderModel>, GatewayError> {
-        self.list_all_admin_provider_models_for_system_transfer_with_page_limit(
-            provider_id,
-            ADMIN_SYSTEM_EXPORT_PAGE_LIMIT,
-        )
-        .await
-    }
-
-    async fn list_all_admin_provider_models_for_system_transfer_with_page_limit(
-        &self,
-        provider_id: &str,
-        page_limit: usize,
-    ) -> Result<Vec<StoredAdminProviderModel>, GatewayError> {
-        if page_limit == 0 {
-            return Err(GatewayError::Internal(
-                "system transfer provider-model page size must be positive".to_string(),
-            ));
-        }
-
-        let first = self
-            .scan_admin_provider_models_for_system_transfer(provider_id, page_limit)
-            .await?;
-        let second = self
-            .scan_admin_provider_models_for_system_transfer(provider_id, page_limit)
-            .await?;
-        if first != second {
-            return Err(GatewayError::Internal(format!(
-                "provider-model catalog for '{provider_id}' changed while building system transfer; retry"
-            )));
-        }
-        Ok(second)
-    }
-
-    async fn scan_admin_provider_models_for_system_transfer(
-        &self,
-        provider_id: &str,
-        page_limit: usize,
-    ) -> Result<Vec<StoredAdminProviderModel>, GatewayError> {
-        let mut models = Vec::new();
-        let mut seen_ids = BTreeSet::new();
-        let mut offset = 0_usize;
-        loop {
-            let page = self
-                .list_admin_provider_models(&AdminProviderModelListQuery {
-                    provider_id: provider_id.to_string(),
-                    is_active: None,
-                    offset,
-                    limit: page_limit,
-                })
-                .await?;
-            let page_len = page.len();
-            for model in page {
-                if !seen_ids.insert(model.id.clone()) {
-                    return Err(GatewayError::Internal(format!(
-                        "provider-model catalog for '{provider_id}' changed while building system transfer; retry"
-                    )));
-                }
-                models.push(model);
-            }
-            if page_len < page_limit {
-                break;
-            }
-            offset = offset.checked_add(page_len).ok_or_else(|| {
-                GatewayError::Internal("provider-model catalog pagination overflow".to_string())
-            })?;
-        }
-        Ok(models)
-    }
-
-    pub(crate) async fn build_admin_system_config_export_payload(
-        &self,
-        mode: SystemExportMode,
-    ) -> Result<serde_json::Value, GatewayError> {
-        let global_models = self
-            .list_all_admin_global_models_for_system_transfer()
-            .await?;
-        let global_model_name_by_id = global_models
+    let mut exported = Vec::with_capacity(providers.len());
+    for provider in providers {
+        let endpoints = endpoints.remove(&provider.id).unwrap_or_default();
+        let endpoint_formats = endpoints
             .iter()
-            .map(|model| (model.id.clone(), model.name.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let global_models_data = global_models
-            .iter()
-            .map(|model| AdminSystemConfigGlobalModel {
-                name: model.name.clone(),
-                display_name: model.display_name.clone(),
-                usage_count: Some(model.usage_count),
-                default_price_per_request: model.default_price_per_request,
-                default_tiered_pricing: project_admin_system_export_json(
-                    mode,
-                    model.default_tiered_pricing.as_ref(),
-                ),
-                supported_capabilities: model.supported_capabilities.as_ref().and_then(|value| {
-                    value.as_array().map(|items| {
-                        items
-                            .iter()
-                            .filter_map(serde_json::Value::as_str)
-                            .map(ToOwned::to_owned)
-                            .collect::<Vec<_>>()
-                    })
-                }),
-                config: project_admin_system_export_json(mode, model.config.as_ref()),
-                is_active: model.is_active,
-            })
-            .collect::<Vec<_>>();
-        let providers_data =
-            build_admin_system_export_providers_payload(self, &global_model_name_by_id, mode)
-                .await?;
-
-        let system_configs = self.list_system_config_entries().await?;
-        let system_configs =
-            crate::api::admin::system::settings::configs::merge_admission_system_config_entries(
-                self,
-                &system_configs,
+            .filter_map(|endpoint| format_signature(&endpoint.api_format))
+            .collect::<BTreeSet<_>>();
+        let mut keys = keys.remove(&provider.id).unwrap_or_default();
+        keys.sort_by(|left, right| {
+            (
+                left.internal_priority,
+                left.created_at_unix_ms.unwrap_or(0),
+                &left.id,
             )
-            .await?;
-        let smtp_password_binding = if mode.credentials_are_exported() {
-            let host = self
-                .read_system_config_json_value("smtp_host")
-                .await?
-                .and_then(|value| system_config_string(Some(&value)));
-            let port = self
-                .read_system_config_json_value("smtp_port")
-                .await?
-                .map(|value| crate::email_delivery::system_config_u16(Some(&value), 587))
-                .unwrap_or(587);
-            let user = self
-                .read_system_config_json_value("smtp_user")
-                .await?
-                .and_then(|value| system_config_string(Some(&value)));
-            let use_tls = self
-                .read_system_config_json_value("smtp_use_tls")
-                .await?
-                .map(|value| system_config_bool(Some(&value), true))
-                .unwrap_or(true);
-            let use_ssl = self
-                .read_system_config_json_value("smtp_use_ssl")
-                .await?
-                .map(|value| system_config_bool(Some(&value), false))
-                .unwrap_or(false);
-            host.and_then(|host| {
-                smtp_password_binding(&host, port, user.as_deref(), use_tls, use_ssl)
-            })
-        } else {
-            None
-        };
-        let mut system_configs_data = Vec::new();
-        for entry in system_configs.iter().filter(|entry| {
-            mode.credentials_are_exported()
-                || !is_sensitive_admin_system_config_key(&entry.key)
-                    && !is_interactive_export_private_system_config_key(&entry.key)
-        }) {
-            let value = if mode.credentials_are_exported()
-                && is_sensitive_admin_system_config_key(&entry.key)
-            {
-                match entry.value.as_str() {
-                    Some(stored) if !stored.trim().is_empty() => {
-                        let plaintext = if entry.key.eq_ignore_ascii_case("smtp_password") {
-                            let Some(binding) = smtp_password_binding.as_ref() else {
-                                return Err(GatewayError::Internal(
-                                    "RecoveryBackup SMTP password binding is unavailable"
-                                        .to_string(),
-                                ));
-                            };
-                            decrypt_or_migrate_smtp_password(self, binding, stored.to_string())
-                                .await?
-                        } else {
-                            decrypt_or_migrate_system_config_secret(
-                                self,
-                                &entry.key,
-                                stored.to_string(),
-                            )
-                            .await?
-                        };
-                        serde_json::Value::String(plaintext)
-                    }
-                    Some(_) => serde_json::Value::Null,
-                    None if entry.value.is_null() => serde_json::Value::Null,
-                    None => {
-                        return Err(GatewayError::Internal(format!(
-                            "RecoveryBackup 敏感系统配置 '{}' 不是密文字符串或 null",
-                            entry.key,
-                        )))
-                    }
-                }
-            } else {
-                project_admin_system_export_json(mode, Some(&entry.value))
-                    .unwrap_or(serde_json::Value::Null)
-            };
-            system_configs_data.push(AdminSystemConfigEntry {
-                key: entry.key.clone(),
-                value,
-                description: entry.description.clone(),
-            });
-        }
-
-        let oauth_providers = self.list_oauth_provider_configs().await?;
-        let mut oauth_data = Vec::with_capacity(oauth_providers.len());
-        for provider in &oauth_providers {
-            let client_secret = if mode.credentials_are_exported() {
-                decrypt_or_migrate_identity_oauth_provider_client_secret(self, provider).await?
-            } else {
-                None
-            };
-            oauth_data.push(AdminSystemConfigOAuthProvider {
-                provider_type: provider.provider_type.clone(),
-                display_name: provider.display_name.clone(),
-                client_id: provider.client_id.clone(),
-                client_secret,
-                authorization_url_override: project_admin_system_export_optional_url(
-                    mode,
-                    provider.authorization_url_override.as_deref(),
-                ),
-                token_url_override: project_admin_system_export_optional_url(
-                    mode,
-                    provider.token_url_override.as_deref(),
-                ),
-                userinfo_url_override: project_admin_system_export_optional_url(
-                    mode,
-                    provider.userinfo_url_override.as_deref(),
-                ),
-                scopes: provider.scopes.clone(),
-                redirect_uri: project_admin_system_export_url(mode, &provider.redirect_uri),
-                frontend_callback_url: project_admin_system_export_url(
-                    mode,
-                    &provider.frontend_callback_url,
-                ),
-                attribute_mapping: project_admin_system_export_json(
-                    mode,
-                    provider.attribute_mapping.as_ref(),
-                ),
-                extra_config: project_admin_system_export_json(
-                    mode,
-                    provider.extra_config.as_ref(),
-                ),
-                is_enabled: mode.preserves_active_state() && provider.is_enabled,
-            });
-        }
-
-        let document = AdminSystemConfigDocument {
-            version: ADMIN_SYSTEM_CONFIG_EXPORT_VERSION.to_string(),
-            exported_at: Utc::now().to_rfc3339(),
-            credential_state: mode.credential_state(),
-            global_models: global_models_data,
-            providers: providers_data,
-            oauth_providers: oauth_data,
-            system_configs: system_configs_data,
-        };
-
-        serde_json::to_value(document).map_err(|err| GatewayError::Internal(err.to_string()))
-    }
-
-    pub(crate) async fn build_admin_system_users_export_payload(
-        &self,
-        mode: SystemExportMode,
-    ) -> Result<serde_json::Value, GatewayError> {
-        let users = self.list_non_admin_export_users().await?;
-        let user_ids = users.iter().map(|user| user.id.clone()).collect::<Vec<_>>();
-        let user_usage_totals = self
-            .summarize_usage_totals_by_user_ids(&user_ids)
-            .await?
-            .into_iter()
-            .map(|totals| (totals.user_id.clone(), totals))
-            .collect::<BTreeMap<_, _>>();
-        let user_wallets = self.list_wallet_snapshots_by_user_ids(&user_ids).await?;
-        let user_api_keys = self
-            .list_auth_api_key_export_records_by_user_ids(&user_ids)
-            .await?;
-        let groups = self.list_user_groups().await?;
-        let memberships = self
-            .list_user_group_memberships_by_user_ids(&user_ids)
-            .await?;
-        let standalone_api_keys = self.list_auth_api_key_export_standalone_records().await?;
-        let standalone_api_key_ids = standalone_api_keys
-            .iter()
-            .map(|key| key.api_key_id.clone())
-            .collect::<Vec<_>>();
-        let standalone_wallets = self
-            .list_wallet_snapshots_by_api_key_ids(&standalone_api_key_ids)
-            .await?;
-        let usage_aggregates = self.export_admin_system_usage_aggregates().await?;
-
-        let mut recovery_api_key_plaintext_by_id = BTreeMap::<String, String>::new();
-        if mode.credentials_are_exported() {
-            for key in user_api_keys
-                .iter()
-                .filter(|key| !key.is_standalone)
-                .chain(standalone_api_keys.iter())
-            {
-                if key.key_encrypted.is_none() {
-                    continue;
-                }
-                let plaintext = decrypt_or_migrate_auth_api_key_secret(self, key).await?;
-                if recovery_api_key_plaintext_by_id
-                    .insert(key.api_key_id.clone(), plaintext)
-                    .is_some()
-                {
-                    return Err(GatewayError::Internal(format!(
-                        "RecoveryBackup API Key ID '{}' is not unique",
-                        key.api_key_id,
-                    )));
-                }
-            }
-        }
-
-        let wallets_by_user_id = user_wallets
-            .into_iter()
-            .filter_map(|wallet| wallet.user_id.clone().map(|user_id| (user_id, wallet)))
-            .collect::<BTreeMap<_, _>>();
-        let wallets_by_api_key_id = standalone_wallets
-            .into_iter()
-            .filter_map(|wallet| {
-                wallet
-                    .api_key_id
-                    .clone()
-                    .map(|api_key_id| (api_key_id, wallet))
-            })
-            .collect::<BTreeMap<_, _>>();
-
-        let mut api_keys_by_user_id =
-            BTreeMap::<String, Vec<crate::data::GatewayAuthApiKeyExportRecord>>::new();
-        for key in user_api_keys.into_iter().filter(|key| !key.is_standalone) {
-            api_keys_by_user_id
-                .entry(key.user_id.clone())
-                .or_default()
-                .push(key);
-        }
-        let mut memberships_by_user_id =
-            BTreeMap::<String, Vec<aether_db::repository::users::StoredUserGroupMembership>>::new();
-        for membership in memberships {
-            memberships_by_user_id
-                .entry(membership.user_id.clone())
-                .or_default()
-                .push(membership);
-        }
-        let user_groups_data = groups
-            .iter()
-            .map(|group| {
-                json!({
-                    "id": group.id.clone(),
-                    "name": group.name.clone(),
-                    "description": group.description.clone(),
-                    "allowed_providers": group.allowed_providers.clone(),
-                    "allowed_providers_mode": group.allowed_providers_mode.clone(),
-                    "allowed_api_formats": group.allowed_api_formats.clone(),
-                    "allowed_api_formats_mode": group.allowed_api_formats_mode.clone(),
-                    "allowed_models": group.allowed_models.clone(),
-                    "allowed_models_mode": group.allowed_models_mode.clone(),
-                    "rate_limit": group.rate_limit,
-                    "rate_limit_mode": group.rate_limit_mode.clone(),
+                .cmp(&(
+                    right.internal_priority,
+                    right.created_at_unix_ms.unwrap_or(0),
+                    &right.id,
+                ))
+        });
+        let models = all_provider_models(state, &provider.id).await?;
+        exported.push(Provider {
+            name: provider.name,
+            description: provider.description,
+            website: redact_url(provider.website.as_deref()),
+            provider_priority: Some(provider.provider_priority),
+            is_active: provider.is_active,
+            concurrent_limit: provider.concurrent_limit,
+            max_retries: provider.max_retries,
+            stream_first_byte_timeout: provider.stream_first_byte_timeout_secs,
+            request_timeout: provider.request_timeout_secs,
+            config: redact(provider.config.as_ref()),
+            endpoints: endpoints
+                .into_iter()
+                .map(|endpoint| Endpoint {
+                    base_url: redact_url(Some(&endpoint.base_url)).unwrap_or_default(),
+                    header_rules: endpoint
+                        .header_rules
+                        .as_ref()
+                        .map(|rules| admin_secret_safe_header_rules(Some(rules))),
+                    body_rules: endpoint
+                        .body_rules
+                        .as_ref()
+                        .map(|rules| admin_secret_safe_body_rules(Some(rules))),
+                    config: redact(endpoint.config.as_ref()),
+                    api_format: endpoint.api_format,
+                    max_retries: endpoint.max_retries,
+                    is_active: endpoint.is_active,
+                    custom_path: endpoint.custom_path,
                 })
-            })
-            .collect::<Vec<_>>();
-
-        let users_data = users
-            .iter()
-            .map(|user| {
-                let wallet = wallets_by_user_id.get(&user.id);
-                let wallet_payload = serialize_admin_system_users_export_wallet(wallet);
-                let memberships = memberships_by_user_id.remove(&user.id).unwrap_or_default();
-                let group_ids = memberships
-                    .iter()
-                    .map(|membership| membership.group_id.clone())
-                    .collect::<Vec<_>>();
-                let group_names = memberships
-                    .iter()
-                    .map(|membership| membership.group_name.clone())
-                    .collect::<Vec<_>>();
-                let api_keys = api_keys_by_user_id.remove(&user.id).unwrap_or_default();
-                let api_keys_payload = api_keys
-                    .iter()
-                    .map(|key| {
-                        self.build_admin_system_users_export_api_key_payload(
-                            key,
-                            None,
-                            true,
-                            mode,
-                            recovery_api_key_plaintext_by_id
-                                .get(&key.api_key_id)
-                                .map(String::as_str),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, GatewayError>>()?;
-                let usage_totals = user_usage_totals.get(&user.id);
-
-                let mut payload = json!({
-                    "id": user.id.clone(),
-                    "email": user.email.clone(),
-                    "email_verified": user.email_verified,
-                    "username": user.username.clone(),
-                    "role": user.role.clone(),
-                    "allowed_providers": user.allowed_providers.clone(),
-                    "allowed_providers_mode": user.allowed_providers_mode.clone(),
-                    "allowed_api_formats": user.allowed_api_formats.clone(),
-                    "allowed_api_formats_mode": user.allowed_api_formats_mode.clone(),
-                    "allowed_models": user.allowed_models.clone(),
-                    "allowed_models_mode": user.allowed_models_mode.clone(),
-                    "rate_limit": user.rate_limit,
-                    "rate_limit_mode": user.rate_limit_mode.clone(),
-                    "model_capability_settings": user.model_capability_settings.clone(),
-                    "feature_settings": user.feature_settings.clone(),
-                    "group_ids": group_ids,
-                    "group_names": group_names,
-                    "unlimited": wallet
-                        .map(|entry| entry.limit_mode.eq_ignore_ascii_case("unlimited"))
-                        .unwrap_or(false),
-                    "wallet": wallet_payload,
-                    "is_active": user.is_active,
-                    "request_count": usage_totals
-                        .map(|totals| totals.request_count)
-                        .unwrap_or(0),
-                    "total_tokens": usage_totals
-                        .map(|totals| totals.total_tokens)
-                        .unwrap_or(0),
-                    "api_keys": api_keys_payload,
-                });
-                if mode.credentials_are_exported() {
-                    payload["password_hash"] = json!(user.password_hash.clone());
-                }
-                Ok::<_, GatewayError>(payload)
-            })
-            .collect::<Result<Vec<_>, GatewayError>>()?;
-
-        let standalone_keys_data = standalone_api_keys
-            .iter()
-            .map(|key| {
-                self.build_admin_system_users_export_api_key_payload(
-                    key,
-                    wallets_by_api_key_id.get(&key.api_key_id),
-                    false,
-                    mode,
-                    recovery_api_key_plaintext_by_id
-                        .get(&key.api_key_id)
-                        .map(String::as_str),
-                )
-            })
-            .collect::<Result<Vec<_>, GatewayError>>()?;
-
-        Ok(json!({
-            "version": mode.users_export_version(),
-            "exported_at": Utc::now().to_rfc3339(),
-            "user_groups": user_groups_data,
-            "users": users_data,
-            "standalone_keys": standalone_keys_data,
-            "usage_aggregates": usage_aggregates,
-        }))
+                .collect(),
+            api_keys: keys
+                .into_iter()
+                .map(|key| {
+                    let api_formats = key_formats(key.api_formats.as_ref(), &endpoint_formats);
+                    ProviderKey {
+                        api_key: None,
+                        auth_type: Some(key.auth_type),
+                        name: Some(key.name),
+                        note: key.note,
+                        supported_endpoints: Some(api_formats.clone()),
+                        api_formats: Some(api_formats),
+                        rate_multipliers: redact(key.rate_multipliers.as_ref()),
+                        internal_priority: Some(key.internal_priority),
+                        global_priority_by_format: redact(key.global_priority_by_format.as_ref()),
+                        rpm_limit: key.rpm_limit,
+                        allowed_models: strings(key.allowed_models.as_ref()),
+                        capabilities: redact(key.capabilities.as_ref()),
+                        cache_ttl_minutes: Some(key.cache_ttl_minutes),
+                        max_probe_interval_minutes: Some(key.max_probe_interval_minutes),
+                        auto_fetch_models: Some(key.auto_fetch_models),
+                        locked_models: strings(key.locked_models.as_ref()),
+                        model_include_patterns: strings(key.model_include_patterns.as_ref()),
+                        model_exclude_patterns: strings(key.model_exclude_patterns.as_ref()),
+                        is_active: false,
+                        fingerprint: redact(key.fingerprint.as_ref()),
+                        credential_state: Some(NOT_EXPORTED.to_string()),
+                    }
+                })
+                .collect(),
+            models: models
+                .into_iter()
+                .map(|model| ProviderModel {
+                    global_model_name: model_names.get(&model.global_model_id).cloned(),
+                    provider_model_name: model.provider_model_name,
+                    provider_model_mappings: redact(model.provider_model_mappings.as_ref()),
+                    price_per_request: model.price_per_request,
+                    tiered_pricing: redact(model.tiered_pricing.as_ref()),
+                    supports_vision: model.supports_vision,
+                    supports_function_calling: model.supports_function_calling,
+                    supports_streaming: model.supports_streaming,
+                    supports_extended_thinking: model.supports_extended_thinking,
+                    supports_image_generation: model.supports_image_generation,
+                    is_active: model.is_active,
+                    config: redact(model.config.as_ref()),
+                })
+                .collect(),
+        });
     }
-
-    pub(crate) async fn build_admin_system_data_export_payload(
-        &self,
-        mode: SystemExportMode,
-    ) -> Result<serde_json::Value, GatewayError> {
-        let config_data = self.build_admin_system_config_export_payload(mode).await?;
-        let user_data = self.build_admin_system_users_export_payload(mode).await?;
-
-        Ok(json!({
-            "version": ADMIN_SYSTEM_DATA_EXPORT_VERSION,
-            "exported_at": Utc::now().to_rfc3339(),
-            "config_data": config_data,
-            "user_data": user_data,
-        }))
-    }
-
-    fn build_admin_system_users_export_api_key_payload(
-        &self,
-        key: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
-        wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
-        include_is_standalone: bool,
-        mode: SystemExportMode,
-        recovery_plaintext: Option<&str>,
-    ) -> Result<serde_json::Value, GatewayError> {
-        let mut payload = serde_json::Map::from_iter([
-            ("api_key_id".to_string(), json!(key.api_key_id.clone())),
-            ("name".to_string(), json!(key.name.clone())),
-            (
-                "allowed_providers".to_string(),
-                json!(key.allowed_providers.clone()),
-            ),
-            (
-                "allowed_api_formats".to_string(),
-                json!(key.allowed_api_formats.clone()),
-            ),
-            (
-                "allowed_models".to_string(),
-                json!(key.allowed_models.clone()),
-            ),
-            ("ip_rules".to_string(), json!(key.ip_rules.clone())),
-            ("rate_limit".to_string(), json!(key.rate_limit)),
-            ("concurrent_limit".to_string(), json!(key.concurrent_limit)),
-            (
-                "force_capabilities".to_string(),
-                json!(key.force_capabilities.clone()),
-            ),
-            (
-                "feature_settings".to_string(),
-                json!(key.feature_settings.clone()),
-            ),
-            (
-                "is_active".to_string(),
-                json!(mode.preserves_active_state() && key.is_active),
-            ),
-            (
-                "expires_at".to_string(),
-                json!(key.expires_at_unix_secs.and_then(unix_secs_to_rfc3339)),
-            ),
-            (
-                "auto_delete_on_expiry".to_string(),
-                json!(key.auto_delete_on_expiry),
-            ),
-            ("total_requests".to_string(), json!(key.total_requests)),
-            ("total_tokens".to_string(), json!(key.total_tokens)),
-            ("total_cost_usd".to_string(), json!(key.total_cost_usd)),
-            (
-                "wallet".to_string(),
-                serialize_admin_system_users_export_wallet(wallet)
-                    .unwrap_or(serde_json::Value::Null),
-            ),
-        ]);
-
-        if mode.credentials_are_exported() {
-            payload.insert("key_hash".to_string(), json!(key.key_hash.clone()));
-            if key.key_encrypted.is_some() {
-                let plaintext = recovery_plaintext.ok_or_else(|| {
-                    GatewayError::Internal(format!(
-                        "RecoveryBackup 无法解密或校验用户 API Key '{}'",
-                        key.api_key_id,
-                    ))
-                })?;
-                payload.insert(
-                    "key".to_string(),
-                    serde_json::Value::String(plaintext.to_string()),
-                );
-            }
-        } else {
-            payload.insert(
-                "credential_state".to_string(),
-                json!(ADMIN_SYSTEM_EXPORT_CREDENTIALS_NOT_EXPORTED),
-            );
-        }
-
-        if include_is_standalone {
-            payload.insert("is_standalone".to_string(), json!(key.is_standalone));
-        }
-
-        Ok(serde_json::Value::Object(payload))
-    }
+    Ok(exported)
 }
 
-pub(crate) fn is_interactive_export_private_system_config_key(key: &str) -> bool {
-    matches!(key.trim().to_ascii_lowercase().as_str(), "smtp_user")
+/// A key's declared formats (normalized, deduplicated); a key that never declared
+/// any serves every endpoint of its provider.
+fn key_formats(raw: Option<&Value>, endpoint_formats: &BTreeSet<String>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return endpoint_formats.iter().cloned().collect();
+    };
+    let mut seen = BTreeSet::new();
+    raw.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(format_signature)
+        .filter(|format| seen.insert(format.clone()))
+        .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{is_interactive_export_private_system_config_key, SystemExportMode};
-    use aether_db::repository::global_models::{StoredAdminGlobalModel, StoredAdminProviderModel};
-    use std::sync::Arc;
-
-    #[test]
-    fn export_modes_keep_interactive_and_recovery_credentials_separate() {
-        assert!(!SystemExportMode::InteractiveDownload.credentials_are_exported());
-        assert_eq!(
-            SystemExportMode::InteractiveDownload.users_export_version(),
-            "1.6"
-        );
-        assert_eq!(
-            SystemExportMode::RecoveryBackup.users_export_version(),
-            "1.5"
-        );
-        assert!(SystemExportMode::RecoveryBackup.credentials_are_exported());
-        assert!(!SystemExportMode::InteractiveDownload.preserves_active_state());
-        assert!(SystemExportMode::RollbackCheckpoint.preserves_active_state());
-        assert!(!SystemExportMode::RollbackCheckpoint.credentials_are_exported());
+pub(super) async fn export_users(state: &AppState) -> ApiResult<Value> {
+    let users = state.list_non_admin_export_users().await?;
+    let user_ids = users.iter().map(|user| user.id.clone()).collect::<Vec<_>>();
+    let usage = state
+        .summarize_usage_totals_by_user_ids(&user_ids)
+        .await?
+        .into_iter()
+        .map(|totals| (totals.user_id.clone(), totals))
+        .collect::<BTreeMap<_, _>>();
+    let wallets = state
+        .list_wallet_snapshots_by_user_ids(&user_ids)
+        .await?
+        .into_iter()
+        .filter_map(|wallet| Some((wallet.user_id.clone()?, wallet)))
+        .collect::<BTreeMap<_, _>>();
+    let mut api_keys = BTreeMap::<String, Vec<_>>::new();
+    for key in state
+        .list_auth_api_key_export_records_by_user_ids(&user_ids)
+        .await?
+    {
+        if !key.is_standalone {
+            api_keys.entry(key.user_id.clone()).or_default().push(key);
+        }
     }
-
-    #[test]
-    fn interactive_system_export_omits_credential_companion_fields() {
-        assert!(is_interactive_export_private_system_config_key("smtp_user"));
-        assert!(!is_interactive_export_private_system_config_key(
-            "site_name"
-        ));
+    let mut memberships = BTreeMap::<String, Vec<_>>::new();
+    for membership in state
+        .list_user_group_memberships_by_user_ids(&user_ids)
+        .await?
+    {
+        memberships
+            .entry(membership.user_id.clone())
+            .or_default()
+            .push(membership);
     }
+    let standalone = state.list_auth_api_key_export_standalone_records().await?;
+    let standalone_ids = standalone
+        .iter()
+        .map(|key| key.api_key_id.clone())
+        .collect::<Vec<_>>();
+    let standalone_wallets = state
+        .list_wallet_snapshots_by_api_key_ids(&standalone_ids)
+        .await?
+        .into_iter()
+        .filter_map(|wallet| Some((wallet.api_key_id.clone()?, wallet)))
+        .collect::<BTreeMap<_, _>>();
+
+    let user_groups = state
+        .list_user_groups()
+        .await?
+        .into_iter()
+        .map(|group| {
+            json!({
+                "id": group.id,
+                "name": group.name,
+                "description": group.description,
+                "allowed_providers": group.allowed_providers,
+                "allowed_providers_mode": group.allowed_providers_mode,
+                "allowed_api_formats": group.allowed_api_formats,
+                "allowed_api_formats_mode": group.allowed_api_formats_mode,
+                "allowed_models": group.allowed_models,
+                "allowed_models_mode": group.allowed_models_mode,
+                "rate_limit": group.rate_limit,
+                "rate_limit_mode": group.rate_limit_mode,
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let users = users
+        .into_iter()
+        .map(|user| {
+            let wallet = wallets.get(&user.id);
+            let groups = memberships.remove(&user.id).unwrap_or_default();
+            let totals = usage.get(&user.id);
+            let keys = api_keys.remove(&user.id).unwrap_or_default();
+            json!({
+                "id": user.id,
+                "email": user.email,
+                "email_verified": user.email_verified,
+                "username": user.username,
+                "role": user.role,
+                "allowed_providers": user.allowed_providers,
+                "allowed_providers_mode": user.allowed_providers_mode,
+                "allowed_api_formats": user.allowed_api_formats,
+                "allowed_api_formats_mode": user.allowed_api_formats_mode,
+                "allowed_models": user.allowed_models,
+                "allowed_models_mode": user.allowed_models_mode,
+                "rate_limit": user.rate_limit,
+                "rate_limit_mode": user.rate_limit_mode,
+                "model_capability_settings": user.model_capability_settings,
+                "feature_settings": user.feature_settings,
+                "group_ids": groups.iter().map(|group| &group.group_id).collect::<Vec<_>>(),
+                "group_names": groups.iter().map(|group| &group.group_name).collect::<Vec<_>>(),
+                "unlimited": wallet.is_some_and(|wallet| wallet.limit_mode.eq_ignore_ascii_case("unlimited")),
+                "wallet": serialize_admin_system_users_export_wallet(wallet),
+                "is_active": user.is_active,
+                "request_count": totals.map_or(0, |totals| totals.request_count),
+                "total_tokens": totals.map_or(0, |totals| totals.total_tokens),
+                "api_keys": keys.iter().map(|key| api_key_json(key, None, true)).collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let standalone_keys = standalone
+        .iter()
+        .map(|key| api_key_json(key, standalone_wallets.get(&key.api_key_id), false))
+        .collect::<Vec<_>>();
+
+    Ok(json!({
+        "version": USERS_VERSION,
+        "exported_at": Utc::now().to_rfc3339(),
+        "user_groups": user_groups,
+        "users": users,
+        "standalone_keys": standalone_keys,
+        "usage_aggregates": state.db()?.usage_aggregates().export().await?,
+    }))
+}
+
+fn api_key_json(
+    key: &aether_db::repository::auth::StoredAuthApiKeyExportRecord,
+    wallet: Option<&aether_db::repository::wallet::StoredWalletSnapshot>,
+    with_standalone_flag: bool,
+) -> Value {
+    let mut payload = Map::from_iter([
+        ("api_key_id".into(), json!(key.api_key_id)),
+        ("name".into(), json!(key.name)),
+        ("allowed_providers".into(), json!(key.allowed_providers)),
+        ("allowed_api_formats".into(), json!(key.allowed_api_formats)),
+        ("allowed_models".into(), json!(key.allowed_models)),
+        ("ip_rules".into(), json!(key.ip_rules)),
+        ("rate_limit".into(), json!(key.rate_limit)),
+        ("concurrent_limit".into(), json!(key.concurrent_limit)),
+        ("force_capabilities".into(), json!(key.force_capabilities)),
+        ("feature_settings".into(), json!(key.feature_settings)),
+        ("is_active".into(), json!(false)),
+        (
+            "expires_at".into(),
+            json!(key.expires_at_unix_secs.and_then(unix_secs_to_rfc3339)),
+        ),
+        (
+            "auto_delete_on_expiry".into(),
+            json!(key.auto_delete_on_expiry),
+        ),
+        ("total_requests".into(), json!(key.total_requests)),
+        ("total_tokens".into(), json!(key.total_tokens)),
+        ("total_cost_usd".into(), json!(key.total_cost_usd)),
+        (
+            "wallet".into(),
+            serialize_admin_system_users_export_wallet(wallet).unwrap_or(Value::Null),
+        ),
+        ("credential_state".into(), json!(NOT_EXPORTED)),
+    ]);
+    if with_standalone_flag {
+        payload.insert("is_standalone".into(), json!(key.is_standalone));
+    }
+    Value::Object(payload)
+}
+
+pub(super) async fn export_data(state: &AppState) -> ApiResult<Value> {
+    Ok(json!({
+        "version": DATA_VERSION,
+        "exported_at": Utc::now().to_rfc3339(),
+        "config_data": export_config(state).await?,
+        "user_data": export_users(state).await?,
+    }))
 }

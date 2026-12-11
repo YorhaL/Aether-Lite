@@ -1,302 +1,165 @@
 <template>
-  <div
-    v-if="selectedGroup && currentAttempt"
-    class="detail-panel"
-  >
-    <div class="panel-header">
-      <div class="panel-title">
-        <span
-          class="title-dot"
-          :class="getStatusColorClass(currentAttemptDisplayStatus)"
-        />
-        <span class="title-text">{{ currentGroupTitle }}</span>
-        <a
-          v-if="currentAttemptProviderWebsite"
-          :href="currentAttemptProviderWebsite"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="provider-link"
-          @click.stop
-        >
-          <ExternalLink class="w-3 h-3" />
-        </a>
-        <span
-          class="status-tag"
-          :class="getStatusColorClass(currentAttemptDisplayStatus)"
-        >
-          {{ currentAttempt.status_code || getStatusLabel(currentAttemptDisplayStatus) }}
-        </span>
-        <!-- 多 Key 标识 -->
-        <template v-if="selectedGroup.retryCount > 0">
-          <div class="attempt-switcher">
-            <button
-              class="attempt-nav-btn"
-              :disabled="attemptIndex === 0"
-              @click.stop="$emit('navigateAttempt', -1)"
-            >
-              <ChevronLeft class="w-3 h-3" />
-            </button>
-            <span class="cache-hint">
-              {{ attemptIndex + 1 }}/{{ selectedGroup.allAttempts.length }}
-            </span>
-            <button
-              class="attempt-nav-btn"
-              :disabled="attemptIndex === selectedGroup.allAttempts.length - 1"
-              @click.stop="$emit('navigateAttempt', 1)"
-            >
-              <ChevronRight class="w-3 h-3" />
-            </button>
-          </div>
-        </template>
-      </div>
-      <div class="panel-nav">
+  <div class="detail-panel mt-4 overflow-hidden rounded-[14px] border">
+    <div class="flex items-center gap-2.5 border-b py-2">
+      <span
+        class="dot h-2.5 w-2.5 rounded-full"
+        :class="statusClass"
+      />
+      <span class="text-[0.95rem] font-semibold">{{ group.providerName }}</span>
+      <a
+        v-if="providerWebsite"
+        :href="providerWebsite"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="provider-link ml-1 inline-flex rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
+        @click.stop
+      >
+        <ExternalLink class="h-3 w-3" />
+      </a>
+      <span
+        class="status-tag"
+        :class="statusClass"
+      >
+        {{ attempt.status_code || getStatusLabel(displayStatus) }}
+      </span>
+      <!-- 组内多 Key 切换 + 组间导航 -->
+      <div
+        v-for="nav in navigators"
+        :key="nav.small ? 'attempt' : 'group'"
+        class="inline-flex items-center gap-1.5"
+        :class="nav.small ? 'ml-2' : 'ml-auto'"
+      >
         <button
+          v-for="direction in [-1, 1]"
+          :key="direction"
           class="nav-btn"
-          :disabled="groupIndex === 0"
-          @click.stop="$emit('navigateGroup', -1)"
+          :class="[nav.small ? 'h-5 w-5 rounded-full' : 'h-7 w-7 rounded-md', { 'order-last': direction > 0 }]"
+          :disabled="nav.index + direction < 0 || nav.index + direction >= nav.count"
+          @click.stop="nav.go(direction)"
         >
-          <ChevronLeft class="w-4 h-4" />
+          <component
+            :is="direction < 0 ? ChevronLeft : ChevronRight"
+            :class="nav.small ? 'h-3 w-3' : 'h-4 w-4'"
+          />
         </button>
-        <span class="nav-info">{{ groupIndex + 1 }} / {{ groupCount }}</span>
-        <button
-          class="nav-btn"
-          :disabled="groupIndex === groupCount - 1"
-          @click.stop="$emit('navigateGroup', 1)"
-        >
-          <ChevronRight class="w-4 h-4" />
-        </button>
+        <span
+          class="font-medium text-muted-foreground"
+          :class="nav.small ? 'rounded bg-muted px-2 py-0.5 text-[0.7rem]' : 'min-w-[50px] px-2 text-center text-[0.8rem]'"
+        >{{ nav.index + 1 }}{{ nav.small ? '/' : ' / ' }}{{ nav.count }}</span>
       </div>
     </div>
 
-    <div class="panel-body">
-      <!-- 核心信息网格 -->
-      <div class="info-grid">
+    <div class="py-3">
+      <div class="grid grid-cols-2 gap-x-5 gap-y-2.5">
         <div
-          v-if="currentAttemptTimeRange"
+          v-for="item in infoItems"
+          :key="item.label"
           class="info-item"
         >
-          <span class="info-label">{{ t('ui.timeRange') }}</span>
-          <span class="info-value mono time-range-value">
-            {{ formatTime(currentAttemptTimeRange.startIso) }}
-            <span class="time-arrow-container">
-              <span
-                v-if="currentAttemptTimeRange.endIso"
-                class="time-duration"
-              >+{{ currentAttemptTimeRange.durationLabel }}</span>
-              <span class="time-arrow">→</span>
-            </span>
-            {{ currentAttemptTimeRange.endIso ? formatTime(currentAttemptTimeRange.endIso) : t('ui.inProgress') }}
-          </span>
-        </div>
-        <div
-          v-if="currentAttempt.extra_data?.first_byte_time_ms != null"
-          class="info-item"
-        >
-          <span class="info-label">{{ t('ui.firstByteTtfb') }}</span>
-          <span class="info-value mono">{{ formatLatency(currentAttempt.extra_data.first_byte_time_ms) }}</span>
-        </div>
-        <div
-          v-if="currentAttemptFormatDisplay"
-          class="info-item"
-        >
-          <span class="info-label">{{ t('ui.format') }}</span>
-          <span class="info-value">
-            <code class="format-code">{{ currentAttemptFormatDisplay }}</code>
-          </span>
-        </div>
-        <div
-          v-if="currentAttemptRequestPathDisplay"
-          class="info-item"
-        >
-          <span class="info-label">{{ t('ui.requestPath') }}</span>
-          <span class="info-value">
-            <code class="format-code request-path-code">{{ currentAttemptRequestPathDisplay }}</code>
-          </span>
-        </div>
-        <div
-          v-if="currentAttemptKeyDisplay"
-          class="info-item"
-        >
-          <span class="info-label">{{ isOAuthType(currentAttempt.key_auth_type) ? t('ui.account') : t('ui.key') }}</span>
-          <span class="info-value info-value-stacked">
-            <span class="key-name">
-              {{ currentAttemptKeyDisplay }}
-              <span
-                v-if="currentAttempt.key_auth_type && currentAttempt.key_auth_type !== 'api_key'"
-                class="auth-type-tag"
-              >{{ formatAuthTypeWithPlan(currentAttempt.key_auth_type, undefined) }}</span>
-            </span>
-            <code
-              v-if="currentAttempt.key_preview"
-              class="key-preview"
-            >{{ currentAttempt.key_preview }}</code>
-          </span>
-        </div>
-        <div
-          v-if="currentAttemptKeyFormatsDisplay"
-          class="info-item"
-        >
-          <span class="info-label">{{ t('ui.supportedEndpoints') }}</span>
-          <span class="info-value info-value-stacked">
-            <code class="format-code">{{ currentAttemptKeyFormatsDisplay }}</code>
-            <span class="text-xs text-muted-foreground"> {{ t('ui.endpointFormatsAllowedByTheKey') }} </span>
-          </span>
-        </div>
-        <div
-          v-if="currentAttempt.extra_data?.proxy"
-          class="info-item"
-        >
-          <span class="info-label">{{ t('ui.proxy') }}</span>
-          <span class="info-value info-value-stacked">
-            <span class="proxy-name">
-              {{ currentAttempt.extra_data.proxy.node_name || currentAttempt.extra_data.proxy.url || t('chart.unknown') }}
-              <span
-                v-if="currentAttempt.extra_data.proxy.source === 'system'"
-                class="text-xs text-muted-foreground ml-1"
-              >{{ t('ui.system') }}</span>
-            </span>
-            <span class="proxy-detail">
-              <span
-                v-if="currentAttempt.extra_data.proxy.ttfb_ms != null"
-                class="text-xs text-muted-foreground"
-              >{{ formatLatency(currentAttempt.extra_data.proxy.ttfb_ms) }}</span>
-              <span
-                v-if="currentAttempt.extra_data.proxy.timing"
-                class="text-xs text-muted-foreground"
-              >(<!--
-                -->{{ proxyTimingBreakdown(currentAttempt.extra_data.proxy) }}<!--
-              -->)</span>
-            </span>
-            <code
-              v-if="typeof currentAttempt.extra_data.proxy.node_id === 'string' && currentAttempt.extra_data.proxy.node_id"
-              class="text-xs font-mono text-muted-foreground"
-            >节点 Key {{ currentAttempt.extra_data.proxy.node_id }}</code>
-          </span>
+          <span class="info-label">{{ item.label }}</span>
+          <code
+            v-if="item.code"
+            class="code w-fit"
+            :class="item.class"
+          >{{ item.value }}</code>
+          <span
+            v-else
+            class="text-sm font-medium"
+          >{{ item.value }}</span>
+          <span
+            v-for="note in item.notes"
+            :key="note"
+            class="text-xs text-muted-foreground"
+          >{{ note }}</span>
         </div>
       </div>
 
       <div
-        v-if="currentImageProgress"
-        class="image-progress-block"
+        v-if="imageProgress"
+        class="mt-3.5 rounded-lg border bg-background p-3"
       >
-        <div class="image-progress-header">
-          <span class="image-progress-title">{{ t('ui.imageGenerationProgress') }}</span>
+        <div class="mb-2.5 flex items-center justify-between gap-3">
+          <span class="text-[0.82rem] font-semibold">{{ t('ui.imageGenerationProgress') }}</span>
           <span
-            class="image-progress-phase"
-            :class="imageProgressPhaseClass(currentImageProgress.phase)"
+            class="whitespace-nowrap rounded-full border px-2 py-0.5 text-[0.7rem] font-semibold"
+            :class="phaseBadge.class"
           >
-            {{ formatImageProgressPhase(currentImageProgress.phase) }}
+            {{ phaseBadge.label }}
           </span>
         </div>
-        <div class="image-progress-grid">
+        <div class="grid grid-cols-2 gap-x-3.5 gap-y-2.5 md:grid-cols-4">
           <div
             v-for="metric in imageProgressMetrics"
             :key="metric.label"
-            class="image-progress-item"
+            class="flex min-w-0 flex-col gap-0.5"
+            :class="{ 'col-span-2': metric.code }"
           >
-            <span class="image-progress-label">{{ metric.label }}</span>
-            <span class="image-progress-value mono">{{ metric.value }}</span>
-          </div>
-          <div
-            v-if="currentImageProgress.last_upstream_event"
-            class="image-progress-item full-width"
-          >
-            <span class="image-progress-label">{{ t('ui.upstreamEvents') }}</span>
-            <code class="image-progress-code">{{ currentImageProgress.last_upstream_event }}</code>
-          </div>
-          <div
-            v-if="currentImageProgress.last_client_visible_event"
-            class="image-progress-item full-width"
-          >
-            <span class="image-progress-label">{{ t('ui.clientVisibleEvents') }}</span>
-            <code class="image-progress-code">{{ currentImageProgress.last_client_visible_event }}</code>
+            <span class="whitespace-nowrap text-[0.68rem] text-muted-foreground">{{ metric.label }}</span>
+            <code
+              v-if="metric.code"
+              class="code w-fit max-w-full truncate"
+            >{{ metric.value }}</code>
+            <span
+              v-else
+              class="font-mono text-[0.82rem] font-semibold"
+            >{{ metric.value }}</span>
           </div>
         </div>
       </div>
 
-      <!-- 用量与费用（仅成功节点显示） -->
       <div
-        v-if="currentAttempt.status === 'success' && usageData"
-        class="usage-section"
+        v-if="skipReason"
+        class="mt-4 flex gap-3 rounded-lg bg-muted p-3 text-[0.85rem]"
       >
-        <div class="usage-grid">
-          <div
-            v-for="(row, rowIndex) in usageMetricRows"
-            :key="rowIndex"
-            class="usage-row"
-          >
-            <div class="usage-item">
-              <span class="usage-label">{{ row.left.label }}</span>
-              <span class="usage-tokens">{{ row.left.tokens }}</span>
-              <span class="usage-cost">{{ row.left.cost }}</span>
-            </div>
-            <div class="usage-divider" />
-            <div class="usage-item">
-              <span class="usage-label">{{ row.right.label }}</span>
-              <span class="usage-tokens">{{ row.right.tokens }}</span>
-              <span class="usage-cost">{{ row.right.cost }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 跳过原因 -->
-      <div
-        v-if="currentAttemptSkipReasonDisplay"
-        class="skip-reason"
-      >
-        <span class="reason-label">{{ currentAttemptSkipReasonLabel }}</span>
-        <span class="reason-content">
-          <span class="reason-value">{{ currentAttemptSkipReasonDisplay }}</span>
+        <span class="shrink-0 text-muted-foreground">{{ attempt.status === 'skipped' ? '跳过原因（未向上游发起请求）' : '跳过原因' }}</span>
+        <span class="flex min-w-0 flex-col gap-1.5">
+          <span>{{ skipReason }}</span>
           <span
-            v-if="currentAttemptFailureDiagnostic"
-            class="reason-detail"
+            v-if="skipFailure"
+            class="break-words text-muted-foreground"
           >
-            <code>{{ currentAttemptFailureDiagnostic.path }}</code>
-            {{ currentAttemptFailureDiagnostic.message }}
+            <code class="mr-1.5 rounded bg-background px-1.5 py-0.5 text-[0.8rem] text-foreground">{{ skipFailure.path }}</code>
+            {{ skipFailure.message }}
           </span>
         </span>
       </div>
 
-      <!-- 错误信息：将实际上游响应头和响应体作为同一个对象展示 -->
+      <!-- 错误信息：实际上游响应头和响应体作为同一个对象展示 -->
       <div
-        v-if="currentAttempt.status === 'failed' && currentAttemptRequestError"
-        class="error-block"
+        v-if="requestError"
+        class="error-block mt-4 rounded-lg border border-red-500/20 bg-red-500/5 p-3.5"
       >
-        <div class="error-heading">
-          <span class="error-type">{{ t('ui.errorMessage') }}</span>
+        <div class="mb-1 flex items-center justify-between gap-3">
+          <span class="text-xs font-semibold uppercase tracking-wide text-red-500">{{ t('ui.errorMessage') }}</span>
           <span
-            v-if="currentAttemptRequestError.statusCode != null"
-            class="error-status-badge"
-            :class="currentAttemptRequestError.statusCode >= 400 ? 'is-error' : currentAttemptRequestError.statusCode >= 300 ? 'is-warning' : 'is-success'"
+            v-if="requestError.statusCode != null"
+            class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[0.72rem]"
+            :class="requestError.statusCode >= 400
+              ? 'bg-red-500/10 text-red-800 dark:text-red-200'
+              : requestError.statusCode >= 300 ? 'bg-amber-500/10 text-amber-800 dark:text-amber-200' : 'bg-green-500/10 text-green-800 dark:text-green-200'"
           >
-            HTTP {{ currentAttemptRequestError.statusCode }}
+            HTTP {{ requestError.statusCode }}
           </span>
         </div>
         <div
-          v-if="currentAttemptRequestError.upstreamStatusCode != null && currentAttemptRequestError.upstreamStatusCode !== currentAttemptRequestError.statusCode"
-          class="error-upstream-status text-xs text-muted-foreground mb-1"
+          v-for="note in requestError.notes"
+          :key="note"
+          class="mb-1 text-xs text-muted-foreground"
         >
-          {{ t('ui.upstreamResponseStatusHttp') }} {{ currentAttemptRequestError.upstreamStatusCode }}{{ t('ui.seeThisAttemptSStatusAbove') }}
+          {{ note }}
         </div>
         <div
-          v-if="currentAttemptRequestError.finalStatusCode != null"
-          class="error-final-status text-xs text-muted-foreground mb-1"
+          v-if="requestError.message"
+          class="break-words text-[0.85rem] text-red-600"
         >
-          {{ t('ui.finalRequestStatusHttp') }} {{ currentAttemptRequestError.finalStatusCode }}{{ t('ui.differsFromThisAttemptSStatus') }}
+          {{ requestError.message }}
         </div>
         <div
-          v-if="currentAttemptRequestError.message"
-          class="error-msg"
-        >
-          {{ currentAttemptRequestError.message }}
-        </div>
-        <div
-          v-if="currentAttemptRequestError.upstreamResponse"
-          class="error-json error-upstream-response-json"
+          v-if="requestError.upstreamResponse"
+          class="error-json error-upstream-response-json mt-3"
         >
           <JsonContentPanel
-            :data="currentAttemptRequestError.upstreamResponse"
+            :data="requestError.upstreamResponse"
             :is-dark="isDark"
             :title="t('ui.upstreamResponse')"
             :empty-message="t('ui.noUpstreamResponse')"
@@ -304,39 +167,34 @@
         </div>
       </div>
 
-      <div
-        v-if="diagnosticDisplay"
-        class="error-json error-diagnostic-json"
-      >
-        <JsonContentPanel
-          :data="diagnosticDisplay"
-          :is-dark="isDark"
-          :custom-copy="true"
-          :copied="diagnosticCopied"
-          :copy-disabled="diagnosticCopying"
-          :title="t('ui.failureDiagnostics')"
-          :empty-message="t('ui.noFailureDiagnostics')"
-          @copy="copyFailureDiagnostic"
-        />
-      </div>
-      <p
-        v-if="diagnosticDisplay"
-        class="text-xs text-muted-foreground mt-1"
-      >
-        {{ diagnosticCopying ? t('ui.loadingAndRedactingDiagnosticContext') : t('ui.copyLoadsAndRedactsCapturedBodiesMissingForbiddenOrOversized') }}
-      </p>
+      <template v-if="diagnosticDisplay">
+        <div class="error-json error-diagnostic-json mt-3">
+          <JsonContentPanel
+            :data="diagnosticDisplay"
+            :is-dark="isDark"
+            :custom-copy="true"
+            :copied="diagnosticCopied"
+            :copy-disabled="diagnosticCopying"
+            :title="t('ui.failureDiagnostics')"
+            :empty-message="t('ui.noFailureDiagnostics')"
+            @copy="copyFailureDiagnostic"
+          />
+        </div>
+        <p class="mt-1 text-xs text-muted-foreground">
+          {{ diagnosticCopying ? t('ui.loadingAndRedactingDiagnosticContext') : t('ui.copyLoadsAndRedactsCapturedBodiesMissingForbiddenOrOversized') }}
+        </p>
+      </template>
 
-      <!-- 额外数据 -->
       <details
-        v-if="currentAttemptExtraDataDisplay"
-        class="extra-block"
+        v-if="extraDataDisplay"
+        class="mt-4"
       >
-        <summary class="extra-toggle">
+        <summary class="cursor-pointer select-none py-2 text-[0.8rem] text-muted-foreground hover:text-foreground">
           {{ t('ui.additionalInformation') }}
         </summary>
         <JsonContentPanel
-          class="extra-json-panel"
-          :data="currentAttemptExtraDataDisplay"
+          class="mt-2"
+          :data="extraDataDisplay"
           :is-dark="isDark"
           :empty-message="t('ui.noAdditionalInformation')"
         />
@@ -346,62 +204,45 @@
 </template>
 
 <script setup lang="ts">
-import { useI18n } from '@/i18n'
-
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-vue-next'
-import JsonContentPanel from './JsonContentPanel.vue'
-import type { CandidateRecord, ImageProgress, RequestTrace } from '@/api/requestTrace'
-import { safeExternalWebUrl } from '@/utils/navigationSecurity'
-import { formatTokens } from '@/utils/format'
+import { useI18n, type MessageKey } from '@/i18n'
+import type { CandidateRecord, RequestTrace } from '@/api/requestTrace'
 import { formatApiFormat } from '@/api/endpoints/types/api-format'
+import { safeExternalWebUrl } from '@/utils/navigationSecurity'
 import { useClipboard } from '@/composables/useClipboard'
-import { buildFailureDiagnosticBundle, diagnosticPathFromMessage } from '../utils/failureDiagnostic'
+import { useDarkMode } from '@/composables/useDarkMode'
+import { diagnosticObject, visibleFailureRecords } from '../utils/failureDiagnostic'
 import { prepareDiagnosticExport, sanitizeDiagnostic } from '../utils/diagnosticExport'
 import { formatCandidateSkipReason } from '../utils/skipReason'
+import JsonContentPanel from './JsonContentPanel.vue'
 import {
-  formatLatency,
-  proxyTimingBreakdown,
-  normalizeFormatSignature,
-  extractObject,
-  readStringField,
-  readNumberField,
-  hasRenderableValue,
-  normalizeImageProgress,
-  formatImageProgressPhase,
-  imageProgressPhaseClass,
-  formatProgressCount,
-  formatProgressFrameTime,
-  normalizeUpstreamResponseDisplay,
-  extractStringList,
-  resolveTransportDiagnostics,
-  resolveRequestPathFromObject,
-  isStreamTerminalDiagnosticMessage,
-  isStreamFinishErrorDiagnostic,
-  isActionableDiagnosticMessage,
-  extractVisibleFailureDiagnostic,
-  extractVisibleDiagnosticObjects,
-  extractVisibleDiagnosticMessage,
+  buildAttemptDiagnostic,
   chooseAttemptRawErrorMessage,
+  firstVisibleDiagnosticMessage,
   formatAttemptErrorMessage,
-  shouldShowAttemptMessageWithUpstreamResponse,
-  diagnosticPathFromObject,
-  isOAuthType,
-  formatAuthTypeWithPlan,
-  resolveAttemptTimeRange,
+  formatAuthType,
+  formatLatency,
+  formatProgressFrameTime,
   formatTime,
-  getStatusLabel,
-  getStatusColorClass,
   getDisplayStatus,
+  getStatusColorClass,
+  getStatusLabel,
+  imageProgressOf,
+  isActionableDiagnosticMessage,
+  isOAuthType,
+  isRenderable,
+  keyDisplayOf,
+  keyFormatsOf,
+  normalizeUpstreamResponse,
+  proxyTimingBreakdown,
+  resolveAttemptTimeRange,
+  resolveRequestPath,
+  text,
+  type TraceNodeGroup,
 } from '../utils/traceAttemptDisplay'
-import type { AttemptTimeRange } from '../utils/traceAttemptDisplay'
-import type { TraceNodeGroup, TraceUsageData } from '../utils/traceNodeGroup'
-import { getProviderDisplayName } from '../utils/traceNodeGroup'
 
-/**
- * 请求链路时间线中被选中尝试的详情面板：基础信息、图片生成进度、
- * 用量费用、跳过原因、错误信息与失败诊断导出。
- */
+/** 时间线中被选中尝试的详情：基础信息、图片生成进度、跳过原因、错误与失败诊断导出。 */
 const props = defineProps<{
   group: TraceNodeGroup
   attempt: CandidateRecord
@@ -413,1077 +254,230 @@ const props = defineProps<{
   overrideStatusCode?: number
   requestApiFormat?: string | null
   requestMetadata?: Record<string, unknown> | null
-  usageData?: TraceUsageData | null
-  isDark: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   navigateGroup: [direction: number]
   navigateAttempt: [direction: number]
 }>()
 
+const navigators = computed(() => [
+  ...props.group.attempts.length > 1
+    ? [{ small: true, index: props.attemptIndex, count: props.group.attempts.length, go: (d: number) => emit('navigateAttempt', d) }]
+    : [],
+  { small: false, index: props.groupIndex, count: props.groupCount, go: (d: number) => emit('navigateGroup', d) },
+])
+
+const BLUE = 'text-blue-600 bg-blue-500/10 border-blue-500/20'
+const PHASES: Record<string, [MessageKey, string]> = {
+  upstream_connecting: ['ui.connectingToUpstream', BLUE],
+  upstream_streaming: ['ui.upstreamGenerating', BLUE],
+  upstream_completed: ['ui.upstreamComplete', 'text-green-600 bg-green-500/10 border-green-500/20'],
+  failed: ['ui.failed28384d7', 'text-red-600 bg-red-500/10 border-red-500/20'],
+}
+const count = (value?: number | null) => typeof value === 'number' ? String(value) : '-'
+
 const { t } = useI18n()
+const { isDark } = useDarkMode()
 
-const currentAttempt = computed(() => props.attempt)
-const selectedGroup = computed(() => props.group)
-const trace = computed(() => props.trace)
-const computedFinalStatus = computed(() => props.finalStatus)
+const extra = computed(() => diagnosticObject(props.attempt.extra_data))
+const displayStatus = computed(() => getDisplayStatus(props.attempt))
+const statusClass = computed(() => getStatusColorClass(displayStatus.value))
+const providerWebsite = computed(() => safeExternalWebUrl(props.attempt.provider_website))
+const requestPath = computed(() => resolveRequestPath(props.attempt.extra_data, props.trace, props.requestMetadata))
 
-const currentAttemptProviderWebsite = computed(() =>
-  safeExternalWebUrl(currentAttempt.value?.provider_website),
-)
-
-const currentAttemptTimeRange = computed<AttemptTimeRange | null>(() => {
-  return resolveAttemptTimeRange(currentAttempt.value)
+/** 客户端格式与上游格式不同（或显式标记转换）时显示“请求 -> 上游”。 */
+const formatDisplay = computed(() => {
+  const provider = text(extra.value.provider_api_format)
+  const request = text(extra.value.client_api_format) || text(props.requestApiFormat)
+  const converted = extra.value.needs_conversion === true || (provider && request && provider.toLowerCase() !== request.toLowerCase())
+  if (converted && provider && request) return `${formatApiFormat(request)} -> ${formatApiFormat(provider)}`
+  return provider || request ? formatApiFormat(provider || request) : ''
 })
 
-const currentAttemptDisplayStatus = computed(() => getDisplayStatus(currentAttempt.value))
-
-const currentGroupTitle = computed(() => {
-  if (!selectedGroup.value || !currentAttempt.value) return ''
-  if (selectedGroup.value.isPoolGroup) {
-    return getProviderDisplayName(currentAttempt.value)
-  }
-  return selectedGroup.value.providerName
-})
-
-const currentImageProgress = computed<ImageProgress | null>(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return null
-  return normalizeImageProgress(attempt.image_progress)
-    ?? normalizeImageProgress(extractObject(attempt.extra_data)?.image_progress)
-})
-
-const imageProgressMetrics = computed(() => {
-  const progress = currentImageProgress.value
-  if (!progress) return []
-  const items = [
-    { label: t('ui.upstreamTtfb'), value: formatLatency(progress.upstream_ttfb_ms) },
-    { label: t('ui.sseFrames'), value: formatProgressCount(progress.upstream_sse_frame_count) },
-    { label: t('ui.partialImages'), value: formatProgressCount(progress.partial_image_count) },
-    { label: t('ui.lastFrame'), value: formatProgressFrameTime(progress.last_upstream_frame_at_unix_ms) },
+type InfoItem = { label: string, value: string, code?: boolean, class?: string, notes?: Array<string | null | undefined> }
+const infoItems = computed(() => {
+  const attempt = props.attempt
+  const authType = attempt.key_auth_type
+  const firstByte = attempt.extra_data?.first_byte_time_ms
+  const formats = keyFormatsOf(attempt).map(formatApiFormat).join(' / ')
+  const proxy = attempt.extra_data?.proxy
+  const range = resolveAttemptTimeRange(attempt)
+  const items: Array<InfoItem | null | undefined> = [
+    range && {
+      label: t('ui.timeRange'),
+      value: `${formatTime(range.start)} → ${range.end ? formatTime(range.end) : t('ui.inProgress')}`,
+      notes: [range.end ? `+${range.duration}` : ''],
+    },
+    { label: t('ui.firstByteTtfb'), value: firstByte != null ? formatLatency(firstByte) : '' },
+    { label: t('ui.format'), value: formatDisplay.value, code: true },
+    { label: t('ui.requestPath'), value: requestPath.value, code: true, class: 'request-path-code' },
+    {
+      label: isOAuthType(authType) ? t('ui.account') : t('ui.key'),
+      value: keyDisplayOf(attempt) && [keyDisplayOf(attempt), authType && authType !== 'api_key' ? formatAuthType(authType) : '']
+        .filter(Boolean).join(' · '),
+      notes: [attempt.key_preview],
+    },
+    { label: t('ui.supportedEndpoints'), value: formats, code: true, notes: [t('ui.endpointFormatsAllowedByTheKey')] },
+    proxy && {
+      label: t('ui.proxy'),
+      value: `${proxy.node_name || proxy.url || t('chart.unknown')}${proxy.source === 'system' ? ` ${t('ui.system')}` : ''}`,
+      notes: [[proxy.ttfb_ms != null ? formatLatency(proxy.ttfb_ms) : '', proxy.timing ? `(${proxyTimingBreakdown(proxy)})` : ''].join(' ').trim()],
+    },
   ]
-  if (
-    typeof progress.downstream_heartbeat_count === 'number' ||
-    typeof progress.last_downstream_heartbeat_at_unix_ms === 'number' ||
-    typeof progress.downstream_heartbeat_interval_ms === 'number'
-  ) {
-    items.push(
-      { label: t('ui.downstreamHeartbeat'), value: formatProgressCount(progress.downstream_heartbeat_count) },
+  return items.flatMap(item => item?.value ? [{ ...item, notes: item.notes?.filter((note): note is string => Boolean(note)) }] : [])
+})
+
+const imageProgress = computed(() => imageProgressOf(props.attempt))
+const phaseBadge = computed(() => {
+  const phase = imageProgress.value?.phase
+  const entry = PHASES[phase ?? '']
+  return { label: entry ? t(entry[0]) : phase || t('chart.unknown'), class: (entry ?? PHASES.upstream_connecting)[1] }
+})
+const imageProgressMetrics = computed(() => {
+  const progress = imageProgress.value
+  if (!progress) return []
+  const heartbeat = [progress.downstream_heartbeat_count, progress.last_downstream_heartbeat_at_unix_ms, progress.downstream_heartbeat_interval_ms]
+    .some(value => typeof value === 'number')
+  return [
+    { label: t('ui.upstreamTtfb'), value: formatLatency(progress.upstream_ttfb_ms) },
+    { label: t('ui.sseFrames'), value: count(progress.upstream_sse_frame_count) },
+    { label: t('ui.partialImages'), value: count(progress.partial_image_count) },
+    { label: t('ui.lastFrame'), value: formatProgressFrameTime(progress.last_upstream_frame_at_unix_ms) },
+    ...heartbeat ? [
+      { label: t('ui.downstreamHeartbeat'), value: count(progress.downstream_heartbeat_count) },
       { label: t('ui.heartbeatInterval'), value: formatLatency(progress.downstream_heartbeat_interval_ms) },
       { label: t('ui.lastHeartbeat'), value: formatProgressFrameTime(progress.last_downstream_heartbeat_at_unix_ms) },
-    )
-  }
-  return items
+    ] : [],
+    { label: t('ui.upstreamEvents'), value: progress.last_upstream_event, code: true },
+    { label: t('ui.clientVisibleEvents'), value: progress.last_client_visible_event, code: true },
+  ].filter(metric => !metric.code || metric.value)
 })
 
-const usageMetricRows = computed(() => {
-  const u = props.usageData
-  if (!u) return []
-  const rows = [{
-    left: { label: t('ui.enter'), tokens: formatTokens(u.tokens.input), cost: `$${u.cost.input.toFixed(6)}` },
-    right: { label: t('ui.outputfb04add'), tokens: formatTokens(u.tokens.output), cost: `$${u.cost.output.toFixed(6)}` },
-  }]
-  if (u.tokens.cache_creation || u.tokens.cache_read) {
-    rows.push({
-      left: { label: t('ui.cacheCreation'), tokens: formatTokens(u.tokens.cache_creation || 0), cost: `$${(u.cost.cache_creation || 0).toFixed(6)}` },
-      right: { label: t('ui.cacheRead1ded655'), tokens: formatTokens(u.tokens.cache_read || 0), cost: `$${(u.cost.cache_read || 0).toFixed(6)}` },
-    })
-  }
-  return rows
-})
+const skipReason = computed(() => formatCandidateSkipReason(props.attempt.skip_reason))
 
-const currentAttemptFormatDisplay = computed(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return ''
-  const extra = extractObject(attempt.extra_data) ?? {}
-
-  const providerRaw = typeof extra.provider_api_format === 'string' ? extra.provider_api_format : ''
-  const clientRawFromExtra = typeof extra.client_api_format === 'string' ? extra.client_api_format : ''
-  const requestRaw = clientRawFromExtra || (typeof props.requestApiFormat === 'string' ? props.requestApiFormat : '')
-
-  if (!providerRaw && !requestRaw) return ''
-
-  const providerText = providerRaw ? formatApiFormat(providerRaw) : ''
-  const requestText = requestRaw ? formatApiFormat(requestRaw) : ''
-  const convertedByFlag = extra.needs_conversion === true
-  const convertedByDiff = Boolean(
-    providerRaw &&
-      requestRaw &&
-      normalizeFormatSignature(providerRaw) !== normalizeFormatSignature(requestRaw),
-  )
-
-  if ((convertedByFlag || convertedByDiff) && requestText && providerText) {
-    return `${requestText} -> ${providerText}`
-  }
-
-  return providerText || requestText
-})
-
-const currentAttemptRequestPathDisplay = computed(() => {
-  const attempt = currentAttempt.value
-  const fromAttempt = resolveRequestPathFromObject(attempt?.extra_data)
-  if (fromAttempt) return fromAttempt
-
-  const fromTrace = resolveRequestPathFromObject(trace.value)
-  if (fromTrace) return fromTrace
-
-  const fromRequestMetadata = resolveRequestPathFromObject(props.requestMetadata)
-  if (fromRequestMetadata) return fromRequestMetadata
-
-  return ''
-})
-
-const currentAttemptKeyDisplay = computed(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return ''
-  return attempt.key_account_label || attempt.key_name || attempt.key_id || ''
-})
-
-const currentAttemptKeyFormatsDisplay = computed(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return ''
-
-  const formats = extractStringList(attempt.key_api_formats)
-  if (!formats.length) return ''
-
-  return formats
-    .map(format => formatApiFormat(format))
-    .join(' / ')
-})
-
-const currentAttemptSkipReasonDisplay = computed(() => {
-  const attempt = currentAttempt.value
-  if (!attempt?.skip_reason) return ''
-
-  // transport_unsupported 这类"泛化原因"优先展示后端采集到的具体细节，便于排查。
-  if (attempt.skip_reason === 'transport_unsupported') {
-    const transportDiagnostics = resolveTransportDiagnostics(attempt)
-    const requestPair = extractObject(transportDiagnostics?.request_pair)
-    const detailedReason = typeof requestPair?.transport_unsupported_reason === 'string'
-      ? requestPair.transport_unsupported_reason.trim()
-      : ''
-    return detailedReason || formatCandidateSkipReason(attempt.skip_reason)
-  }
-
-  return formatCandidateSkipReason(attempt.skip_reason)
-})
-
-const currentAttemptSkipReasonLabel = computed(() => {
-  const status = currentAttempt.value?.status
-  return status === 'skipped' ? '跳过原因（未向上游发起请求）' : '跳过原因'
-})
-
-const currentAttemptFailureDiagnostic = computed<{
-  path: string
-  message: string
-} | null>(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return null
-  const extra = extractObject(attempt.extra_data)
-  if (extractObject(extra?.failure_diagnostic)?.safe_to_show === false) return null
-  const failureDiagnostic = extractVisibleFailureDiagnostic(extra)
-  const error = failureDiagnostic
-    ? failureDiagnostic
-    : extractObject(extra?.request_body_build_error)
-  const path = typeof error?.path === 'string' && error.path.trim()
-    ? error.path.trim()
-    : ''
-  const message = typeof error?.message === 'string' && error.message.trim()
-    ? error.message.trim()
-    : ''
+/** 跳过节点的请求体转换失败细节（失败诊断被标记为不可展示时整体隐藏）。 */
+const skipFailure = computed(() => {
+  const failure = diagnosticObject(extra.value.failure_diagnostic)
+  if (failure.safe_to_show === false) return null
+  const source = Object.keys(failure).length ? failure : diagnosticObject(extra.value.request_body_build_error)
+  const path = text(source.path)
+  const message = text(source.message)
   if (!path && !message) return null
-  return {
-    path: path || '$',
-    message: formatAttemptErrorMessage(message) || message || '请求体转换失败',
-  }
+  return { path: path || '$', message: formatAttemptErrorMessage(message) || '请求体转换失败' }
 })
 
-const currentAttemptRequestError = computed<{
-  message: string
-  statusCode?: number
-  upstreamStatusCode?: number
-  finalStatusCode?: number
-  upstreamResponse: Record<string, unknown> | null
-  diagnostic: Record<string, unknown> | null
-} | null>(() => {
-  const attempt = currentAttempt.value
-  if (!attempt || attempt.status !== 'failed') return null
+const diagnosticContext = (summary: string, statusCode: number | undefined, rawMessage: string) => ({
+  trace: props.trace,
+  requestApiFormat: props.requestApiFormat,
+  requestPath: requestPath.value,
+  summary,
+  statusCode,
+  upstreamResponse: normalizeUpstreamResponse(extra.value.upstream_response),
+  rawMessage,
+})
 
-  const extra = extractObject(attempt.extra_data)
-  const upstreamResponse = extractObject(extra?.upstream_response)
-  const errorFlow = extractObject(extra?.error_flow)
-  const upstreamStatusCode = readNumberField(upstreamResponse ?? {}, 'status_code')
-    ?? readNumberField(upstreamResponse ?? {}, 'statusCode')
-  const statusCode = attempt.status_code
-    ?? upstreamStatusCode
-    ?? readNumberField(errorFlow ?? {}, 'status_code')
-    ?? readNumberField(errorFlow ?? {}, 'statusCode')
-  const finalStatusCode = !['pending', 'streaming'].includes(computedFinalStatus.value)
-    && props.overrideStatusCode != null && props.overrideStatusCode !== statusCode
-    ? props.overrideStatusCode
-    : undefined
-  const flowMessage = errorFlow
-    ? readStringField(errorFlow, 'message')
-    : ''
-  const fallbackMessage = typeof attempt.error_message === 'string' && attempt.error_message.trim()
-    ? attempt.error_message.trim()
-    : ''
-  const fallbackType = typeof attempt.error_type === 'string' && attempt.error_type.trim()
-    ? attempt.error_type.trim()
-    : ''
-  const diagnosticMessage = extractVisibleDiagnosticMessage(extra)
-  const rawMessage = chooseAttemptRawErrorMessage(flowMessage || '', fallbackMessage, diagnosticMessage)
-  const message = formatAttemptErrorMessage(rawMessage, statusCode) || fallbackType
-    || '本次尝试失败，链路追踪未包含详细错误内容。'
-  const upstreamResponseDisplay = normalizeUpstreamResponseDisplay(extra?.upstream_response)
-  const visibleDiagnosticObjects = extractVisibleDiagnosticObjects(extra)
-  const shouldAttachDiagnostic = Boolean(
-    visibleDiagnosticObjects.length
-      || isActionableDiagnosticMessage(rawMessage),
-  )
-  const diagnostic = shouldAttachDiagnostic
-    ? buildAttemptDiagnosticPayload(
-        attempt,
-        message || fallbackType || rawMessage || '未知失败',
-        statusCode,
-        upstreamResponseDisplay,
-        rawMessage,
-      )
-    : null
-  const upstreamResponseData: Record<string, unknown> = {}
-  const responseHeader = upstreamResponseDisplay?.headers
-  const responseBody = upstreamResponseDisplay?.body
-  if (hasRenderableValue(responseHeader)) upstreamResponseData.header = responseHeader
-  if (hasRenderableValue(responseBody)) upstreamResponseData.body = responseBody
-  const response = Object.keys(upstreamResponseData).length > 0
-    ? upstreamResponseData
-    : null
-  const showMessage = shouldShowAttemptMessageWithUpstreamResponse(
-    rawMessage || fallbackType,
-    upstreamResponseDisplay,
-  )
-
+const requestError = computed(() => {
+  const attempt = props.attempt
+  if (attempt.status !== 'failed') return null
+  const upstream = diagnosticObject(extra.value.upstream_response)
+  const errorFlow = diagnosticObject(extra.value.error_flow)
+  const upstreamStatusCode = typeof upstream.status_code === 'number' ? upstream.status_code : undefined
+  const statusCode = attempt.status_code ?? upstreamStatusCode
+    ?? (typeof errorFlow.status_code === 'number' ? errorFlow.status_code : undefined)
+  const finalStatusCode = props.overrideStatusCode
+  const notes = [
+    upstreamStatusCode != null && upstreamStatusCode !== statusCode
+      && `${t('ui.upstreamResponseStatusHttp')} ${upstreamStatusCode}${t('ui.seeThisAttemptSStatusAbove')}`,
+    !['pending', 'streaming'].includes(props.finalStatus) && finalStatusCode != null && finalStatusCode !== statusCode
+      && `${t('ui.finalRequestStatusHttp')} ${finalStatusCode}${t('ui.differsFromThisAttemptSStatus')}`,
+  ].filter((note): note is string => Boolean(note))
+  const fallbackType = text(attempt.error_type)
+  const rawMessage = chooseAttemptRawErrorMessage(text(errorFlow.message), text(attempt.error_message), firstVisibleDiagnosticMessage(extra.value))
+  const message = formatAttemptErrorMessage(rawMessage, statusCode) || fallbackType || '本次尝试失败，链路追踪未包含详细错误内容。'
+  const upstreamResponse = normalizeUpstreamResponse(upstream)
+  const response = Object.fromEntries(Object.entries({ header: upstreamResponse?.headers, body: upstreamResponse?.body })
+    .filter(([, value]) => isRenderable(value)))
+  // 已有上游响应体时，只有可操作的诊断信息才额外展示
+  const showMessage = !isRenderable(upstreamResponse?.body) || isActionableDiagnosticMessage(text(rawMessage || fallbackType))
+  const withDiagnostic = visibleFailureRecords(extra.value).length > 0 || isActionableDiagnosticMessage(rawMessage)
   return {
     message: showMessage ? message : '',
     statusCode,
-    upstreamStatusCode,
-    finalStatusCode,
-    upstreamResponse: response,
-    diagnostic,
+    notes,
+    upstreamResponse: Object.keys(response).length ? response : null,
+    diagnostic: withDiagnostic ? buildAttemptDiagnostic(attempt, diagnosticContext(message, statusCode, rawMessage)) : null,
   }
 })
 
-function resolveAttemptDiagnosticBreakpoint(attempt: CandidateRecord, rawMessageOverride = ''): string {
-  const extra = extractObject(attempt.extra_data)
-  const failureDiagnostic = extractVisibleFailureDiagnostic(extra)
-  const requestConversionError = extractObject(extra?.request_conversion_error)
-  const requestBodyBuildError = extractObject(extra?.request_body_build_error)
-  const errorFlow = extractObject(extra?.error_flow)
-  const rawMessage = [
-    rawMessageOverride,
-    readStringField(errorFlow ?? {}, 'message') ?? '',
-    readStringField(failureDiagnostic ?? {}, 'message') ?? '',
-    readStringField(requestConversionError ?? {}, 'message') ?? '',
-    readStringField(requestBodyBuildError ?? {}, 'message') ?? '',
-    typeof attempt.error_message === 'string' ? attempt.error_message : '',
-  ].find(item => item.trim()) ?? ''
-  const streamFinishReasonPath = isStreamTerminalDiagnosticMessage(rawMessage) ? '$.finish_reason' : ''
-
-  return diagnosticPathFromObject(failureDiagnostic)
-    || diagnosticPathFromObject(requestConversionError)
-    || diagnosticPathFromObject(requestBodyBuildError)
-    || diagnosticPathFromMessage(rawMessage)
-    || streamFinishReasonPath
-    || '$'
-}
-
-function buildAttemptDiagnosticPayload(
-  attempt: CandidateRecord,
-  summaryInput: string,
-  statusCode: number | undefined,
-  upstreamResponseDisplay: Record<string, unknown> | null,
-  rawMessageForBreakpoint = '',
-): Record<string, unknown> | null {
-  const extra = extractObject(attempt.extra_data)
-  const rawFailureDiagnostic = extractVisibleFailureDiagnostic(extra)
-  const rawRequestConversionError = extractObject(extra?.request_conversion_error)
-  const rawRequestBodyBuildError = extractObject(extra?.request_body_build_error)
-  const hasDiagnostic = Boolean(
-    summaryInput
-      || rawFailureDiagnostic
-      || rawRequestConversionError
-      || rawRequestBodyBuildError
-      || attempt.error_message
-      || attempt.error_type
-      || attempt.skip_reason
-      || upstreamResponseDisplay,
-  )
-  if (!hasDiagnostic) return null
-
-  const summary = summaryInput
-    || readStringField(rawFailureDiagnostic ?? {}, 'message')
-    || readStringField(rawRequestConversionError ?? {}, 'message')
-    || readStringField(rawRequestBodyBuildError ?? {}, 'message')
-    || (typeof attempt.error_message === 'string' ? formatAttemptErrorMessage(attempt.error_message, attempt.status_code) : '')
-    || attempt.error_type
-    || currentAttemptSkipReasonDisplay.value
-    || '未知失败'
-  const breakpoint = resolveAttemptDiagnosticBreakpoint(attempt, rawMessageForBreakpoint)
-  const providerFormat = readStringField(extra ?? {}, 'provider_api_format')
-  const clientFormat = readStringField(extra ?? {}, 'client_api_format')
-    || (typeof props.requestApiFormat === 'string' ? props.requestApiFormat : '')
-  const conversionDisplay = clientFormat || providerFormat
-    ? `${clientFormat ? formatApiFormat(clientFormat) : '未知请求格式'} → ${providerFormat ? formatApiFormat(providerFormat) : '未知上游格式'}`
-    : currentAttemptFormatDisplay.value
-  const analysisHint = (() => {
-    const raw = `${summary}\n${rawMessageForBreakpoint}\n${attempt.error_message ?? ''}`.toLowerCase()
-    if (isStreamFinishErrorDiagnostic(raw)) {
-      return t('ui.theUpstreamFinishReasonReportsAStreamingErrorInspectError')
-    }
-    if (isStreamTerminalDiagnosticMessage(raw)) {
-      return t('ui.theFailureIsInUpstreamStreamTerminalValidationCheckThe')
-    }
-    if (raw.includes('unsupported provider stream event')) {
-      return t('ui.theFailureIsInUpstreamStreamingEventParsingOrConversion')
-    }
-    if (raw.includes('finish reason')) {
-      return t('ui.theFailureIsInFinishReasonMappingCheckWhetherAn')
-    }
-    if (raw.includes('lossy conversion') || raw.includes('无损') || raw.includes('丢失信息') || raw.includes('request_conversion')) {
-      return t('ui.theFailureIsInRequestOrResponseConversionCheckWhether')
-    }
-    return t('ui.startReplayingFromTheBreakpointFieldIfTheBreakpointIsb754dc3')
-  })()
-
-  const hideUnsafeConversionErrors = rawFailureDiagnostic?.safe_to_show === false
-    || extractObject(extra?.failure_diagnostic)?.safe_to_show === false
-  const payload = {
-    summary,
-    breakpoint,
-    analysis_hint: analysisHint,
-    request: {
-      request_id: trace.value?.request_id ?? attempt.request_id,
-      path: currentAttemptRequestPathDisplay.value || null,
-      format_conversion: conversionDisplay || null,
-      client_api_format: clientFormat || null,
-      provider_api_format: providerFormat || null,
-      needs_conversion: extra?.needs_conversion ?? null,
-      conversion_mode: readStringField(extra ?? {}, 'conversion_mode') ?? null,
-    },
-    node: {
-      candidate_id: attempt.id,
-      candidate_index: attempt.candidate_index,
-      retry_index: attempt.retry_index,
-      provider: attempt.provider_name || attempt.provider_id || null,
-      key: currentAttemptKeyDisplay.value || null,
-      status: attempt.status,
-      status_code: statusCode ?? attempt.status_code ?? null,
-      skip_reason: attempt.skip_reason ?? null,
-      error_type: attempt.error_type ?? null,
-      error_message: attempt.error_message ?? null,
-    },
-    raw: {
-      failure_diagnostic: rawFailureDiagnostic,
-      request_conversion_error: hideUnsafeConversionErrors ? null : rawRequestConversionError,
-      request_body_build_error: hideUnsafeConversionErrors ? null : rawRequestBodyBuildError,
-      error_flow: extractObject(extra?.error_flow),
-      upstream_response: upstreamResponseDisplay ?? normalizeUpstreamResponseDisplay(extra?.upstream_response),
-    },
-  }
-  return buildFailureDiagnosticBundle(payload, attempt, trace.value, rawMessageForBreakpoint)
-}
+const attemptDiagnostic = computed(() => {
+  if (props.attempt.status === 'failed') return requestError.value?.diagnostic ?? null
+  if (props.attempt.status !== 'skipped' || !skipFailure.value) return null
+  return buildAttemptDiagnostic(props.attempt, diagnosticContext(
+    skipFailure.value.message, props.attempt.status_code, firstVisibleDiagnosticMessage(extra.value)))
+})
 
 const { copyToClipboard } = useClipboard()
-
 const diagnosticCopying = ref(false)
-
 const diagnosticCopied = ref(false)
-
 const exportedDiagnostic = ref<Record<string, unknown> | null>(null)
-
 let diagnosticController: AbortController | null = null
-
-let diagnosticCopyTimer: ReturnType<typeof setTimeout> | undefined
-
-const currentAttemptDiagnostic = computed(() => {
-  const attempt = currentAttempt.value
-  if (!attempt) return null
-  if (attempt.status === 'failed') return currentAttemptRequestError.value?.diagnostic ?? null
-  if (attempt.status !== 'skipped' || !currentAttemptFailureDiagnostic.value) return null
-  return buildAttemptDiagnosticPayload(
-    attempt,
-    currentAttemptFailureDiagnostic.value.message,
-    attempt.status_code,
-    normalizeUpstreamResponseDisplay(attempt.extra_data?.upstream_response),
-    extractVisibleDiagnosticMessage(attempt.extra_data),
-  )
-})
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
 const diagnosticDisplay = computed(() => exportedDiagnostic.value
-  ?? (currentAttemptDiagnostic.value ? sanitizeDiagnostic(currentAttemptDiagnostic.value) as Record<string, unknown> : null))
+  ?? (attemptDiagnostic.value ? sanitizeDiagnostic(attemptDiagnostic.value) as Record<string, unknown> : null))
 
 function resetDiagnosticCopy() {
   diagnosticController?.abort()
   diagnosticController = null
-  clearTimeout(diagnosticCopyTimer)
+  clearTimeout(copiedTimer)
   diagnosticCopying.value = false
   diagnosticCopied.value = false
   exportedDiagnostic.value = null
 }
 
+/** 复制时才拉取并脱敏请求体证据；切换尝试或卸载会取消进行中的导出。 */
 async function copyFailureDiagnostic() {
-  if (!currentAttemptDiagnostic.value || !currentAttempt.value || diagnosticCopying.value) return
-  const bundle = JSON.parse(JSON.stringify(currentAttemptDiagnostic.value)) as Record<string, unknown>
-  const attempt = JSON.parse(JSON.stringify(currentAttempt.value)) as CandidateRecord
-  const currentTrace = trace.value ? { ...trace.value, candidates: [] } : null
+  if (!attemptDiagnostic.value || diagnosticCopying.value) return
+  const bundle = JSON.parse(JSON.stringify(attemptDiagnostic.value)) as Record<string, unknown>
+  const attempt = JSON.parse(JSON.stringify(props.attempt)) as CandidateRecord
   const controller = new AbortController()
   diagnosticController = controller
   diagnosticCopying.value = true
   diagnosticCopied.value = false
-  try {
-    const diagnostic = await prepareDiagnosticExport(bundle, attempt, currentTrace, controller.signal)
-    if (controller.signal.aborted) return
-    exportedDiagnostic.value = diagnostic
-    const copied = await copyToClipboard(JSON.stringify(diagnostic, null, 2))
-    if (controller.signal.aborted) return
-    diagnosticCopied.value = copied
-    if (copied) diagnosticCopyTimer = setTimeout(() => { diagnosticCopied.value = false }, 2000)
-  } catch {
-    if (controller.signal.aborted) return
-    const fallback = sanitizeDiagnostic({
-      ...bundle,
-      reproduction: { status: 'insufficient_context', missing_context: ['export_failed'] },
-    }) as Record<string, unknown>
-    exportedDiagnostic.value = fallback
-    diagnosticCopied.value = await copyToClipboard(JSON.stringify(fallback, null, 2))
-  } finally {
-    if (diagnosticController === controller) {
-      diagnosticCopying.value = false
-      diagnosticController = null
-    }
-  }
+  const diagnostic = await prepareDiagnosticExport(bundle, attempt, props.trace && { ...props.trace, candidates: [] }, controller.signal)
+    .catch(() => sanitizeDiagnostic({ ...bundle, reproduction: { status: 'insufficient_context', missing_context: ['export_failed'] } }) as Record<string, unknown>)
+  if (controller.signal.aborted) return
+  exportedDiagnostic.value = diagnostic
+  const copied = await copyToClipboard(JSON.stringify(diagnostic, null, 2))
+  if (controller.signal.aborted) return
+  diagnosticController = null
+  diagnosticCopying.value = false
+  diagnosticCopied.value = copied
+  if (copied) copiedTimer = setTimeout(() => { diagnosticCopied.value = false }, 2000)
 }
 
-watch([() => props.trace?.request_id, () => currentAttempt.value?.id, () => currentAttempt.value?.error_message], resetDiagnosticCopy)
-
+watch([() => props.trace?.request_id, () => props.attempt.id, () => props.attempt.error_message], resetDiagnosticCopy)
 onBeforeUnmount(resetDiagnosticCopy)
 
-const currentAttemptExtraDataDisplay = computed<Record<string, unknown> | null>(() => {
-  const extra = extractObject(currentAttempt.value?.extra_data)
-  if (!extra) return null
-
-  const display = { ...extra }
-  delete display.upstream_response
-  delete display.error_flow
-  delete display.client_response
-  delete display.provider_response
-
-  return Object.keys(display).length > 0 ? display : null
+// 上游响应与错误流已在上方展示，附加信息里不再重复
+const HIDDEN_EXTRA = ['upstream_response', 'error_flow', 'client_response', 'provider_response']
+const extraDataDisplay = computed(() => {
+  const entries = Object.entries(extra.value).filter(([key]) => !HIDDEN_EXTRA.includes(key))
+  return entries.length ? Object.fromEntries(entries) : null
 })
-
 </script>
 
 <style scoped>
-/* 详情面板 */
-.detail-panel {
-  margin-top: 1rem;
-  background: hsl(var(--muted) / 0.3);
-  border: 1px solid hsl(var(--border));
-  border-radius: 14px;
-  overflow: hidden;
-}
-
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.5rem 0rem;
-  border-bottom: 1px solid hsl(var(--border));
-  background: hsl(var(--muted) / 0.4);
-}
-
-.panel-title {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-}
-
-.title-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
-.title-dot.status-success { background: #22c55e; }
-
-.title-dot.status-failed { background: #ef4444; }
-
-.title-dot.status-cancelled { background: #f59e0b; }
-
-.title-dot.status-pending { background: #3b82f6; }
-
-.title-dot.status-skipped { background: hsl(var(--foreground)); }
-
-.title-dot.status-available { background: #d1d5db; }
-
-.title-text {
-  font-weight: 600;
-  font-size: 0.95rem;
-}
-
-.panel-nav {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.nav-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--background));
-  border-radius: 6px;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.nav-btn:hover:not(:disabled) {
-  background: hsl(var(--muted));
-  color: hsl(var(--foreground));
-  border-color: hsl(var(--muted-foreground) / 0.3);
-}
-
-.nav-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.nav-info {
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: hsl(var(--muted-foreground));
-  padding: 0 0.5rem;
-  min-width: 50px;
-  text-align: center;
-}
-
-.panel-body {
-  padding: 0.75rem 0rem;
-}
-
-/* 状态标签 */
+.dot { background: var(--tone); }
 .status-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 52px;
-  padding: 0.2rem 0.5rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  border-radius: 6px;
-  margin-left: 0.5rem;
-}
-
-.status-tag.status-success {
-  background: #22c55e20;
-  color: #22c55e;
-}
-
-.status-tag.status-failed {
-  background: #ef444420;
-  color: #ef4444;
-}
-
-.status-tag.status-cancelled {
-  background: #f59e0b20;
-  color: #f59e0b;
-}
-
-.status-tag.status-pending {
-  background: #3b82f620;
-  color: #3b82f6;
-}
-
-.status-tag.status-skipped {
-  background: hsl(var(--foreground) / 0.08);
-  color: hsl(var(--foreground));
-}
-
-.status-tag.status-available {
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-}
-
-/* 缓存亲和提示 */
-.cache-hint {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.15rem 0.5rem;
-  font-size: 0.7rem;
-  font-weight: 500;
-  color: hsl(var(--muted-foreground));
-  background: hsl(var(--muted) / 0.5);
-  border-radius: 4px;
-}
-
-.attempt-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  margin-left: 0.5rem;
-}
-
-.attempt-nav-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--background));
-  border-radius: 9999px;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.attempt-nav-btn:hover:not(:disabled) {
-  background: hsl(var(--muted));
-  color: hsl(var(--foreground));
-}
-
-.attempt-nav-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.info-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.625rem 1.25rem;
-}
-
-.info-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.info-label {
-  font-size: 0.7rem;
-  color: hsl(var(--muted-foreground));
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-weight: 500;
-}
-
-.info-value {
-  font-size: 0.9rem;
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.info-value code {
-  font-size: 0.7rem;
-  padding: 0.15rem 0.375rem;
-  background: hsl(var(--muted));
-  border-radius: 4px;
-  color: hsl(var(--muted-foreground));
-  font-family: ui-monospace, monospace;
-}
-
-/* 两行堆叠布局 */
-.info-value-stacked {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.2rem;
-}
-
-.format-code,
-.key-preview {
-  font-size: 0.75rem;
-  padding: 0.1rem 0.3rem;
-  background: hsl(var(--muted));
-  border-radius: 3px;
-  color: hsl(var(--muted-foreground));
-  font-family: ui-monospace, monospace;
-}
-
-.key-name,
-.proxy-name {
-  font-weight: 500;
-}
-
-/* 认证类型标签 */
-.auth-type-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.1rem 0.35rem;
-  margin-left: 0.375rem;
-  font-size: 0.65rem;
-  font-weight: 500;
-  color: hsl(var(--primary) / 0.8);
-  background: hsl(var(--primary) / 0.08);
-  border: 1px solid hsl(var(--primary) / 0.2);
-  border-radius: 3px;
-}
-
-.proxy-detail {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.image-progress-block {
-  margin-top: 0.875rem;
-  padding: 0.75rem;
-  border: 1px solid hsl(var(--border) / 0.7);
-  border-radius: 8px;
-  background: hsl(var(--background) / 0.72);
-}
-
-.image-progress-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.625rem;
-}
-
-.image-progress-title {
-  font-size: 0.82rem;
-  font-weight: 600;
-}
-
-.image-progress-phase {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.15rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  font-weight: 600;
-  white-space: nowrap;
-  border: 1px solid hsl(var(--border));
-}
-
-.image-progress-phase.phase-connecting,
-.image-progress-phase.phase-streaming {
-  color: #2563eb;
-  background: #3b82f614;
-  border-color: #3b82f633;
-}
-
-.image-progress-phase.phase-completed {
-  color: #16a34a;
-  background: #22c55e14;
-  border-color: #22c55e33;
-}
-
-.image-progress-phase.phase-failed {
-  color: #dc2626;
-  background: #ef444414;
-  border-color: #ef444433;
-}
-
-.image-progress-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.625rem 0.875rem;
-}
-
-.image-progress-item {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.image-progress-item.full-width {
-  grid-column: span 2;
-}
-
-.image-progress-label {
-  font-size: 0.68rem;
-  color: hsl(var(--muted-foreground));
-  white-space: nowrap;
-}
-
-.image-progress-value {
-  min-width: 0;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: hsl(var(--foreground));
-}
-
-.image-progress-code {
-  min-width: 0;
-  width: fit-content;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0.12rem 0.35rem;
-  border-radius: 4px;
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-  font-size: 0.72rem;
-  font-family: ui-monospace, monospace;
-}
-
-@media (max-width: 768px) {
-  .image-progress-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .image-progress-item.full-width {
-    grid-column: 1 / -1;
-  }
-}
-
-/* Provider 官网链接 */
-.provider-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.25rem;
-  margin-left: 0.25rem;
-  color: hsl(var(--muted-foreground));
-  border-radius: 4px;
-  transition: all 0.15s ease;
-}
-
-.provider-link:hover {
-  color: hsl(var(--primary));
-  background: hsl(var(--primary) / 0.1);
-}
-
-.time-arrow {
-  color: hsl(var(--muted-foreground));
-}
-
-/* 时间范围值 - 紧凑布局 */
-.time-range-value {
-  gap: 0.25rem !important;
-}
-
-/* 箭头容器 - 用于定位持续时间 */
-.time-arrow-container {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* 持续时间 - 显示在箭头上方 */
-.time-duration {
-  position: absolute;
-  top: -1.1rem;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 0.65rem;
-  color: hsl(var(--muted-foreground));
-  white-space: nowrap;
-}
-
-/* 用量区域 */
-.usage-section {
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px dashed hsl(var(--border));
-}
-
-.usage-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-  padding: 0.5rem 0.75rem;
-  background: hsl(var(--muted) / 0.2);
-  border: 1px solid hsl(var(--border) / 0.5);
-  border-radius: 8px;
-}
-
-.usage-row {
-  display: flex;
-  align-items: center;
-}
-
-.usage-item {
-  display: flex;
-  align-items: center;
-  flex: 1;
-}
-
-.usage-label {
-  font-size: 0.75rem;
-  color: hsl(var(--muted-foreground));
-  width: 56px;
-  flex-shrink: 0;
-}
-
-.usage-tokens {
-  font-size: 0.875rem;
-  font-weight: 600;
-  font-family: ui-monospace, monospace;
-  width: 60px;
-  flex-shrink: 0;
-}
-
-.usage-cost {
-  font-size: 0.75rem;
-  color: #16a34a;
-  font-family: ui-monospace, monospace;
-}
-
-.dark .usage-cost {
-  color: #4ade80;
-}
-
-.usage-divider {
-  width: 1px;
-  height: 16px;
-  background: hsl(var(--border));
-  margin: 0 1rem;
-}
-
-/* 跳过原因 */
-.skip-reason {
-  margin-top: 1rem;
-  padding: 0.75rem;
-  background: hsl(var(--muted) / 0.5);
-  border-radius: 8px;
-  display: flex;
-  gap: 0.75rem;
-  font-size: 0.85rem;
-}
-
-.reason-label {
-  color: hsl(var(--muted-foreground));
-  flex-shrink: 0;
-}
-
-.reason-value {
-  color: hsl(var(--foreground));
-}
-
-.reason-content {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-
-.reason-detail {
-  color: hsl(var(--muted-foreground));
-  line-height: 1.45;
-  word-break: break-word;
-}
-
-.reason-detail code {
-  margin-right: 0.4rem;
-  padding: 0.1rem 0.35rem;
-  border-radius: 4px;
-  background: hsl(var(--background) / 0.8);
-  color: hsl(var(--foreground));
-  font-size: 0.8rem;
-}
-
-/* 错误信息 */
-.error-block {
-  margin-top: 1rem;
-  padding: 0.875rem;
-  background: #ef444410;
-  border: 1px solid #ef444430;
-  border-radius: 8px;
-}
-
-.error-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.25rem;
-}
-
-.error-type {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: #ef4444;
-  text-transform: uppercase;
-  letter-spacing: 0.025em;
-}
-
-.error-status-badge {
-  flex-shrink: 0;
-  padding: 0.125rem 0.45rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-family: ui-monospace, monospace;
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-}
-
-.error-status-badge.is-success {
-  color: #166534;
-  background: #22c55e18;
-}
-
-.error-status-badge.is-warning {
-  color: #92400e;
-  background: #f59e0b1f;
-}
-
-.error-status-badge.is-error {
-  color: #991b1b;
-  background: #ef44441f;
-}
-
-.error-msg {
-  font-size: 0.85rem;
-  color: #dc2626;
-  word-break: break-word;
-}
-
-.error-json {
-  margin-top: 0.75rem;
-}
-
-.dark .error-status-badge.is-success {
-  color: #bbf7d0;
-}
-
-.dark .error-status-badge.is-warning {
-  color: #fde68a;
-}
-
-.dark .error-status-badge.is-error {
-  color: #fecaca;
-}
-
-/* 额外信息 */
-.extra-block {
-  margin-top: 1rem;
-}
-
-.extra-toggle {
-  font-size: 0.8rem;
-  color: hsl(var(--muted-foreground));
-  cursor: pointer;
-  padding: 0.5rem 0;
-  user-select: none;
-}
-
-.extra-toggle:hover {
-  color: hsl(var(--foreground));
-}
-
-.extra-json-panel {
-  margin-top: 0.5rem;
-}
+  @apply ml-2 inline-flex min-w-[52px] justify-center rounded-md px-2 py-0.5 text-xs font-semibold;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+}
+.status-tag.status-available { @apply bg-muted text-muted-foreground; }
+.nav-btn { @apply inline-flex items-center justify-center border bg-background text-muted-foreground transition-all hover:enabled:bg-muted hover:enabled:text-foreground disabled:cursor-not-allowed disabled:opacity-40; }
+.info-item { @apply flex flex-col items-start gap-1; }
+.info-label { @apply text-[0.7rem] font-medium uppercase tracking-wider text-muted-foreground; }
+.code { @apply rounded-sm bg-muted px-1 py-px font-mono text-xs text-muted-foreground; }
 </style>

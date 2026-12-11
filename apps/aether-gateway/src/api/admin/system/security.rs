@@ -1,18 +1,19 @@
-//! `/api/admin/security/ip/{blacklist,whitelist}`: frontdoor IP access control.
+//! `/api/admin/security/ip/{blacklist,whitelist}`: frontdoor IP access control,
+//! stored in runtime state and enforced by `AppState::admin_security_ip_*`.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use super::super::support::{bad_request, detail_response, not_found, AdminPath, AdminResult};
 use super::super::{AdminRouteSpec, AdminRoutes};
+use crate::api::http::{ApiError, ApiResult, Json, JsonBody, Path};
 use crate::handlers::shared::attach_admin_audit_response;
-use crate::AppState;
+use crate::state::runtime::security::{BLACKLIST_PREFIX, WHITELIST_KEY};
+use crate::{AppState, GatewayError};
 
 const fn spec(kind: &'static str) -> AdminRouteSpec {
     AdminRouteSpec::new("security_manage", kind, "admin:security")
@@ -44,21 +45,20 @@ pub(super) fn routes(routes: AdminRoutes) -> AdminRoutes {
         )
 }
 
-const INVALID_REQUEST_DETAIL: &str = "请求数据验证失败";
+const INVALID: &str = "请求数据验证失败";
 
 fn audited(
-    response: Response,
+    body: Value,
     event: &'static str,
     action: &'static str,
-    target_type: &'static str,
-    target_id: &str,
+    kind: &'static str,
+    id: &str,
 ) -> Response {
-    attach_admin_audit_response(response, event, action, target_type, target_id)
+    attach_admin_audit_response(axum::Json(body).into_response(), event, action, kind, id)
 }
 
-fn path_ip(raw: &str) -> Option<String> {
-    let value = raw.trim().trim_matches('/');
-    (!value.is_empty()).then(|| value.to_string())
+fn runtime_error(error: impl std::fmt::Display) -> ApiError {
+    GatewayError::Internal(error.to_string()).into()
 }
 
 fn is_ip_or_cidr(value: &str) -> bool {
@@ -76,46 +76,53 @@ fn is_ip_or_cidr(value: &str) -> bool {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct BlacklistAddRequest {
+/// The path's address when it passes `valid`.
+fn path_ip(raw: &str, valid: impl Fn(&str) -> bool) -> ApiResult<String> {
+    let value = raw.trim().trim_matches('/');
+    match !value.is_empty() && valid(value) {
+        true => Ok(value.to_owned()),
+        false => Err(ApiError::bad_request("缺少 ip_address")),
+    }
+}
+
+#[derive(Deserialize)]
+struct BlacklistAdd {
     ip_address: String,
     reason: String,
-    #[serde(default)]
     ttl: Option<u64>,
 }
 
-async fn blacklist_add(State(state): State<AppState>, body: Bytes) -> AdminResult {
-    let payload = match serde_json::from_slice::<BlacklistAddRequest>(&body) {
-        Ok(value)
-            if value.ip_address.trim().parse::<IpAddr>().is_ok()
-                && !value.reason.trim().is_empty()
-                && value.reason.trim().chars().count() <= 200
-                && value.ttl.is_none_or(|ttl| ttl > 0) =>
-        {
-            value
-        }
-        _ => return Ok(bad_request(INVALID_REQUEST_DETAIL)),
-    };
-    let ip_address = payload.ip_address.trim();
-    let reason = payload.reason.trim();
-    if !state
-        .add_admin_security_blacklist(ip_address, reason, payload.ttl)
-        .await?
-    {
-        return Ok(detail_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "添加 IP 到黑名单失败（Redis 不可用）",
-        ));
+impl JsonBody for BlacklistAdd {
+    const INVALID: &'static str = INVALID;
+}
+
+async fn blacklist_add(
+    State(state): State<AppState>,
+    Json(body): Json<BlacklistAdd>,
+) -> ApiResult<Response> {
+    let (ip_address, reason) = (body.ip_address.trim(), body.reason.trim());
+    let valid = ip_address.parse::<IpAddr>().is_ok()
+        && !reason.is_empty()
+        && reason.chars().count() <= 200
+        && body.ttl.is_none_or(|ttl| ttl > 0);
+    if !valid {
+        return Err(ApiError::bad_request(INVALID));
     }
-    let ttl = payload.ttl.map_or_else(|| json!("永久"), |ttl| json!(ttl));
+    let key = format!("{BLACKLIST_PREFIX}{ip_address}");
+    let ttl = body.ttl.map(Duration::from_secs);
+    state
+        .runtime_state
+        .kv_set(&key, reason.to_owned(), ttl)
+        .await
+        .map_err(runtime_error)?;
+    state.remember_admin_security_blacklist(ip_address, true);
     Ok(audited(
-        Json(json!({
+        json!({
             "success": true,
             "message": format!("IP {ip_address} 已加入黑名单"),
             "reason": reason,
-            "ttl": ttl,
-        }))
-        .into_response(),
+            "ttl": body.ttl.map_or_else(|| json!("永久"), |ttl| json!(ttl)),
+        }),
         "admin_security_blacklist_added",
         "add_security_blacklist_entry",
         "security_blacklist_entry",
@@ -125,20 +132,21 @@ async fn blacklist_add(State(state): State<AppState>, body: Bytes) -> AdminResul
 
 async fn blacklist_remove(
     State(state): State<AppState>,
-    AdminPath(raw): AdminPath<String>,
-) -> AdminResult {
-    let Some(ip_address) = path_ip(&raw).filter(|value| value.parse::<IpAddr>().is_ok()) else {
-        return Ok(bad_request("缺少 ip_address"));
-    };
-    if !state.remove_admin_security_blacklist(&ip_address).await? {
-        return Ok(not_found(format!("IP {ip_address} 不在黑名单中")));
+    Path(raw): Path<String>,
+) -> ApiResult<Response> {
+    let ip_address = path_ip(&raw, |value| value.parse::<IpAddr>().is_ok())?;
+    let key = format!("{BLACKLIST_PREFIX}{ip_address}");
+    let removed = state
+        .runtime_state
+        .kv_delete(&key)
+        .await
+        .map_err(runtime_error)?;
+    state.remember_admin_security_blacklist(&ip_address, false);
+    if !removed {
+        return Err(ApiError::not_found(format!("IP {ip_address} 不在黑名单中")));
     }
     Ok(audited(
-        Json(json!({
-            "success": true,
-            "message": format!("IP {ip_address} 已从黑名单移除"),
-        }))
-        .into_response(),
+        json!({ "success": true, "message": format!("IP {ip_address} 已从黑名单移除") }),
         "admin_security_blacklist_removed",
         "remove_security_blacklist_entry",
         "security_blacklist_entry",
@@ -146,14 +154,19 @@ async fn blacklist_remove(
     ))
 }
 
-async fn blacklist_stats(State(state): State<AppState>) -> AdminResult {
-    let (available, total, error) = state.admin_security_blacklist_stats().await?;
-    let mut payload = json!({ "available": available, "total": total });
-    if let Some(error) = error {
-        payload["error"] = json!(error);
-    }
+async fn blacklist_keys(state: &AppState) -> ApiResult<Vec<String>> {
+    let pattern = format!("{BLACKLIST_PREFIX}*");
+    state
+        .runtime_state
+        .scan_keys(&pattern, 100)
+        .await
+        .map_err(runtime_error)
+}
+
+async fn blacklist_stats(State(state): State<AppState>) -> ApiResult<Response> {
+    let total = blacklist_keys(&state).await?.len();
     Ok(audited(
-        Json(payload).into_response(),
+        json!({ "available": true, "total": total }),
         "admin_security_blacklist_stats_viewed",
         "view_security_blacklist_stats",
         "security_blacklist",
@@ -161,11 +174,31 @@ async fn blacklist_stats(State(state): State<AppState>) -> AdminResult {
     ))
 }
 
-async fn blacklist_list(State(state): State<AppState>) -> AdminResult {
-    let entries = state.list_admin_security_blacklist().await?;
-    let total = entries.len();
+#[derive(Serialize)]
+struct BlacklistEntry {
+    ip_address: String,
+    reason: String,
+    ttl_seconds: Option<i64>,
+}
+
+async fn blacklist_list(State(state): State<AppState>) -> ApiResult<Response> {
+    let runtime = &state.runtime_state;
+    let mut items = Vec::new();
+    for full_key in blacklist_keys(&state).await? {
+        let key = runtime.strip_namespace(&full_key);
+        let Some(reason) = runtime.kv_get(key).await.map_err(runtime_error)? else {
+            continue;
+        };
+        let ttl_seconds = runtime.kv_ttl_seconds(key).await.map_err(runtime_error)?;
+        items.push(BlacklistEntry {
+            ip_address: key.strip_prefix(BLACKLIST_PREFIX).unwrap_or(key).to_owned(),
+            reason,
+            ttl_seconds: ttl_seconds.filter(|ttl| *ttl >= 0),
+        });
+    }
+    items.sort_by(|a, b| a.ip_address.cmp(&b.ip_address));
     Ok(audited(
-        Json(json!({ "items": entries, "total": total })).into_response(),
+        json!({ "total": items.len(), "items": items }),
         "admin_security_blacklist_viewed",
         "view_security_blacklist",
         "security_blacklist",
@@ -173,27 +206,33 @@ async fn blacklist_list(State(state): State<AppState>) -> AdminResult {
     ))
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct WhitelistAddRequest {
+#[derive(Deserialize)]
+struct WhitelistAdd {
     ip_address: String,
 }
 
-async fn whitelist_add(State(state): State<AppState>, body: Bytes) -> AdminResult {
-    let Ok(payload) = serde_json::from_slice::<WhitelistAddRequest>(&body) else {
-        return Ok(bad_request(INVALID_REQUEST_DETAIL));
-    };
-    let ip_address = payload.ip_address.trim();
-    if !is_ip_or_cidr(ip_address) || !state.add_admin_security_whitelist(ip_address).await? {
-        return Ok(bad_request(
+impl JsonBody for WhitelistAdd {
+    const INVALID: &'static str = INVALID;
+}
+
+async fn whitelist_add(
+    State(state): State<AppState>,
+    Json(body): Json<WhitelistAdd>,
+) -> ApiResult<Response> {
+    let ip_address = body.ip_address.trim();
+    if !is_ip_or_cidr(ip_address) {
+        return Err(ApiError::bad_request(
             "添加 IP 到白名单失败（无效的 IP 格式或 Redis 不可用）",
         ));
     }
+    state
+        .runtime_state
+        .set_add(WHITELIST_KEY, ip_address)
+        .await
+        .map_err(runtime_error)?;
+    state.admin_security_whitelist_cache.clear();
     Ok(audited(
-        Json(json!({
-            "success": true,
-            "message": format!("IP {ip_address} 已加入白名单"),
-        }))
-        .into_response(),
+        json!({ "success": true, "message": format!("IP {ip_address} 已加入白名单") }),
         "admin_security_whitelist_added",
         "add_security_whitelist_entry",
         "security_whitelist_entry",
@@ -203,20 +242,20 @@ async fn whitelist_add(State(state): State<AppState>, body: Bytes) -> AdminResul
 
 async fn whitelist_remove(
     State(state): State<AppState>,
-    AdminPath(raw): AdminPath<String>,
-) -> AdminResult {
-    let Some(ip_address) = path_ip(&raw).filter(|value| is_ip_or_cidr(value)) else {
-        return Ok(bad_request("缺少 ip_address"));
-    };
-    if !state.remove_admin_security_whitelist(&ip_address).await? {
-        return Ok(not_found(format!("IP {ip_address} 不在白名单中")));
+    Path(raw): Path<String>,
+) -> ApiResult<Response> {
+    let ip_address = path_ip(&raw, is_ip_or_cidr)?;
+    let removed = state
+        .runtime_state
+        .set_remove(WHITELIST_KEY, &ip_address)
+        .await
+        .map_err(runtime_error)?;
+    state.admin_security_whitelist_cache.clear();
+    if !removed {
+        return Err(ApiError::not_found(format!("IP {ip_address} 不在白名单中")));
     }
     Ok(audited(
-        Json(json!({
-            "success": true,
-            "message": format!("IP {ip_address} 已从白名单移除"),
-        }))
-        .into_response(),
+        json!({ "success": true, "message": format!("IP {ip_address} 已从白名单移除") }),
         "admin_security_whitelist_removed",
         "remove_security_whitelist_entry",
         "security_whitelist_entry",
@@ -224,11 +263,14 @@ async fn whitelist_remove(
     ))
 }
 
-async fn whitelist_list(State(state): State<AppState>) -> AdminResult {
-    let whitelist = state.list_admin_security_whitelist().await?;
-    let total = whitelist.len();
+async fn whitelist_list(State(state): State<AppState>) -> ApiResult<Response> {
+    let whitelist = state
+        .runtime_state
+        .set_members(WHITELIST_KEY)
+        .await
+        .map_err(runtime_error)?;
     Ok(audited(
-        Json(json!({ "whitelist": whitelist, "total": total })).into_response(),
+        json!({ "total": whitelist.len(), "whitelist": whitelist }),
         "admin_security_whitelist_viewed",
         "view_security_whitelist",
         "security_whitelist",

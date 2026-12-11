@@ -8,14 +8,22 @@
 //! auth-context resolution, API-key IP rules, request-body buffering, the
 //! family handler, refresh-cookie policy and response finalization.
 
+mod catalog;
 mod gate;
 mod routes;
 
-use axum::extract::{ConnectInfo, Request};
+use axum::extract::{ConnectInfo, FromRequestParts, Request};
+use axum::handler::Handler;
+use axum::http::request::Parts;
+use axum::response::Response;
 use axum::routing::MethodFilter;
 
 use super::native::NativeRoutes;
+use crate::control::GatewayPublicRequestContext;
+use crate::handlers::public::resolve_authenticated_local_user;
 use crate::state::AppState;
+use crate::GatewayError;
+use aether_db::repository::users::StoredUserAuthRecord;
 
 /// Declared audit/auth metadata for one public endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +86,29 @@ impl PublicRoutes {
         self.on(MethodFilter::DELETE, path, spec)
     }
 
+    /// Registers a native handler behind the public gate; it may extract
+    /// [`PublicContext`] and [`LocalUser`].
+    pub(crate) fn handle<H, T>(
+        mut self,
+        filter: MethodFilter,
+        path: &'static str,
+        spec: PublicRouteSpec,
+        handler: H,
+    ) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        #[cfg(test)]
+        self.registered.push((filter, path, spec));
+        let gated = handler.layer(axum::middleware::from_fn_with_state(
+            gate::GateState::new(self.state.clone(), spec),
+            gate::public_gate,
+        ));
+        self.native.on(filter, path, gated);
+        self
+    }
+
     fn on(mut self, filter: MethodFilter, path: &'static str, spec: PublicRouteSpec) -> Self {
         #[cfg(test)]
         self.registered.push((filter, path, spec));
@@ -88,6 +119,39 @@ impl PublicRoutes {
         };
         self.native.on(filter, path, handler);
         self
+    }
+}
+
+/// Request context of a gated public request (inserted by the public gate).
+pub(crate) struct PublicContext(pub(crate) GatewayPublicRequestContext);
+
+impl<S: Send + Sync> FromRequestParts<S> for PublicContext {
+    type Rejection = GatewayError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<GatewayPublicRequestContext>()
+            .cloned()
+            .map(Self)
+            .ok_or_else(|| GatewayError::Internal("public context missing on public route".into()))
+    }
+}
+
+/// The signed-in local user; rejects with the auth envelope (401) otherwise.
+pub(crate) struct LocalUser(pub(crate) StoredUserAuthRecord);
+
+impl FromRequestParts<AppState> for LocalUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        use axum::response::IntoResponse;
+        let PublicContext(context) = PublicContext::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        resolve_authenticated_local_user(state, &context, &parts.headers)
+            .await
+            .map(|auth| Self(auth.user))
     }
 }
 

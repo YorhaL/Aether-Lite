@@ -11,6 +11,12 @@ pub(crate) fn postgres_error(error: sqlx::Error) -> DataLayerError {
     }
 }
 
+impl From<sqlx::Error> for DataLayerError {
+    fn from(error: sqlx::Error) -> Self {
+        postgres_error(error)
+    }
+}
+
 pub(crate) trait SqlxResultExt<T> {
     fn map_postgres_err(self) -> Result<T, DataLayerError>;
 }

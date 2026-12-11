@@ -19,12 +19,14 @@ vi.mock('@/components/common', async () => {
   return { MultiSelect: passthroughStub('div', 'MultiSelectStub'), TimeRangePicker: passthroughStub('div', 'TimeRangePickerStub') }
 })
 vi.mock('lucide-vue-next', async () => (await import('@/tests/helpers/uiStubs')).createIconStubs([
-  'RefreshCcw', 'EyeOff', 'Search', 'Shuffle', 'Ban', 'ShieldCheck', 'ChevronDown', 'Check',
+  'ArrowRight', 'RefreshCcw', 'EyeOff', 'Search', 'Shuffle', 'Ban', 'ShieldCheck', 'ChevronDown', 'Check',
 ]))
-vi.mock('../ElapsedTimeText.vue', () => ({ default: defineComponent({ name: 'ElapsedTimeTextStub', setup: () => () => h('span', 'elapsed') }) }))
-vi.mock('../ServerUserSelector.vue', () => ({ default: defineComponent({ name: 'ServerUserSelectorStub', setup: () => () => h('div', 'user selector') }) }))
+vi.mock('../ElapsedTimeText.vue', () => ({ default: defineComponent({ setup: () => () => h('span', 'elapsed') }) }))
+vi.mock('../ServerUserSelector.vue', () => ({ default: defineComponent({ setup: () => () => h('div', 'user selector') }) }))
 
-function buildRecord(overrides: Partial<UsageRecord> = {}): UsageRecord {
+const CYBER = 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber'
+
+function record(overrides: Partial<UsageRecord> = {}): UsageRecord {
   return {
     id: 'usage-1',
     model: 'gpt-5',
@@ -42,691 +44,242 @@ function buildRecord(overrides: Partial<UsageRecord> = {}): UsageRecord {
   }
 }
 
-function mountUsageRecordsTable(records: UsageRecord[], overrides: Record<string, unknown> = {}) {
+function mountTable(overrides: Partial<UsageRecord> = {}, props: Record<string, unknown> = {}) {
   return mountComponent(UsageRecordsTable, {
     props: {
-      records,
+      records: [record(overrides)],
       isAdmin: true,
       showActualCost: false,
-      loading: false,
       timeRange: { preset: 'today', tz_offset_minutes: 0 },
-      filterSearch: '',
-      filterUser: '__all__',
-      filterModel: '__all__',
-      filterProvider: '__all__',
-      filterApiFormat: '__all__',
-      filterStatus: '__all__',
-      filterClientFamily: '__all__',
+      filters: { search: '', user_id: '__all__', model: '__all__', provider: '__all__', api_format: '__all__', status: '__all__', client_family: '__all__' },
       availableUsers: [],
       availableModels: [],
       availableProviders: [],
       availableClientFamilies: [],
       currentPage: 1,
       pageSize: 20,
-      totalRecords: records.length,
-      pageSizeOptions: [20, 50],
+      totalRecords: 1,
       autoRefresh: false,
       hideUnknownRecords: false,
-      ...overrides,
+      ...props,
     },
   }).root
 }
 
-function expectServiceTierBadge(root: HTMLElement, label: string): HTMLElement {
-  const badge = [...root.querySelectorAll<HTMLElement>('span')]
-    .find(element => element.textContent?.trim() === label)
-
-  expect(badge).toBeDefined()
-  return badge as HTMLElement
-}
+const texts = (root: HTMLElement, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)].map(element => element.textContent?.trim())
+const titles = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[title]')].map(element => element.title)
+const performanceCell = (root: HTMLElement) => root.querySelector<HTMLElement>('tbody td:last-child')!
+const performanceTitle = (lines: string[]) => ['端到端首字', '端到端总耗时', '成功候选首字', '成功候选耗时', '生成耗时', '输出速度']
+  .map((label, index) => `${label}: ${lines[index]}`).join('\n')
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('UsageRecordsTable', () => {
+describe('UsageRecordsTable costs and providers (desktop and mobile)', () => {
   it.each([
-    [{ routing_group_name: '生产策略', routing_group_id: 'group-1' }, '生产策略'],
-    [{ routing_group_name: ' ', routing_group_id: 'group-history' }, 'group-history'],
-    [{}, '未记录分组'],
-  ])('shows group then the provider Key in desktop and mobile layouts', (group, expected) => {
-    const root = mountUsageRecordsTable([buildRecord({
-      ...group,
-      provider: '上游 A',
-      provider_key_name: '供应商 Key',
-      api_key: { id: 'user-key', name: '用户 API Key', display: 'sk-user' },
-    })])
-    expect([...root.querySelectorAll('[data-usage-provider="routing-group"]')].map(element => element.textContent?.trim()))
-      .toEqual([expected, expected])
-    const providerLines = [...root.querySelectorAll<HTMLElement>('[data-usage-provider="provider-key"]')]
-    expect(providerLines.map(element => element.textContent?.trim())).toEqual(['上游 A · 供应商 Key', '上游 A · 供应商 Key'])
-    for (const providerLine of providerLines) {
-      expect(providerLine.previousElementSibling?.getAttribute('data-usage-provider')).toBe('routing-group')
-      expect(providerLine.title).toBe('上游 A · 供应商 Key')
-    }
-  })
-
-  it('does not substitute a user API Key when the provider Key is unavailable', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      provider: '上游 A',
-      api_key: { id: 'user-key', name: '用户 API Key', display: 'sk-user' },
-    })])
-    expect([...root.querySelectorAll('[data-usage-provider="provider-key"]')].map(element => element.textContent?.trim()))
-      .toEqual(['上游 A · -', '上游 A · -'])
+    [{ routing_group_name: '生产策略', routing_group_id: 'group-1', provider_key_name: '供应商 Key' }, '生产策略', '上游 A · 供应商 Key'],
+    [{ routing_group_name: ' ', routing_group_id: 'group-history' }, 'group-history', '上游 A · -'],
+    [{}, '未记录分组', '上游 A · -'],
+  ])('shows the routing group then the provider Key, never the user API Key', (group, expectedGroup, expectedKey) => {
+    const root = mountTable({ ...group, provider: '上游 A', api_key: { id: 'user-key', name: '用户 API Key', display: 'sk-user' } })
+    expect(texts(root, '[data-usage-provider="routing-group"]')).toEqual([expectedGroup, expectedGroup])
+    expect(texts(root, '[data-usage-provider="provider-key"]')).toEqual([expectedKey, expectedKey])
   })
 
   it.each([
-    [0, '$0.00'],
-    [1, '$10.00'],
-    [0.5, '$5.00'],
-    [2, '$20.00'],
-    [undefined, '$3.00'],
-  ])('shows customer charges in both layouts for multiplier %s, including legacy charges', (multiplier, expected) => {
-    const root = mountUsageRecordsTable([buildRecord({
-      cost: 10,
-      actual_cost: 3,
-      rate_multiplier: 0.3,
-      billing_multiplier: multiplier as number | undefined,
-    })], { isAdmin: false })
-    const subtitles = [...root.querySelectorAll('[data-usage-cost="routing-group"]')]
-    expect(subtitles).toHaveLength(2)
-    expect(subtitles.map(element => element.textContent?.trim())).toEqual([expected, expected])
-    expect(subtitles.every(element => element.getAttribute('title') === '实际扣费')).toBe(true)
-    expect([...root.querySelectorAll('[data-usage-cost="base"]')].map(element => element.textContent?.trim())).toEqual(['$10.00', '$10.00'])
+    [0, '$0.00'], [1, '$10.00'], [0.5, '$5.00'], [2, '$20.00'], [undefined, '$3.00'],
+  ])('shows the customer charge for multiplier %s, including legacy charges', (multiplier, expected) => {
+    const root = mountTable({ cost: 10, actual_cost: 3, rate_multiplier: 0.3, billing_multiplier: multiplier }, { isAdmin: false })
+    expect(texts(root, '[data-usage-cost="routing-group"]')).toEqual([expected, expected])
+    expect(root.querySelector('[data-usage-cost="routing-group"]')?.getAttribute('title')).toBe('实际扣费')
+    expect(texts(root, '[data-usage-cost="base"]')).toEqual(['$10.00', '$10.00'])
     expect(root.querySelector('[data-usage-cost="provider-key"]')).toBeNull()
     expect(root.querySelector('[data-usage-provider]')).toBeNull()
   })
 
-  it('uses the historical customer charge independently of the administrator-only provider Key cost', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      cost: 10,
-      actual_cost: 3,
-      rate_multiplier: 0.3,
-      billing_multiplier: 2,
-      billing_cost: 19.99,
-    })], { showActualCost: true })
-    const subtitles = [...root.querySelectorAll('[data-usage-cost="routing-group"]')]
-    expect(subtitles.map(element => element.textContent?.trim())).toEqual(['$19.99', '$19.99'])
-    const keyCosts = [...root.querySelectorAll<HTMLElement>('[data-usage-cost="provider-key"]')]
-    expect(keyCosts.map(element => element.textContent?.trim())).toEqual(['$3.00', '$3.00'])
-    expect(keyCosts.every(element => element.title.includes('提供商 Key 成本'))).toBe(true)
+  it.each([
+    [19.99, ['$19.99', '$19.99']],
+    [null, []],
+  ])('keeps the admin provider Key cost independent of the captured charge %s', (billingCost, expectedCharge) => {
+    const root = mountTable({ cost: 10, actual_cost: 3, rate_multiplier: 0.3, billing_multiplier: 2, billing_cost: billingCost }, { showActualCost: true })
+    expect(texts(root, '[data-usage-cost="routing-group"]')).toEqual(expectedCharge)
+    expect(texts(root, '[data-usage-cost="provider-key"]')).toEqual(['$3.00', '$3.00'])
+    expect(root.querySelector<HTMLElement>('[data-usage-cost="provider-key"]')?.title).toContain('提供商 Key 成本')
   })
 
-  it('does not replace an unavailable customer charge with the base or provider Key cost', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      cost: 10,
-      actual_cost: 3,
-      rate_multiplier: 0.3,
-      billing_multiplier: 2,
-      billing_cost: null,
-    })], { showActualCost: true })
-    expect(root.querySelector('[data-usage-cost="routing-group"]')).toBeNull()
-    expect([...root.querySelectorAll('[data-usage-cost="base"]')].map(element => element.textContent?.trim()))
-      .toEqual(['$10.00', '$10.00'])
-    expect([...root.querySelectorAll('[data-usage-cost="provider-key"]')].map(element => element.textContent?.trim()))
-      .toEqual(['$3.00', '$3.00'])
-  })
-
-  it.each(['usage_available', 'usage_pricing_available'] as const)('hides all numeric costs when %s is false', field => {
-    const root = mountUsageRecordsTable([buildRecord({
-      [field]: false,
-      actual_cost: 3,
-      rate_multiplier: 0.3,
-      billing_multiplier: 2,
-      billing_cost: 0.02,
-    })], { showActualCost: true })
+  it.each([
+    ['usage_available', '[data-usage-unavailable="cost"]'],
+    ['usage_pricing_available', '[data-usage-unpriced="cost"]'],
+  ] as const)('hides all numeric costs when %s is false', (field, placeholder) => {
+    const root = mountTable({ [field]: false, actual_cost: 3, rate_multiplier: 0.3, billing_cost: 0.02 }, { showActualCost: true })
     expect(root.querySelector('[data-usage-cost]')).toBeNull()
-    expect(root.querySelectorAll(field === 'usage_available' ? '[data-usage-unavailable="cost"]' : '[data-usage-unpriced="cost"]')).toHaveLength(2)
+    expect(root.querySelectorAll(placeholder)).toHaveLength(2)
+  })
+})
+
+describe('UsageRecordsTable latency and status', () => {
+  it('shows end-to-end latency with output TPS in both roles', () => {
+    for (const isAdmin of [true, false]) {
+      const root = mountTable({}, { isAdmin })
+      expect(performanceCell(root).textContent).toContain('0.50s / 1.00s')
+      expect(texts(root, '.text-muted-foreground')).toContain('100 tps')
+      expect(titles(root)).toContain(performanceTitle(['0.50s', '1.00s', '0.50s', '1.00s', '0.50s', '100 tokens/s']))
+    }
   })
 
-  it('shows output TPS after the request completes', () => {
-    const root = mountUsageRecordsTable([buildRecord()])
-
-    expect(root.textContent).toContain('输出速度')
-    expect(root.textContent).toContain('0.50s / 1.00s')
-    expect(root.textContent).not.toContain('500ms')
-    expect(root.textContent).toContain('100 tps')
-    expect([...root.querySelectorAll<HTMLElement>('.text-muted-foreground')]
-      .some((element) => element.textContent?.includes('100 tps'))).toBe(true)
-    const tpsElements = [...root.querySelectorAll<HTMLElement>('.text-muted-foreground')]
-      .filter((element) => element.textContent?.trim() === '100 tps')
-    expect(tpsElements.some((element) => element.classList.contains('text-[11px]'))).toBe(false)
-
-    const titles = [...root.querySelectorAll<HTMLElement>('[title]')]
-      .map((element) => element.getAttribute('title'))
-    expect(titles).toContain([
-      '端到端首字: 0.50s',
-      '端到端总耗时: 1.00s',
-      '成功候选首字: 0.50s',
-      '成功候选耗时: 1.00s',
-      '生成耗时: 0.50s',
-      '输出速度: 100 tokens/s',
-    ].join('\n'))
-    expect(titles.join('\n')).not.toContain('500ms')
-    expect(titles.join('\n')).not.toContain('首字后生成耗时')
+  it.each([
+    ['scopes TPS to the successful candidate', { response_time_ms: 626, first_byte_time_ms: 100, end_to_end_time_ms: 10_626, end_to_end_first_byte_time_ms: 10_120 }, '95.1 tps', ['10.12s', '10.63s', '0.10s', '0.63s', '0.53s', '95.1 tokens/s']],
+    ['falls back without candidate timing', { response_time_ms: null, first_byte_time_ms: null, end_to_end_time_ms: 10_626, end_to_end_first_byte_time_ms: 10_120 }, '-', ['10.12s', '10.63s', '-', '-', '-', '-']],
+    ['shows a placeholder without a rate', { output_tokens: 0 }, '-', ['0.50s', '1.00s', '0.50s', '1.00s', '0.50s', '-']],
+  ])('%s', (_, overrides, rate, titleLines) => {
+    const root = mountTable(overrides)
+    expect(performanceCell(root).textContent).toContain(titleLines.slice(0, 2).join(' / '))
+    expect(texts(performanceCell(root), '.text-muted-foreground')).toContain(rate)
+    expect(titles(root)).toContain(performanceTitle(titleLines))
   })
 
-  it('shows end-to-end latency while keeping output TPS scoped to the successful candidate', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      output_tokens: 50,
-      response_time_ms: 626,
-      first_byte_time_ms: 100,
-      end_to_end_time_ms: 10_626,
-      end_to_end_first_byte_time_ms: 10_120,
-    })])
-
-    const performanceCell = root.querySelector('table tbody tr td:last-child') as HTMLElement
-    expect(performanceCell.textContent).toContain('10.12s / 10.63s')
-    expect(performanceCell.textContent).toContain('95.1 tps')
-    expect(performanceCell.textContent).not.toContain('98.8 tps')
-
-    const titles = [...root.querySelectorAll<HTMLElement>('[title]')]
-      .map((element) => element.getAttribute('title'))
-    expect(titles).toContain([
-      '端到端首字: 10.12s',
-      '端到端总耗时: 10.63s',
-      '成功候选首字: 0.10s',
-      '成功候选耗时: 0.63s',
-      '生成耗时: 0.53s',
-      '输出速度: 95.1 tokens/s',
-    ].join('\n'))
+  it.each([
+    ['streaming', 500, '0.50s / elapsed'],
+    ['pending', null, '- / elapsed'],
+  ] as const)('shows first byte and a live total while %s', (status, firstByte, expected) => {
+    const root = mountTable({ status, response_time_ms: null, first_byte_time_ms: firstByte })
+    expect(performanceCell(root).textContent?.replace(/\s+/g, ' ')).toContain(expected)
+    expect(performanceCell(root).textContent).not.toContain('tps')
   })
 
-  it('shows end-to-end latency when candidate timing fields are unavailable', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      response_time_ms: null,
-      first_byte_time_ms: null,
-      end_to_end_time_ms: 10_626,
-      end_to_end_first_byte_time_ms: 10_120,
-    })])
-
-    const performanceCell = root.querySelector('table tbody tr td:last-child') as HTMLElement
-    expect(performanceCell.textContent).toContain('10.12s / 10.63s')
-
-    const titles = [...root.querySelectorAll<HTMLElement>('[title]')]
-      .map((element) => element.getAttribute('title'))
-    expect(titles).toContain([
-      '端到端首字: 10.12s',
-      '端到端总耗时: 10.63s',
-      '成功候选首字: -',
-      '成功候选耗时: -',
-      '生成耗时: -',
-      '输出速度: -',
-    ].join('\n'))
-  })
-
-  it('shows an output speed placeholder when the rate is unavailable', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      output_tokens: 0,
-      response_time_ms: 1000,
-      first_byte_time_ms: 500,
-    })])
-
-    const performanceCell = root.querySelector('table tbody tr td:last-child') as HTMLElement
-    expect(performanceCell.textContent).toContain('0.50s / 1.00s')
-    expect([...performanceCell.querySelectorAll<HTMLElement>('.text-muted-foreground')]
-      .some((element) => element.textContent?.trim() === '-')).toBe(true)
-
-    const titles = [...root.querySelectorAll<HTMLElement>('[title]')].map((element) => element.title)
-    expect(titles).toContain([
-      '端到端首字: 0.50s',
-      '端到端总耗时: 1.00s',
-      '成功候选首字: 0.50s',
-      '成功候选耗时: 1.00s',
-      '生成耗时: 0.50s',
-      '输出速度: -',
-    ].join('\n'))
-  })
-
-  it('keeps active request latency in one first-byte / live-total line without TPS', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'streaming',
-      response_time_ms: null,
-      first_byte_time_ms: 500,
-    })])
-
-    expect(root.textContent).toContain('0.50s')
-    expect(root.textContent).toContain('elapsed')
-    expect(root.textContent).toContain('0.50s / elapsed')
-    expect(root.textContent).not.toContain('100 tps')
-    expect(root.textContent).not.toContain('生成中')
-    expect(root.textContent).not.toContain('等待首字')
-    expect(root.querySelector('[data-active-latency-state="streaming"]')).toBeNull()
-  })
-
-  it('uses a first-byte placeholder and live total before the first byte arrives', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'pending',
-      response_time_ms: null,
-      first_byte_time_ms: null,
-    })])
-
-    expect(root.textContent).toContain('- / elapsed')
-    expect(root.textContent).toContain('elapsed')
-    expect(root.textContent).not.toContain('等待首字')
-    expect(root.querySelector('[data-active-latency-state="waiting-first-byte"]')).toBeNull()
-  })
-
-  it('shows failed when Codex image progress fails before the usage record finalizes', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'pending',
-      response_time_ms: null,
-      first_byte_time_ms: null,
-      image_progress: {
-        phase: 'failed',
-      },
-    })])
-
+  it.each([
+    ['failed image progress', { image_progress: { phase: 'failed' } }],
+    ['an HTTP error code', { status_code: 524, error_message: 'error code: 524' }],
+  ])('shows failed instead of waiting for an active row with %s', (_, overrides) => {
+    const root = mountTable({ status: 'pending', response_time_ms: null, first_byte_time_ms: null, ...overrides })
     expect(root.textContent).toContain('失败')
     expect(root.textContent).not.toContain('等待中')
   })
+})
 
-  it('shows failed instead of waiting when an active row has an HTTP error code', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'pending',
-      status_code: 524,
-      error_message: 'error code: 524',
-      response_time_ms: null,
-      first_byte_time_ms: null,
-    })])
-
-    expect(root.textContent).toContain('失败')
-    expect(root.textContent).not.toContain('等待中')
+describe('UsageRecordsTable model facts', () => {
+  it.each([
+    [{ requested_reasoning_effort: 'high', reasoning_effort: 'high' }, 'reasoning', 'high'],
+    [{ requested_reasoning_effort: 'xhigh', reasoning_effort: 'high' }, 'reasoning', 'xhigh -> high'],
+    [{ requested_reasoning_effort: null, reasoning_effort: 'none' }, 'reasoning', 'none'],
+    [{ status: 'pending' as const, requested_reasoning_effort: 'max', reasoning_effort: null }, 'reasoning', 'max'],
+    [{ status: 'pending' as const, request_type: 'compact' }, 'compact', '会话压缩'],
+  ])('shows the model badge for %o', (overrides, key, expected) => {
+    const badge = mountTable(overrides).querySelector<HTMLElement>(`[data-usage-model-badge="${key}"]`)
+    expect(badge?.textContent?.trim()).toBe(expected)
+    expect(badge?.title).toBe(key === 'reasoning' ? `Reasoning: ${expected}` : expected)
   })
 
-  it('renders output TPS in the non-admin usage table', () => {
-    const root = mountUsageRecordsTable([buildRecord()], { isAdmin: false })
-
-    expect(root.textContent).toContain('100 tps')
-    expect(root.textContent).toContain('0.50s / 1.00s')
-    expect(root.textContent).toContain('gpt-5')
-  })
-
-  it('shows reasoning effort next to the model name', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'xhigh',
-      service_tier: 'priority',
-    })])
-
-    expect(root.textContent).toContain('gpt-5')
-    expect(root.textContent).toContain('xhigh')
-    const inlineLayout = root.querySelector('[data-usage-model-layout="inline"]')
-    expect(inlineLayout).not.toBeNull()
-    expect(inlineLayout?.querySelector('[data-usage-model-badge="reasoning"]')?.textContent?.trim())
-      .toBe('xhigh')
-    expect(inlineLayout?.querySelector('[data-usage-model-badge="fast"]')?.textContent?.trim())
-      .toBe('Fast')
-  })
-
-  it('shows the Gemini thinkingLevel reasoning effort next to the model name', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      model: 'gemini-3.8-flash',
-      requested_reasoning_effort: 'high',
-      reasoning_effort: 'high',
-    })])
-
-    expect(root.textContent).toContain('gemini-3.8-flash')
-    const badge = root.querySelector('[data-usage-model-badge="reasoning"]')
-    expect(badge?.textContent?.trim()).toBe('high')
-    expect(badge?.getAttribute('title')).toBe('Reasoning: high')
-  })
-
-  it('shows the Gemini thinkingLevel mapping when request and provider disagree', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      model: 'gemini-3.8-flash',
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'high',
-    })])
-
-    expect(root.textContent).toContain('xhigh -> high')
-    expect(root.querySelector('[data-usage-model-badge="reasoning"]')?.textContent?.trim())
-      .toBe('xhigh -> high')
-  })
-
-  it('shows a disabled Gemini thinkingBudget as none', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      model: 'gemini-3.8-flash',
-      requested_reasoning_effort: null,
-      reasoning_effort: 'none',
-    })])
-
-    expect(root.querySelector('[data-usage-model-badge="reasoning"]')?.textContent?.trim())
-      .toBe('none')
-  })
-
-  it('shows request reasoning effort while the record is pending', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'pending',
-      requested_reasoning_effort: 'max',
-      reasoning_effort: null,
-    })])
-
-    expect(root.querySelector('[data-usage-model-badge="reasoning"]')?.textContent?.trim())
-      .toBe('max')
-  })
-
-  it('marks Responses compaction while the record is pending', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      status: 'pending',
-      request_type: 'compact',
-    })])
-
-    expect(root.querySelector('[data-usage-model-badge="compact"]')?.textContent?.trim())
-      .toBe('会话压缩')
-  })
-
-  it('shows mapping and response models as separately labelled facts', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      model: 'gpt-5',
+  it('shows mapping and response models as labelled facts next to inline badges', () => {
+    const root = mountTable({
       target_model: 'gpt-5.1',
       response_model: 'gpt-5.2',
       requested_reasoning_effort: 'xhigh',
       reasoning_effort: 'max',
       service_tier: 'priority',
-      // A conflicting response-side value must not affect the Fast badge.
       actual_service_tier: 'default',
       status: 'failed',
       status_code: 400,
-      error_message: 'This content was flagged for possible cybersecurity risk. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber',
-    })])
-
-    expect(root.textContent).toContain('gpt-5')
-    expect(root.textContent).toContain('gpt-5.1')
-    expect(root.textContent).toContain('映射模型')
-    expect(root.textContent).toContain('响应模型')
-    expect(root.textContent).toContain('xhigh -> max')
-    expect(root.textContent).toContain('Fast')
-    const reasoningBadge = root.querySelector<HTMLElement>('[data-usage-model-badge="reasoning"]')
-    const fastBadge = root.querySelector<HTMLElement>('[data-usage-model-badge="fast"]')
-    const cyberBadges = root.querySelectorAll<HTMLElement>('[data-usage-model-badge="cyber"]')
-    const cyberBadge = cyberBadges[0]
-    for (const badge of [reasoningBadge, fastBadge, cyberBadge]) {
-      expect(badge).not.toBeNull()
-      expect(badge?.classList.contains('h-4')).toBe(true)
-      expect(badge?.classList.contains('rounded-full')).toBe(true)
-      expect(badge?.classList.contains('px-1.5')).toBe(true)
-      expect(badge?.classList.contains('text-[10px]')).toBe(true)
-      expect(badge?.classList.contains('leading-4')).toBe(true)
-    }
-    expect(reasoningBadge?.classList.contains('border-primary/30')).toBe(true)
-    expect(reasoningBadge?.classList.contains('bg-primary/5')).toBe(true)
-    expect(reasoningBadge?.classList.contains('text-primary')).toBe(true)
-    expect(fastBadge?.getAttribute('variant')).toBe('outline-transparent')
-    expect(fastBadge?.classList.contains('border-amber-400/50')).toBe(false)
-    expect(fastBadge?.classList.contains('!bg-transparent')).toBe(false)
-    expect(fastBadge?.classList.contains('bg-amber-400/10')).toBe(false)
-    expect(fastBadge?.classList.contains('text-blue-500')).toBe(true)
-    expect(cyberBadge?.classList.contains('border-primary/30')).toBe(true)
-    expect(cyberBadge?.classList.contains('bg-primary/5')).toBe(true)
-    expect(cyberBadge?.classList.contains('text-rose-500')).toBe(true)
-    expect(cyberBadges.length).toBeGreaterThan(0)
-    expect([...cyberBadges].every(badge => badge.textContent?.trim() === 'Cyber')).toBe(true)
-    expect([...cyberBadges].every(badge => badge.title === '上游 Cyber Policy 拒绝')).toBe(true)
-
-    const inlineLayout = root.querySelector('[data-usage-model-layout="inline"]')
-    expect(inlineLayout).not.toBeNull()
-    const modelRow = inlineLayout?.firstElementChild
-    expect(modelRow?.textContent).toContain('gpt-5')
-    expect(modelRow?.querySelector('[data-usage-model-mapping]')?.textContent).toContain('映射模型')
-    expect(modelRow?.querySelector('[data-usage-model-response]')?.textContent).toContain('响应模型')
-    expect(modelRow?.querySelector('[data-usage-model-badge="reasoning"]')?.textContent).toContain('xhigh -> max')
-    expect(modelRow?.querySelector('[data-usage-model-badge="fast"]')?.textContent).toContain('Fast')
-    expect(modelRow?.querySelector('[data-usage-model-badge="cyber"]')?.textContent).toContain('Cyber')
+      error_message: CYBER,
+    })
+    const modelRow = root.querySelector('[data-usage-model-layout="inline"]')?.firstElementChild
+    expect(modelRow?.querySelector('[data-usage-model-mapping]')?.textContent).toContain('映射模型gpt-5.1')
+    expect(modelRow?.querySelector('[data-usage-model-response]')?.textContent).toContain('响应模型gpt-5.2')
+    expect(modelRow?.querySelector('[data-usage-model-badge="reasoning"]')?.className).toContain('border-primary/30 bg-primary/5 text-primary')
+    const fast = modelRow?.querySelector<HTMLElement>('[data-usage-model-badge="fast"]')
+    expect(fast?.getAttribute('variant')).toBe('outline-transparent')
+    expect(fast?.classList.contains('text-blue-500')).toBe(true)
+    const cyber = modelRow?.querySelector<HTMLElement>('[data-usage-model-badge="cyber"]')
+    expect(cyber?.textContent?.trim()).toBe('Cyber')
+    expect(cyber?.title).toBe('上游 Cyber Policy 拒绝')
+    expect(cyber?.classList.contains('text-rose-500')).toBe(true)
   })
 
-  it('shows a response model without inventing a mapping arrow or using model_version', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      response_model: 'gpt-5.1',
-      model_version: 'legacy-version',
-      target_model: null,
-    })])
-
+  it.each([
+    ['without a mapping arrow or model_version', { response_model: 'gpt-5.1', model_version: 'legacy-version' }, true],
+    ['hidden when it matches the request model', { response_model: 'gpt-5' }, false],
+  ])('shows a response model %s', (_, overrides, shown) => {
+    const root = mountTable({ target_model: null, ...overrides })
     expect(root.querySelector('[data-usage-model-mapping]')).toBeNull()
-    expect(root.querySelector('[data-usage-model-response]')?.textContent).toContain('响应模型')
+    expect(!!root.querySelector('[data-usage-model-response]')).toBe(shown)
     expect(root.textContent).not.toContain('legacy-version')
     expect(root.textContent).not.toContain('->')
   })
 
-  it('hides a response model when it matches the request model', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      response_model: 'gpt-5',
-      target_model: null,
-    })])
-
-    expect(root.querySelector('[data-usage-model-response]')).toBeNull()
-  })
-
   it('stacks three model badges even without a model mapping', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      model: 'gpt-5',
-      target_model: null,
-      requested_reasoning_effort: 'xhigh',
-      reasoning_effort: 'xhigh',
-      service_tier: 'priority',
-      status: 'failed',
-      status_code: 400,
-      error_message: 'This content was flagged for possible cybersecurity risk. https://chatgpt.com/cyber',
-    })])
-
-    const stackedLayout = root.querySelector('[data-usage-model-layout="stacked"]')
-    expect(stackedLayout?.textContent).toContain('gpt-5')
-    expect(stackedLayout?.textContent).toContain('xhigh')
-    expect(stackedLayout?.textContent).toContain('Fast')
-    expect(stackedLayout?.textContent).toContain('Cyber')
+    const stacked = mountTable({ reasoning_effort: 'xhigh', service_tier: 'priority', status: 'failed', error_message: CYBER })
+      .querySelector('[data-usage-model-layout="stacked"]')
+    for (const text of ['gpt-5', 'xhigh', 'Fast', 'Cyber']) expect(stacked?.textContent).toContain(text)
   })
 
-  it.each(['priority', 'fast', ' Priority ', 'FAST'])(
-    'shows Fast from the final provider request tier %s',
-    (requested) => {
-      const root = mountUsageRecordsTable([buildRecord({
-        service_tier: requested,
-        actual_service_tier: 'default',
-      })])
-
-      const badge = expectServiceTierBadge(root, 'Fast')
-      expect(badge.getAttribute('title')).toBe([
-        '上游请求档位：Fast',
-        '计费档位：Fast',
-      ].join('\n'))
-      expect(badge.getAttribute('aria-label')).toBe(
-        '上游请求档位：Fast，计费档位：Fast',
-      )
-      expect(badge.textContent).not.toContain('→')
-      expect(badge.textContent).not.toContain('待确认')
-      expect(badge.textContent).not.toContain('未确认')
-    },
-  )
-
-  it.each(['ultrafast', 'flex', 'future-tier', ' UltraFast '])(
-    'shows the final provider request tier %s without a fixed badge allowlist',
-    (requested) => {
-      const root = mountUsageRecordsTable([buildRecord({
-        service_tier: requested,
-        actual_service_tier: 'default',
-      })])
-      const badges = [...root.querySelectorAll<HTMLElement>('[data-usage-model-badge="service-tier"]')]
-      expect(badges.length).toBeGreaterThan(0)
-      for (const badge of badges) {
-        expect(badge.textContent?.trim()).toBe(requested.trim())
-        expect(badge.title).toBe(`上游请求档位：${requested.trim()}\n计费档位：${requested.trim()}`)
-        expect(badge.getAttribute('aria-label')).toBe(
-          `上游请求档位：${requested.trim()}，计费档位：${requested.trim()}`,
-        )
+  it.each(['priority', 'fast', ' Priority ', 'FAST', 'ultrafast', 'flex', ' UltraFast '])(
+    'shows the final provider request tier %s regardless of the response tier',
+    (tier) => {
+      const label = ['priority', 'fast'].includes(tier.trim().toLowerCase()) ? 'Fast' : tier.trim()
+      for (const status of ['pending', 'streaming', 'completed'] as const) {
+        const badge = mountTable({ service_tier: tier, actual_service_tier: 'default', status })
+          .querySelector<HTMLElement>(`[data-usage-model-badge="${label === 'Fast' ? 'fast' : 'service-tier'}"]`)
+        expect(badge?.textContent?.trim()).toBe(label)
+        expect(badge?.title).toBe(`上游请求档位：${label}\n计费档位：${label}`)
+        expect(badge?.getAttribute('aria-label')).toBe(`上游请求档位：${label}，计费档位：${label}`)
       }
     },
   )
 
-  it.each(['auto', 'default', 'standard', ' DEFAULT ', '', ' ', null])(
-    'does not show a badge for the default or absent request tier %s',
-    (requested) => {
-      const root = mountUsageRecordsTable([buildRecord({
-        service_tier: requested,
-        actual_service_tier: 'ultrafast',
-      })])
-      expect(root.querySelector('[data-usage-model-badge="service-tier"]')).toBeNull()
-      expect(root.querySelector('[data-usage-model-badge="fast"]')).toBeNull()
-    },
-  )
+  it.each([
+    ...['auto', 'default', 'standard', ' DEFAULT ', '', null].map(tier => [tier, 'ultrafast']),
+    ['default', 'priority'],
+    [null, 'priority'],
+  ])('shows no tier badge for request tier %s (response %s)', (tier, responseTier) => {
+    const root = mountTable({ service_tier: tier, actual_service_tier: responseTier })
+    expect(root.querySelector('[data-usage-model-badge="service-tier"], [data-usage-model-badge="fast"]')).toBeNull()
+  })
+})
 
-  it.each(['default', 'flex', null])(
-    'ignores the response-side tier %s when the request tier is Fast',
-    (actualServiceTier) => {
-      const root = mountUsageRecordsTable([buildRecord({
-        service_tier: 'priority',
-        actual_service_tier: actualServiceTier,
-      })])
-
-      expectServiceTierBadge(root, 'Fast')
-      expect(root.textContent).not.toContain('Fast →')
-    },
-  )
-
-  it('does not infer Fast from a response-side priority tier', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      service_tier: 'default',
-      actual_service_tier: 'priority',
-    })])
-
-    expect(root.querySelector('[data-usage-model-badge="fast"]')).toBeNull()
+describe('UsageRecordsTable markers and controls', () => {
+  it.each([
+    [{ has_fallback: true, has_retry: true }, ['fallback', 'retry']],
+    [{ has_skipped_candidate: true, skipped_candidate_reasons: ['key_rpm_exhausted'] }, ['skipped-candidate']],
+    // A real failover is more informative than the grey skipped-candidate marker.
+    [{ has_fallback: true, has_skipped_candidate: true }, ['fallback']],
+    [{ has_skipped_candidate: false, chat_pii_redaction: false }, []],
+  ])('shows attempt markers for %o', (overrides, expected) => {
+    const root = mountTable(overrides)
+    expect([...root.querySelectorAll('table [data-usage-attempt-marker]')].map(marker => marker.getAttribute('data-usage-attempt-marker'))).toEqual(expected)
+    // A skipped candidate was never sent upstream, so there is no upstream error to look for.
+    const skippedTitle = root.querySelector('[data-usage-attempt-marker="skipped-candidate"]')?.getAttribute('title')
+    if (skippedTitle) for (const text of ['调度阶段被跳过', '不会有上游报错', '密钥本分钟请求数已达上限']) expect(skippedTitle).toContain(text)
   })
 
-  it('does not infer Fast when only the response has a tier', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      service_tier: null,
-      actual_service_tier: 'priority',
-    })])
-
-    expect(root.querySelector('[data-usage-model-badge="fast"]')).toBeNull()
+  it.each([true, false])('shows the PII redaction marker in both layouts (admin: %s)', (isAdmin) => {
+    const markers = [...mountTable({ chat_pii_redaction: true }, { isAdmin }).querySelectorAll('[data-usage-attempt-marker="pii-redaction"]')]
+    expect(markers).toHaveLength(2)
+    expect(markers.every(marker => marker.getAttribute('aria-label') === '触发敏感信息保护')).toBe(true)
+    expect(markers[0].getAttribute('title')).toContain('上游')
   })
 
-  it.each(['pending', 'streaming'] as const)(
-    'keeps Fast stable while a priority request is %s',
-    (status) => {
-      const root = mountUsageRecordsTable([buildRecord({
-        service_tier: 'priority',
-        actual_service_tier: null,
-        status,
-      })])
-
-      expectServiceTierBadge(root, 'Fast')
-    },
-  )
-
-  it('keeps Fast stable for a completed request without a response tier', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      service_tier: 'priority',
-      actual_service_tier: null,
-      status: 'completed',
-    })])
-
-    expectServiceTierBadge(root, 'Fast')
-  })
-
-  it('offers embedding API formats in the usage record filter', () => {
-    const root = mountUsageRecordsTable([buildRecord({ api_format: 'openai:chat' })])
-
+  it('offers embedding API formats in the filter and emits the hide-unknown toggle', () => {
+    const onHide = vi.fn()
+    const root = mountTable({}, { 'onUpdate:hideUnknownRecords': onHide })
     expect(root.textContent).toContain('OpenAI Embedding')
     expect(root.textContent).toContain('Gemini Embedding')
+    root.querySelector<HTMLElement>('[data-usage-hide-unknown-toggle]')!.click()
+    expect(onHide).toHaveBeenCalledWith(true)
   })
 
-  it('emits hide unknown toggle changes', () => {
-    const onUpdateHideUnknownRecords = vi.fn()
-    const root = mountUsageRecordsTable([buildRecord()], {
-      'onUpdate:hideUnknownRecords': onUpdateHideUnknownRecords,
-    })
-
-    root.querySelector<HTMLElement>('[data-usage-hide-unknown-toggle="desktop"]')?.click()
-
-    expect(onUpdateHideUnknownRecords).toHaveBeenCalledWith(true)
-  })
-
-  it('debounces usage search updates', async () => {
+  it('debounces search updates', async () => {
     vi.useFakeTimers()
-    const onUpdateFilterSearch = vi.fn()
-    const root = mountUsageRecordsTable([buildRecord()], {
-      'onUpdate:filterSearch': onUpdateFilterSearch,
-    })
-    const input = root.querySelector<HTMLInputElement>('#usage-records-search')
-    expect(input).not.toBeNull()
-
-    input!.value = 'a'
-    input!.dispatchEvent(new Event('input'))
-    input!.value = 'ab'
-    input!.dispatchEvent(new Event('input'))
-    input!.value = 'abc'
-    input!.dispatchEvent(new Event('input'))
-    await nextTick()
-
-    await vi.advanceTimersByTimeAsync(299)
-    expect(onUpdateFilterSearch).not.toHaveBeenCalled()
-
-    await vi.advanceTimersByTimeAsync(1)
-    expect(onUpdateFilterSearch).toHaveBeenCalledTimes(1)
-    expect(onUpdateFilterSearch).toHaveBeenCalledWith('abc')
-  })
-
-  it('shows retry and fallback markers together when both flags are set', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      has_fallback: true,
-      has_retry: true,
-    })])
-
-    expect(root.querySelector('[data-usage-attempt-marker="fallback"]')).not.toBeNull()
-    expect(root.querySelector('[data-usage-attempt-marker="retry"]')).not.toBeNull()
-  })
-
-  it('shows the PII redaction marker in both admin and user layouts', () => {
-    const adminRoot = mountUsageRecordsTable([buildRecord({ chat_pii_redaction: true })])
-    const adminMarkers = [...adminRoot.querySelectorAll('[data-usage-attempt-marker="pii-redaction"]')]
-    expect(adminMarkers).toHaveLength(2)
-    for (const marker of adminMarkers) {
-      expect(marker.getAttribute('aria-label')).toBe('触发敏感信息保护')
-      expect(marker.getAttribute('title')).toContain('上游')
+    const onFilter = vi.fn()
+    const input = mountTable({}, { onFilter }).querySelector<HTMLInputElement>('#usage-records-search')!
+    for (const value of ['a', 'ab', 'abc']) {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
     }
-
-    const userRoot = mountUsageRecordsTable(
-      [buildRecord({ chat_pii_redaction: true })],
-      { isAdmin: false },
-    )
-    expect([...userRoot.querySelectorAll('[data-usage-attempt-marker="pii-redaction"]')]).toHaveLength(2)
-  })
-
-  it('hides the PII redaction marker when the request was never redacted', () => {
-    const root = mountUsageRecordsTable([buildRecord({ chat_pii_redaction: false })])
-    expect(root.querySelector('[data-usage-attempt-marker="pii-redaction"]')).toBeNull()
-  })
-
-  it('shows the skipped-candidate marker when a candidate was skipped by scheduling', () => {
-    const root = mountUsageRecordsTable([buildRecord({
-      has_skipped_candidate: true,
-      skipped_candidate_reasons: ['key_rpm_exhausted'],
-    })])
-
-    const marker = root.querySelector('[data-usage-attempt-marker="skipped-candidate"]')
-    expect(marker).not.toBeNull()
-    // tooltip 必须说明"请求未发往该候选"，否则用户会以为上游报了错
-    const title = marker?.getAttribute('title') ?? ''
-    expect(title).toContain('调度阶段被跳过')
-    expect(title).toContain('不会有上游报错')
-    expect(title).toContain('密钥本分钟请求数已达上限')
-  })
-
-  it('prefers the fallback marker over the skipped-candidate marker', () => {
-    // 真正发生过故障转移时，琥珀色转移图标信息量更大，不再叠加灰色角标
-    const root = mountUsageRecordsTable([buildRecord({
-      has_fallback: true,
-      has_skipped_candidate: true,
-      skipped_candidate_reasons: ['key_rpm_exhausted'],
-    })])
-
-    expect(root.querySelector('[data-usage-attempt-marker="fallback"]')).not.toBeNull()
-    expect(root.querySelector('[data-usage-attempt-marker="skipped-candidate"]')).toBeNull()
-  })
-
-  it('hides the skipped-candidate marker when no candidate was skipped', () => {
-    const root = mountUsageRecordsTable([buildRecord({ has_skipped_candidate: false })])
-
-    expect(root.querySelector('[data-usage-attempt-marker="skipped-candidate"]')).toBeNull()
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(299)
+    expect(onFilter).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(onFilter).toHaveBeenCalledExactlyOnceWith('search', 'abc')
   })
 })

@@ -1,29 +1,29 @@
+const CLIENT_FAMILY_LABELS = new Map(Object.entries({
+  codex: 'Codex',
+  codex_vscode: 'Codex VS Code',
+  claude_code: 'Claude Code',
+  opencode: 'OpenCode',
+  gemini_cli: 'Gemini CLI',
+  openai_js_sdk: 'OpenAI JS SDK',
+  openai_python_sdk: 'OpenAI Python SDK',
+  anthropic_js_sdk: 'Anthropic JS SDK',
+  anthropic_python_sdk: 'Anthropic Python SDK',
+  qwen_code: 'Qwen Code',
+  roo_code: 'Roo Code',
+  kilocode: 'KiloCode',
+  cherrystudio: 'Cherry Studio',
+  openui: 'OpenUI',
+  cursor: 'Cursor',
+  windsurf: 'Windsurf',
+  continue: 'Continue',
+  cline: 'Cline',
+  aider: 'Aider',
+  langchain: 'LangChain',
+  llamaindex: 'LlamaIndex',
+  sdk: 'SDK',
+  generic: 'generic',
+}))
+
 export function formatClientFamily(value: string | null | undefined): string {
-  const normalized = value?.trim().toLowerCase()
-  if (!normalized) return 'unknown'
-  if (normalized === 'codex') return 'Codex'
-  if (normalized === 'codex_vscode') return 'Codex VS Code'
-  if (normalized === 'claude_code') return 'Claude Code'
-  if (normalized === 'opencode') return 'OpenCode'
-  if (normalized === 'gemini_cli') return 'Gemini CLI'
-  if (normalized === 'openai_js_sdk') return 'OpenAI JS SDK'
-  if (normalized === 'openai_python_sdk') return 'OpenAI Python SDK'
-  if (normalized === 'anthropic_js_sdk') return 'Anthropic JS SDK'
-  if (normalized === 'anthropic_python_sdk') return 'Anthropic Python SDK'
-  if (normalized === 'qwen_code') return 'Qwen Code'
-  if (normalized === 'roo_code') return 'Roo Code'
-  if (normalized === 'kilocode') return 'KiloCode'
-  if (normalized === 'cherrystudio') return 'Cherry Studio'
-  if (normalized === 'openui') return 'OpenUI'
-  if (normalized === 'cursor') return 'Cursor'
-  if (normalized === 'windsurf') return 'Windsurf'
-  if (normalized === 'continue') return 'Continue'
-  if (normalized === 'cline') return 'Cline'
-  if (normalized === 'aider') return 'Aider'
-  if (normalized === 'langchain') return 'LangChain'
-  if (normalized === 'llamaindex') return 'LlamaIndex'
-  if (normalized === 'sdk') return 'SDK'
-  if (normalized === 'generic') return 'generic'
-  if (normalized === 'unknown') return 'unknown'
-  return 'unknown'
+  return CLIENT_FAMILY_LABELS.get(value?.trim().toLowerCase() ?? '') ?? 'unknown'
 }

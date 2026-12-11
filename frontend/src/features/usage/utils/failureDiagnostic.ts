@@ -5,7 +5,7 @@ type JsonObject = Record<string, unknown>
 export const diagnosticObject = (value: unknown): JsonObject =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {}
 
-const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+export const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
 export function unwrapDiagnosticMessage(message: string): string {
   let result = message.trim()

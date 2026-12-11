@@ -1,71 +1,31 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-const adminApiMocks = vi.hoisted(() => ({
-  queryProviderModels: vi.fn(),
-  queryProviderModelsForKeys: vi.fn(),
-}))
+const queryProviderModels = vi.hoisted(() => vi.fn())
+vi.mock('@/api/admin', () => ({ adminApi: { queryProviderModels } }))
 
-vi.mock('@/api/admin', () => ({ adminApi: adminApiMocks }))
+import { fetchUpstreamModels } from '../useUpstreamModelsCache'
 
-import { useUpstreamModelsCache } from '../useUpstreamModelsCache'
+const response = (id: string) => ({ success: true, data: { models: [{ id, api_format: 'openai:chat' }] } })
 
-function response(modelId: string) {
-  return {
-    success: true,
-    data: { models: [{ id: modelId }] },
-    provider: { id: 'provider-1', name: 'Provider', display_name: 'Provider' },
-  }
-}
+describe('fetchUpstreamModels', () => {
+  it('shares a concurrent request and lets a forced refresh bypass it', async () => {
+    let resolve!: (value: ReturnType<typeof response>) => void
+    queryProviderModels.mockReturnValueOnce(new Promise((done) => { resolve = done }))
+    queryProviderModels.mockResolvedValueOnce(response('gpt-5.6-luna'))
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((done) => { resolve = done })
-  return { promise, resolve }
-}
+    const first = fetchUpstreamModels('provider-1', 'key-a')
+    expect(fetchUpstreamModels('provider-1', 'key-a')).toBe(first)
+    const forced = fetchUpstreamModels('provider-1', 'key-a', true)
+    expect(queryProviderModels).toHaveBeenCalledTimes(2)
+    expect(queryProviderModels).toHaveBeenLastCalledWith('provider-1', 'key-a', true)
 
-describe('useUpstreamModelsCache', () => {
-  beforeEach(() => {
-    adminApiMocks.queryProviderModels.mockReset()
-    adminApiMocks.queryProviderModelsForKeys.mockReset()
+    resolve(response('gpt-5.6-sol'))
+    await expect(first).resolves.toEqual({ models: [{ id: 'gpt-5.6-sol', api_format: 'openai:chat', api_formats: ['openai:chat'] }], warning: undefined })
+    await expect(forced).resolves.toMatchObject({ models: [{ id: 'gpt-5.6-luna' }] })
   })
 
-  it('deduplicates equivalent multi-key model requests', async () => {
-    const request = deferred<ReturnType<typeof response>>()
-    adminApiMocks.queryProviderModelsForKeys.mockReturnValue(request.promise)
-    const { fetchModelsForKeys } = useUpstreamModelsCache()
-
-    const first = fetchModelsForKeys('provider-1', ['key-b', 'key-a', 'key-a'])
-    const second = fetchModelsForKeys('provider-1', ['key-a', 'key-b'])
-    expect(adminApiMocks.queryProviderModelsForKeys).toHaveBeenCalledTimes(1)
-    expect(adminApiMocks.queryProviderModelsForKeys).toHaveBeenCalledWith(
-      'provider-1',
-      ['key-a', 'key-b'],
-      false,
-    )
-
-    request.resolve(response('gpt-5.6-sol'))
-    await expect(first).resolves.toMatchObject({ models: [{ id: 'gpt-5.6-sol' }] })
-    await expect(second).resolves.toMatchObject({ models: [{ id: 'gpt-5.6-sol' }] })
-  })
-
-  it('keeps the loading state owned by the latest forced request', async () => {
-    const firstRequest = deferred<ReturnType<typeof response>>()
-    const forcedRequest = deferred<ReturnType<typeof response>>()
-    adminApiMocks.queryProviderModels
-      .mockReturnValueOnce(firstRequest.promise)
-      .mockReturnValueOnce(forcedRequest.promise)
-    const { fetchModels, isLoading } = useUpstreamModelsCache()
-
-    const first = fetchModels('provider-1', 'key-a')
-    const forced = fetchModels('provider-1', 'key-a', true)
-    expect(isLoading('provider-1', 'key-a')).toBe(true)
-
-    firstRequest.resolve(response('gpt-5.6-sol'))
-    await first
-    expect(isLoading('provider-1', 'key-a')).toBe(true)
-
-    forcedRequest.resolve(response('gpt-5.6-luna'))
-    await forced
-    expect(isLoading('provider-1', 'key-a')).toBe(false)
+  it('turns request failures into an error result', async () => {
+    queryProviderModels.mockRejectedValueOnce(new Error('boom'))
+    await expect(fetchUpstreamModels('provider-2')).resolves.toMatchObject({ models: [], error: expect.any(String) })
   })
 })
