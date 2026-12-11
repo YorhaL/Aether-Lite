@@ -5,8 +5,8 @@ use crate::headers::header_value_str;
 use crate::{AppState, GatewayError};
 
 mod ai;
-mod oauth;
-mod public_support;
+
+mod models;
 
 use super::auth::{
     resolve_control_decision_auth_with_trusted_auth, resolve_gateway_credential_carrier,
@@ -203,32 +203,27 @@ pub(crate) async fn resolve_control_route_with_trusted_auth(
     }
 }
 
-/// Builds the control decision for a natively routed admin endpoint (its
-/// family/kind/signature are declared next to the Axum route instead of being
-/// classified from the path) and resolves the admin principal.
-pub(crate) async fn resolve_native_admin_decision(
+/// Builds the control decision for a natively routed endpoint (its class,
+/// family, kind and signature are declared next to the Axum route instead of
+/// being classified from the path) and resolves its principal / auth context.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn resolve_native_decision(
     state: &AppState,
     uri: &Uri,
     headers: &http::HeaderMap,
     trace_id: &str,
+    route_class: &'static str,
     route_family: &'static str,
     route_kind: &'static str,
     auth_endpoint_signature: &'static str,
 ) -> Result<GatewayControlDecision, GatewayError> {
-    let public_path = if uri.path().starts_with('/') {
-        uri.path().to_string()
-    } else {
-        format!("/{}", uri.path())
-    };
-    let mut decision = classified(
-        "admin_proxy",
+    let mut decision = declared_decision(
+        uri,
+        route_class,
         route_family,
         route_kind,
         auth_endpoint_signature,
-        false,
-    )
-    .into_decision(public_path);
-    decision.public_query_string = uri.query().map(ToOwned::to_owned);
+    );
     decision.gateway_credential_carrier =
         resolve_gateway_credential_carrier(headers, uri, auth_endpoint_signature);
     match resolve_control_decision_auth_with_trusted_auth(
@@ -238,6 +233,31 @@ pub(crate) async fn resolve_native_admin_decision(
     {
         ControlDecisionAuthResolution::Resolved(decision) => Ok(decision),
     }
+}
+
+/// The decision of a natively routed endpoint before auth resolution.
+pub(crate) fn declared_decision(
+    uri: &Uri,
+    route_class: &'static str,
+    route_family: &'static str,
+    route_kind: &'static str,
+    auth_endpoint_signature: &'static str,
+) -> GatewayControlDecision {
+    let public_path = if uri.path().starts_with('/') {
+        uri.path().to_string()
+    } else {
+        format!("/{}", uri.path())
+    };
+    let mut decision = classified(
+        route_class,
+        route_family,
+        route_kind,
+        auth_endpoint_signature,
+        false,
+    )
+    .into_decision(public_path);
+    decision.public_query_string = uri.query().map(ToOwned::to_owned);
+    decision
 }
 
 pub(crate) fn classify_control_route(
@@ -257,13 +277,9 @@ pub(crate) fn classify_control_route(
 
     let public_models_auth_signature = detect_public_models_auth_signature(uri, headers);
 
-    let classified = public_support::classify_public_support_route(
-        method,
-        &normalized_path,
-        &public_models_auth_signature,
-    )
-    .or_else(|| oauth::classify_oauth_route(method, &normalized_path))
-    .or_else(|| ai::classify_ai_public_route(method, &normalized_path, headers))?;
+    let classified =
+        models::classify_models_route(method, &normalized_path, &public_models_auth_signature)
+            .or_else(|| ai::classify_ai_public_route(method, &normalized_path, headers))?;
 
     let mut decision = classified.into_decision(normalized_path);
     if let Some(signature) = decision.auth_endpoint_signature.as_deref() {

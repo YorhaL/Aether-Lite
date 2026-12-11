@@ -179,9 +179,3 @@ pub(crate) fn public_support_local_requires_buffered_body(
             )
         })
 }
-
-pub(crate) fn local_proxy_route_requires_buffered_body(
-    request_context: &GatewayPublicRequestContext,
-) -> bool {
-    public_support_local_requires_buffered_body(request_context)
-}

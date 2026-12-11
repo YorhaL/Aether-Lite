@@ -1,7 +1,7 @@
 use aether_db::repository::candidate_selection::MinimalCandidateSelectionReadRepository;
 use aether_db::repository::candidates::RequestCandidateReadRepository;
 use aether_db::repository::provider_catalog::ProviderCatalogReadRepository;
-use aether_db::{DataBackends, DataLayerError, DatabaseDriver};
+use aether_db::{DataLayerError, DatabaseDriver, PostgresBackend};
 use aether_runtime_state::{RuntimeQueueStore, RuntimeState};
 use std::sync::Arc;
 use std::time::Duration;
@@ -268,8 +268,8 @@ impl GatewayDataState {
             });
         }
 
-        let backends = DataBackends::from_config(config.to_data_layer_config())?;
-        let pg = backends.postgres();
+        let postgres = PostgresBackend::from_data_layer_config(&config.to_data_layer_config())?;
+        let pg = postgres.as_ref();
         let auth_api_key_reader = pg.map(|pg| {
             Arc::new(
                 super::auth_api_key_cache::CachedAuthApiKeyReadRepository::new(Arc::new(
@@ -309,7 +309,7 @@ impl GatewayDataState {
 
         Ok(Self {
             config,
-            backends: Some(backends),
+            postgres,
             backend_identity: Some(Arc::new(())),
             auth_api_key_reader,
             minimal_candidate_selection_reader,
@@ -320,12 +320,12 @@ impl GatewayDataState {
         })
     }
 
-    pub(super) fn pg(&self) -> Option<&aether_db::PostgresBackend> {
-        self.backends.as_ref().and_then(DataBackends::postgres)
+    pub(super) fn pg(&self) -> Option<&PostgresBackend> {
+        self.postgres.as_ref()
     }
 
     pub(crate) fn has_backends(&self) -> bool {
-        self.backends.is_some()
+        self.postgres.is_some()
     }
 
     pub(crate) fn with_usage_runtime_state(mut self, runtime_state: Arc<RuntimeState>) -> Self {
@@ -336,27 +336,19 @@ impl GatewayDataState {
     }
 
     pub(crate) fn has_database_maintenance_backend(&self) -> bool {
-        self.backends
-            .as_ref()
-            .is_some_and(|backends| backends.has_database_maintenance_backend())
+        self.pg().is_some()
     }
 
     pub(crate) fn has_database_pool_summary(&self) -> bool {
-        self.backends
-            .as_ref()
-            .is_some_and(|backends| backends.has_database_pool_summary())
+        self.pg().is_some()
     }
 
     pub(crate) fn has_stats_hourly_aggregation_backend(&self) -> bool {
-        self.backends
-            .as_ref()
-            .is_some_and(|backends| backends.has_stats_hourly_aggregation_backend())
+        self.pg().is_some()
     }
 
     pub(crate) fn has_stats_daily_aggregation_backend(&self) -> bool {
-        self.backends
-            .as_ref()
-            .is_some_and(|backends| backends.has_stats_daily_aggregation_backend())
+        self.pg().is_some()
     }
 
     pub(crate) fn has_auth_api_key_reader(&self) -> bool {
@@ -456,9 +448,7 @@ impl GatewayDataState {
     }
 
     pub(crate) fn database_driver(&self) -> Option<DatabaseDriver> {
-        self.backends
-            .as_ref()
-            .and_then(|backends| backends.database_driver())
+        self.pg().map(|_| DatabaseDriver::Postgres)
     }
 
     pub(crate) fn has_usage_reader(&self) -> bool {
@@ -558,13 +548,13 @@ impl GatewayDataState {
         &self,
         key: &str,
     ) -> Result<Option<serde_json::Value>, DataLayerError> {
-        let Some(backends) = self.backends.as_ref() else {
+        let Some(postgres) = self.pg() else {
             return Ok(None);
         };
         crate::request_diagnostics::observe_db_operation(
             "system_config_value",
             self.database_pool_summary(),
-            backends.find_system_config_value(key),
+            postgres.find_system_config_value(key),
         )
         .await
     }
@@ -580,13 +570,13 @@ impl GatewayDataState {
                 .get(key)
                 .map(|entry| entry.value.clone()));
         }
-        let Some(backends) = self.backends.as_ref() else {
+        let Some(postgres) = self.pg() else {
             return Ok(None);
         };
         crate::request_diagnostics::observe_db_operation(
             "system_config_value_strong",
             self.database_pool_summary(),
-            backends.find_system_config_value(key),
+            postgres.find_system_config_value(key),
         )
         .await
     }
@@ -614,12 +604,12 @@ impl GatewayDataState {
             return Ok(updated);
         }
 
-        let result = match self.backends.as_ref() {
-            Some(backends) => {
+        let result = match self.pg() {
+            Some(postgres) => {
                 crate::request_diagnostics::observe_db_operation(
                     "system_config_compare_and_set",
                     self.database_pool_summary(),
-                    backends.compare_and_set_system_config_string_value(key, expected, replacement),
+                    postgres.compare_and_set_system_config_string_value(key, expected, replacement),
                 )
                 .await
             }
@@ -652,10 +642,10 @@ impl GatewayDataState {
                 .cloned()
                 .collect());
         }
-        let Some(backends) = self.backends.as_ref() else {
+        let Some(postgres) = self.pg() else {
             return Ok(Vec::new());
         };
-        backends.list_system_config_entries().await
+        postgres.list_system_config_entries().await
     }
 
     pub(crate) async fn upsert_system_config_entry(
@@ -679,14 +669,12 @@ impl GatewayDataState {
             self.clear_cached_system_config_value(key);
             return Ok(entry);
         }
-        if let Some(backends) = self.backends.as_ref() {
-            if let Some(entry) = backends
+        if let Some(postgres) = self.pg() {
+            let entry = postgres
                 .upsert_system_config_entry(key, value, description)
-                .await?
-            {
-                self.clear_cached_system_config_value(key);
-                return Ok(entry);
-            }
+                .await?;
+            self.clear_cached_system_config_value(key);
+            return Ok(entry);
         }
         self.clear_cached_system_config_value(key);
         Ok(StoredSystemConfigEntry {
@@ -710,10 +698,10 @@ impl GatewayDataState {
             self.clear_cached_system_config_value(key);
             return Ok(deleted);
         }
-        let Some(backends) = self.backends.as_ref() else {
+        let Some(postgres) = self.pg() else {
             return Ok(false);
         };
-        let deleted = backends.delete_system_config_value(key).await?;
+        let deleted = postgres.delete_system_config_value(key).await?;
         self.clear_cached_system_config_value(key);
         Ok(deleted)
     }
@@ -725,8 +713,8 @@ impl GatewayDataState {
     pub(crate) async fn read_admin_system_stats(
         &self,
     ) -> Result<super::AdminSystemStats, DataLayerError> {
-        match self.backends.as_ref() {
-            Some(backends) => backends.read_admin_system_stats().await,
+        match self.pg() {
+            Some(postgres) => postgres.read_admin_system_stats().await,
             None => Ok(super::AdminSystemStats::default()),
         }
     }
@@ -783,8 +771,8 @@ impl GatewayDataState {
                 return Ok(summary);
             }
         }
-        let mut result = match self.backends.as_ref() {
-            Some(backends) => backends.purge_admin_system_data(target).await,
+        let mut result = match self.pg() {
+            Some(postgres) => postgres.purge_admin_system_data(target).await,
             None => Ok(aether_db::repository::system::AdminSystemPurgeSummary::default()),
         }?;
         let policy_count = self.delete_admission_policies(&admission_scopes).await?;
@@ -799,8 +787,8 @@ impl GatewayDataState {
         &self,
     ) -> Result<aether_db::repository::system::AdminSystemUsageAggregateSnapshot, DataLayerError>
     {
-        match self.backends.as_ref() {
-            Some(backends) => backends.export_admin_system_usage_aggregates().await,
+        match self.pg() {
+            Some(postgres) => postgres.export_admin_system_usage_aggregates().await,
             None => Ok(aether_db::repository::system::AdminSystemUsageAggregateSnapshot::default()),
         }
     }
@@ -813,9 +801,9 @@ impl GatewayDataState {
         mode: aether_db::repository::system::AdminSystemUsageAggregateImportMode,
     ) -> Result<aether_db::repository::system::AdminSystemUsageAggregateImportSummary, DataLayerError>
     {
-        match self.backends.as_ref() {
-            Some(backends) => {
-                backends
+        match self.pg() {
+            Some(postgres) => {
+                postgres
                     .import_admin_system_usage_aggregates(
                         snapshot,
                         user_id_map,
@@ -834,8 +822,8 @@ impl GatewayDataState {
         &self,
         batch_size: usize,
     ) -> Result<aether_db::repository::system::AdminSystemPurgeSummary, DataLayerError> {
-        match self.backends.as_ref() {
-            Some(backends) => backends.purge_admin_request_bodies_batch(batch_size).await,
+        match self.pg() {
+            Some(postgres) => postgres.purge_admin_request_bodies_batch(batch_size).await,
             None => Ok(aether_db::repository::system::AdminSystemPurgeSummary::default()),
         }
     }

@@ -43,7 +43,7 @@ use crate::frontdoor_loop_guard::{
 };
 use crate::handlers::shared::{
     build_admin_proxy_auth_required_response, build_admin_route_not_found_response, ip_rules_allow,
-    json_ip_rules_allow, local_proxy_route_requires_buffered_body,
+    json_ip_rules_allow,
 };
 use crate::headers::{
     effective_client_ip, extract_or_generate_trace_id, request_origin_from_headers_and_remote_addr,
@@ -211,7 +211,10 @@ fn local_execution_response_path(
     }
 }
 
-fn api_key_remote_ip_allowed(ip_rules: Option<&[String]>, remote_ip: std::net::IpAddr) -> bool {
+pub(crate) fn api_key_remote_ip_allowed(
+    ip_rules: Option<&[String]>,
+    remote_ip: std::net::IpAddr,
+) -> bool {
     ip_rules_allow(ip_rules, remote_ip)
 }
 
@@ -488,44 +491,6 @@ async fn proxy_request_inner(
     }
     let request_context_ms = request_context_started_at.elapsed().as_millis() as u64;
     observe_gateway_stage_ms("frontdoor_context", request_context_ms);
-    let local_proxy_body = if local_proxy_route_requires_buffered_body(&request_context) {
-        {
-            let body_buffer_policy =
-                RequestBodyBufferPolicy::for_request_context(&state, &request_context);
-            let stage_started_at = Instant::now();
-            let body = buffer_and_normalize_request_body(
-                &mut request_body,
-                &mut parts.headers,
-                "local proxy body buffering should own request body",
-                &trace_id,
-                &parts.method,
-                &request_context.request_path_and_query(),
-                "local_proxy",
-                body_buffer_policy,
-            )
-            .await;
-            observe_gateway_stage_ms(
-                "frontdoor_body_buffer",
-                stage_started_at.elapsed().as_millis() as u64,
-            );
-            match body {
-                Ok(body) => Some(body),
-                Err(err) => {
-                    return finalize_request_body_buffer_rejection(
-                        &state,
-                        &request_context,
-                        &remote_addr,
-                        &started_at,
-                        &trace_id,
-                        request_permit.take(),
-                        &err,
-                    );
-                }
-            }
-        }
-    } else {
-        None
-    };
     let method = request_context.request_method.clone();
     let request_path_and_query = request_context.request_path_and_query();
     let path_and_query = request_path_and_query.as_str();
@@ -548,7 +513,7 @@ async fn proxy_request_inner(
         &parts.headers,
         &remote_addr,
         client_ip,
-        local_proxy_body.as_ref(),
+        None,
     )
     .await
     {
@@ -581,9 +546,6 @@ async fn proxy_request_inner(
             &started_at,
             request_permit.take(),
         ));
-    }
-    if let Some(buffered_body) = local_proxy_body {
-        request_body = Some(Body::from(buffered_body));
     }
     let should_try_control_execute = control_decision
         .map(|decision| {

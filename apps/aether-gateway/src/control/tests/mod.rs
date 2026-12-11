@@ -73,4 +73,4 @@ fn builds_public_request_context_from_request_parts() {
 }
 
 mod ai;
-mod public_support;
+mod models;

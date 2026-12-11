@@ -1,28 +1,16 @@
 //! Backend composition layer for PostgreSQL.
 
-mod leases;
 mod maintenance;
 mod postgres;
 mod privacy;
 mod stats;
 mod system;
-mod transactions;
 
 use crate::maintenance::DatabasePoolSummary;
-pub use leases::DataLeaseBackends;
 pub use postgres::PostgresBackend;
 pub use privacy::PrivacyDataState;
-pub use transactions::DataTransactionBackends;
 
 use crate::{DataLayerConfig, DataLayerError, DatabaseDriver};
-
-#[derive(Debug, Clone, Default)]
-pub struct DataBackends {
-    config: DataLayerConfig,
-    postgres: Option<PostgresBackend>,
-    leases: DataLeaseBackends,
-    transactions: DataTransactionBackends,
-}
 
 fn summarize_pool(
     driver: DatabaseDriver,
@@ -44,52 +32,17 @@ fn summarize_pool(
     }
 }
 
-impl DataBackends {
-    pub fn from_config(config: DataLayerConfig) -> Result<Self, DataLayerError> {
+impl PostgresBackend {
+    /// Builds the backend for `config`, or `None` when no database is configured.
+    pub fn from_data_layer_config(
+        config: &DataLayerConfig,
+    ) -> Result<Option<Self>, DataLayerError> {
         config.validate()?;
-
-        let database = config.effective_database();
-        let postgres = match database.clone() {
-            Some(database) if database.driver == DatabaseDriver::Postgres => Some(
-                PostgresBackend::from_config(database.to_postgres_config()?)?,
-            ),
-            _ => None,
-        };
-
-        let leases = DataLeaseBackends::from_postgres(postgres.as_ref())?;
-        let transactions = DataTransactionBackends::from_postgres(postgres.as_ref());
-
-        Ok(Self {
-            config,
-            postgres,
-            leases,
-            transactions,
-        })
-    }
-
-    pub fn config(&self) -> &DataLayerConfig {
-        &self.config
-    }
-
-    pub fn postgres(&self) -> Option<&PostgresBackend> {
-        self.postgres.as_ref()
-    }
-
-    pub fn database_driver(&self) -> Option<DatabaseDriver> {
-        self.config
-            .effective_database()
-            .map(|database| database.driver)
-    }
-
-    pub fn leases(&self) -> &DataLeaseBackends {
-        &self.leases
-    }
-
-    pub fn transactions(&self) -> &DataTransactionBackends {
-        &self.transactions
-    }
-
-    pub fn has_runtime_backends(&self) -> bool {
-        self.postgres.is_some() || self.leases.has_any() || self.transactions.has_any()
+        match config.effective_database() {
+            Some(database) if database.driver == DatabaseDriver::Postgres => {
+                Self::from_config(database.to_postgres_config()?).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 }

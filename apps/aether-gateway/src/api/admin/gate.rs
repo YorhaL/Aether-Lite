@@ -8,7 +8,7 @@ use axum::response::IntoResponse;
 
 use super::{AdminContext, AdminRouteSpec};
 use crate::constants::EXECUTION_PATH_PUBLIC_PROXY_PASSTHROUGH;
-use crate::control::{resolve_native_admin_decision, GatewayPublicRequestContext};
+use crate::control::{resolve_native_decision, GatewayPublicRequestContext};
 use crate::handlers::proxy::{
     admit_request, buffer_and_normalize_request_body, finalize_gateway_response_with_context,
     finalize_request_body_buffer_rejection,
@@ -67,11 +67,12 @@ async fn gate_request(
     };
 
     let context_started_at = std::time::Instant::now();
-    let decision = resolve_native_admin_decision(
+    let decision = resolve_native_decision(
         &state,
         &parts.uri,
         &parts.headers,
         &trace_id,
+        "admin_proxy",
         spec.family,
         spec.kind,
         spec.scope,

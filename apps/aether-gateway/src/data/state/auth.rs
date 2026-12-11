@@ -36,7 +36,7 @@ impl GatewayDataState {
         user_id: &str,
         version: &str,
     ) -> Result<bool, DataLayerError> {
-        PrivacyDataState::new(self.backends.as_ref())
+        PrivacyDataState::new(self.pg())
             .record_user_privacy_policy_acceptance(user_id, version)
             .await
     }
@@ -1221,7 +1221,7 @@ impl GatewayDataState {
             return Ok(None);
         };
         let id = record.api_key_id.clone();
-        let updated = if self.backends.is_some() {
+        let updated = if self.postgres.is_some() {
             repository
                 .update_user_api_key_with_admission_if_unlocked(record, &document)
                 .await?
@@ -1368,7 +1368,7 @@ impl GatewayDataState {
             ));
         }
 
-        let database_backend_has_atomic_guard = self.backends.is_some();
+        let database_backend_has_atomic_guard = self.postgres.is_some();
         let wallet_removed = if let Some(wallet_id) = wallet_id {
             let removed = self
                 .delete_provisional_auth_user_wallet(wallet_id, user_id)

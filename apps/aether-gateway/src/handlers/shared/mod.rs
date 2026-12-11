@@ -67,10 +67,9 @@ pub(crate) use self::proxy_errors::build_proxy_error_response;
 pub(crate) use self::usage_counter::build_admin_usage_counter_health_payload;
 
 pub(crate) use self::request_utils::{
-    json_string_list, local_proxy_route_requires_buffered_body,
-    mark_external_models_official_providers, public_support_local_requires_buffered_body,
-    query_param_bool, query_param_optional_bool, query_param_value, security_log_url_origin,
-    unix_ms_to_rfc3339, unix_secs_to_rfc3339,
+    json_string_list, mark_external_models_official_providers,
+    public_support_local_requires_buffered_body, query_param_bool, query_param_optional_bool,
+    query_param_value, security_log_url_origin, unix_ms_to_rfc3339, unix_secs_to_rfc3339,
 };
 pub(crate) use self::runtime_secret::{
     open_runtime_secret_payload, open_runtime_secret_payload_with_encryption_key,

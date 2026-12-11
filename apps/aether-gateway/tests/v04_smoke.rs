@@ -6,7 +6,7 @@
 use std::net::SocketAddr;
 use std::sync::Once;
 
-use aether_db::{DataBackends, DataLayerConfig, PostgresPoolConfig};
+use aether_db::{PostgresBackend, PostgresPoolConfig};
 use aether_gateway::{build_router, build_router_with_state, AppState, GatewayDataConfig};
 use aether_testkit::{prepare_aether_postgres_schema, EphemeralPostgresDatabase};
 use axum::body::Body;
@@ -174,16 +174,15 @@ async fn smoke_live_postgres_fresh_migrations_and_gateway_boot() {
         .expect("fresh PostgreSQL migrations should succeed");
 
     // 2. Startup preparation is idempotent after migrations are applied.
-    let backends = DataBackends::from_config(DataLayerConfig::from_postgres(PostgresPoolConfig {
+    let backend = PostgresBackend::from_config(PostgresPoolConfig {
         database_url: db.database_url().to_string(),
         ..Default::default()
-    }))
-    .expect("data backends should build");
-    let pending = backends
+    })
+    .expect("postgres backend should build");
+    let pending = backend
         .prepare_database_for_startup()
         .await
-        .expect("re-checking startup migrations should succeed")
-        .unwrap_or_default();
+        .expect("re-checking startup migrations should succeed");
     assert!(
         pending.is_empty(),
         "no migrations should remain pending after initial run: {pending:?}"

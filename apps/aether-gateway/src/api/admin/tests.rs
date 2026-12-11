@@ -4,7 +4,10 @@ use crate::AppState;
 
 #[test]
 fn every_native_admin_route_declares_a_known_permission_scope() {
-    let routes = native_admin_routes(AppState::new().expect("app state should build"));
+    let routes = native_admin_routes(
+        AppState::new().expect("app state should build"),
+        crate::api::native::NativeRoutes::default(),
+    );
     assert!(
         !routes.registered.is_empty(),
         "no native admin routes registered"

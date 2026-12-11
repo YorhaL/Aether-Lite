@@ -9,7 +9,7 @@ pub mod maintenance;
 pub mod postgres;
 pub mod repository;
 
-pub use backend::{DataBackends, DataLeaseBackends, DataTransactionBackends, PostgresBackend};
+pub use backend::PostgresBackend;
 pub use config::DataLayerConfig;
 pub use contracts::{
     database, migration, DataLayerError, DatabaseDriver, PendingMigrationInfo, PostgresPoolConfig,

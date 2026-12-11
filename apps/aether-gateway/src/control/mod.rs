@@ -26,7 +26,7 @@ pub(crate) use public::{resolve_public_request_context, GatewayPublicRequestCont
 #[cfg(test)]
 pub(crate) use route::classify_control_route;
 pub(crate) use route::{
-    resolve_control_route, resolve_native_admin_decision, GatewayControlDecision,
+    declared_decision, resolve_control_route, resolve_native_decision, GatewayControlDecision,
 };
 
 pub(crate) use auth::resolve_local_admin_session_principal;

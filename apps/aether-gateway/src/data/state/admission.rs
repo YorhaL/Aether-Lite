@@ -131,9 +131,7 @@ impl GatewayDataState {
         replacement: Option<&AdmissionPolicyDocument>,
     ) -> Result<bool, DataLayerError> {
         if let Some(repository) = self
-            .backends
-            .as_ref()
-            .and_then(aether_db::DataBackends::postgres)
+            .pg()
             .map(aether_db::PostgresBackend::admission_policies)
         {
             return repository
@@ -169,9 +167,7 @@ impl GatewayDataState {
         scope: &AdmissionPolicyScope,
     ) -> Result<Option<StoredAdmissionPolicy>, DataLayerError> {
         let Some(repository) = self
-            .backends
-            .as_ref()
-            .and_then(aether_db::DataBackends::postgres)
+            .pg()
             .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
@@ -192,9 +188,7 @@ impl GatewayDataState {
         scopes: &[AdmissionPolicyScope],
     ) -> Result<Vec<StoredAdmissionPolicy>, DataLayerError> {
         let Some(repository) = self
-            .backends
-            .as_ref()
-            .and_then(aether_db::DataBackends::postgres)
+            .pg()
             .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
@@ -214,9 +208,7 @@ impl GatewayDataState {
         document: &AdmissionPolicyDocument,
     ) -> Result<StoredAdmissionPolicy, DataLayerError> {
         let Some(repository) = self
-            .backends
-            .as_ref()
-            .and_then(aether_db::DataBackends::postgres)
+            .pg()
             .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]
@@ -245,9 +237,7 @@ impl GatewayDataState {
         scope: &AdmissionPolicyScope,
     ) -> Result<bool, DataLayerError> {
         let Some(repository) = self
-            .backends
-            .as_ref()
-            .and_then(aether_db::DataBackends::postgres)
+            .pg()
             .map(aether_db::PostgresBackend::admission_policies)
         else {
             #[cfg(test)]

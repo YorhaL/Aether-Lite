@@ -77,14 +77,14 @@ use aether_db::repository::wallet::{
     AdjustWalletBalanceInput, AdminWalletListQuery, StoredAdminWalletListPage,
     StoredWalletSnapshot, WalletLookupKey,
 };
-use aether_db::{DataBackends, DataLayerError, DatabaseMaintenanceSummary};
+use aether_db::{DataLayerError, DatabaseMaintenanceSummary, PostgresBackend};
 use aether_runtime_state::{RuntimeQueueStore, RuntimeState};
 
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct GatewayDataState {
     config: GatewayDataConfig,
-    backends: Option<DataBackends>,
+    postgres: Option<PostgresBackend>,
     backend_identity: Option<Arc<()>>,
     #[cfg(test)]
     admission_test_policies: Arc<
@@ -161,7 +161,7 @@ impl fmt::Debug for GatewayDataState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GatewayDataState")
             .field("config", &self.config)
-            .field("has_backends", &self.backends.is_some())
+            .field("has_postgres", &self.postgres.is_some())
             .field("has_usage_worker_queue", &self.usage_worker_queue.is_some())
             .field(
                 "has_system_config_values",

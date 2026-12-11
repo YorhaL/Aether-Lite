@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static POSTGRES_WORKDIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
+use aether_db::PostgresBackend;
 use aether_db::PostgresPoolConfig;
-use aether_db::{DataBackends, DataLayerConfig};
 use sqlx::{Connection, PgConnection};
 
 use crate::wait_until;
@@ -386,13 +386,10 @@ pub async fn prepare_aether_postgres_schema(
         ..Default::default()
     };
 
-    let backends = DataBackends::from_config(DataLayerConfig::from_postgres(config))?;
-    let pending_migrations = backends
-        .prepare_database_for_startup()
-        .await?
-        .unwrap_or_default();
+    let backend = PostgresBackend::from_config(config)?;
+    let pending_migrations = backend.prepare_database_for_startup().await?;
     if !pending_migrations.is_empty() {
-        backends.run_database_migrations().await?;
+        backend.run_database_migrations().await?;
     }
 
     Ok(())

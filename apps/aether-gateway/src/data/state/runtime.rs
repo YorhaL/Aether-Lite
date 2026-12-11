@@ -140,9 +140,8 @@ impl GatewayDataState {
     const BILLING_MODEL_CONTEXT_CACHE_INFLIGHT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
 
     pub(crate) fn database_pool_summary(&self) -> Option<aether_db::DatabasePoolSummary> {
-        self.backends
-            .as_ref()
-            .and_then(|backends| backends.database_pool_summary())
+        self.pg()
+            .map(aether_db::PostgresBackend::database_pool_summary)
     }
 
     pub(crate) fn database_pool_summary_under_maintenance_pressure(
@@ -793,6 +792,10 @@ impl GatewayDataState {
     }
 }
 
+use aether_db::lifecycle::backfill::PendingBackfillInfo;
+use aether_db::lifecycle::migrate::PendingMigrationInfo;
+use sqlx::migrate::MigrateError;
+
 macro_rules! backends_delegate {
     ($(
         $fn_name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> Result<$ret:ty, $err:ty>
@@ -801,8 +804,8 @@ macro_rules! backends_delegate {
         impl GatewayDataState {
             $(
                 pub(crate) async fn $fn_name(&self, $($arg: $ty),*) -> Result<$ret, $err> {
-                    match &self.backends {
-                        Some(backends) => backends.$fn_name($($arg),*).await,
+                    match self.pg() {
+                        Some(postgres) => postgres.$fn_name($($arg),*).await,
                         None => Ok($fallback),
                     }
                 }
@@ -829,15 +832,78 @@ macro_rules! pg_delegate_some {
     };
 }
 
+impl GatewayDataState {
+    pub(crate) async fn run_database_maintenance(
+        &self,
+        table_names: &[&str],
+    ) -> Result<DatabaseMaintenanceSummary, DataLayerError> {
+        match self.pg() {
+            Some(postgres) => postgres.run_table_maintenance(table_names).await,
+            None => Ok(DatabaseMaintenanceSummary::default()),
+        }
+    }
+
+    /// Returns whether a database was migrated.
+    pub(crate) async fn run_database_migrations(&self) -> Result<bool, MigrateError> {
+        match self.pg() {
+            Some(postgres) => postgres.run_database_migrations().await.map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Returns whether a database was backfilled.
+    pub(crate) async fn run_database_backfills(&self) -> Result<bool, MigrateError> {
+        match self.pg() {
+            Some(postgres) => postgres.run_database_backfills().await.map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) async fn pending_database_migrations(
+        &self,
+    ) -> Result<Option<Vec<PendingMigrationInfo>>, MigrateError> {
+        match self.pg() {
+            Some(postgres) => postgres.pending_database_migrations().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn prepare_database_for_startup(
+        &self,
+    ) -> Result<Option<Vec<PendingMigrationInfo>>, MigrateError> {
+        match self.pg() {
+            Some(postgres) => postgres.prepare_database_for_startup().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn warm_database_pool(&self) -> Result<(), DataLayerError> {
+        match self.pg() {
+            Some(postgres) => postgres.warm_database_pool().await,
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn pending_database_backfills(
+        &self,
+    ) -> Result<Option<Vec<PendingBackfillInfo>>, MigrateError> {
+        match self.pg() {
+            Some(postgres) => postgres.pending_database_backfills().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn postgres_observability_snapshot(
+        &self,
+    ) -> Result<Option<aether_db::DatabasePostgresObservabilitySnapshot>, DataLayerError> {
+        match self.pg() {
+            Some(postgres) => postgres.postgres_observability_snapshot().await.map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
 backends_delegate! {
-    run_database_maintenance(table_names: &[&str]) -> Result<DatabaseMaintenanceSummary, DataLayerError> else DatabaseMaintenanceSummary::default();
-    run_database_migrations() -> Result<bool, sqlx::migrate::MigrateError> else false;
-    run_database_backfills() -> Result<bool, sqlx::migrate::MigrateError> else false;
-    pending_database_migrations() -> Result<Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>, sqlx::migrate::MigrateError> else None;
-    prepare_database_for_startup() -> Result<Option<Vec<aether_db::lifecycle::migrate::PendingMigrationInfo>>, sqlx::migrate::MigrateError> else None;
-    warm_database_pool() -> Result<(), DataLayerError> else ();
-    pending_database_backfills() -> Result<Option<Vec<aether_db::lifecycle::backfill::PendingBackfillInfo>>, sqlx::migrate::MigrateError> else None;
-    postgres_observability_snapshot() -> Result<Option<aether_db::DatabasePostgresObservabilitySnapshot>, DataLayerError> else None;
     postgres_activity_groups(limit: i64) -> Result<Vec<aether_db::DatabasePostgresActivityGroup>, DataLayerError> else Vec::new();
     aggregate_stats_hourly(input: &aether_db::StatsHourlyAggregationInput) -> Result<Option<aether_db::StatsHourlyAggregationSummary>, DataLayerError> else None;
     rebuild_overview_buckets(input: &aether_db::StatsHourlyAggregationInput) -> Result<usize, DataLayerError> else 0;

@@ -30,14 +30,10 @@ mod tasks;
 pub(crate) mod users;
 mod wallets;
 
-use std::collections::BTreeMap;
-
-use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
-use axum::routing::{MethodFilter, MethodRouter};
-use axum::Router;
+use axum::routing::MethodFilter;
 
-use crate::handlers::proxy::proxy_request;
+use super::native::NativeRoutes;
 use crate::state::AppState;
 
 pub(crate) use context::AdminContext;
@@ -72,19 +68,19 @@ impl AdminRouteSpec {
     }
 }
 
-/// Builder that registers gated admin handlers and merges them per path.
+/// Builder that registers gated admin handlers into the shared native path table.
 pub(crate) struct AdminRoutes {
     state: AppState,
-    paths: BTreeMap<String, MethodRouter<AppState>>,
+    native: NativeRoutes,
     #[cfg(test)]
     registered: Vec<(MethodFilter, &'static str, AdminRouteSpec)>,
 }
 
 impl AdminRoutes {
-    pub(crate) fn new(state: AppState) -> Self {
+    pub(crate) fn new(state: AppState, native: NativeRoutes) -> Self {
         Self {
             state,
-            paths: BTreeMap::new(),
+            native,
             #[cfg(test)]
             registered: Vec::new(),
         }
@@ -147,52 +143,29 @@ impl AdminRoutes {
             gate::GateState::new(self.state.clone(), spec),
             gate::admin_gate,
         ));
-        // A path declared with a trailing `/` accepts both forms (the legacy
-        // classifier matched `"/x" | "/x/"` for those); all others match exactly.
-        let variants = match path.strip_suffix('/') {
-            Some(trimmed) if !trimmed.is_empty() => vec![trimmed.to_string(), path.to_string()],
-            _ => vec![path.to_string()],
-        };
-        for variant in variants {
-            let method_router = self.paths.remove(&variant).unwrap_or_default();
-            self.paths
-                .insert(variant, method_router.on(filter, gated.clone()));
-        }
+        self.native.on(filter, path, gated);
         self
     }
 
     /// Hands every method on `path` to `proxy_request` (the public pipeline),
     /// shadowing a native parameterized route that would otherwise capture it.
     pub(crate) fn passthrough(mut self, path: &'static str) -> Self {
-        self.paths.entry(path.to_string()).or_default();
+        self.native.passthrough(path);
         self
     }
 
-    /// Mounts every registered path onto `router`.
-    pub(crate) fn mount(self, mut router: Router<AppState>) -> Router<AppState> {
-        for (path, method_router) in self.paths {
-            // The gate buffers and size-limits bodies with the frontdoor policy.
-            // HEAD goes to `proxy_request` explicitly instead of Axum running GET handlers.
-            let method_router = method_router
-                .layer(DefaultBodyLimit::disable())
-                .head(proxy_request)
-                .fallback(proxy_request);
-            router = router.route(&path, method_router);
-        }
-        router
+    pub(crate) fn into_native(self) -> NativeRoutes {
+        self.native
     }
 }
 
-/// Registers all native admin routes.
-pub(crate) fn mount_native_admin_routes(
-    router: Router<AppState>,
-    state: AppState,
-) -> Router<AppState> {
-    native_admin_routes(state).mount(router)
+/// Registers all native admin routes into `native`.
+pub(crate) fn register(native: NativeRoutes, state: AppState) -> NativeRoutes {
+    native_admin_routes(state, native).into_native()
 }
 
-fn native_admin_routes(state: AppState) -> AdminRoutes {
-    let routes = AdminRoutes::new(state);
+fn native_admin_routes(state: AppState, native: NativeRoutes) -> AdminRoutes {
+    let routes = AdminRoutes::new(state, native);
     let routes = announcements::routes(routes);
     let routes = endpoint_health::routes(routes);
     let routes = management_tokens::routes(routes);

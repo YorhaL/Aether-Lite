@@ -1,15 +1,15 @@
 use crate::DataLayerError;
 
-use super::DataBackends;
+use super::PostgresBackend;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PrivacyDataState<'a> {
-    backends: Option<&'a DataBackends>,
+    postgres: Option<&'a PostgresBackend>,
 }
 
 impl<'a> PrivacyDataState<'a> {
-    pub fn new(backends: Option<&'a DataBackends>) -> Self {
-        Self { backends }
+    pub fn new(postgres: Option<&'a PostgresBackend>) -> Self {
+        Self { postgres }
     }
 
     pub async fn record_user_privacy_policy_acceptance(
@@ -17,10 +17,7 @@ impl<'a> PrivacyDataState<'a> {
         user_id: &str,
         version: &str,
     ) -> Result<bool, DataLayerError> {
-        let Some(backends) = self.backends else {
-            return Ok(false);
-        };
-        if let Some(backend) = backends.postgres() {
+        if let Some(backend) = self.postgres {
             let affected = sqlx::query(
                 r#"
 UPDATE users
