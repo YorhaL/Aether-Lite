@@ -241,7 +241,7 @@ describe('administrator dashboard compact presentation', () => {
     }
     api.dashboardCharts.mockResolvedValue({ data })
     const { root } = await mount()
-    const row = root.querySelector('[data-daily-date]')
+    const row = root.querySelector('[data-daily-date]')?.closest('tr')
     expect(row?.textContent).toContain('25,018')
     expect(row?.textContent).toContain('$10855.4900')
     expect(row?.textContent).toContain('1.52s')
@@ -272,7 +272,7 @@ describe('administrator dashboard compact presentation', () => {
     data.series[0]!.latency_ms.avg = null
     api.dashboardCharts.mockResolvedValue({ data })
     const { root } = await mount()
-    const cells = root.querySelector('[data-daily-date]')!.querySelectorAll('td')
+    const cells = root.querySelector('[data-daily-date]')!.closest('tr')!.querySelectorAll('td')
     expect(cells[2]!.textContent?.trim()).toBe('—')
     expect(cells[3]!.textContent).toContain(display)
     expect(cells[4]!.textContent?.trim()).toBe('—')
@@ -316,7 +316,7 @@ describe('administrator dashboard compact presentation', () => {
     data.providers = []
     api.dashboardCharts.mockResolvedValue({ data })
     const { root } = await mount()
-    expect(root.querySelector('[data-daily-date]')?.textContent).toContain('$5.0000')
+    expect(root.querySelector('[data-daily-date]')?.closest('tr')?.textContent).toContain('$5.0000')
     expect(root.textContent).toContain('暂无费用明细')
     expect(root.textContent).not.toContain('此周期暂无计费费用')
   })
@@ -346,10 +346,10 @@ describe('administrator dashboard compact presentation', () => {
     expect(oldSignal.aborted).toBe(true)
     await new Promise(resolve => setTimeout(resolve, 150))
     await settle()
-    expect(root.querySelector('[data-daily-date]')?.textContent).toContain('$42.0000')
+    expect(root.querySelector('[data-daily-date]')?.closest('tr')?.textContent).toContain('$42.0000')
     resolveOld({ data: charts() })
     await settle()
-    expect(root.querySelector('[data-daily-date]')?.textContent).toContain('$42.0000')
+    expect(root.querySelector('[data-daily-date]')?.closest('tr')?.textContent).toContain('$42.0000')
     expect(api.dashboardCharts).toHaveBeenCalledTimes(2)
   })
 
@@ -365,7 +365,7 @@ describe('administrator dashboard compact presentation', () => {
     alert!.querySelector<HTMLButtonElement>('button')!.click()
     await settle()
     expect(root.querySelector('[role="alert"]')).toBeNull()
-    expect(root.querySelector('[data-daily-date]')?.textContent).toContain('$5.0000')
+    expect(root.querySelector('[data-daily-date]')?.closest('tr')?.textContent).toContain('$5.0000')
     expect(api.dashboardCharts).toHaveBeenCalledTimes(2)
     expect(api.dashboardSummary).toHaveBeenCalledTimes(1)
   })
@@ -381,7 +381,7 @@ describe('administrator dashboard compact presentation', () => {
     await settle()
     expect(api.dashboardCharts).toHaveBeenLastCalledWith({ from: '2026-03-08T05:00:00.000Z', to: '2026-03-09T04:00:00.000Z', timezone: 'America/New_York' }, expect.any(AbortSignal))
     expect(api.dashboardSummary).toHaveBeenLastCalledWith('America/New_York', expect.any(AbortSignal))
-    expect(root.querySelector('[data-daily-date]')?.firstElementChild?.textContent).toContain('03/08')
+    expect(root.querySelector('[data-daily-date]')?.closest('tr')?.firstElementChild?.textContent).toContain('03/08')
   })
 })
 

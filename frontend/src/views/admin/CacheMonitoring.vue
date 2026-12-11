@@ -20,7 +20,7 @@ import {
   SelectItem,
   SelectValue,
 } from '@/components/ui'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import ScatterChart from '@/components/charts/ScatterChart.vue'
 import { Trash2, Eraser, Search, X, BarChart3, ChevronDown, ChevronRight, Database, ArrowRight, HardDrive } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
@@ -217,6 +217,18 @@ const redisCategoriesEmpty = computed(() => (redisCacheData.value?.categories ??
 
 const affinityRowKey = (item: UserAffinity) =>
   `${item.affinity_key}-${item.endpoint_id}-${item.key_id}-${item.global_model_id || item.model_name || 'unknown'}-${item.api_format || 'unknown'}-${item.client_family || 'unknown'}-${item.session_hash || 'legacy'}`
+
+const affinityColumns = computed<DataColumn[]>(() => [
+  { key: 'user', label: t('auth.role.user'), headerClass: 'w-36', mobile: 'title' },
+  { key: 'key', label: 'Key', headerClass: 'w-28', mobile: 'title' },
+  { key: 'provider', label: 'Provider', headerClass: 'w-28', mobile: 'meta' },
+  { key: 'model', label: t('ui.model'), headerClass: 'w-40', mobile: 'meta' },
+  { key: 'client', label: t('ui.client'), headerClass: 'w-24', mobile: 'meta' },
+  { key: 'apiFormat', label: t('ui.apiFormatKey'), headerClass: 'w-36' },
+  { key: 'remaining', label: t('ui.remainingd6822b0'), headerClass: 'w-20 text-center', cellClass: 'text-center text-xs' },
+  { key: 'count', label: t('ui.count'), headerClass: 'w-14 text-center', cellClass: 'text-center' },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'w-12 text-right', cellClass: 'text-right', mobile: 'actions' },
+])
 
 async function fetchCacheStats() {
   loading.value = true
@@ -603,12 +615,13 @@ onBeforeUnmount(() => {
       </Card>
     </div>
 
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('ui.affinities')"
+      :columns="affinityColumns"
+      :rows="paginatedAffinityList"
+      :row-key="affinityRowKey"
       :loading="listLoading"
       :empty="affinityList.length === 0"
-      breakpoint="xl"
-      mobile-class="divide-y divide-border/40"
     >
       <template #actions>
         <div class="relative">
@@ -657,194 +670,133 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <template #desktop>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead class="w-36">
-                {{ t('auth.role.user') }}
-              </TableHead>
-              <TableHead class="w-28">
-                Key
-              </TableHead>
-              <TableHead class="w-28">
-                Provider
-              </TableHead>
-              <TableHead class="w-40">
-                {{ t('ui.model') }}
-              </TableHead>
-              <TableHead class="w-24">
-                {{ t('ui.client') }}
-              </TableHead>
-              <TableHead class="w-36">
-                {{ t('ui.apiFormatKey') }}
-              </TableHead>
-              <TableHead class="w-20 text-center">
-                {{ t('ui.remainingd6822b0') }}
-              </TableHead>
-              <TableHead class="w-14 text-center">
-                {{ t('ui.count') }}
-              </TableHead>
-              <TableHead class="w-12 text-right">
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="item in paginatedAffinityList"
-              :key="affinityRowKey(item)"
-            >
-              <TableCell>
-                <div class="flex items-center gap-1.5">
-                  <Badge
-                    v-if="item.is_standalone"
-                    variant="outline"
-                    class="text-warning border-warning/30 text-[10px] px-1"
-                  >
-                    {{ t('ui.independent') }}
-                  </Badge>
-                  <span
-                    class="text-sm font-medium truncate max-w-[120px]"
-                    :title="affinityUserTitle(item)"
-                  >{{ affinityUserLabel(item) }}</span>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="flex items-center gap-1.5">
-                  <span
-                    class="text-sm truncate max-w-[80px]"
-                    :title="item.user_api_key_name || item.affinity_key"
-                  >{{ affinityUserApiKeyLabel(item) }}</span>
-                  <Badge
-                    v-if="item.api_format && item.rate_multipliers?.[item.api_format] && item.rate_multipliers[item.api_format] !== 1.0"
-                    variant="outline"
-                    class="text-warning border-warning/30 text-[10px] px-2"
-                  >
-                    {{ item.rate_multipliers[item.api_format] }}x
-                  </Badge>
-                </div>
-                <div class="text-xs text-muted-foreground font-mono">
-                  {{ item.user_api_key_prefix || '---' }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div
-                  class="text-sm truncate max-w-[100px]"
-                  :title="item.provider_name || undefined"
-                >
-                  {{ item.provider_name || t('chart.unknown') }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <div
-                  class="text-sm truncate max-w-[150px]"
-                  :title="affinityModelLabel(item)"
-                >
-                  {{ affinityModelLabel(item) }}
-                </div>
-                <div
-                  v-if="affinityModelSubtitle(item)"
-                  class="text-xs text-muted-foreground"
-                  :title="item.model_name || undefined"
-                >
-                  {{ affinityModelSubtitle(item) }}
-                </div>
-              </TableCell>
-              <TableCell>
-                <Badge
-                  variant="outline"
-                  class="text-[10px] px-2 font-normal"
-                >
-                  {{ formatClientFamily(item.client_family) }}
-                </Badge>
-              </TableCell>
-              <TableCell>
-                <div class="text-sm">
-                  {{ formatApiFormat(item.api_format) }}
-                </div>
-                <div
-                  class="text-xs text-muted-foreground truncate max-w-[130px]"
-                  :title="providerKeyTitle(item)"
-                >
-                  {{ providerKeyLabel(item) }}
-                </div>
-              </TableCell>
-              <TableCell class="text-center text-xs">
-                {{ getRemainingTime(item.expire_at) }}
-              </TableCell>
-              <TableCell class="text-center">
-                <span
-                  class="text-sm"
-                  :title="item.request_count_known === false ? t('ui.exactCountsAreUnavailableForThisCacheSource') : undefined"
-                >{{ formatAffinityRequestCount(item) }}</span>
-              </TableCell>
-              <TableCell class="text-right">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  class="h-7 w-7 text-muted-foreground/70 hover:text-destructive"
-                  :disabled="clearingRowAffinityKey === item.affinity_key"
-                  :title="t('ui.clearCache')"
-                  @click="clearSingleAffinity(item)"
-                >
-                  <Trash2 class="h-3.5 w-3.5" />
-                </Button>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-user="{ row: item, mobile }">
+        <div class="flex items-center gap-1.5">
+          <Badge
+            v-if="item.is_standalone"
+            variant="outline"
+            class="text-warning border-warning/30 text-[10px] px-1"
+          >
+            {{ t('ui.independent') }}
+          </Badge>
+          <span
+            :class="mobile ? 'text-sm font-medium truncate' : 'text-sm font-medium truncate max-w-[120px]'"
+            :title="mobile ? undefined : affinityUserTitle(item)"
+          >{{ affinityUserLabel(item) }}</span>
+        </div>
       </template>
 
-      <template #mobile>
+      <template #cell-key="{ row: item, mobile }">
         <div
-          v-for="item in paginatedAffinityList"
-          :key="`m-${affinityRowKey(item)}`"
-          class="p-4 space-y-2"
+          v-if="mobile"
+          class="text-xs text-muted-foreground"
         >
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex-1 min-w-0">
-              <div class="flex items-center gap-1.5">
-                <Badge
-                  v-if="item.is_standalone"
-                  variant="outline"
-                  class="text-warning border-warning/30 text-[10px] px-1"
-                >
-                  {{ t('ui.independent') }}
-                </Badge>
-                <span class="text-sm font-medium truncate">{{ affinityUserLabel(item) }}</span>
-              </div>
-              <div class="text-xs text-muted-foreground mt-0.5">
-                {{ affinityUserApiKeyLabel(item) }} · {{ item.user_api_key_prefix || truncateMiddle(item.affinity_key) }}
-              </div>
-            </div>
-            <Button
-              size="icon"
-              variant="ghost"
-              class="h-7 w-7 text-muted-foreground/70 hover:text-destructive shrink-0"
-              :disabled="clearingRowAffinityKey === item.affinity_key"
-              @click="clearSingleAffinity(item)"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </Button>
-          </div>
-          <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{{ item.provider_name || t('chart.unknown') }}</span>
-            <span>·</span>
-            <span class="truncate max-w-[100px]">{{ affinityModelLabel(item) }}</span>
-            <span>·</span>
+          {{ affinityUserApiKeyLabel(item) }} · {{ item.user_api_key_prefix || truncateMiddle(item.affinity_key) }}
+        </div>
+        <template v-else>
+          <div class="flex items-center gap-1.5">
+            <span
+              class="text-sm truncate max-w-[80px]"
+              :title="item.user_api_key_name || item.affinity_key"
+            >{{ affinityUserApiKeyLabel(item) }}</span>
             <Badge
+              v-if="item.api_format && item.rate_multipliers?.[item.api_format] && item.rate_multipliers[item.api_format] !== 1.0"
               variant="outline"
-              class="text-[10px] px-1.5 font-normal"
+              class="text-warning border-warning/30 text-[10px] px-2"
             >
-              {{ formatClientFamily(item.client_family) }}
+              {{ item.rate_multipliers[item.api_format] }}x
             </Badge>
           </div>
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-muted-foreground">{{ formatApiFormat(item.api_format) }} · {{ providerKeyLabel(item) }}</span>
-            <span>{{ getRemainingTime(item.expire_at) }} · {{ formatAffinityRequestCountUnit(item) }}</span>
+          <div class="text-xs text-muted-foreground font-mono">
+            {{ item.user_api_key_prefix || '---' }}
           </div>
+        </template>
+      </template>
+
+      <template #cell-provider="{ row: item, mobile }">
+        <span v-if="mobile">{{ item.provider_name || t('chart.unknown') }}</span>
+        <div
+          v-else
+          class="text-sm truncate max-w-[100px]"
+          :title="item.provider_name || undefined"
+        >
+          {{ item.provider_name || t('chart.unknown') }}
         </div>
+      </template>
+
+      <template #cell-model="{ row: item, mobile }">
+        <span
+          v-if="mobile"
+          class="truncate max-w-[100px]"
+        >{{ affinityModelLabel(item) }}</span>
+        <template v-else>
+          <div
+            class="text-sm truncate max-w-[150px]"
+            :title="affinityModelLabel(item)"
+          >
+            {{ affinityModelLabel(item) }}
+          </div>
+          <div
+            v-if="affinityModelSubtitle(item)"
+            class="text-xs text-muted-foreground"
+            :title="item.model_name || undefined"
+          >
+            {{ affinityModelSubtitle(item) }}
+          </div>
+        </template>
+      </template>
+
+      <template #cell-client="{ row: item, mobile }">
+        <Badge
+          variant="outline"
+          :class="mobile ? 'text-[10px] px-1.5 font-normal' : 'text-[10px] px-2 font-normal'"
+        >
+          {{ formatClientFamily(item.client_family) }}
+        </Badge>
+      </template>
+
+      <template #cell-apiFormat="{ row: item, mobile }">
+        <span
+          v-if="mobile"
+          class="text-muted-foreground"
+        >{{ formatApiFormat(item.api_format) }} · {{ providerKeyLabel(item) }}</span>
+        <template v-else>
+          <div class="text-sm">
+            {{ formatApiFormat(item.api_format) }}
+          </div>
+          <div
+            class="text-xs text-muted-foreground truncate max-w-[130px]"
+            :title="providerKeyTitle(item)"
+          >
+            {{ providerKeyLabel(item) }}
+          </div>
+        </template>
+      </template>
+
+      <template #cell-remaining="{ row: item }">
+        {{ getRemainingTime(item.expire_at) }}
+      </template>
+
+      <template #cell-count="{ row: item, mobile }">
+        <span v-if="mobile">{{ formatAffinityRequestCountUnit(item) }}</span>
+        <span
+          v-else
+          class="text-sm"
+          :title="item.request_count_known === false ? t('ui.exactCountsAreUnavailableForThisCacheSource') : undefined"
+        >{{ formatAffinityRequestCount(item) }}</span>
+      </template>
+
+      <template #cell-actions="{ row: item, mobile }">
+        <Button
+          size="icon"
+          variant="ghost"
+          class="h-7 w-7 text-muted-foreground/70 hover:text-destructive shrink-0"
+          :disabled="clearingRowAffinityKey === item.affinity_key"
+          :title="mobile ? undefined : t('ui.clearCache')"
+          @click="clearSingleAffinity(item)"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+        </Button>
       </template>
 
       <template #pagination>
@@ -858,7 +810,7 @@ onBeforeUnmount(() => {
           @update:page-size="pageSize = $event"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <Card class="overflow-hidden">
       <div class="px-4 sm:px-6 py-3 sm:py-3.5 border-b border-border/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">

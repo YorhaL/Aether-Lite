@@ -7,7 +7,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use super::super::{serve_gateway_router, GatewayHttpLimits, HttpConnectionBudget};
+use super::super::{serve_gateway_router, GatewayHttpLimits};
+use aether_gateway::frontdoor::HttpConnectionBudget;
 
 async fn start(
     router: Router,

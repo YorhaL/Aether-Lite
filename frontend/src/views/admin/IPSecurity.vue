@@ -28,14 +28,16 @@
       </Card>
     </div>
 
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('ui.ipBlacklist')"
       :description="t('ui.manageBlockedIpAddresses')"
+      :columns="blacklistColumns"
+      :rows="blacklistData.items"
+      row-key="ip_address"
       :loading="loadingBlacklist"
       :empty="Boolean(blacklistListError) || blacklistData.items.length === 0"
       breakpoint="sm"
       desktop-class="px-6 pb-6"
-      mobile-class="px-6 pb-6 divide-y divide-border/40"
     >
       <template #actions>
         <Button
@@ -97,83 +99,45 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{{ t('ui.ipAddress') }}</TableHead>
-              <TableHead>{{ t('ui.reasonf029d9c') }}</TableHead>
-              <TableHead>{{ t('ui.timeRemaining') }}</TableHead>
-              <TableHead class="text-right">
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="entry in blacklistData.items"
-              :key="entry.ip_address"
-            >
-              <TableCell class="font-mono text-sm">
-                {{ entry.ip_address }}
-              </TableCell>
-              <TableCell class="max-w-[28rem] truncate">
-                {{ entry.reason }}
-              </TableCell>
-              <TableCell class="whitespace-nowrap">
-                {{ formatBlacklistTTL(entry.ttl_seconds) }}
-              </TableCell>
-              <TableCell class="text-right">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="h-8 px-3"
-                  @click="handleRemoveIp('blacklist', entry.ip_address)"
-                >
-                  <Trash2 class="w-4 h-4 mr-1.5" /> {{ t('ui.remove') }}
-                </Button>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </template>
-
-      <template #mobile>
-        <div
-          v-for="entry in blacklistData.items"
-          :key="entry.ip_address"
-          class="p-4 flex items-start justify-between gap-3"
-        >
-          <div class="min-w-0 space-y-1">
-            <div class="font-mono text-sm break-all">
-              {{ entry.ip_address }}
-            </div>
-            <div class="text-xs text-muted-foreground leading-5 break-words">
-              {{ entry.reason }}
-            </div>
-            <div class="text-xs text-muted-foreground">
-              {{ formatBlacklistTTL(entry.ttl_seconds) }}
-            </div>
-          </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-8 px-3 shrink-0"
-            @click="handleRemoveIp('blacklist', entry.ip_address)"
-          >
-            <Trash2 class="w-4 h-4" />
-          </Button>
+      <template #cell-ip="{ row: entry, mobile }">
+        <div :class="mobile ? 'font-mono text-sm break-all' : undefined">
+          {{ entry.ip_address }}
         </div>
       </template>
-    </ResponsiveTableLayout>
 
-    <ResponsiveTableLayout
+      <template #cell-reason="{ row: entry, mobile }">
+        <div :class="mobile ? 'text-xs text-muted-foreground leading-5 break-words' : undefined">
+          {{ entry.reason }}
+        </div>
+      </template>
+
+      <template #cell-ttl="{ row: entry }">
+        {{ formatBlacklistTTL(entry.ttl_seconds) }}
+      </template>
+
+      <template #cell-actions="{ row: entry, mobile }">
+        <Button
+          variant="ghost"
+          size="sm"
+          :class="mobile ? 'h-8 px-3 shrink-0' : 'h-8 px-3'"
+          @click="handleRemoveIp('blacklist', entry.ip_address)"
+        >
+          <Trash2 :class="mobile ? 'w-4 h-4' : 'w-4 h-4 mr-1.5'" /><template v-if="!mobile">
+            {{ t('ui.remove') }}
+          </template>
+        </Button>
+      </template>
+    </ResponsiveDataTable>
+
+    <ResponsiveDataTable
       :title="t('ui.ipWhitelist')"
       :description="t('ui.manageTrustedIpAddressesCidrSupported')"
+      :columns="whitelistColumns"
+      :rows="whitelistData.whitelist"
+      :row-key="(ip) => ip"
       :loading="loadingWhitelist"
       :empty="whitelistData.whitelist.length === 0"
       breakpoint="sm"
-      mobile-class="divide-y divide-border/40"
     >
       <template #actions>
         <Button
@@ -198,57 +162,23 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{{ t('ui.ipAddressCidr') }}</TableHead>
-              <TableHead class="text-right">
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="ip in whitelistData.whitelist"
-              :key="ip"
-            >
-              <TableCell class="font-mono text-sm">
-                {{ ip }}
-              </TableCell>
-              <TableCell class="text-right">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="h-8 px-3"
-                  @click="handleRemoveIp('whitelist', ip)"
-                >
-                  <Trash2 class="w-4 h-4 mr-1.5" /> {{ t('ui.remove') }}
-                </Button>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-ip="{ row: ip, mobile }">
+        <span :class="mobile ? 'font-mono text-sm truncate block' : undefined">{{ ip }}</span>
       </template>
 
-      <template #mobile>
-        <div
-          v-for="ip in whitelistData.whitelist"
-          :key="ip"
-          class="p-4 flex items-center justify-between gap-3"
+      <template #cell-actions="{ row: ip, mobile }">
+        <Button
+          variant="ghost"
+          size="sm"
+          :class="mobile ? 'h-8 px-3 shrink-0' : 'h-8 px-3'"
+          @click="handleRemoveIp('whitelist', ip)"
         >
-          <span class="font-mono text-sm truncate">{{ ip }}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-8 px-3 shrink-0"
-            @click="handleRemoveIp('whitelist', ip)"
-          >
-            <Trash2 class="w-4 h-4" />
-          </Button>
-        </div>
+          <Trash2 :class="mobile ? 'w-4 h-4' : 'w-4 h-4 mr-1.5'" /><template v-if="!mobile">
+            {{ t('ui.remove') }}
+          </template>
+        </Button>
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <Dialog v-model:open="showAddBlacklistDialog">
       <DialogContent class="sm:max-w-md !p-0 overflow-hidden">
@@ -364,15 +294,9 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   RefreshButton,
 } from '@/components/ui'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import { blacklistApi, whitelistApi, type BlacklistStats, type BlacklistResponse, type WhitelistResponse } from '@/api/security'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
@@ -393,6 +317,18 @@ const loadingWhitelist = ref(false)
 const whitelistData = ref<WhitelistResponse>({ whitelist: [], total: 0 })
 const showAddWhitelistDialog = ref(false)
 const whitelistForm = ref({ ip_address: '' })
+
+const blacklistColumns = computed<DataColumn[]>(() => [
+  { key: 'ip', label: t('ui.ipAddress'), cellClass: 'font-mono text-sm', mobile: 'title' },
+  { key: 'reason', label: t('ui.reasonf029d9c'), cellClass: 'max-w-[28rem] truncate', mobile: 'title' },
+  { key: 'ttl', label: t('ui.timeRemaining'), cellClass: 'whitespace-nowrap', mobile: 'meta' },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'text-right', cellClass: 'text-right', mobile: 'actions' },
+])
+
+const whitelistColumns = computed<DataColumn[]>(() => [
+  { key: 'ip', label: t('ui.ipAddressCidr'), cellClass: 'font-mono text-sm', mobile: 'title' },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'text-right', cellClass: 'text-right', mobile: 'actions' },
+])
 
 const blacklistTotal = computed(() => blacklistData.value.total || blacklistStats.value.total || 0)
 

@@ -1,13 +1,17 @@
 <template>
   <div class="space-y-6 pb-8">
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('nav.announcements')"
       :description="isAdmin ? t('ui.manageSystemAnnouncementsAndNotifications') : t('ui.viewSystemAnnouncementsAndNotifications')"
+      :columns="columns"
+      :rows="announcements"
+      row-key="id"
       :loading="loading"
       :empty="announcements.length === 0"
-      breakpoint="xl"
-      desktop-class="overflow-x-auto"
-      mobile-class="divide-y divide-border/40"
+      :row-class="announcementRowClass"
+      :mobile-row-class="announcementRowClass"
+      clickable
+      @row-click="viewAnnouncementDetail"
     >
       <template #actions>
         <Badge
@@ -55,253 +59,128 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table>
-          <TableHeader>
-            <TableRow class="border-b border-border/60 hover:bg-transparent">
-              <TableHead class="w-[80px] h-12 font-semibold text-center">
-                {{ t('ui.typeba40014') }}
-              </TableHead>
-              <TableHead class="h-12 font-semibold">
-                {{ t('ui.summary') }}
-              </TableHead>
-              <TableHead class="w-[120px] h-12 font-semibold">
-                {{ t('ui.publishedBy') }}
-              </TableHead>
-              <TableHead class="w-[140px] h-12 font-semibold">
-                {{ t('ui.publishedAt') }}
-              </TableHead>
-              <TableHead class="w-[80px] h-12 font-semibold text-center">
-                {{ t('ui.status6320b4a') }}
-              </TableHead>
-              <TableHead
-                v-if="isAdmin"
-                class="w-[80px] h-12 font-semibold text-center"
-              >
-                {{ t('ui.pin') }}
-              </TableHead>
-              <TableHead
-                v-if="isAdmin"
-                class="w-[80px] h-12 font-semibold text-center"
-              >
-                {{ t('ui.enablef4f0ead') }}
-              </TableHead>
-              <TableHead
-                v-if="isAdmin"
-                class="w-[100px] h-12 font-semibold text-center"
-              >
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="announcement in announcements"
-              :key="announcement.id"
-              class="border-b border-border/40 transition-colors cursor-pointer"
-              :class="announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'"
-              @click="viewAnnouncementDetail(announcement)"
-            >
-              <TableCell class="py-4 text-center">
-                <div class="flex flex-col items-center gap-1">
-                  <component
-                    :is="getTypeMeta(announcement.type).icon"
-                    class="w-5 h-5"
-                    :class="getTypeMeta(announcement.type).iconColor"
-                  />
-                  <span
-                    class="text-xs font-medium"
-                    :class="getTypeMeta(announcement.type).textColor"
-                  >
-                    {{ t(getTypeMeta(announcement.type).labelKey) }}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell class="py-4">
-                <div class="flex-1 min-w-0">
-                  <div class="flex items-center gap-2 mb-1">
-                    <span
-                      translate="no"
-                      class="text-sm font-medium text-foreground"
-                    >{{ announcement.title }}</span>
-                    <Badge
-                      v-if="announcement.requires_ack"
-                      variant="outline"
-                      class="text-[10px] px-1.5 py-0"
-                    >
-                      {{ popupReminderLabel }}
-                    </Badge>
-                    <Pin
-                      v-if="announcement.is_pinned"
-                      class="w-3.5 h-3.5 text-muted-foreground flex-shrink-0"
-                    />
-                  </div>
-                  <p
-                    translate="no"
-                    class="text-xs text-muted-foreground line-clamp-1"
-                  >
-                    {{ getPlainText(announcement.content) }}
-                  </p>
-                </div>
-              </TableCell>
-              <TableCell class="py-4 text-sm text-muted-foreground">
-                {{ announcement.author.username }}
-              </TableCell>
-              <TableCell class="py-4 text-xs text-muted-foreground">
-                {{ formatTimeAgo(announcement.created_at) }}
-              </TableCell>
-              <TableCell class="py-4 text-center">
-                <Badge
-                  :variant="announcement.is_read ? 'secondary' : 'default'"
-                  class="text-xs px-2.5 py-0.5"
-                >
-                  {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
-                </Badge>
-              </TableCell>
-              <TableCell
-                v-if="isAdmin"
-                class="py-4"
-                @click.stop
-              >
-                <div class="flex items-center justify-center">
-                  <Switch
-                    :model-value="announcement.is_pinned"
-                    class="data-[state=checked]:bg-emerald-500"
-                    @update:model-value="toggleAnnouncementField(announcement, 'is_pinned', $event)"
-                  />
-                </div>
-              </TableCell>
-              <TableCell
-                v-if="isAdmin"
-                class="py-4"
-                @click.stop
-              >
-                <div class="flex items-center justify-center">
-                  <Switch
-                    :model-value="announcement.is_active"
-                    class="data-[state=checked]:bg-primary"
-                    @update:model-value="toggleAnnouncementField(announcement, 'is_active', $event)"
-                  />
-                </div>
-              </TableCell>
-              <TableCell
-                v-if="isAdmin"
-                class="py-4"
-                @click.stop
-              >
-                <div class="flex items-center justify-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    @click="openEditDialog(announcement)"
-                  >
-                    <SquarePen class="w-4 h-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-9 w-9 hover:bg-rose-500/10 hover:text-rose-600"
-                    @click="confirmDelete(announcement)"
-                  >
-                    <Trash2 class="w-4 h-4" />
-                  </Button>
-                </div>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-type="{ row: announcement }">
+        <div class="flex flex-col items-center gap-1">
+          <component
+            :is="getTypeMeta(announcement.type).icon"
+            class="w-5 h-5"
+            :class="getTypeMeta(announcement.type).iconColor"
+          />
+          <span
+            class="text-xs font-medium"
+            :class="getTypeMeta(announcement.type).textColor"
+          >
+            {{ t(getTypeMeta(announcement.type).labelKey) }}
+          </span>
+        </div>
       </template>
 
-      <template #mobile>
-        <div
-          v-for="announcement in announcements"
-          :key="announcement.id"
-          class="p-4 space-y-2 cursor-pointer transition-colors"
-          :class="announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'"
-          @click="viewAnnouncementDetail(announcement)"
-        >
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex items-center gap-2">
-              <component
-                :is="getTypeMeta(announcement.type).icon"
-                class="w-4 h-4 shrink-0"
-                :class="getTypeMeta(announcement.type).iconColor"
-              />
-              <span
-                translate="no"
-                class="font-medium text-sm"
-              >{{ announcement.title }}</span>
-              <Badge
-                v-if="announcement.requires_ack"
-                variant="outline"
-                class="text-[10px] shrink-0"
-              >
-                {{ popupReminderLabel }}
-              </Badge>
-              <Pin
-                v-if="announcement.is_pinned"
-                class="w-3.5 h-3.5 text-muted-foreground shrink-0"
-              />
-            </div>
+      <template #cell-summary="{ row: announcement, mobile }">
+        <div :class="mobile ? 'space-y-2' : 'flex-1 min-w-0'">
+          <div :class="mobile ? 'flex items-center gap-2' : 'flex items-center gap-2 mb-1'">
+            <component
+              :is="getTypeMeta(announcement.type).icon"
+              v-if="mobile"
+              class="w-4 h-4 shrink-0"
+              :class="getTypeMeta(announcement.type).iconColor"
+            />
+            <span
+              translate="no"
+              :class="mobile ? 'font-medium text-sm' : 'text-sm font-medium text-foreground'"
+            >{{ announcement.title }}</span>
             <Badge
-              :variant="announcement.is_read ? 'secondary' : 'default'"
-              class="text-xs shrink-0"
+              v-if="announcement.requires_ack"
+              variant="outline"
+              :class="mobile ? 'text-[10px] shrink-0' : 'text-[10px] px-1.5 py-0'"
             >
-              {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
+              {{ popupReminderLabel }}
             </Badge>
+            <Pin
+              v-if="announcement.is_pinned"
+              :class="mobile ? 'w-3.5 h-3.5 text-muted-foreground shrink-0' : 'w-3.5 h-3.5 text-muted-foreground flex-shrink-0'"
+            />
           </div>
           <p
             translate="no"
-            class="text-xs text-muted-foreground line-clamp-2"
+            :class="mobile ? 'text-xs text-muted-foreground line-clamp-2' : 'text-xs text-muted-foreground line-clamp-1'"
           >
             {{ getPlainText(announcement.content) }}
           </p>
-          <div class="flex items-center gap-2 text-xs text-muted-foreground">
-            <span>{{ announcement.author.username }}</span>
-            <span>·</span>
-            <span>{{ formatTimeAgo(announcement.created_at) }}</span>
-          </div>
-          <div
-            v-if="isAdmin"
-            class="flex items-center gap-4 pt-2"
-            @click.stop
+        </div>
+      </template>
+
+      <template #cell-author="{ row: announcement }">
+        <span>{{ announcement.author.username }}</span>
+      </template>
+
+      <template #cell-createdAt="{ row: announcement, mobile }">
+        <span><template v-if="mobile">· </template>{{ formatTimeAgo(announcement.created_at) }}</span>
+      </template>
+
+      <template #cell-status="{ row: announcement, mobile }">
+        <Badge
+          :variant="announcement.is_read ? 'secondary' : 'default'"
+          :class="mobile ? 'text-xs shrink-0' : 'text-xs px-2.5 py-0.5'"
+        >
+          {{ announcement.is_read ? t('ui.read') : t('ui.unread4d0680f') }}
+        </Badge>
+      </template>
+
+      <template #cell-pinned="{ row: announcement, mobile }">
+        <div
+          :class="mobile ? 'flex items-center gap-2' : 'flex items-center justify-center'"
+          @click.stop
+        >
+          <span
+            v-if="mobile"
+            class="text-xs text-muted-foreground"
+          >{{ t('ui.pin') }}</span>
+          <Switch
+            :model-value="announcement.is_pinned"
+            :class="mobile ? 'data-[state=checked]:bg-emerald-500 scale-75' : 'data-[state=checked]:bg-emerald-500'"
+            @update:model-value="toggleAnnouncementField(announcement, 'is_pinned', $event)"
+          />
+        </div>
+      </template>
+
+      <template #cell-active="{ row: announcement, mobile }">
+        <div
+          :class="mobile ? 'flex items-center gap-2' : 'flex items-center justify-center'"
+          @click.stop
+        >
+          <span
+            v-if="mobile"
+            class="text-xs text-muted-foreground"
+          >{{ t('ui.enablef4f0ead') }}</span>
+          <Switch
+            :model-value="announcement.is_active"
+            :class="mobile ? 'data-[state=checked]:bg-primary scale-75' : 'data-[state=checked]:bg-primary'"
+            @update:model-value="toggleAnnouncementField(announcement, 'is_active', $event)"
+          />
+        </div>
+      </template>
+
+      <template #cell-actions="{ row: announcement, mobile }">
+        <div
+          :class="mobile ? 'flex items-center gap-1 ml-auto' : 'flex items-center justify-center gap-1'"
+          @click.stop
+        >
+          <Button
+            variant="ghost"
+            size="icon"
+            :class="mobile ? 'h-7 w-7' : 'h-8 w-8'"
+            @click="openEditDialog(announcement)"
           >
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-muted-foreground">{{ t('ui.pin') }}</span>
-              <Switch
-                :model-value="announcement.is_pinned"
-                class="data-[state=checked]:bg-emerald-500 scale-75"
-                @update:model-value="toggleAnnouncementField(announcement, 'is_pinned', $event)"
-              />
-            </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-muted-foreground">{{ t('ui.enablef4f0ead') }}</span>
-              <Switch
-                :model-value="announcement.is_active"
-                class="data-[state=checked]:bg-primary scale-75"
-                @update:model-value="toggleAnnouncementField(announcement, 'is_active', $event)"
-              />
-            </div>
-            <div class="flex items-center gap-1 ml-auto">
-              <Button
-                variant="ghost"
-                size="icon"
-                class="h-7 w-7"
-                @click="openEditDialog(announcement)"
-              >
-                <SquarePen class="w-3.5 h-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                class="h-7 w-7 hover:text-destructive"
-                @click="confirmDelete(announcement)"
-              >
-                <Trash2 class="w-3.5 h-3.5" />
-              </Button>
-            </div>
-          </div>
+            <SquarePen :class="mobile ? 'w-3.5 h-3.5' : 'w-4 h-4'" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            :class="mobile ? 'h-7 w-7 hover:text-destructive' : 'h-9 w-9 hover:bg-rose-500/10 hover:text-rose-600'"
+            @click="confirmDelete(announcement)"
+          >
+            <Trash2 :class="mobile ? 'w-3.5 h-3.5' : 'w-4 h-4'" />
+          </Button>
         </div>
       </template>
 
@@ -316,7 +195,7 @@
           @update:page-size="pageSize = $event; loadAnnouncements(1)"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <Dialog
       v-model="dialogOpen"
@@ -515,12 +394,6 @@ import {
   Dialog,
   Pagination,
   RefreshButton,
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
   Switch,
 } from '@/components/ui'
 import Select from '@/components/ui/select.vue'
@@ -530,7 +403,7 @@ import SelectContent from '@/components/ui/select-content.vue'
 import SelectItem from '@/components/ui/select-item.vue'
 import { AlertDialog } from '@/components/common'
 import AnnouncementDialog from '@/components/common/AnnouncementDialog.vue'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import { Bell, AlertCircle, AlertTriangle, Info, Pin, Wrench, Loader2, Plus, SquarePen, Trash2 } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
@@ -564,6 +437,25 @@ const route = useRoute()
 const router = useRouter()
 const isAdmin = computed(() => authStore.isAdmin)
 const popupReminderLabel = computed(() => (getI18nLocale() === 'zh-CN' ? '弹窗提醒' : 'Popup reminder'))
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'type', label: t('ui.typeba40014'), headerClass: 'w-[80px] text-center', cellClass: 'text-center', mobile: 'hidden' },
+  { key: 'summary', label: t('ui.summary'), mobile: 'title' },
+  { key: 'author', label: t('ui.publishedBy'), headerClass: 'w-[120px]', cellClass: 'text-sm text-muted-foreground', mobile: 'meta' },
+  { key: 'createdAt', label: t('ui.publishedAt'), headerClass: 'w-[140px]', cellClass: 'text-xs text-muted-foreground', mobile: 'meta' },
+  { key: 'status', label: t('ui.status6320b4a'), headerClass: 'w-[80px] text-center', cellClass: 'text-center', mobile: 'badge' },
+  ...(isAdmin.value
+    ? [
+        { key: 'pinned', label: t('ui.pin'), headerClass: 'w-[80px] text-center', mobile: 'actions', stopClick: true },
+        { key: 'active', label: t('ui.enablef4f0ead'), headerClass: 'w-[80px] text-center', mobile: 'actions', stopClick: true },
+        { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'w-[100px] text-center', mobile: 'actions', stopClick: true },
+      ] satisfies DataColumn[]
+    : []),
+])
+
+function announcementRowClass(announcement: Announcement): string {
+  return announcement.is_read ? 'hover:bg-muted/30' : 'bg-primary/5 hover:bg-primary/10'
+}
 
 const announcements = ref<Announcement[]>([])
 const loading = ref(false)

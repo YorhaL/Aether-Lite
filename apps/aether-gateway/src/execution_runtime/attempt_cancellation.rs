@@ -39,7 +39,7 @@ use crate::request_diagnostics::{
 };
 use crate::AppState;
 
-fn elapsed_ms_since(started_at: Instant) -> u64 {
+pub(super) fn elapsed_ms_since(started_at: Instant) -> u64 {
     started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 

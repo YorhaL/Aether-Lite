@@ -416,15 +416,17 @@
     </p>
 
     <!-- 每日统计 -->
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       v-if="!dailyError"
       :title="kt('ui.dailyStatistics')"
+      :columns="dailyColumns"
+      :rows="reversedDailyStats"
+      row-key="date"
       :loading="loadingDaily"
       :empty="displayDailyStats.length === 0"
       breakpoint="sm"
       card-class="mt-6"
       header-class="sm:hidden px-4 py-3 border-b border-border/60"
-      mobile-class="divide-y divide-border/60"
     >
       <template #loading>
         <div class="flex items-center justify-center gap-2 py-8">
@@ -439,122 +441,63 @@
         </div>
       </template>
 
-      <template #mobile>
-        <div
-          v-for="stat in reversedDailyStats"
-          :key="stat.date"
-          class="p-4 space-y-2"
-        >
-          <div class="flex items-center justify-between">
-            <span class="font-medium text-sm">{{ formatDailyDate(stat.date) }}</span>
-            <Badge
-              variant="success"
-              class="text-[10px]"
-            >
-              {{ formatDailyCost(stat.cost) }}
-              <span v-if="stat.billableAmount">{{ amountStatus(stat.billableAmount, t) }}</span>
-            </Badge>
-          </div>
-          <div class="grid grid-cols-2 gap-2 text-xs">
-            <div class="flex justify-between">
-              <span class="text-muted-foreground">{{ kt('ui.request') }}</span>
-              <span>{{ stat.requests.toLocaleString() }}</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-muted-foreground">Tokens</span>
-              <span>{{ compactTokens(stat.tokens) }}</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-muted-foreground">{{ kt('ui.response') }}</span>
-              <span>{{ formatResponseTime(stat.avg_response_time) }}</span>
-            </div>
-            <div class="flex justify-between">
-              <span class="text-muted-foreground">{{ kt('ui.model') }}</span>
-              <span>{{ stat.unique_models }}</span>
-            </div>
-          </div>
-        </div>
+      <template #cell-date="{ row: stat, mobile }">
+        <span
+          v-if="mobile"
+          class="font-medium text-sm"
+        >{{ formatDailyDate(stat.date) }}</span>
+        <span
+          v-else
+          :data-daily-date="stat.date"
+        >{{ formatDailyDate(stat.date) }}</span>
       </template>
 
-      <template #desktop>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead class="text-left">
-                {{ kt('ui.date') }}
-              </TableHead>
-              <TableHead class="text-center">
-                {{ kt('ui.requestCount') }}
-              </TableHead>
-              <TableHead class="text-center">
-                Tokens
-              </TableHead>
-              <TableHead class="text-center">
-                {{ kt('ui.cost7fe8603') }}
-              </TableHead>
-              <TableHead class="text-center">
-                {{ kt('ui.averageResponse') }}
-              </TableHead>
-              <TableHead class="text-center">
-                {{ kt('ui.modelsUsed') }}
-              </TableHead>
-              <TableHead
-                v-if="isAdmin"
-                class="text-center"
-              >
-                {{ kt('ui.providersUsed') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="stat in reversedDailyStats"
-              :key="stat.date"
-              :data-daily-date="stat.date"
-            >
-              <TableCell class="font-medium text-xs">
-                {{ formatDailyDate(stat.date) }}
-              </TableCell>
-              <TableCell class="text-center text-xs">
-                {{ stat.requests.toLocaleString() }}
-              </TableCell>
-              <TableCell class="text-center">
-                <Badge
-                  variant="secondary"
-                  class="text-[10px]"
-                >
-                  {{ compactTokens(stat.tokens) }}
-                </Badge>
-              </TableCell>
-              <TableCell class="text-center">
-                <Badge
-                  variant="success"
-                  class="text-[10px]"
-                >
-                  {{ formatDailyCost(stat.cost) }}
-                  <span v-if="stat.billableAmount">{{ amountStatus(stat.billableAmount, t) }}</span>
-                </Badge>
-              </TableCell>
-              <TableCell class="text-center">
-                <Badge
-                  variant="outline"
-                  class="text-[10px]"
-                >
-                  {{ formatResponseTime(stat.avg_response_time) }}
-                </Badge>
-              </TableCell>
-              <TableCell class="text-center text-xs">
-                {{ stat.unique_models }}
-              </TableCell>
-              <TableCell
-                v-if="isAdmin"
-                class="text-center text-xs"
-              >
-                {{ stat.unique_providers ?? '—' }}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-requests="{ row: stat }">
+        {{ stat.requests.toLocaleString() }}
+      </template>
+
+      <template #cell-tokens="{ row: stat, mobile }">
+        <template v-if="mobile">
+          {{ compactTokens(stat.tokens) }}
+        </template>
+        <Badge
+          v-else
+          variant="secondary"
+          class="text-[10px]"
+        >
+          {{ compactTokens(stat.tokens) }}
+        </Badge>
+      </template>
+
+      <template #cell-cost="{ row: stat }">
+        <Badge
+          variant="success"
+          class="text-[10px]"
+        >
+          {{ formatDailyCost(stat.cost) }}
+          <span v-if="stat.billableAmount">{{ amountStatus(stat.billableAmount, t) }}</span>
+        </Badge>
+      </template>
+
+      <template #cell-response="{ row: stat, mobile }">
+        <template v-if="mobile">
+          {{ formatResponseTime(stat.avg_response_time) }}
+        </template>
+        <Badge
+          v-else
+          variant="outline"
+          class="text-[10px]"
+        >
+          {{ formatResponseTime(stat.avg_response_time) }}
+        </Badge>
+      </template>
+
+      <template #cell-models="{ row: stat }">
+        {{ stat.unique_models }}
+      </template>
+
+      <template #cell-providers="{ row: stat }">
+        {{ stat.unique_providers ?? '—' }}
       </template>
 
       <template #footer>
@@ -583,7 +526,7 @@
           </div>
         </div>
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
   </div>
 </template>
 
@@ -609,9 +552,9 @@ import { useOverviewI18n } from '@/features/overview/i18n'
 import { getDateRangeFromPeriod } from '@/features/usage/composables/useDateRange'
 import type { DateRangeParams } from '@/features/usage/types'
 import { admissionApi, type AccountAdmissionRule, type AccountAdmissionRuleKind } from '@/api/admission'
-import { Card, Badge, Button, Skeleton, Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui'
+import { Card, Badge, Button, Skeleton } from '@/components/ui'
 import { TimeRangePicker } from '@/components/common'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import BarChart from '@/components/charts/BarChart.vue'
 import DoughnutChart from '@/components/charts/DoughnutChart.vue'
 import LineChart from '@/components/charts/LineChart.vue'
@@ -851,6 +794,18 @@ const displayDailyStats = computed<DisplayDailyStat[]>(() => {
   }))
 })
 const reversedDailyStats = computed(() => displayDailyStats.value.slice().reverse())
+
+const dailyColumns = computed<DataColumn[]>(() => [
+  { key: 'date', label: kt('ui.date'), headerClass: 'text-left', cellClass: 'font-medium text-xs', mobile: 'title' },
+  { key: 'requests', label: kt('ui.requestCount'), mobileLabel: kt('ui.request'), headerClass: 'text-center', cellClass: 'text-center text-xs' },
+  { key: 'tokens', label: 'Tokens', headerClass: 'text-center', cellClass: 'text-center' },
+  { key: 'cost', label: kt('ui.cost7fe8603'), headerClass: 'text-center', cellClass: 'text-center', mobile: 'badge' },
+  { key: 'response', label: kt('ui.averageResponse'), mobileLabel: kt('ui.response'), headerClass: 'text-center', cellClass: 'text-center' },
+  { key: 'models', label: kt('ui.modelsUsed'), mobileLabel: kt('ui.model'), headerClass: 'text-center', cellClass: 'text-center text-xs' },
+  ...(isAdmin.value
+    ? [{ key: 'providers', label: kt('ui.providersUsed'), headerClass: 'text-center', cellClass: 'text-center text-xs', mobile: 'hidden' as const }]
+    : []),
+])
 
 const dailyTimeRange = ref<DateRangeParams>({ ...getDateRangeFromPeriod('last7days'), granularity: 'day' })
 const loadingDaily = ref(false)

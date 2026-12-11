@@ -1,12 +1,15 @@
 <template>
   <div class="space-y-6 pb-8">
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('ui.standaloneBalanceApiKeys')"
+      :columns="columns"
+      :rows="filteredApiKeys"
+      row-key="id"
       :loading="loading"
       :empty="filteredApiKeys.length === 0 && !hasActiveFilters"
       breakpoint="xl"
       desktop-class="overflow-x-auto scrollbar-thin"
-      mobile-class="bg-muted/[0.14] p-3 sm:p-4 space-y-3.5"
+      table-class="min-w-[980px]"
     >
       <template #actions>
         <div class="relative">
@@ -96,422 +99,263 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table class="min-w-[980px]">
-          <TableHeader>
-            <TableRow class="border-b border-border/60 hover:bg-transparent">
-              <TableHead class="min-w-[180px]">
-                {{ t('ui.keyDetails') }}
-              </TableHead>
-              <SortableTableHead
-                class="min-w-[138px]"
-                column-key="balance"
-                :sortable="false"
-                :filter-active="filterBalance !== 'all'"
-                :filter-title="t('ui.filterBalanceType')"
-                filter-content-class="w-40 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
-              >
-                {{ t('ui.wallet') }}
-                <template #filter="{ close }">
-                  <TableFilterMenu
-                    v-model="filterBalance"
-                    :options="balanceFilters"
-                    @select="close"
-                  />
-                </template>
-              </SortableTableHead>
-              <TableHead class="min-w-[165px]">
-                {{ t('ui.usageLimits') }}
-              </TableHead>
-              <TableHead class="min-w-[122px]">
-                {{ t('ui.createdAt') }}
-              </TableHead>
-              <TableHead class="min-w-[88px]">
-                {{ t('ui.validity') }}
-              </TableHead>
-              <TableHead class="min-w-[122px]">
-                {{ t('ui.lastUsed39a9046') }}
-              </TableHead>
-              <SortableTableHead
-                class="min-w-[74px]"
-                column-key="status"
-                :sortable="false"
-                :filter-active="filterStatus !== 'all'"
-                :filter-title="t('ui.filterStatus')"
-                filter-content-class="w-40 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
-              >
-                {{ t('ui.status6320b4a') }}
-                <template #filter="{ close }">
-                  <TableFilterMenu
-                    v-model="filterStatus"
-                    :options="statusFilters"
-                    @select="close"
-                  />
-                </template>
-              </SortableTableHead>
-              <TableHead class="min-w-[156px] text-center">
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-if="filteredApiKeys.length === 0">
-              <TableCell
-                :colspan="8"
-                class="py-12"
-              >
-                <EmptyState
-                  type="filter"
-                  :title="t('ui.noMatchingKeys7d94d1b')"
-                  :description="t('ui.tryAdjustingFilters')"
-                  action-text="清除筛选"
-                  action-variant="outline"
-                  action-size="sm"
-                  size="sm"
-                  @action="clearFilters"
-                />
-              </TableCell>
-            </TableRow>
-            <TableRow
-              v-for="apiKey in filteredApiKeys"
-              :key="apiKey.id"
-              class="border-b border-border/40 hover:bg-muted/30 transition-colors"
-            >
-              <TableCell class="py-3.5">
-                <div class="max-w-[210px] space-y-1">
-                  <div
-                    class="text-sm font-medium text-foreground truncate"
-                    :title="apiKey.name || t('ui.untitledKey')"
-                  >
-                    {{ apiKey.name || t('ui.untitledKey') }}
-                  </div>
-                  <div class="flex items-center gap-1.5">
-                    <code class="text-xs font-mono text-muted-foreground whitespace-nowrap">
-                      {{ apiKey.key_display || '****' }}
-                    </code>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-6 w-6 shrink-0"
-                      :title="t('ui.copyFullKey')"
-                      @click="copyKeyPrefix(apiKey)"
-                    >
-                      <Copy class="h-3 w-3" />
-                    </Button>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell class="py-3.5">
-                <div class="space-y-1.5 whitespace-nowrap">
-                  <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span class="w-11 shrink-0">{{ t('ui.balance17f82df') }}</span>
-                    <Badge
-                      v-if="isApiKeyUnlimited(apiKey)"
-                      variant="secondary"
-                      class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                    >
-                      {{ t('ui.unlimitedQuota') }}
-                    </Badge>
-                    <span
-                      v-else
-                      class="text-xs font-semibold tabular-nums"
-                      :class="isNegativeWalletAmount(getApiKeyWalletTotalBalance(apiKey)) ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'"
-                    >
-                      {{ formatWalletAmount(getApiKeyWalletTotalBalance(apiKey), '-') }}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span class="w-11 shrink-0">{{ t('ui.consumed7e0201d') }}</span>
-                    <span class="text-xs font-medium tabular-nums text-foreground">${{ getApiKeyWalletConsumed(apiKey).toFixed(2) }}</span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell class="py-3.5">
-                <div class="space-y-1 text-xs whitespace-nowrap tabular-nums">
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <span class="w-12 shrink-0">{{ t('ui.requests82c54b3') }}</span>
-                    <span class="font-medium text-foreground">{{ (apiKey.total_requests || 0).toLocaleString() }}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <span class="w-12 shrink-0">Tokens:</span>
-                    <span class="font-medium text-foreground">{{ formatApiKeyTotalTokens(apiKey) }}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <span class="w-12 shrink-0">{{ t('ui.rateLimit') }}</span>
-                    <Badge
-                      v-if="isRateLimitInherited(apiKey.rate_limit) || isRateLimitUnlimited(apiKey.rate_limit)"
-                      variant="secondary"
-                      class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                    >
-                      {{ formatRateLimitInheritable(apiKey.rate_limit) }}
-                    </Badge>
-                    <span
-                      v-else
-                      class="font-medium text-foreground"
-                    >{{ formatRateLimitInheritable(apiKey.rate_limit) }}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <span class="w-12 shrink-0">{{ t('ui.concurrencye213a23') }}</span>
-                    <Badge
-                      v-if="isConcurrentLimitDefaultOrUnlimited(apiKey.concurrent_limit)"
-                      variant="secondary"
-                      class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                    >
-                      {{ formatConcurrentLimitInheritable(apiKey.concurrent_limit) }}
-                    </Badge>
-                    <span
-                      v-else
-                      class="font-medium text-foreground"
-                    >{{ formatConcurrentLimitInheritable(apiKey.concurrent_limit) }}</span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs text-foreground">
-                {{ formatDateTime(apiKey.created_at) }}
-              </TableCell>
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs">
-                <div
-                  v-if="apiKey.expires_at"
-                  class="space-y-0.5"
-                >
-                  <div class="text-foreground">
-                    {{ formatDateTime(apiKey.expires_at) }}
-                  </div>
-                  <div class="text-muted-foreground">
-                    {{ getRelativeTime(apiKey.expires_at) }}
-                  </div>
-                </div>
-                <div
-                  v-else
-                  class="text-muted-foreground"
-                >
-                  {{ t('ui.neverExpires') }}
-                </div>
-              </TableCell>
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs">
-                <span
-                  v-if="apiKey.last_used_at"
-                  class="text-foreground"
-                >{{ formatDateTime(apiKey.last_used_at) }}</span>
-                <span
-                  v-else
-                  class="text-muted-foreground"
-                >{{ t('ui.noRecords') }}</span>
-              </TableCell>
-              <TableCell class="py-3.5">
-                <div class="flex flex-col items-start gap-1.5">
-                  <Badge
-                    :variant="apiKey.is_active ? 'success' : 'destructive'"
-                    class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                  >
-                    {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
-                  </Badge>
-                  <Badge
-                    v-if="getApiKeyWallet(apiKey.id)"
-                    :variant="walletStatusBadge(getApiKeyWalletStatus(apiKey.id))"
-                    class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                  >
-                    {{ walletStatusLabel(getApiKeyWalletStatus(apiKey.id)) }}
-                  </Badge>
-                </div>
-              </TableCell>
-              <TableCell class="py-3.5">
-                <KeyActionButtons
-                  class="justify-center"
-                  compact
-                  muted-tone
-                  :is-active="apiKey.is_active"
-                  show-install
-                  show-wallet
-                  @install="openInstallDialog(apiKey)"
-                  @edit="editApiKey(apiKey)"
-                  @wallet="openAddBalanceDialog(apiKey)"
-                  @toggle="toggleApiKey(apiKey)"
-                  @delete="deleteApiKey(apiKey)"
-                />
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #no-rows>
+        <EmptyState
+          type="filter"
+          :title="t('ui.noMatchingKeys7d94d1b')"
+          :description="t('ui.tryAdjustingFilters')"
+          action-text="清除筛选"
+          action-variant="outline"
+          action-size="sm"
+          size="sm"
+          @action="clearFilters"
+        />
       </template>
 
-      <template #mobile>
-        <div
-          v-if="filteredApiKeys.length === 0"
-          class="py-8"
+      <template #head-wallet>
+        <SortableTableHead
+          class="min-w-[138px]"
+          column-key="balance"
+          :sortable="false"
+          :filter-active="filterBalance !== 'all'"
+          :filter-title="t('ui.filterBalanceType')"
+          filter-content-class="w-40 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
         >
-          <EmptyState
-            type="filter"
-            :title="t('ui.noMatchingKeys7d94d1b')"
-            :description="t('ui.tryAdjustingFilters')"
-            action-text="清除筛选"
-            action-variant="outline"
-            action-size="sm"
-            size="sm"
-            @action="clearFilters"
-          />
-        </div>
-        <div
-          v-for="apiKey in filteredApiKeys"
-          :key="apiKey.id"
-          class="rounded-lg border border-border/60 bg-card p-3 space-y-3"
-        >
-          <div class="min-w-0 space-y-2">
-            <div class="flex items-center gap-2">
-              <code class="inline-flex max-w-[190px] sm:max-w-[240px] truncate rounded-lg bg-muted px-3 py-1.5 text-[11px] font-mono font-semibold text-foreground/90">
-                {{ apiKey.key_display || '****' }}
-              </code>
-              <Button
-                variant="ghost"
-                size="icon"
-                class="h-7 w-7 flex-shrink-0 hover:bg-muted"
-                :title="t('ui.copyFullKey')"
-                @click="copyKeyPrefix(apiKey)"
-              >
-                <Copy class="h-3.5 w-3.5" />
-              </Button>
-            </div>
-            <div
-              class="truncate text-sm font-medium text-foreground"
-              :class="{ 'text-muted-foreground': !apiKey.name }"
-              :title="apiKey.name || t('ui.untitledKey')"
-            >
-              {{ apiKey.name || t('ui.untitledKey') }}
-            </div>
-          </div>
+          {{ t('ui.wallet') }}
+          <template #filter="{ close }">
+            <TableFilterMenu
+              v-model="filterBalance"
+              :options="balanceFilters"
+              @select="close"
+            />
+          </template>
+        </SortableTableHead>
+      </template>
 
-          <div class="flex flex-wrap items-center gap-1.5">
+      <template #head-status>
+        <SortableTableHead
+          class="min-w-[74px]"
+          column-key="status"
+          :sortable="false"
+          :filter-active="filterStatus !== 'all'"
+          :filter-title="t('ui.filterStatus')"
+          filter-content-class="w-40 p-1 rounded-2xl border-border bg-card text-foreground shadow-2xl backdrop-blur-xl"
+        >
+          {{ t('ui.status6320b4a') }}
+          <template #filter="{ close }">
+            <TableFilterMenu
+              v-model="filterStatus"
+              :options="statusFilters"
+              @select="close"
+            />
+          </template>
+        </SortableTableHead>
+      </template>
+
+      <template #cell-details="{ row: apiKey, mobile }">
+        <div
+          class="space-y-1"
+          :class="mobile ? 'min-w-0' : 'max-w-[210px]'"
+        >
+          <div
+            class="text-sm font-medium truncate"
+            :class="mobile && !apiKey.name ? 'text-muted-foreground' : 'text-foreground'"
+            :title="apiKey.name || t('ui.untitledKey')"
+          >
+            {{ apiKey.name || t('ui.untitledKey') }}
+          </div>
+          <div class="flex items-center gap-1.5">
+            <code
+              class="text-xs font-mono text-muted-foreground"
+              :class="mobile ? 'truncate' : 'whitespace-nowrap'"
+            >
+              {{ apiKey.key_display || '****' }}
+            </code>
+            <Button
+              variant="ghost"
+              size="icon"
+              class="h-6 w-6 shrink-0"
+              :title="t('ui.copyFullKey')"
+              @click="copyKeyPrefix(apiKey)"
+            >
+              <Copy class="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
+      </template>
+
+      <template #cell-wallet="{ row: apiKey }">
+        <div class="space-y-1.5 whitespace-nowrap">
+          <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span class="w-11 shrink-0">{{ t('ui.balance17f82df') }}</span>
             <Badge
-              :variant="apiKey.is_active ? 'success' : 'destructive'"
+              v-if="isApiKeyUnlimited(apiKey)"
+              variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
-              {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
+              {{ t('ui.unlimitedQuota') }}
             </Badge>
-            <Badge
-              v-if="getApiKeyWallet(apiKey.id)"
-              :variant="walletStatusBadge(getApiKeyWalletStatus(apiKey.id))"
-              class="h-5 px-1.5 py-0 text-[10px] font-medium"
+            <span
+              v-else
+              class="text-xs font-semibold tabular-nums"
+              :class="isNegativeWalletAmount(getApiKeyWalletTotalBalance(apiKey)) ? 'text-rose-600 dark:text-rose-400' : 'text-foreground'"
             >
-              {{ walletStatusLabel(getApiKeyWalletStatus(apiKey.id)) }}
-            </Badge>
+              {{ formatWalletAmount(getApiKeyWalletTotalBalance(apiKey), '-') }}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span class="w-11 shrink-0">{{ t('ui.consumed7e0201d') }}</span>
+            <span class="text-xs font-medium tabular-nums text-foreground">${{ getApiKeyWalletConsumed(apiKey).toFixed(2) }}</span>
+          </div>
+        </div>
+      </template>
+
+      <template #cell-usage="{ row: apiKey }">
+        <div class="space-y-1 text-xs whitespace-nowrap tabular-nums">
+          <div class="flex items-center gap-1.5 text-muted-foreground">
+            <span class="w-12 shrink-0">{{ t('ui.requests82c54b3') }}</span>
+            <span class="font-medium text-foreground">{{ (apiKey.total_requests || 0).toLocaleString() }}</span>
+          </div>
+          <div class="flex items-center gap-1.5 text-muted-foreground">
+            <span class="w-12 shrink-0">Tokens:</span>
+            <span class="font-medium text-foreground">{{ formatApiKeyTotalTokens(apiKey) }}</span>
+          </div>
+          <div class="flex items-center gap-1.5 text-muted-foreground">
+            <span class="w-12 shrink-0">{{ t('ui.rateLimit') }}</span>
             <Badge
+              v-if="isRateLimitInherited(apiKey.rate_limit) || isRateLimitUnlimited(apiKey.rate_limit)"
               variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
               {{ formatRateLimitInheritable(apiKey.rate_limit) }}
             </Badge>
+            <span
+              v-else
+              class="font-medium text-foreground"
+            >{{ formatRateLimitInheritable(apiKey.rate_limit) }}</span>
+          </div>
+          <div class="flex items-center gap-1.5 text-muted-foreground">
+            <span class="w-12 shrink-0">{{ t('ui.concurrencye213a23') }}</span>
             <Badge
+              v-if="isConcurrentLimitDefaultOrUnlimited(apiKey.concurrent_limit)"
               variant="secondary"
               class="h-5 px-1.5 py-0 text-[10px] font-medium"
             >
               {{ formatConcurrentLimitInheritable(apiKey.concurrent_limit) }}
             </Badge>
-            <Badge
-              v-if="apiKey.auto_delete_on_expiry"
-              variant="secondary"
-              class="h-5 px-1.5 py-0 text-[10px] font-medium"
-            >
-              {{ t('ui.deleteAutomaticallyOnExpiration') }}
-            </Badge>
+            <span
+              v-else
+              class="font-medium text-foreground"
+            >{{ formatConcurrentLimitInheritable(apiKey.concurrent_limit) }}</span>
           </div>
-
-          <div class="rounded-lg border border-border/60 bg-muted/30 p-3 flex items-start justify-between gap-3">
-            <div class="space-y-1">
-              <p class="text-[11px] text-muted-foreground">
-                {{ t('ui.balance17f82df') }}
-              </p>
-              <Badge
-                v-if="isApiKeyUnlimited(apiKey)"
-                variant="secondary"
-                class="h-5 px-1.5 py-0 text-[10px] font-medium"
-              >
-                {{ t('ui.unlimitedQuota') }}
-              </Badge>
-              <p
-                v-else
-                class="text-sm font-medium tabular-nums leading-none"
-                :class="isNegativeWalletAmount(getApiKeyWalletTotalBalance(apiKey)) ? 'text-rose-600' : 'text-foreground'"
-              >
-                {{ formatWalletAmount(getApiKeyWalletTotalBalance(apiKey), '-') }}
-              </p>
-            </div>
-            <div class="text-right">
-              <p class="text-[11px] text-muted-foreground">
-                {{ t('ui.consumed7e0201d') }}
-              </p>
-              <p class="text-sm font-medium tabular-nums text-foreground">
-                ${{ getApiKeyWalletConsumed(apiKey).toFixed(2) }}
-              </p>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2.5 text-xs">
-            <div class="rounded-lg border border-border/50 bg-background/70 p-2.5">
-              <div class="mb-1 text-muted-foreground">
-                {{ t('ui.requestCount') }}
-              </div>
-              <div class="font-medium text-foreground">
-                {{ (apiKey.total_requests || 0).toLocaleString() }}
-              </div>
-            </div>
-            <div class="rounded-lg border border-border/50 bg-background/70 p-2.5">
-              <div class="mb-1 text-muted-foreground">
-                Tokens
-              </div>
-              <div class="font-medium text-foreground">
-                {{ formatApiKeyTotalTokens(apiKey) }}
-              </div>
-            </div>
-            <div class="col-span-2 rounded-lg border border-border/50 bg-background/70 p-2.5">
-              <div class="mb-1 text-muted-foreground">
-                {{ t('ui.validity') }}
-              </div>
-              <div class="font-medium text-foreground">
-                {{ apiKey.expires_at ? formatDateTime(apiKey.expires_at) : t('ui.neverExpires') }}
-              </div>
-              <div
-                v-if="apiKey.expires_at"
-                class="text-[11px] text-muted-foreground"
-              >
-                {{ getRelativeTime(apiKey.expires_at) }}
-              </div>
-            </div>
-          </div>
-
-          <div class="rounded-lg bg-muted/35 p-2.5 text-[11px] text-muted-foreground space-y-1">
-            <div class="flex items-center justify-between gap-2">
-              <span>{{ t('ui.create') }}</span>
-              <span class="font-medium text-foreground">{{ formatDateTime(apiKey.created_at) }}</span>
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <span>{{ t('ui.lastUsed39a9046') }}</span>
-              <span
-                v-if="apiKey.last_used_at"
-                class="font-medium text-foreground"
-              >{{ formatDateTime(apiKey.last_used_at) }}</span>
-              <span v-else>{{ t('ui.noRecords') }}</span>
-            </div>
-            <div
-              v-if="apiKey.expires_at"
-              class="flex items-center justify-between gap-2"
-            >
-              <span>{{ t('ui.afterExpiration') }}</span>
-              <span>{{ apiKey.auto_delete_on_expiry ? t('ui.deleteAutomatically') : t('ui.disableOnly') }}</span>
-            </div>
-          </div>
-
-          <KeyActionButtons
-            layout="grid"
-            :is-active="apiKey.is_active"
-            show-install
-            show-wallet
-            @install="openInstallDialog(apiKey)"
-            @edit="editApiKey(apiKey)"
-            @wallet="openAddBalanceDialog(apiKey)"
-            @toggle="toggleApiKey(apiKey)"
-            @delete="deleteApiKey(apiKey)"
-          />
         </div>
+      </template>
+
+      <template #cell-created="{ row: apiKey, mobile }">
+        <span v-if="mobile">
+          {{ t('ui.create') }}
+          <span class="font-medium text-foreground">{{ formatDateTime(apiKey.created_at) }}</span>
+        </span>
+        <template v-else>
+          {{ formatDateTime(apiKey.created_at) }}
+        </template>
+      </template>
+
+      <template #cell-validity="{ row: apiKey, mobile }">
+        <div
+          v-if="apiKey.expires_at"
+          class="space-y-0.5"
+        >
+          <div class="text-foreground">
+            {{ formatDateTime(apiKey.expires_at) }}
+          </div>
+          <div class="text-muted-foreground">
+            {{ getRelativeTime(apiKey.expires_at) }}
+          </div>
+          <div
+            v-if="mobile"
+            class="text-muted-foreground"
+          >
+            {{ t('ui.afterExpiration') }} {{ apiKey.auto_delete_on_expiry ? t('ui.deleteAutomatically') : t('ui.disableOnly') }}
+          </div>
+        </div>
+        <div
+          v-else
+          class="text-muted-foreground"
+        >
+          {{ t('ui.neverExpires') }}
+        </div>
+      </template>
+
+      <template #cell-lastUsed="{ row: apiKey, mobile }">
+        <span v-if="mobile">{{ t('ui.lastUsed39a9046') }}</span>
+        <span
+          v-if="apiKey.last_used_at"
+          class="text-foreground"
+          :class="mobile && 'font-medium'"
+        >{{ formatDateTime(apiKey.last_used_at) }}</span>
+        <span
+          v-else
+          class="text-muted-foreground"
+        >{{ t('ui.noRecords') }}</span>
+      </template>
+
+      <template #cell-status="{ row: apiKey, mobile }">
+        <div
+          class="flex gap-1.5"
+          :class="mobile ? 'flex-wrap items-center justify-end' : 'flex-col items-start'"
+        >
+          <Badge
+            :variant="apiKey.is_active ? 'success' : 'destructive'"
+            class="h-5 px-1.5 py-0 text-[10px] font-medium"
+          >
+            {{ apiKey.is_active ? t('ui.activee85e590') : t('ui.disable') }}
+          </Badge>
+          <Badge
+            v-if="getApiKeyWallet(apiKey.id)"
+            :variant="walletStatusBadge(getApiKeyWalletStatus(apiKey.id))"
+            class="h-5 px-1.5 py-0 text-[10px] font-medium"
+          >
+            {{ walletStatusLabel(getApiKeyWalletStatus(apiKey.id)) }}
+          </Badge>
+          <Badge
+            v-if="mobile && apiKey.auto_delete_on_expiry"
+            variant="secondary"
+            class="h-5 px-1.5 py-0 text-[10px] font-medium"
+          >
+            {{ t('ui.deleteAutomaticallyOnExpiration') }}
+          </Badge>
+        </div>
+      </template>
+
+      <template #cell-actions="{ row: apiKey, mobile }">
+        <KeyActionButtons
+          v-if="mobile"
+          class="w-full"
+          layout="grid"
+          :is-active="apiKey.is_active"
+          show-install
+          show-wallet
+          @install="openInstallDialog(apiKey)"
+          @edit="editApiKey(apiKey)"
+          @wallet="openAddBalanceDialog(apiKey)"
+          @toggle="toggleApiKey(apiKey)"
+          @delete="deleteApiKey(apiKey)"
+        />
+        <KeyActionButtons
+          v-else
+          class="justify-center"
+          compact
+          muted-tone
+          :is-active="apiKey.is_active"
+          show-install
+          show-wallet
+          @install="openInstallDialog(apiKey)"
+          @edit="editApiKey(apiKey)"
+          @wallet="openAddBalanceDialog(apiKey)"
+          @toggle="toggleApiKey(apiKey)"
+          @delete="deleteApiKey(apiKey)"
+        />
       </template>
 
       <template #pagination>
@@ -524,7 +368,7 @@
           @update:current="handlePageChange"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <StandaloneKeyFormDialog
       ref="keyFormDialogRef"
@@ -573,19 +417,13 @@ import type { AdminWallet } from '@/api/admin-wallets'
 import { walletStatusBadge, walletStatusLabel } from '@/features/wallet/utils/walletDisplay'
 import WalletOpsDrawer from '@/features/wallet/components/WalletOpsDrawer.vue'
 import { EmptyState, LoadingState } from '@/components/common'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import {
   Button,
   Badge,
   Input,
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
   SortableTableHead,
   TableFilterMenu,
-  TableCell,
   Pagination,
   RefreshButton,
   Select,
@@ -637,6 +475,17 @@ const balanceFilters = [
   { value: 'limited' as const, get label() { return t('ui.quota') } },
   { value: 'unlimited' as const, get label() { return t('ui.unlimited8651f50') } },
 ]
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'details', label: t('ui.keyDetails'), headerClass: 'min-w-[180px]', cellClass: 'py-3.5', mobile: 'title' },
+  { key: 'wallet', label: t('ui.wallet'), cellClass: 'py-3.5', customHead: true },
+  { key: 'usage', label: t('ui.usageLimits'), headerClass: 'min-w-[165px]', cellClass: 'py-3.5' },
+  { key: 'created', label: t('ui.createdAt'), headerClass: 'min-w-[122px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums text-xs text-foreground', mobile: 'meta' },
+  { key: 'validity', label: t('ui.validity'), headerClass: 'min-w-[88px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums text-xs' },
+  { key: 'lastUsed', label: t('ui.lastUsed39a9046'), headerClass: 'min-w-[122px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums text-xs', mobile: 'meta' },
+  { key: 'status', label: t('ui.status6320b4a'), cellClass: 'py-3.5', mobile: 'badge', customHead: true },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'min-w-[156px] text-center', cellClass: 'py-3.5', mobile: 'actions' },
+])
 
 const hasActiveFilters = computed(() =>
   searchQuery.value !== '' || filterStatus.value !== 'all' || filterBalance.value !== 'all'

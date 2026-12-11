@@ -1992,41 +1992,6 @@ pub(crate) fn execute_execution_runtime_stream_with_retry_scope<'a>(
     })
 }
 
-async fn maybe_build_stream_transport_error_stop_response(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    report_context: Option<&Value>,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    error_type: &str,
-    error_message: &str,
-    elapsed_ms: u64,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    let analysis = crate::orchestration::resolve_local_transport_failover_analysis_for_attempt(
-        state,
-        plan,
-        report_context,
-    )
-    .await;
-    if !matches!(analysis.decision, LocalFailoverDecision::StopLocalFailover) {
-        return Ok(None);
-    }
-
-    crate::execution_runtime::build_transport_error_stop_response(
-        state,
-        plan,
-        report_context,
-        trace_id,
-        decision,
-        http::StatusCode::BAD_GATEWAY.as_u16(),
-        error_type,
-        error_message,
-        elapsed_ms,
-    )
-    .await
-    .map(Some)
-}
-
 #[allow(clippy::too_many_arguments)] // internal function, grouping would add unnecessary indirection
 async fn execute_execution_runtime_stream_inner(
     state: &AppState,
@@ -2167,17 +2132,18 @@ async fn execute_execution_runtime_stream_inner(
                 },
             )
             .await;
-            if let Some(response) = maybe_build_stream_transport_error_stop_response(
-                state,
-                &plan,
-                report_context.as_ref(),
-                trace_id,
-                decision,
-                "execution_runtime_unavailable",
-                transport_error_message.as_str(),
-                stream_elapsed_ms_since(stream_started_at),
-            )
-            .await?
+            if let Some(response) =
+                crate::execution_runtime::maybe_build_transport_error_stop_response(
+                    state,
+                    &plan,
+                    report_context.as_ref(),
+                    trace_id,
+                    decision,
+                    "execution_runtime_unavailable",
+                    transport_error_message.as_str(),
+                    stream_elapsed_ms_since(stream_started_at),
+                )
+                .await?
             {
                 return Ok(Some(response));
             }

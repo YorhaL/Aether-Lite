@@ -1,3 +1,4 @@
+use crate::execution_runtime::attempt_cancellation::elapsed_ms_since;
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 use std::sync::Arc;
@@ -79,10 +80,6 @@ const SYNC_EXECUTION_IDLE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const OPENAI_IMAGE_SYNC_JSON_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const OPENAI_IMAGE_SYNC_JSON_HEARTBEAT_BYTES: &[u8] = b"\n";
 const OPENAI_IMAGE_SYNC_PROGRESS_WRITE_INTERVAL: Duration = Duration::from_secs(5);
-
-fn elapsed_ms_since(started_at: Instant) -> u64 {
-    started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
-}
 
 fn calibrated_sync_candidate_first_byte_elapsed_ms(
     candidate_started_at: Instant,
@@ -456,41 +453,6 @@ fn maybe_store_sync_execution_failure_fallback(
             build_sync_execution_failure_fallback_response(failure, plan, trace_id, decision)?;
     }
     Ok(())
-}
-
-async fn maybe_build_sync_transport_error_stop_response(
-    state: &AppState,
-    plan: &ExecutionPlan,
-    report_context: Option<&Value>,
-    trace_id: &str,
-    decision: &GatewayControlDecision,
-    error_type: &str,
-    error_message: &str,
-    elapsed_ms: u64,
-) -> Result<Option<Response<Body>>, GatewayError> {
-    let analysis = crate::orchestration::resolve_local_transport_failover_analysis_for_attempt(
-        state,
-        plan,
-        report_context,
-    )
-    .await;
-    if !matches!(analysis.decision, LocalFailoverDecision::StopLocalFailover) {
-        return Ok(None);
-    }
-
-    crate::execution_runtime::build_transport_error_stop_response(
-        state,
-        plan,
-        report_context,
-        trace_id,
-        decision,
-        StatusCode::BAD_GATEWAY.as_u16(),
-        error_type,
-        error_message,
-        elapsed_ms,
-    )
-    .await
-    .map(Some)
 }
 
 fn spawn_sync_candidate_status_update(
@@ -1719,7 +1681,7 @@ async fn execute_execution_runtime_sync_impl(
                 },
             )
             .await;
-            if let Some(response) = maybe_build_sync_transport_error_stop_response(
+            if let Some(response) = crate::execution_runtime::maybe_build_transport_error_stop_response(
                 state,
                 &plan,
                 report_context.as_ref(),

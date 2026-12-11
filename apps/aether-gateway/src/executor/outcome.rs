@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use aether_ai::serving::{AiPlanFallbackReason, AiServingExecutionOutcome};
 use aether_common::contracts::ExecutionPlan;
 use aether_db::repository::candidates::{
     sanitize_request_candidate_error_type, sanitize_request_candidate_skip_reason,
@@ -30,7 +31,7 @@ use crate::constants::{
 };
 use crate::control::GatewayControlDecision;
 use crate::state::LocalExecutionRuntimeMissDiagnostic;
-use crate::AppState;
+use crate::{AppState, GatewayFallbackReason};
 
 #[derive(Debug)]
 pub(crate) enum LocalExecutionRequestOutcome {
@@ -1282,6 +1283,49 @@ fn trimmed_non_empty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+/// Adapters between the gateway executor and the `aether_ai` serving paths.
+pub(crate) fn to_ai_serving_outcome(
+    outcome: LocalExecutionRequestOutcome,
+) -> AiServingExecutionOutcome<Response<Body>, LocalExecutionExhaustion> {
+    match outcome {
+        LocalExecutionRequestOutcome::Responded(response) => {
+            if is_deferred_upstream_response(&response) {
+                AiServingExecutionOutcome::Deferred(response)
+            } else {
+                AiServingExecutionOutcome::Responded(response)
+            }
+        }
+        LocalExecutionRequestOutcome::Exhausted(outcome) => {
+            AiServingExecutionOutcome::Exhausted(outcome)
+        }
+        LocalExecutionRequestOutcome::NoPath => AiServingExecutionOutcome::NoPath,
+    }
+}
+
+pub(crate) fn from_ai_serving_outcome(
+    outcome: AiServingExecutionOutcome<Response<Body>, LocalExecutionExhaustion>,
+) -> LocalExecutionRequestOutcome {
+    match outcome {
+        AiServingExecutionOutcome::Responded(response)
+        | AiServingExecutionOutcome::Deferred(response) => {
+            LocalExecutionRequestOutcome::Responded(response)
+        }
+        AiServingExecutionOutcome::Exhausted(outcome) => {
+            LocalExecutionRequestOutcome::Exhausted(outcome)
+        }
+        AiServingExecutionOutcome::NoPath => LocalExecutionRequestOutcome::NoPath,
+    }
+}
+
+pub(crate) fn gateway_fallback_reason(reason: AiPlanFallbackReason) -> GatewayFallbackReason {
+    match reason {
+        AiPlanFallbackReason::RemoteDecisionMiss => GatewayFallbackReason::RemoteDecisionMiss,
+        AiPlanFallbackReason::SchedulerDecisionUnsupported => {
+            GatewayFallbackReason::SchedulerDecisionUnsupported
+        }
+    }
 }
 
 #[cfg(test)]

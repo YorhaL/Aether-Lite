@@ -64,7 +64,7 @@ pub(crate) use transport::{
 };
 pub(crate) use transport_failure::{
     build_transport_error_stop_response, mark_stream_candidate_watchdog_terminal_started,
-    StreamCandidateWatchdogProgress,
+    maybe_build_transport_error_stop_response, StreamCandidateWatchdogProgress,
 };
 
 #[cfg(test)]

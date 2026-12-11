@@ -15,9 +15,10 @@ use crate::control::GatewayControlDecision;
 use crate::{AppState, GatewayError, GatewayFallbackReason};
 
 use super::{
+    from_ai_serving_outcome, gateway_fallback_reason,
     maybe_execute_sync_via_local_same_format_provider_decision,
-    maybe_execute_sync_via_plan_fallback, parse_local_request_body, CandidateExecutionContext,
-    LocalExecutionRequestOutcome,
+    maybe_execute_sync_via_plan_fallback, parse_local_request_body, to_ai_serving_outcome,
+    CandidateExecutionContext, LocalExecutionRequestOutcome,
 };
 
 pub(crate) async fn maybe_execute_via_sync_decision_path(
@@ -133,47 +134,5 @@ impl AiSyncExecutionPathPort for GatewaySyncExecutionPathPort<'_> {
         )
         .await?;
         Ok(to_ai_serving_outcome(outcome))
-    }
-}
-
-fn to_ai_serving_outcome(
-    outcome: LocalExecutionRequestOutcome,
-) -> AiServingExecutionOutcome<Response<Body>, super::LocalExecutionExhaustion> {
-    match outcome {
-        LocalExecutionRequestOutcome::Responded(response) => {
-            if super::is_deferred_upstream_response(&response) {
-                AiServingExecutionOutcome::Deferred(response)
-            } else {
-                AiServingExecutionOutcome::Responded(response)
-            }
-        }
-        LocalExecutionRequestOutcome::Exhausted(outcome) => {
-            AiServingExecutionOutcome::Exhausted(outcome)
-        }
-        LocalExecutionRequestOutcome::NoPath => AiServingExecutionOutcome::NoPath,
-    }
-}
-
-fn from_ai_serving_outcome(
-    outcome: AiServingExecutionOutcome<Response<Body>, super::LocalExecutionExhaustion>,
-) -> LocalExecutionRequestOutcome {
-    match outcome {
-        AiServingExecutionOutcome::Responded(response)
-        | AiServingExecutionOutcome::Deferred(response) => {
-            LocalExecutionRequestOutcome::Responded(response)
-        }
-        AiServingExecutionOutcome::Exhausted(outcome) => {
-            LocalExecutionRequestOutcome::Exhausted(outcome)
-        }
-        AiServingExecutionOutcome::NoPath => LocalExecutionRequestOutcome::NoPath,
-    }
-}
-
-fn gateway_fallback_reason(reason: AiPlanFallbackReason) -> GatewayFallbackReason {
-    match reason {
-        AiPlanFallbackReason::RemoteDecisionMiss => GatewayFallbackReason::RemoteDecisionMiss,
-        AiPlanFallbackReason::SchedulerDecisionUnsupported => {
-            GatewayFallbackReason::SchedulerDecisionUnsupported
-        }
     }
 }

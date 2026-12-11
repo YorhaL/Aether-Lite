@@ -159,3 +159,44 @@ pub(crate) async fn build_transport_error_stop_response(
         plan.candidate_id.as_deref(),
     )
 }
+
+/// Builds the client response for a transport error when local failover
+/// decides to stop; `None` lets the caller try the next candidate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn maybe_build_transport_error_stop_response(
+    state: &AppState,
+    plan: &aether_common::contracts::ExecutionPlan,
+    report_context: Option<&Value>,
+    trace_id: &str,
+    decision: &GatewayControlDecision,
+    error_type: &str,
+    error_message: &str,
+    elapsed_ms: u64,
+) -> Result<Option<Response<Body>>, GatewayError> {
+    let analysis = crate::orchestration::resolve_local_transport_failover_analysis_for_attempt(
+        state,
+        plan,
+        report_context,
+    )
+    .await;
+    if !matches!(
+        analysis.decision,
+        crate::orchestration::LocalFailoverDecision::StopLocalFailover
+    ) {
+        return Ok(None);
+    }
+
+    build_transport_error_stop_response(
+        state,
+        plan,
+        report_context,
+        trace_id,
+        decision,
+        http::StatusCode::BAD_GATEWAY.as_u16(),
+        error_type,
+        error_message,
+        elapsed_ms,
+    )
+    .await
+    .map(Some)
+}

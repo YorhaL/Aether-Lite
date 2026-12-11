@@ -1,12 +1,18 @@
 <template>
   <div class="space-y-6 pb-8">
     <div class="min-w-0">
-      <ResponsiveTableLayout
+      <ResponsiveDataTable
+        :columns="columns"
+        :rows="globalModels"
+        row-key="id"
+        table-class="min-w-[780px]"
         :loading="loading"
         :empty="globalModels.length === 0"
-        breakpoint="xl"
-        desktop-class="overflow-x-auto"
-        mobile-class="divide-y divide-border/40"
+        :row-class="modelRowClass"
+        :mobile-row-class="modelRowClass"
+        clickable
+        @row-mousedown="(_, event) => handleMouseDown(event)"
+        @row-click="(model, event) => handleRowClick(event, model)"
       >
         <template #title>
           <div class="flex min-w-0 items-baseline gap-2">
@@ -75,222 +81,131 @@
           </div>
         </template>
 
-        <template #desktop>
-          <Table class="min-w-[780px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead class="min-w-[220px]">
-                  <div class="flex items-center gap-2">
-                    <Checkbox
-                      class="h-3.5 w-3.5 shrink-0"
-                      :checked="isCurrentModelPageFullySelected"
-                      :indeterminate="isCurrentModelPagePartiallySelected"
-                      :disabled="globalModels.length === 0 || loading"
-                      :aria-label="t('models.management.selectCurrentPage')"
-                      data-testid="model-select-page-desktop"
-                      @update:checked="toggleCurrentModelPageSelection($event === true)"
-                    />
-                    <span>{{ t('ui.modelName') }}</span>
-                  </div>
-                </TableHead>
-                <TableHead class="min-w-[160px] text-center">
-                  {{ t('ui.priceM') }}
-                </TableHead>
-                <TableHead class="min-w-[84px] text-center">
-                  {{ t('nav.providers') }}
-                </TableHead>
-                <TableHead class="min-w-[84px] text-center">
-                  {{ t('ui.callCount') }}
-                </TableHead>
-                <TableHead class="min-w-[76px]">
-                  {{ t('ui.status6320b4a') }}
-                </TableHead>
-                <TableHead class="min-w-[140px] text-center">
-                  {{ t('ui.actionsed31fbb') }}
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow
-                v-for="model in globalModels"
-                :key="model.id"
-                class="cursor-pointer hover:bg-muted/50 group"
-                :class="selectedBatchManageModelIds.has(model.id) ? 'bg-primary/5' : ''"
-                @mousedown="handleMouseDown"
-                @click="handleRowClick($event, model)"
-              >
-                <TableCell>
-                  <div class="flex min-w-0 items-start gap-2">
-                    <Checkbox
-                      class="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      :checked="selectedBatchManageModelIds.has(model.id)"
-                      :aria-label="t('models.management.selectModel', { name: model.display_name || model.name })"
-                      :data-testid="`model-select-desktop-${model.id}`"
-                      @click.stop
-                      @update:checked="setBatchManageModelSelection(model.id, $event === true)"
-                    />
-                    <div class="min-w-0 flex-1">
-                      <div class="font-medium truncate">
-                        {{ model.display_name }}
-                      </div>
-                      <div class="text-xs text-muted-foreground flex items-center gap-1">
-                        <span class="truncate">{{ model.name }}</span>
-                        <button
-                          class="p-0.5 rounded hover:bg-muted transition-colors shrink-0"
-                          :title="t('ui.copyModelId')"
-                          @click.stop="copyToClipboard(model.name)"
-                        >
-                          <Copy class="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </TableCell>
-                <TableCell class="text-center whitespace-nowrap tabular-nums">
-                  <ModelPriceSummary
-                    :tiered-pricing="model.default_tiered_pricing"
-                    :price-per-request="model.default_price_per_request"
-                  />
-                </TableCell>
-                <TableCell class="text-center">
-                  <Badge variant="secondary">
-                    {{ model.active_provider_count || 0 }}/{{ model.provider_count || 0 }}
-                  </Badge>
-                </TableCell>
-                <TableCell class="text-center whitespace-nowrap">
-                  <span class="text-sm font-mono tabular-nums">{{ formatUsageCount(model.usage_count || 0) }}</span>
-                </TableCell>
-                <TableCell>
-                  <Badge
-                    :variant="model.is_active ? 'success' : 'secondary'"
-                    class="h-5 px-1.5 py-0 text-[10px] font-medium"
-                  >
-                    {{ model.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
-                  </Badge>
-                </TableCell>
-                <TableCell @click.stop>
-                  <div class="flex items-center justify-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                      :title="t('ui.viewDetails')"
-                      @click="selectModel(model)"
-                    >
-                      <Eye class="w-4 h-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                      :title="t('ui.editModel')"
-                      @click="editModel(model)"
-                    >
-                      <Edit class="w-4 h-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                      :title="model.is_active ? t('ui.disableModel') : t('ui.enableModel')"
-                      @click="toggleModelStatus(model)"
-                    >
-                      <Power class="w-4 h-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8"
-                      :title="t('ui.deleteModel')"
-                      @click="deleteModel(model)"
-                    >
-                      <Trash2 class="w-4 h-4" />
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
+        <template #header-name>
+          <div class="flex items-center gap-2">
+            <Checkbox
+              class="h-3.5 w-3.5 shrink-0"
+              :checked="isCurrentModelPageFullySelected"
+              :indeterminate="isCurrentModelPagePartiallySelected"
+              :disabled="globalModels.length === 0 || loading"
+              :aria-label="t('models.management.selectCurrentPage')"
+              data-testid="model-select-page-desktop"
+              @update:checked="toggleCurrentModelPageSelection($event === true)"
+            />
+            <span>{{ t('ui.modelName') }}</span>
+          </div>
         </template>
 
-        <template #mobile>
-          <div
-            v-for="model in globalModels"
-            :key="model.id"
-            class="p-4 space-y-3 hover:bg-muted/50 cursor-pointer transition-colors"
-            :class="selectedBatchManageModelIds.has(model.id) ? 'bg-primary/5' : ''"
-            @click="selectModel(model)"
-          >
-            <div class="flex items-start justify-between gap-3">
-              <div class="flex min-w-0 flex-1 items-start gap-2">
-                <Checkbox
-                  class="mt-0.5 h-4 w-4 shrink-0"
-                  :checked="selectedBatchManageModelIds.has(model.id)"
-                  :aria-label="t('models.management.selectModel', { name: model.display_name || model.name })"
-                  :data-testid="`model-select-mobile-${model.id}`"
-                  @click.stop
-                  @update:checked="setBatchManageModelSelection(model.id, $event === true)"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span class="font-medium truncate">{{ model.display_name }}</span>
-                    <Badge
-                      :variant="model.is_active ? 'success' : 'secondary'"
-                      class="h-5 px-1.5 py-0 text-[10px] font-medium shrink-0"
-                    >
-                      {{ model.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
-                    </Badge>
-                  </div>
-                  <div class="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
-                    <span class="font-mono truncate">{{ model.name }}</span>
-                    <button
-                      class="p-0.5 rounded hover:bg-muted transition-colors shrink-0"
-                      @click.stop="copyToClipboard(model.name)"
-                    >
-                      <Copy class="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
+        <template #cell-name="{ row: model, mobile }">
+          <div class="flex min-w-0 items-start gap-2">
+            <Checkbox
+              :class="mobile ? 'mt-0.5 h-4 w-4 shrink-0' : 'mt-0.5 h-3.5 w-3.5 shrink-0'"
+              :checked="selectedBatchManageModelIds.has(model.id)"
+              :aria-label="t('models.management.selectModel', { name: model.display_name || model.name })"
+              :data-testid="`model-select-${mobile ? 'mobile' : 'desktop'}-${model.id}`"
+              @click.stop
+              @update:checked="setBatchManageModelSelection(model.id, $event === true)"
+            />
+            <div class="min-w-0 flex-1">
+              <div class="font-medium truncate">
+                {{ model.display_name }}
               </div>
-              <div
-                class="flex items-center gap-0.5 shrink-0"
-                @click.stop
-              >
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  @click="editModel(model)"
+              <div :class="mobile ? 'text-xs text-muted-foreground flex items-center gap-1 mt-0.5' : 'text-xs text-muted-foreground flex items-center gap-1'">
+                <span :class="mobile ? 'font-mono truncate' : 'truncate'">{{ model.name }}</span>
+                <button
+                  class="p-0.5 rounded hover:bg-muted transition-colors shrink-0"
+                  :title="t('ui.copyModelId')"
+                  @click.stop="copyToClipboard(model.name)"
                 >
-                  <Edit class="w-3.5 h-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  @click="toggleModelStatus(model)"
-                >
-                  <Power class="w-3.5 h-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  @click="deleteModel(model)"
-                >
-                  <Trash2 class="w-3.5 h-3.5" />
-                </Button>
+                  <Copy class="w-3 h-3" />
+                </button>
               </div>
             </div>
+          </div>
+        </template>
 
-            <div class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-              <span>{{ t('nav.providers') }} {{ model.active_provider_count || 0 }}/{{ model.provider_count || 0 }}</span>
-              <span>{{ t('ui.calls') }} {{ formatUsageCount(model.usage_count || 0) }}</span>
-              <ModelPriceSummary
-                compact
-                :tiered-pricing="model.default_tiered_pricing"
-              />
-            </div>
+        <template #cell-price="{ row: model, mobile }">
+          <ModelPriceSummary
+            v-if="mobile"
+            compact
+            :tiered-pricing="model.default_tiered_pricing"
+          />
+          <ModelPriceSummary
+            v-else
+            :tiered-pricing="model.default_tiered_pricing"
+            :price-per-request="model.default_price_per_request"
+          />
+        </template>
+
+        <template #cell-providers="{ row: model, mobile }">
+          <span v-if="mobile">{{ t('nav.providers') }} {{ model.active_provider_count || 0 }}/{{ model.provider_count || 0 }}</span>
+          <Badge
+            v-else
+            variant="secondary"
+          >
+            {{ model.active_provider_count || 0 }}/{{ model.provider_count || 0 }}
+          </Badge>
+        </template>
+
+        <template #cell-usage="{ row: model, mobile }">
+          <span v-if="mobile">{{ t('ui.calls') }} {{ formatUsageCount(model.usage_count || 0) }}</span>
+          <span
+            v-else
+            class="text-sm font-mono tabular-nums"
+          >{{ formatUsageCount(model.usage_count || 0) }}</span>
+        </template>
+
+        <template #cell-status="{ row: model }">
+          <Badge
+            :variant="model.is_active ? 'success' : 'secondary'"
+            class="h-5 px-1.5 py-0 text-[10px] font-medium shrink-0"
+          >
+            {{ model.is_active ? t('ui.activee85e590') : t('ui.disable4e6fd0e') }}
+          </Badge>
+        </template>
+
+        <template #cell-actions="{ row: model, mobile }">
+          <div
+            :class="mobile ? 'flex items-center gap-0.5' : 'flex items-center justify-center gap-1'"
+            @click.stop
+          >
+            <Button
+              v-if="!mobile"
+              variant="ghost"
+              size="icon"
+              class="h-8 w-8"
+              :title="t('ui.viewDetails')"
+              @click="selectModel(model)"
+            >
+              <Eye class="w-4 h-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              :class="mobile ? 'h-7 w-7' : 'h-8 w-8'"
+              :title="t('ui.editModel')"
+              @click="editModel(model)"
+            >
+              <Edit :class="mobile ? 'w-3.5 h-3.5' : 'w-4 h-4'" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              :class="mobile ? 'h-7 w-7' : 'h-8 w-8'"
+              :title="model.is_active ? t('ui.disableModel') : t('ui.enableModel')"
+              @click="toggleModelStatus(model)"
+            >
+              <Power :class="mobile ? 'w-3.5 h-3.5' : 'w-4 h-4'" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              :class="mobile ? 'h-7 w-7' : 'h-8 w-8'"
+              :title="t('ui.deleteModel')"
+              @click="deleteModel(model)"
+            >
+              <Trash2 :class="mobile ? 'w-3.5 h-3.5' : 'w-4 h-4'" />
+            </Button>
           </div>
         </template>
 
@@ -305,7 +220,7 @@
             @update:page-size="catalogPageSize = $event"
           />
         </template>
-      </ResponsiveTableLayout>
+      </ResponsiveDataTable>
     </div>
 
     <GlobalModelFormDialog
@@ -372,7 +287,7 @@ import ModelDetailDrawer from '@/features/models/components/ModelDetailDrawer.vu
 import GlobalModelFormDialog from '@/features/models/components/GlobalModelFormDialog.vue'
 import ModelPriceSummary from '@/features/models/components/ModelPriceSummary.vue'
 import ProviderModelFormDialog from '@/features/providers/components/ProviderModelFormDialog.vue'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import { useModelsDevPricingSourceMigration } from '@/features/models/composables/useModelsDevPricingSourceMigration'
 import { cloneTieredPricingConfig } from '@/features/models/components/global-model-form-helpers'
 import type { ModelProviderReference } from '@/api/endpoints/types'
@@ -387,12 +302,6 @@ import {
   Button,
   Checkbox,
   Input,
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
   Badge,
   Pagination,
   RefreshButton,
@@ -511,6 +420,19 @@ function toggleCurrentModelPageSelection(selected: boolean) {
     else nextSelection.delete(model.id)
   }
   selectedBatchManageModelIds.value = nextSelection
+}
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'name', label: t('ui.modelName'), headerClass: 'min-w-[220px]', mobile: 'title' },
+  { key: 'price', label: t('ui.priceM'), headerClass: 'min-w-[160px] text-center', cellClass: 'text-center whitespace-nowrap tabular-nums', mobile: 'meta' },
+  { key: 'providers', label: t('nav.providers'), headerClass: 'min-w-[84px] text-center', cellClass: 'text-center', mobile: 'meta' },
+  { key: 'usage', label: t('ui.callCount'), headerClass: 'min-w-[84px] text-center', cellClass: 'text-center whitespace-nowrap', mobile: 'meta' },
+  { key: 'status', label: t('ui.status6320b4a'), headerClass: 'min-w-[76px]', mobile: 'badge' },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'min-w-[140px] text-center', mobile: 'actions', stopClick: true },
+])
+
+function modelRowClass(model: GlobalModelResponse): string {
+  return selectedBatchManageModelIds.value.has(model.id) ? 'hover:bg-muted/50 group bg-primary/5' : 'hover:bg-muted/50 group'
 }
 
 watch([searchQuery, catalogPageSize], () => {

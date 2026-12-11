@@ -1,11 +1,14 @@
 <template>
   <div class="space-y-6 pb-8">
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
+      :columns="columns"
+      :rows="tokens"
+      row-key="id"
       :loading="loading"
       :empty="tokens.length === 0"
       breakpoint="md"
       desktop-class="overflow-x-auto scrollbar-thin"
-      mobile-class="space-y-3 p-4"
+      table-class="min-w-[880px]"
     >
       <template #title>
         <h3 class="text-sm sm:text-base font-semibold">
@@ -73,215 +76,127 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table class="min-w-[880px]">
-          <TableHeader>
-            <TableRow class="border-b border-border/60 hover:bg-transparent">
-              <TableHead class="min-w-[180px] h-12 font-semibold">
-                {{ t('stats.column.name') }}
-              </TableHead>
-              <TableHead class="min-w-[160px] h-12 font-semibold">
-                {{ t('ui.token') }}
-              </TableHead>
-              <TableHead
-                v-if="isAdminPage"
-                class="min-w-[160px] h-12 font-semibold"
-              >
-                {{ t('ui.owner') }}
-              </TableHead>
-              <TableHead class="min-w-[150px] h-12 font-semibold">
-                {{ t('ui.permissions') }}
-              </TableHead>
-              <TableHead class="min-w-[150px] h-12 font-semibold">
-                {{ t('ui.ipRestrictions477036d') }}
-              </TableHead>
-              <TableHead class="min-w-[80px] h-12 font-semibold text-center">
-                {{ t('ui.usageCount') }}
-              </TableHead>
-              <TableHead class="min-w-[70px] h-12 font-semibold text-center">
-                {{ t('ui.status6320b4a') }}
-              </TableHead>
-              <TableHead class="min-w-[100px] h-12 font-semibold">
-                {{ t('ui.time') }}
-              </TableHead>
-              <TableHead
-                v-if="canManageTokens"
-                class="min-w-[100px] h-12 font-semibold text-center"
-              >
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="token in tokens"
-              :key="token.id"
-              class="border-b border-border/40 hover:bg-muted/30 transition-colors"
-            >
-              <TableCell class="py-4">
-                <div class="flex-1 min-w-0">
-                  <div
-                    class="text-sm font-semibold truncate"
-                    :title="token.name"
-                  >
-                    {{ token.name }}
-                  </div>
-                  <div
-                    v-if="token.description"
-                    class="text-xs text-muted-foreground mt-0.5 truncate"
-                    :title="token.description"
-                  >
-                    {{ token.description }}
-                  </div>
-                </div>
-              </TableCell>
-
-              <TableCell class="py-4">
-                <div class="flex items-center gap-1.5">
-                  <code class="text-xs font-mono text-muted-foreground bg-muted/30 px-2 py-1 rounded">
-                    {{ token.token_display }}
-                  </code>
-                  <Button
-                    v-if="canManageTokens"
-                    variant="ghost"
-                    size="icon"
-                    class="h-6 w-6"
-                    :title="t('ui.regenerateToken')"
-                    @click="confirmRegenerate(token)"
-                  >
-                    <RefreshCw class="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </TableCell>
-
-              <TableCell
-                v-if="isAdminPage"
-                class="py-4"
-              >
-                <div class="text-sm font-medium truncate">
-                  {{ token.user?.username || token.user?.email || token.user_id }}
-                </div>
-                <div
-                  v-if="token.user?.email"
-                  class="text-xs text-muted-foreground truncate"
-                >
-                  {{ token.user.email }}
-                </div>
-              </TableCell>
-
-              <TableCell class="py-4">
-                <Badge
-                  variant="secondary"
-                  class="font-medium px-2 py-1"
-                >
-                  {{ token.permission_summary || permissionModeText(token.permission_mode) }}
-                </Badge>
-              </TableCell>
-
-              <TableCell class="py-4 text-xs text-muted-foreground">
-                <div class="truncate">
-                  {{ token.allowed_ips?.length ? token.allowed_ips.join(', ') : t('ui.noRestriction') }}
-                </div>
-                <div class="mt-1">
-                  {{ token.last_used_ip ? t('ui.lastIpValue', { value: token.last_used_ip }) : t('ui.noLastIp') }}
-                </div>
-              </TableCell>
-
-              <TableCell class="py-4 text-center">
-                <span class="text-sm font-medium">
-                  {{ formatNumber(token.usage_count || 0) }}
-                </span>
-              </TableCell>
-
-              <TableCell class="py-4 text-center">
-                <Badge
-                  :variant="getStatusMeta(token).variant"
-                  class="font-medium px-3 py-1"
-                >
-                  {{ getStatusMeta(token).text }}
-                </Badge>
-              </TableCell>
-
-              <TableCell class="py-4 text-sm text-muted-foreground">
-                <div class="text-xs">
-                  {{ t('ui.createdAtdc4d662') }} {{ formatDateOnly(token.created_at) }}
-                </div>
-                <div class="text-xs mt-1">
-                  {{ token.last_used_at ? t('ui.lastUsedValue', { value: formatTimeAgo(token.last_used_at) }) : t('ui.neverUsed') }}
-                </div>
-              </TableCell>
-
-              <TableCell
-                v-if="canManageTokens"
-                class="py-4"
-              >
-                <KeyActionButtons
-                  :is-active="token.is_active"
-                  edit-icon="pencil"
-                  @edit="openEditDialog(token)"
-                  @toggle="toggleToken(token)"
-                  @delete="confirmDelete(token)"
-                />
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-name="{ row: token, mobile }">
+        <h3
+          v-if="mobile"
+          class="text-sm font-semibold text-foreground truncate"
+        >
+          {{ token.name }}
+        </h3>
+        <div
+          v-else
+          class="flex-1 min-w-0"
+        >
+          <div
+            class="text-sm font-semibold truncate"
+            :title="token.name"
+          >
+            {{ token.name }}
+          </div>
+          <div
+            v-if="token.description"
+            class="text-xs text-muted-foreground mt-0.5 truncate"
+            :title="token.description"
+          >
+            {{ token.description }}
+          </div>
+        </div>
       </template>
 
-      <template #mobile>
-        <Card
-          v-for="token in tokens"
-          :key="token.id"
-          variant="default"
-          class="group hover:shadow-md hover:border-primary/30 transition-all duration-200"
+      <template #cell-token="{ row: token, mobile }">
+        <div :class="mobile ? 'flex items-center gap-2 text-xs' : 'flex items-center gap-1.5'">
+          <code :class="mobile ? 'font-mono text-muted-foreground' : 'text-xs font-mono text-muted-foreground bg-muted/30 px-2 py-1 rounded'">{{ token.token_display }}</code>
+          <Button
+            v-if="canManageTokens"
+            variant="ghost"
+            size="icon"
+            :class="mobile ? 'h-5 w-5' : 'h-6 w-6'"
+            :title="mobile ? t('ui.regenerate') : t('ui.regenerateToken')"
+            @click="confirmRegenerate(token)"
+          >
+            <RefreshCw :class="mobile ? 'h-3 w-3' : 'h-3.5 w-3.5'" />
+          </Button>
+        </div>
+      </template>
+
+      <template #cell-owner="{ row: token }">
+        <div class="text-sm font-medium truncate">
+          {{ token.user?.username || token.user?.email || token.user_id }}
+        </div>
+        <div
+          v-if="token.user?.email"
+          class="text-xs text-muted-foreground truncate"
         >
-          <div class="p-4">
-            <div class="flex items-center justify-between mb-2">
-              <div class="flex items-center gap-2 min-w-0 flex-1">
-                <h3 class="text-sm font-semibold text-foreground truncate">
-                  {{ token.name }}
-                </h3>
-                <Badge
-                  :variant="getStatusMeta(token).variant"
-                  class="text-xs px-1.5 py-0"
-                >
-                  {{ getStatusMeta(token).text }}
-                </Badge>
-              </div>
-              <KeyActionButtons
-                v-if="canManageTokens"
-                compact
-                :is-active="token.is_active"
-                edit-icon="pencil"
-                @edit="openEditDialog(token)"
-                @toggle="toggleToken(token)"
-                @delete="confirmDelete(token)"
-              />
-            </div>
+          {{ token.user.email }}
+        </div>
+      </template>
 
-            <div class="flex items-center gap-2 text-xs mb-2">
-              <code class="font-mono text-muted-foreground">{{ token.token_display }}</code>
-              <Button
-                v-if="canManageTokens"
-                variant="ghost"
-                size="icon"
-                class="h-5 w-5"
-                :title="t('ui.regenerate')"
-                @click="confirmRegenerate(token)"
-              >
-                <RefreshCw class="h-3 w-3" />
-              </Button>
-            </div>
+      <template #cell-usage="{ row: token, mobile }">
+        <template v-if="mobile">
+          <span>·</span>
+          <span>{{ formatNumber(token.usage_count || 0) }} {{ t('ui.uses') }}</span>
+        </template>
+        <span
+          v-else
+          class="text-sm font-medium"
+        >
+          {{ formatNumber(token.usage_count || 0) }}
+        </span>
+      </template>
 
-            <div class="flex items-center gap-3 text-xs text-muted-foreground">
-              <span>{{ formatNumber(token.usage_count || 0) }} {{ t('ui.uses') }}</span>
-              <span>·</span>
-              <span>{{ token.permission_summary || permissionModeText(token.permission_mode) }}</span>
-              <span>·</span>
-              <span>{{ token.last_used_at ? formatTimeAgo(token.last_used_at) : t('ui.neverUsed') }}</span>
-            </div>
+      <template #cell-permissions="{ row: token, mobile }">
+        <span v-if="mobile">{{ token.permission_summary || permissionModeText(token.permission_mode) }}</span>
+        <Badge
+          v-else
+          variant="secondary"
+          class="font-medium px-2 py-1"
+        >
+          {{ token.permission_summary || permissionModeText(token.permission_mode) }}
+        </Badge>
+      </template>
+
+      <template #cell-ip="{ row: token }">
+        <div class="truncate">
+          {{ token.allowed_ips?.length ? token.allowed_ips.join(', ') : t('ui.noRestriction') }}
+        </div>
+        <div class="mt-1">
+          {{ token.last_used_ip ? t('ui.lastIpValue', { value: token.last_used_ip }) : t('ui.noLastIp') }}
+        </div>
+      </template>
+
+      <template #cell-status="{ row: token, mobile }">
+        <Badge
+          :variant="getStatusMeta(token).variant"
+          :class="mobile ? 'text-xs px-1.5 py-0' : 'font-medium px-3 py-1'"
+        >
+          {{ getStatusMeta(token).text }}
+        </Badge>
+      </template>
+
+      <template #cell-time="{ row: token, mobile }">
+        <template v-if="mobile">
+          <span>·</span>
+          <span>{{ token.last_used_at ? formatTimeAgo(token.last_used_at) : t('ui.neverUsed') }}</span>
+        </template>
+        <template v-else>
+          <div class="text-xs">
+            {{ t('ui.createdAtdc4d662') }} {{ formatDateOnly(token.created_at) }}
           </div>
-        </Card>
+          <div class="text-xs mt-1">
+            {{ token.last_used_at ? t('ui.lastUsedValue', { value: formatTimeAgo(token.last_used_at) }) : t('ui.neverUsed') }}
+          </div>
+        </template>
+      </template>
+
+      <template #cell-actions="{ row: token, mobile }">
+        <KeyActionButtons
+          :compact="mobile"
+          :is-active="token.is_active"
+          edit-icon="pencil"
+          @edit="openEditDialog(token)"
+          @toggle="toggleToken(token)"
+          @delete="confirmDelete(token)"
+        />
       </template>
 
       <template #pagination>
@@ -295,7 +210,7 @@
           @update:page-size="handlePageSizeChange"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <!-- 创建/编辑 Token 对话框 -->
     <Dialog
@@ -525,7 +440,6 @@ import {
 } from '@/api/management-tokens'
 import { useAuthStore } from '@/stores/auth'
 import {
-  Card,
   Button,
   Input,
   Label,
@@ -534,15 +448,9 @@ import {
   Dialog,
   Pagination,
   RefreshButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from '@/components/ui'
 import { LoadingState, AlertDialog, EmptyState } from '@/components/common'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import CreatedSecretDialog from '@/features/api-keys/components/CreatedSecretDialog.vue'
 import KeyActionButtons from '@/features/api-keys/components/KeyActionButtons.vue'
 import { Plus, KeyRound, Loader2, RefreshCw } from 'lucide-vue-next'
@@ -576,6 +484,22 @@ const allPermissionKeys = ref<string[]>([])
 const readOnlyPermissionKeys = ref<string[]>([])
 const permissionMode = ref<'full' | 'read_only' | 'custom'>('full')
 const selectedPermissions = ref<string[]>([])
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'name', label: t('stats.column.name'), headerClass: 'min-w-[180px]', mobile: 'title' },
+  { key: 'token', label: t('ui.token'), headerClass: 'min-w-[160px]', mobile: 'title' },
+  ...(isAdminPage.value
+    ? [{ key: 'owner', label: t('ui.owner'), headerClass: 'min-w-[160px]', mobile: 'hidden' as const }]
+    : []),
+  { key: 'permissions', label: t('ui.permissions'), headerClass: 'min-w-[150px]', mobile: 'meta' },
+  { key: 'ip', label: t('ui.ipRestrictions477036d'), headerClass: 'min-w-[150px]', cellClass: 'text-xs text-muted-foreground', mobile: 'hidden' },
+  { key: 'usage', label: t('ui.usageCount'), headerClass: 'min-w-[80px] text-center', cellClass: 'text-center', mobile: 'meta' },
+  { key: 'status', label: t('ui.status6320b4a'), headerClass: 'min-w-[70px] text-center', cellClass: 'text-center', mobile: 'badge' },
+  { key: 'time', label: t('ui.time'), headerClass: 'min-w-[100px]', cellClass: 'text-sm text-muted-foreground', mobile: 'meta' },
+  ...(canManageTokens.value
+    ? [{ key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'min-w-[100px] text-center', mobile: 'actions' as const }]
+    : []),
+])
 
 const permissionModeOptions = computed(() => [
   { value: 'full' as const, label: t('ui.fullAccess') },

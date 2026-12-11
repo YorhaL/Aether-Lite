@@ -1,12 +1,15 @@
 <template>
   <div class="space-y-6 pb-8">
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('ui.myApiKeys')"
+      :columns="columns"
+      :rows="paginatedApiKeys"
+      row-key="id"
       :loading="loading"
       :empty="apiKeys.length === 0"
       breakpoint="md"
       desktop-class="overflow-x-auto scrollbar-thin"
-      mobile-class="space-y-3 p-4"
+      table-class="min-w-[820px]"
     >
       <template #actions>
         <Button
@@ -50,198 +53,140 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table class="min-w-[820px]">
-          <TableHeader>
-            <TableRow class="border-b border-border/60 hover:bg-transparent">
-              <TableHead class="min-w-[200px] h-12 font-semibold">
-                {{ t('ui.keyName') }}
-              </TableHead>
-              <TableHead class="min-w-[160px] h-12 font-semibold">
-                {{ t('ui.key') }}
-              </TableHead>
-              <TableHead class="min-w-[100px] h-12 font-semibold">
-                {{ t('ui.costUsd') }}
-              </TableHead>
-              <TableHead class="min-w-[100px] h-12 font-semibold">
-                {{ t('ui.requestCount') }}
-              </TableHead>
-              <TableHead class="min-w-[70px] h-12 font-semibold text-center">
-                {{ t('ui.status6320b4a') }}
-              </TableHead>
-              <TableHead class="min-w-[100px] h-12 font-semibold">
-                {{ t('ui.lastUsed') }}
-              </TableHead>
-              <TableHead class="min-w-[80px] h-12 font-semibold text-center">
-                {{ t('ui.actionsed31fbb') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="apiKey in paginatedApiKeys"
-              :key="apiKey.id"
-              class="border-b border-border/40 hover:bg-muted/30 transition-colors"
-            >
-              <TableCell class="py-4">
-                <div class="flex-1 min-w-0">
-                  <div
-                    class="text-sm font-semibold truncate"
-                    :title="apiKey.name"
-                  >
-                    {{ apiKey.name }}
-                  </div>
-                  <div class="text-xs text-muted-foreground mt-0.5 truncate">
-                    {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
-                  </div>
-                  <div class="text-xs text-muted-foreground mt-0.5">
-                    {{ t('ui.createdAtdc4d662') }} {{ formatDateOnly(apiKey.created_at) }}
-                  </div>
-                  <div class="text-xs text-muted-foreground mt-0.5 truncate">
-                    {{ t('ui.ipRestrictions') }}{{ formatIpRules(apiKey.ip_rules) }}
-                  </div>
-                </div>
-              </TableCell>
-
-              <TableCell class="py-4">
-                <div class="flex items-center gap-1.5">
-                  <code class="text-xs font-mono text-muted-foreground bg-muted/30 px-2 py-1 rounded">
-                    {{ apiKey.key_display || 'sk-••••••••' }}
-                  </code>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-6 w-6"
-                    :title="t('ui.copyFullKey')"
-                    @click="copyApiKey(apiKey)"
-                  >
-                    <Copy class="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </TableCell>
-
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
-                <span class="text-sm font-semibold text-amber-600 dark:text-amber-500">
-                  ${{ (apiKey.total_cost_usd || 0).toFixed(4) }}
-                </span>
-              </TableCell>
-
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums">
-                <div class="flex items-center gap-1.5">
-                  <Activity class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span class="text-sm font-medium text-foreground">
-                    {{ formatNumber(apiKey.total_requests || 0) }}
-                  </span>
-                </div>
-              </TableCell>
-
-              <TableCell class="py-4 text-center">
-                <div class="flex flex-col items-center gap-1">
-                  <Badge
-                    v-for="badge in getKeyBadges(apiKey, true)"
-                    :key="badge.key"
-                    :variant="badge.variant"
-                    class="h-5 px-2 py-0 text-[10px] font-medium"
-                  >
-                    {{ badge.label }}
-                  </Badge>
-                </div>
-              </TableCell>
-
-              <TableCell class="py-3.5 whitespace-nowrap tabular-nums text-xs text-muted-foreground">
-                {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
-              </TableCell>
-
-              <TableCell class="py-4">
-                <KeyActionButtons
-                  :is-active="apiKey.is_active"
-                  :disabled="apiKey.is_locked"
-                  :disabled-title="t('ui.locked')"
-                  show-cc-switch
-                  :cc-switch-test-id="`ccswitch-open-${apiKey.id}`"
-                  show-install
-                  @cc-switch="openCcSwitchImportDialog(apiKey)"
-                  @install="openInstallDialog(apiKey)"
-                  @edit="openEditApiKeyDialog(apiKey)"
-                  @toggle="toggleApiKey(apiKey)"
-                  @delete="confirmDelete(apiKey)"
-                />
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
+      <template #cell-name="{ row: apiKey, mobile }">
+        <div class="flex-1 min-w-0">
+          <div
+            class="text-sm font-semibold truncate"
+            :class="mobile && 'text-foreground'"
+            :title="apiKey.name"
+          >
+            {{ apiKey.name }}
+          </div>
+          <div class="text-xs text-muted-foreground mt-0.5 truncate">
+            {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
+          </div>
+          <div
+            v-if="!mobile"
+            class="text-xs text-muted-foreground mt-0.5"
+          >
+            {{ t('ui.createdAtdc4d662') }} {{ formatDateOnly(apiKey.created_at) }}
+          </div>
+          <div class="text-xs text-muted-foreground mt-0.5 truncate">
+            {{ t('ui.ipRestrictions') }}{{ formatIpRules(apiKey.ip_rules) }}
+          </div>
+        </div>
       </template>
 
-      <template #mobile>
-        <Card
-          v-for="apiKey in paginatedApiKeys"
-          :key="apiKey.id"
-          variant="default"
-          class="group hover:shadow-md hover:border-primary/30 transition-all duration-200"
+      <template #cell-key="{ row: apiKey, mobile }">
+        <code
+          v-if="mobile"
+          class="font-mono text-muted-foreground"
+        >{{ apiKey.key_display || 'sk-••••••••' }}</code>
+        <div
+          v-else
+          class="flex items-center gap-1.5"
         >
-          <div class="p-4">
-            <div class="flex items-center justify-between mb-2">
-              <div class="flex items-center gap-2 min-w-0 flex-1">
-                <h3 class="text-sm font-semibold text-foreground truncate">
-                  {{ apiKey.name }}
-                </h3>
-                <Badge
-                  v-for="badge in getKeyBadges(apiKey, false)"
-                  :key="badge.key"
-                  :variant="badge.variant"
-                  :class="badge.key === 'status' ? 'text-xs px-1.5 py-0' : 'text-[10px] px-1.5 py-0'"
-                >
-                  {{ badge.label }}
-                </Badge>
-              </div>
-              <KeyActionButtons
-                compact
-                :is-active="apiKey.is_active"
-                :disabled="apiKey.is_locked"
-                :disabled-title="t('ui.locked')"
-                show-cc-switch
-                :cc-switch-test-id="`ccswitch-open-mobile-${apiKey.id}`"
-                show-install
-                show-copy
-                @cc-switch="openCcSwitchImportDialog(apiKey)"
-                @install="openInstallDialog(apiKey)"
-                @edit="openEditApiKeyDialog(apiKey)"
-                @copy="copyApiKey(apiKey)"
-                @toggle="toggleApiKey(apiKey)"
-                @delete="confirmDelete(apiKey)"
-              />
-            </div>
+          <code class="text-xs font-mono text-muted-foreground bg-muted/30 px-2 py-1 rounded">
+            {{ apiKey.key_display || 'sk-••••••••' }}
+          </code>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6"
+            :title="t('ui.copyFullKey')"
+            @click="copyApiKey(apiKey)"
+          >
+            <Copy class="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </template>
 
-            <div class="space-y-1.5">
-              <div class="text-xs text-muted-foreground truncate">
-                {{ t('ui.policyGroup') }}{{ apiKeyRoutingGroupName(apiKey) }}
-              </div>
-              <div class="flex items-center gap-2 text-xs">
-                <code class="font-mono text-muted-foreground">{{ apiKey.key_display || 'sk-••••••••' }}</code>
-                <span class="text-muted-foreground">•</span>
-                <span class="text-muted-foreground">
-                  {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
-                </span>
-              </div>
-              <div class="flex items-center gap-3 text-xs">
-                <span class="text-amber-600 dark:text-amber-500 font-semibold">
-                  ${{ (apiKey.total_cost_usd || 0).toFixed(4) }}
-                </span>
-                <span class="text-muted-foreground">•</span>
-                <span class="text-foreground font-medium">
-                  {{ formatNumber(apiKey.total_requests || 0) }} {{ t('ui.times') }}
-                </span>
-                <span class="text-muted-foreground">•</span>
-                <span class="text-muted-foreground">
-                  {{ formatRateLimitSimple(apiKey.rate_limit) }}
-                </span>
-              </div>
-              <div class="text-xs text-muted-foreground truncate">
-                {{ t('ui.ipRestrictions') }}{{ formatIpRules(apiKey.ip_rules) }}
-              </div>
-            </div>
-          </div>
-        </Card>
+      <template #cell-cost="{ row: apiKey, mobile }">
+        <span :class="mobile ? 'text-amber-600 dark:text-amber-500 font-semibold' : 'text-sm font-semibold text-amber-600 dark:text-amber-500'">
+          ${{ (apiKey.total_cost_usd || 0).toFixed(4) }}
+        </span>
+      </template>
+
+      <template #cell-requests="{ row: apiKey, mobile }">
+        <template v-if="mobile">
+          <span class="text-foreground font-medium">
+            {{ formatNumber(apiKey.total_requests || 0) }} {{ t('ui.times') }}
+          </span>
+          <span>{{ formatRateLimitSimple(apiKey.rate_limit) }}</span>
+        </template>
+        <div
+          v-else
+          class="flex items-center gap-1.5"
+        >
+          <Activity class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span class="text-sm font-medium text-foreground">
+            {{ formatNumber(apiKey.total_requests || 0) }}
+          </span>
+        </div>
+      </template>
+
+      <template #cell-status="{ row: apiKey, mobile }">
+        <template v-if="mobile">
+          <Badge
+            v-for="badge in getKeyBadges(apiKey, false)"
+            :key="badge.key"
+            :variant="badge.variant"
+            :class="badge.key === 'status' ? 'text-xs px-1.5 py-0' : 'text-[10px] px-1.5 py-0'"
+          >
+            {{ badge.label }}
+          </Badge>
+        </template>
+        <div
+          v-else
+          class="flex flex-col items-center gap-1"
+        >
+          <Badge
+            v-for="badge in getKeyBadges(apiKey, true)"
+            :key="badge.key"
+            :variant="badge.variant"
+            class="h-5 px-2 py-0 text-[10px] font-medium"
+          >
+            {{ badge.label }}
+          </Badge>
+        </div>
+      </template>
+
+      <template #cell-lastUsed="{ row: apiKey }">
+        {{ apiKey.last_used_at ? formatTimeAgo(apiKey.last_used_at) : t('ui.neverUsed') }}
+      </template>
+
+      <template #cell-actions="{ row: apiKey, mobile }">
+        <KeyActionButtons
+          v-if="mobile"
+          compact
+          :is-active="apiKey.is_active"
+          :disabled="apiKey.is_locked"
+          :disabled-title="t('ui.locked')"
+          show-cc-switch
+          :cc-switch-test-id="`ccswitch-open-mobile-${apiKey.id}`"
+          show-install
+          show-copy
+          @cc-switch="openCcSwitchImportDialog(apiKey)"
+          @install="openInstallDialog(apiKey)"
+          @edit="openEditApiKeyDialog(apiKey)"
+          @copy="copyApiKey(apiKey)"
+          @toggle="toggleApiKey(apiKey)"
+          @delete="confirmDelete(apiKey)"
+        />
+        <KeyActionButtons
+          v-else
+          :is-active="apiKey.is_active"
+          :disabled="apiKey.is_locked"
+          :disabled-title="t('ui.locked')"
+          show-cc-switch
+          :cc-switch-test-id="`ccswitch-open-${apiKey.id}`"
+          show-install
+          @cc-switch="openCcSwitchImportDialog(apiKey)"
+          @install="openInstallDialog(apiKey)"
+          @edit="openEditApiKeyDialog(apiKey)"
+          @toggle="toggleApiKey(apiKey)"
+          @delete="confirmDelete(apiKey)"
+        />
       </template>
 
       <template #pagination>
@@ -255,7 +200,7 @@
           @update:page-size="pageSize = $event"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <!-- 创建/编辑 API 密钥对话框 -->
     <Dialog v-model="showCreateDialog">
@@ -708,7 +653,6 @@ import { ref, onMounted, computed, watch, reactive } from 'vue'
 import { useI18n } from '@/i18n'
 import { meApi, type ApiKey, type UserRoutingGroup } from '@/api/me'
 import {
-  Card,
   Button,
   Input,
   Label,
@@ -722,15 +666,9 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from '@/components/ui'
 import { LoadingState, AlertDialog, EmptyState } from '@/components/common'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import { Plus, Key, Copy, Loader2, Activity, Download } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { log } from '@/utils/logger'
@@ -790,6 +728,16 @@ const creating = ref(false)
 const deleting = ref(false)
 
 const { currentPage, pageSize, pageItems: paginatedApiKeys } = useClientPagination(apiKeys, { pageSize: 10 })
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'name', label: t('ui.keyName'), headerClass: 'min-w-[200px]', mobile: 'title' },
+  { key: 'key', label: t('ui.key'), headerClass: 'min-w-[160px]', mobile: 'meta' },
+  { key: 'cost', label: t('ui.costUsd'), headerClass: 'min-w-[100px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums', mobile: 'meta' },
+  { key: 'requests', label: t('ui.requestCount'), headerClass: 'min-w-[100px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums', mobile: 'meta' },
+  { key: 'status', label: t('ui.status6320b4a'), headerClass: 'min-w-[70px] text-center', cellClass: 'text-center', mobile: 'badge' },
+  { key: 'lastUsed', label: t('ui.lastUsed'), headerClass: 'min-w-[100px]', cellClass: 'py-3.5 whitespace-nowrap tabular-nums text-xs text-muted-foreground', mobile: 'meta' },
+  { key: 'actions', label: t('ui.actionsed31fbb'), headerClass: 'min-w-[80px] text-center', mobile: 'actions' },
+])
 
 const showCreateDialog = ref(false)
 const showKeyDialog = ref(false)

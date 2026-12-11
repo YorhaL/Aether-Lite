@@ -30,13 +30,19 @@
       </Card>
     </div>
 
-    <ResponsiveTableLayout
+    <ResponsiveDataTable
       :title="t('lite.text6598e011')"
+      :columns="columns"
+      :rows="tasks"
+      row-key="id"
+      table-class="min-w-[760px]"
+      row-class="hover:bg-muted/50"
+      mobile-row-class="active:bg-muted/50"
       :loading="loading && !tasks.length"
       :empty="!tasks.length"
       breakpoint="md"
-      desktop-class="overflow-x-auto"
-      mobile-class="divide-y divide-border/60"
+      clickable
+      @row-click="openTaskDetail"
     >
       <template #actions>
         <Select v-model="filterStatus">
@@ -91,145 +97,12 @@
         </div>
       </template>
 
-      <template #desktop>
-        <Table class="min-w-[760px]">
-          <TableHeader>
-            <TableRow>
-              <TableHead class="w-[25%]">
-                {{ t('lite.text3172b317') }}
-              </TableHead>
-              <TableHead class="w-[15%]">
-                {{ isAdmin ? '用户/Provider' : 'Provider' }}
-              </TableHead>
-              <TableHead class="w-[12%]">
-                {{ t('lite.text62e951a6') }}
-              </TableHead>
-              <TableHead class="w-[10%]">
-                {{ t('lite.text749d7652') }}
-              </TableHead>
-              <TableHead class="w-[15%]">
-                {{ t('lite.text89b4aa63') }}
-              </TableHead>
-              <TableHead class="w-[8%] text-center">
-                {{ t('lite.textf3ea6d34') }}
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow
-              v-for="task in tasks"
-              :key="task.id"
-              class="cursor-pointer hover:bg-muted/50"
-              @click="openTaskDetail(task)"
-            >
-              <TableCell>
-                <div class="space-y-1">
-                  <span class="font-medium text-sm truncate block">{{ displayTaskName(task) }}</span>
-                  <p
-                    class="text-xs text-muted-foreground truncate max-w-[280px]"
-                    :title="displayTaskDescription(task)"
-                  >
-                    {{ displayTaskDescription(task) }}
-                  </p>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="space-y-0.5 text-sm">
-                  <div
-                    v-if="isAdmin"
-                    class="flex items-center gap-1.5"
-                  >
-                    <User class="w-3 h-3 text-muted-foreground" />
-                    <span class="truncate max-w-[100px]">{{ task.username }}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <Server class="w-3 h-3" />
-                    <span class="truncate max-w-[100px]">{{ displayTaskSource(task) }}</span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="flex flex-col items-start gap-1">
-                  <Badge
-                    :variant="getStatusVariant(task.status)"
-                    class="text-xs"
-                  >
-                    {{ getStatusLabel(task.status) }}
-                  </Badge>
-                  <div
-                    v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
-                    class="w-full flex items-center gap-2"
-                  >
-                    <div class="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
-                      <div
-                        class="h-full bg-primary transition-all"
-                        :style="{ width: `${task.progress_percent}%` }"
-                      />
-                    </div>
-                    <span class="text-xs text-muted-foreground">{{ task.progress_percent }}%</span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div
-                  v-if="task.duration_seconds || task.attempt"
-                  class="flex items-center gap-1 text-xs text-muted-foreground"
-                >
-                  <Timer class="w-3 h-3" />
-                  <span>{{ formatTaskAttempt(task) }}</span>
-                </div>
-              </TableCell>
-              <TableCell>
-                <div class="text-xs space-y-0.5">
-                  <div class="flex items-center gap-1.5 text-muted-foreground">
-                    <Clock class="w-3 h-3" />
-                    <span>{{ formatDate(task.created_at) }}</span>
-                  </div>
-                  <div
-                    v-if="finishTime(task)"
-                    class="flex items-center gap-1.5 text-green-600 dark:text-green-400"
-                  >
-                    <CheckCircle class="w-3 h-3" />
-                    <span>{{ formatDate(finishTime(task)) }}</span>
-                  </div>
-                </div>
-              </TableCell>
-              <TableCell class="text-center">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7"
-                  :title="t('lite.textb19fb2fe')"
-                  @click.stop="openTaskDetail(task)"
-                >
-                  <Eye class="w-4 h-4" />
-                </Button>
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </template>
-
-      <template #mobile>
-        <div
-          v-for="task in tasks"
-          :key="`m-${task.id}`"
-          class="p-4 space-y-3 hover:bg-muted/30 cursor-pointer active:bg-muted/50 transition-colors"
-          @click="openTaskDetail(task)"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <span class="font-medium text-sm truncate flex-1">{{ displayTaskName(task) }}</span>
-            <Badge
-              :variant="getStatusVariant(task.status)"
-              class="text-xs shrink-0"
-            >
-              {{ getStatusLabel(task.status) }}
-            </Badge>
-          </div>
-
+      <template #cell-task="{ row: task, mobile }">
+        <template v-if="mobile">
+          <span class="font-medium text-sm truncate block">{{ displayTaskName(task) }}</span>
           <div
             v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
-            class="space-y-1"
+            class="space-y-1 pt-2"
           >
             <div class="h-1.5 bg-muted rounded-full overflow-hidden">
               <div
@@ -241,50 +114,129 @@
               {{ task.progress_percent }}%
             </p>
           </div>
-
-          <p class="text-sm text-muted-foreground line-clamp-2">
+          <p class="pt-2 text-sm text-muted-foreground line-clamp-2">
             {{ displayTaskDescription(task) }}
           </p>
-
-          <div class="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-            <div
-              v-if="isAdmin"
-              class="flex items-center gap-1.5"
-            >
-              <User class="w-3 h-3" />
-              <span class="truncate">{{ task.username }}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <Server class="w-3 h-3" />
-              <span class="truncate">{{ displayTaskSource(task) }}</span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <Clock class="w-3 h-3" />
-              <span>{{ formatDate(task.created_at) }}</span>
-            </div>
-            <div
-              v-if="task.duration_seconds || task.attempt"
-              class="flex items-center gap-1.5"
-            >
-              <Timer class="w-3 h-3" />
-              <span>{{ formatTaskAttempt(task) }}</span>
-            </div>
-          </div>
-
-          <div
-            v-if="authStore.canOperateAdmin && isRunningStatus(task.status)"
-            class="flex justify-end gap-2"
+        </template>
+        <div
+          v-else
+          class="space-y-1"
+        >
+          <span class="font-medium text-sm truncate block">{{ displayTaskName(task) }}</span>
+          <p
+            class="text-xs text-muted-foreground truncate max-w-[280px]"
+            :title="displayTaskDescription(task)"
           >
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-7 text-xs text-red-500 border-red-200 hover:bg-red-50"
-              @click.stop="cancelTask(task)"
-            >
-              <XCircle class="w-3.5 h-3.5 mr-1" /> {{ t('lite.text4d0b4688') }}
-            </Button>
+            {{ displayTaskDescription(task) }}
+          </p>
+        </div>
+      </template>
+
+      <template #cell-source="{ row: task, mobile }">
+        <div
+          v-if="isAdmin"
+          :class="mobile ? 'flex items-center gap-1.5' : 'flex items-center gap-1.5 text-sm'"
+        >
+          <User :class="mobile ? 'w-3 h-3' : 'w-3 h-3 text-muted-foreground'" />
+          <span :class="mobile ? 'truncate' : 'truncate max-w-[100px]'">{{ task.username }}</span>
+        </div>
+        <div :class="mobile ? 'flex items-center gap-1.5' : 'flex items-center gap-1.5 text-sm text-muted-foreground mt-0.5'">
+          <Server class="w-3 h-3" />
+          <span :class="mobile ? 'truncate' : 'truncate max-w-[100px]'">{{ displayTaskSource(task) }}</span>
+        </div>
+      </template>
+
+      <template #cell-status="{ row: task, mobile }">
+        <Badge
+          v-if="mobile"
+          :variant="getStatusVariant(task.status)"
+          class="text-xs shrink-0"
+        >
+          {{ getStatusLabel(task.status) }}
+        </Badge>
+        <div
+          v-else
+          class="flex flex-col items-start gap-1"
+        >
+          <Badge
+            :variant="getStatusVariant(task.status)"
+            class="text-xs"
+          >
+            {{ getStatusLabel(task.status) }}
+          </Badge>
+          <div
+            v-if="task.progress_percent > 0 && isRunningStatus(task.status)"
+            class="w-full flex items-center gap-2"
+          >
+            <div class="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
+              <div
+                class="h-full bg-primary transition-all"
+                :style="{ width: `${task.progress_percent}%` }"
+              />
+            </div>
+            <span class="text-xs text-muted-foreground">{{ task.progress_percent }}%</span>
           </div>
         </div>
+      </template>
+
+      <template #cell-attempt="{ row: task, mobile }">
+        <div
+          v-if="task.duration_seconds || task.attempt"
+          :class="mobile ? 'flex items-center gap-1.5' : 'flex items-center gap-1 text-xs text-muted-foreground'"
+        >
+          <Timer class="w-3 h-3" />
+          <span>{{ formatTaskAttempt(task) }}</span>
+        </div>
+      </template>
+
+      <template #cell-time="{ row: task, mobile }">
+        <div
+          v-if="mobile"
+          class="flex items-center gap-1.5"
+        >
+          <Clock class="w-3 h-3" />
+          <span>{{ formatDate(task.created_at) }}</span>
+        </div>
+        <div
+          v-else
+          class="text-xs space-y-0.5"
+        >
+          <div class="flex items-center gap-1.5 text-muted-foreground">
+            <Clock class="w-3 h-3" />
+            <span>{{ formatDate(task.created_at) }}</span>
+          </div>
+          <div
+            v-if="finishTime(task)"
+            class="flex items-center gap-1.5 text-green-600 dark:text-green-400"
+          >
+            <CheckCircle class="w-3 h-3" />
+            <span>{{ formatDate(finishTime(task)) }}</span>
+          </div>
+        </div>
+      </template>
+
+      <template #cell-actions="{ row: task, mobile }">
+        <template v-if="mobile">
+          <Button
+            v-if="authStore.canOperateAdmin && isRunningStatus(task.status)"
+            variant="outline"
+            size="sm"
+            class="h-7 text-xs text-red-500 border-red-200 hover:bg-red-50"
+            @click.stop="cancelTask(task)"
+          >
+            <XCircle class="w-3.5 h-3.5 mr-1" /> {{ t('lite.text4d0b4688') }}
+          </Button>
+        </template>
+        <Button
+          v-else
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7"
+          :title="t('lite.textb19fb2fe')"
+          @click.stop="openTaskDetail(task)"
+        >
+          <Eye class="w-4 h-4" />
+        </Button>
       </template>
 
       <template #pagination>
@@ -298,7 +250,7 @@
           @update:page-size="handlePageSizeChange"
         />
       </template>
-    </ResponsiveTableLayout>
+    </ResponsiveDataTable>
 
     <Teleport to="body">
       <Transition name="drawer">
@@ -523,15 +475,9 @@ import {
   SelectValue,
   SelectContent,
   SelectItem,
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
   Pagination,
 } from '@/components/ui'
-import ResponsiveTableLayout from '@/components/common/ResponsiveTableLayout.vue'
+import ResponsiveDataTable, { type DataColumn } from '@/components/common/ResponsiveDataTable.vue'
 import {
   Zap,
   Loader2,
@@ -583,6 +529,15 @@ const isAdmin = computed(() => authStore.canAccessAdmin)
 const { toast } = useToast()
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
+
+const columns = computed<DataColumn[]>(() => [
+  { key: 'task', label: t('lite.text3172b317'), headerClass: 'w-[25%]', mobile: 'title' },
+  { key: 'source', label: isAdmin.value ? '用户/Provider' : 'Provider', headerClass: 'w-[15%]', mobile: 'meta' },
+  { key: 'status', label: t('lite.text62e951a6'), headerClass: 'w-[12%]', mobile: 'badge' },
+  { key: 'attempt', label: t('lite.text749d7652'), headerClass: 'w-[10%]', mobile: 'meta' },
+  { key: 'time', label: t('lite.text89b4aa63'), headerClass: 'w-[15%]', mobile: 'meta' },
+  { key: 'actions', label: t('lite.textf3ea6d34'), headerClass: 'w-[8%] text-center', cellClass: 'text-center', mobile: 'actions' },
+])
 
 const loading = ref(false)
 const tasks = ref<AsyncTaskItem[]>([])
